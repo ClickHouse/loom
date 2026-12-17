@@ -748,6 +748,40 @@ async def test_clear_state_if_is_a_tombstone_through_the_conditional_write() -> 
     assert ch.executed[2][0].startswith("SELECT max(version) AS v"), "the read-back lands after"
 
 
+@pytest.mark.asyncio
+async def test_set_state_if_read_back_pins_the_write_detail() -> None:
+    """The read-back that reports a landed write matches its own detail: a lagging
+    same-value row written by another detail (another finish at the same head) is not
+    read as ours, so a write the filter refused still reports False."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.read_back: tuple[str, Any] | None = None
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            joined = " ".join(sql.split())
+            if "max(version)" in joined:
+                self.read_back = (joined, params)
+                # the INSERT was refused by its filter; a different-detail same-value
+                # row is the newest row of this key
+                return {"v": 0} if "detail = {detail:String}" in joined else {"v": 1 << 62}
+            return {"v": 1}  # next_version
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            return None
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    landed = await repo.set_state_if(
+        "o", "code-a", "git_head", "expected-head", "same-head", detail="seeded"
+    )
+    assert landed is False
+    assert ch.read_back is not None
+    joined, params = ch.read_back
+    assert "state_value = {value:String}" in joined and "detail = {detail:String}" in joined
+    assert params["value"] == "same-head" and params["detail"] == "seeded"
+
+
 @pytest.mark.usefixtures("_vector_tables")
 @pytest.mark.asyncio
 async def test_a_chunk_insert_writes_no_twin_row_once_the_lease_is_lost() -> None:
@@ -762,7 +796,9 @@ async def test_a_chunk_insert_writes_no_twin_row_once_the_lease_is_lost() -> Non
     assert ch.tables == ["loom.code_chunks_m"], "the twin table's insert never went"
 
 
-@pytest.mark.parametrize("write", ["set_state", "delete_state_keys", "clear_state_if"])
+@pytest.mark.parametrize(
+    "write", ["set_state", "delete_state_keys", "clear_state_if", "set_state_if"]
+)
 @pytest.mark.asyncio
 async def test_a_client_retry_sent_after_the_lease_is_lost_never_reaches_the_server(
     monkeypatch: pytest.MonkeyPatch, write: str

@@ -233,10 +233,17 @@ async def advance(
     return done.rev
 
 
-async def note(org: str, ns: str, **fields: Any) -> None:
-    """Merge `fields` into the document, whatever its phase, creating it when there is none."""
+async def note(
+    org: str, ns: str, *, expect_generation: tuple[str, int] | None = None, **fields: Any
+) -> None:
+    """Merge `fields` into the document, whatever its phase, creating it when there is
+    none. With `expect_generation` (`(epoch, rev)`) only the document observed at that
+    generation takes the fields: a pass that paused may return to a document another
+    pass settled and advanced, and that document is not its to note."""
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
+        if expect_generation is not None and generation(cur) != expect_generation:
+            return cs.keep(None)
         have = cur.body if cur else {}
         if cur is not None and all(have.get(k) == v for k, v in fields.items()):
             return cs.keep(None)

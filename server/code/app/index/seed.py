@@ -394,8 +394,9 @@ async def _access_refusal(cfg: Any, base_ns: str) -> str:
 _RESERVABLE = (CHOOSE, COPY, HEAL, EDGES, DEPENDENTS, FINISH, GIVING_UP)
 
 
-async def _still_reserved(cfg: Any, epoch: str) -> None:
-    """`_give_up`'s ownership recheck: the document must still be the `giving_up`
+async def _still_reserved(cfg: Any, epoch: str) -> Any:
+    """`_give_up`'s ownership recheck, returning the document it read (its generation
+    pins the writes the caller makes next): the document must still be the `giving_up`
     reservation this call wrote — the same incarnation, still in the phase this call
     reserved (its own `_drop_carried` notes the document on a resume, so the revision
     moves legitimately; a second pass that resumed the reservation ends it, and no
@@ -413,6 +414,7 @@ async def _still_reserved(cfg: Any, epoch: str) -> None:
         raise seed_state.SeedMoved(
             f"{cfg.namespace}: another pass ended the give-up while this one was paused"
         )
+    return now
 
 
 async def _give_up(
@@ -487,17 +489,19 @@ async def _give_up(
 
         entry_lock.check_held()
 
-        async def _hold() -> None:
+        async def _hold() -> tuple[str, int]:
             """The give-up's ownership recheck, run at every await past the reservation:
             the document must still be the `giving_up` this call reserved. A second pass
             that resumed this reservation may have discarded, settled and finished a full
             build while this call was paused at one of the discard's own writes; resuming
-            it must clear no new head and discard no new rows."""
+            it must clear no new head and discard no new rows. The generation it read
+            pins the writes the caller makes next."""
             try:
-                await _still_reserved(cfg, observed_epoch)
+                now = await _still_reserved(cfg, observed_epoch)
             except seed_state.SeedMoved as e:
                 logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
                 raise
+            return seed_state.generation(now)
 
         await _hold()
         # The build left the choice, so what it copied is live under the branch and the
@@ -508,18 +512,22 @@ async def _give_up(
         # the rows do: a discard that leaves it at its mark tombstones files the build
         # would not index again.
         if discard:
-            await repo.set_state(cfg.org, cfg.namespace, SLICE_KEY, "")
-            # The cursor blank was the first await past the reservation recheck: a
-            # second pass that resumed this reservation may have finished a full
-            # build during it, and its new head must not be cleared with the copy.
+            # The cursor blank is the first write past the reservation recheck, so it
+            # is owned too: the blank is a compare-and-set on the cursor this call
+            # read, and a cursor a resumed build wrote after that read is not its to
+            # blank. The recheck runs between the read and the write; the write's own
+            # filter closes what is left between them.
+            observed_cursor = await repo.get_state(cfg.org, cfg.namespace, SLICE_KEY)
             await _hold()
+            if not await repo.set_state_if(cfg.org, cfg.namespace, SLICE_KEY, observed_cursor, ""):
+                raise seed_state.SeedMoved(f"{cfg.namespace}: the give-up lost the cursor it read")
             await _clear_watermark(repo, cfg.org, cfg.namespace, hold_ownership=_hold)
             # The watermark read and its clear were two awaits: a second pass that
             # published a full build between them must not have its rows discarded
             # either — the whole discard is serialized with publication.
             await _hold()
             await repo.seed_discard(cfg.org, cfg.namespace)
-    await _drop_carried(repo, cfg)
+    await _drop_carried(repo, cfg, hold_ownership=_hold)
     # The document ends with the seed, the copy's mark and the carried marker gone: the
     # rows they named are, and the next copy writes its own mark before the edge pass reads
     # one. The drop was an await past the last recheck: a second pass may have settled this
@@ -875,7 +883,15 @@ async def _owed_state(repo: Any, org: str, ns: str) -> dict[str, tuple[str, str]
     }
 
 
-async def _carry(repo: Any, cfg: Any, base_ns: str, owed: dict[str, tuple[str, str]]) -> None:
+async def _carry(
+    repo: Any,
+    cfg: Any,
+    base_ns: str,
+    owed: dict[str, tuple[str, str]],
+    *,
+    hold_ownership: Any = None,
+    pinned: Any = None,
+) -> None:
     """Give the branch the base's owed state as of the copied mark, so that its own
     passes owe what the base's owe: the dependents queue (`dependents_pending`: the
     paths whose edges the drain re-resolves at the branch's head), the record of the
@@ -887,7 +903,9 @@ async def _carry(repo: Any, cfg: Any, base_ns: str, owed: dict[str, tuple[str, s
 
     The document's `carried_from` is how `_drop_carried` finds the rows, so it exists
     whenever they may: written before the first row they are written to, and, for a drop
-    (`base_ns` empty), cleared after the last one is gone."""
+    (`base_ns` empty), cleared after the last one is gone. A drop from a give-up
+    (`hold_ownership`, `pinned`) owns every write it makes: the recheck runs before each,
+    and the write is a compare-and-set on the row the recheck read."""
     from server.code.app.index.dependents import OWED_KEY
 
     held = await repo.all_state(cfg.org, cfg.namespace)
@@ -897,18 +915,45 @@ async def _carry(repo: Any, cfg: Any, base_ns: str, owed: dict[str, tuple[str, s
         await seed_state.note(cfg.org, cfg.namespace, carried_from=base_ns)
     for key in sorted(set(owed) | stale):
         value, detail = owed.get(key, ("", ""))
+        if hold_ownership is not None:
+            observed = await repo.get_state(cfg.org, cfg.namespace, key)
+            # The recheck runs after the read and before the write: a pause inside the
+            # read returns to a row a resumed build just wrote, and a value that happens
+            # to match what this pass read is not its to clear — the reservation check,
+            # not the value match, is what stops the stale write.
+            # The generation it read also re-pins the marker clear below.
+            pinned = await hold_ownership()
+            if not await repo.set_state_if(cfg.org, cfg.namespace, key, observed, value, detail):
+                raise seed_state.SeedMoved(
+                    f"{cfg.namespace}: the give-up's drop lost the row it read"
+                )
+            continue
         write = repo.rewrite_state if key == OWED_KEY else repo.set_state
         await write(cfg.org, cfg.namespace, key, value, detail)
     if not base_ns:
-        await seed_state.note(cfg.org, cfg.namespace, carried_from="")
+        # The marker clear is the drop's last write: pinned to the generation the last
+        # ownership recheck read, it never clears a marker a resumed build noted, and a
+        # note that only moved the revision while this pass was paused takes it too.
+        await seed_state.note(cfg.org, cfg.namespace, carried_from="", expect_generation=pinned)
 
 
-async def _drop_carried(repo: Any, cfg: Any) -> None:
+async def _drop_carried(repo: Any, cfg: Any, *, hold_ownership: Any = None) -> None:
     """The branch takes the full build: what it carried from the base goes, so that the
-    build records its own stamps and owes nothing the base owed."""
-    if not (await seed_state.body(cfg.org, cfg.namespace)).get("carried_from"):
+    build records its own stamps and owes nothing the base owed. From a give-up
+    (`hold_ownership`) every write is owned: the recheck runs before it and the write is
+    a compare-and-set on what the recheck read, so a resumed build's carried rows and
+    marker stand."""
+    doc = await seed_state.read(cfg.org, cfg.namespace)
+    if not (doc.body if doc else {}).get("carried_from"):
         return
-    await _carry(repo, cfg, "", {})
+    await _carry(
+        repo,
+        cfg,
+        "",
+        {},
+        hold_ownership=hold_ownership,
+        pinned=seed_state.generation(doc) if doc is not None else None,
+    )
 
 
 async def _heal_phase(
@@ -1171,7 +1216,7 @@ async def _heal_batch(
         verdicts = dict(doc.get(_PAYLOAD_EMPTY) or {})
         verdicts.update(dict.fromkeys(degraded, 0))
         verdicts.update(dict.fromkeys(empty, 1))
-        await seed_state.note(cfg.org, cfg.namespace, **{_PAYLOAD_EMPTY: verdicts})
+        await seed_state.note(cfg.org, cfg.namespace, payload_empty=verdicts)
     if empty:
         # The ingest wrote the target's blob, the target's commit and the error over a row
         # whose chunks failed: the reconcile reads that file as current, so the base's
