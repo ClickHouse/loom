@@ -37,7 +37,7 @@ from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mappi
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
@@ -1319,7 +1319,7 @@ def _usable(state: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _once_a_day(what: str, memory_id: str) -> bool:
-    return _logged.first((what, memory_id, date.today()))
+    return _logged.first((what, memory_id, utc_now().date()))
 
 
 async def review_records_leg(org: str, refused: Collection[str], *, stop_at: float) -> LegCounts:

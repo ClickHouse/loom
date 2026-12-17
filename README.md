@@ -27,6 +27,7 @@
   <a href="#what-loom-is-for">What Loom is for</a> ·
   <a href="#measured-results">Benchmarks</a> ·
   <a href="#get-started">Get started</a> ·
+  <a href="https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory">Compare memory tools</a> ·
   <a href="https://loom.clickhouse.com/docs">Documentation</a>
 </p>
 
@@ -253,6 +254,17 @@ upgrades in place and keeps your `.env` settings.
 
 Keep single-user mode localhost-only. For shared access, follow the
 [team deployment guide](./docs/operations/deployment.md#identity-modes), including TLS.
+
+**Adoption telemetry is on by default.** A self-hosted server sends ClickHouse an
+adoption report for each completed 12-hour UTC window, plus activity snapshots every 30
+minutes: an installation UUID, the Loom, ClickHouse and Postgres versions and hosting
+labels, request and active-user counts, and the email domains of namespace contact
+addresses with their activity. That domain activity feeds the public
+[adoption page](https://loom.clickhouse.com/adoption). Full email addresses, names,
+customer content and credentials are not sent. To turn it off, add
+`LOOM_ADOPTION_TELEMETRY_ENABLED=false` to `~/.loom/.env` and recreate the server
+(`docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`).
+[What is sent and how to disable it](./docs/features/observability/telemetry.md#self-hosted-adoption).
 
 ### 2. Configure models and API keys
 
