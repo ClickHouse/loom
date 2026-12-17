@@ -876,7 +876,10 @@ each namespace and role it is registered with, a restricted namespace's included
 `admin.users` leaves a restricted namespace's memberships out, a listed registration is
 shown whole, because a registration is the operator's configuration and not membership:
 only those two callers register one, and they replace or disable a bot from what the
-listing shows. A registration on a restricted
+listing shows. A namespace's release removes the namespace from every bot registered on
+it, a disabled one included, and changes neither a bot's state nor the `updated_by` that
+`/v1/admin/bots.list` answers for it, which a registration, a replace or a disable sets to
+the operator who made it. A registration on a restricted
 namespace admits no bot. A bot's token names the namespace with the registered role; an
 agent's token names it with the higher of that role and the agent's own grant, which
 counts as writer at most. The gate still asks for a live direct grant on the token's own
