@@ -12,6 +12,7 @@
   <a href="https://glama.ai/mcp/servers/ClickHouse/loom"><img alt="MCP server score" src="https://glama.ai/mcp/servers/ClickHouse/loom/badges/score.svg"></a>
   <a href="https://github.com/ClickHouse/loom/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img alt="CI on main" src="https://github.com/ClickHouse/loom/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/ClickHouse/loom"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/ClickHouse/loom/badge"></a>
+  <a href="https://github.com/NipunaRanasinghe/awesome-ai-agents"><img alt="Featured in Awesome AI Agents" src="https://img.shields.io/badge/Featured_in-Awesome_AI_Agents-2ea44f"></a>
 </p>
 
 <p align="center">
