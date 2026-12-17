@@ -57,6 +57,26 @@ def test_a_bound_below_the_floor_is_named_too(tmp_path: Path) -> None:
     assert len(out) == 1 and "below the built-in floor" in out[0]
 
 
+@pytest.mark.parametrize("name", ["LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS"])
+@pytest.mark.parametrize("raw", ["abc", "0", "-5", "inf", "Infinity", "nan"])
+def test_a_value_that_is_not_a_positive_number_is_named_as_ignored(
+    tmp_path: Path, name: str, raw: str
+) -> None:
+    (out,) = _texts(dc.hook_override_check(tmp_path, {name: raw}, None))
+    assert out.startswith(f"{name}={raw} in the environment")
+    assert "not a positive number" in out and "hooks ignore it" in out
+    assert "below the built-in floor" not in out
+
+
+def test_an_ignored_value_in_the_managed_settings_names_who_changes_it(tmp_path: Path) -> None:
+    (tmp_path / "managed").mkdir()
+    (tmp_path / "managed" / "managed-settings.json").write_text(
+        json.dumps({"env": {"LOOM_HOOK_EXIT_MS": "abc"}})
+    )
+    ((_, _, line),) = dc.hook_override_check(tmp_path, {}, None)
+    assert "not a positive number" in line and "ask whoever sets them" in line
+
+
 def test_an_override_in_the_project_settings_names_that_file(tmp_path: Path) -> None:
     project = tmp_path / "repo"
     (project / ".claude").mkdir(parents=True)

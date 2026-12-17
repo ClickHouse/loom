@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import os
 import plistlib
 import re
@@ -1228,7 +1229,12 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
             value = float(raw)
         except ValueError:
             value = -1.0
-        if name == "LOOM_SHUNT_READ_CAP":
+        if name != "LOOM_SHUNT_READ_CAP" and not (math.isfinite(value) and value > 0):
+            why = (
+                f"{name}={raw} in {source} is not a positive number; the hooks ignore it — "
+                "remove it."
+            )
+        elif name == "LOOM_SHUNT_READ_CAP":
             why = (
                 f"{name}={raw} in {source}: the ranged-read cap is a bench arm "
                 "(it measured no effect), not a product default — remove it unless you are "
