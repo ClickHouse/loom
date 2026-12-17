@@ -44,8 +44,9 @@ route sends no `OPENAI_API_KEY` (only an inference workload token, or userinfo i
 as basic auth) and asks for `max_tokens`, so an endpoint that needs a bearer key, or
 forwards to a model that refuses `max_tokens`, has no assistant route. A refused request
 logs the field the provider named (its `error.param`), except a status the identity
-gateway's refusal table claims, which the gateway handles first. The person asking reads
-"the model provider answered HTTP <status>".
+gateway's refusal table claims, which the gateway handles first. For any other non-2xx
+status but a `local` server's 404, the person asking reads "the model provider answered
+HTTP <status>".
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as
 `LOOM_ASSISTANT_MODEL=gemini-3.1-flash-lite`. The general LLM provider
 (`LOOM_LLM_PROVIDER`) is independent. Bedrock and Vertex answer only over their direct

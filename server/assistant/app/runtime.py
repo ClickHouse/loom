@@ -511,7 +511,7 @@ async def _stream(
         raise AssistantUpstreamError("the answer exceeded its total deadline") from e
     except httpx.HTTPStatusError as e:
         # The provider refused or failed the request: its status is what an operator acts on
-        # (the provider's own words are logged, `agent_http._log_refusal`).
+        # (the HTTP route logs the field refused, `agent_http._log_refusal`).
         status = e.response.status_code
         raise AssistantUpstreamError(f"the model provider answered HTTP {status}") from e
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
