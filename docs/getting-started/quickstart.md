@@ -128,8 +128,8 @@ LOOM_INSTALL_BUNDLE="$PWD/loom-stack.tar.gz" \
 `LOOM_CLICKHOUSE_IMAGE` given to the installer are written to the install directory's `.env`,
 so later `docker compose` commands there and later installer runs use the same port and
 images. So is `LOOM_ADOPTION_TELEMETRY_ENABLED=false`, which turns
-[adoption telemetry](#adoption-telemetry) off; a run given `true`, the default, removes that
-line. A `LOOM_BIND_HOST` other than loopback publishes Loom beyond this host,
+[adoption telemetry](#adoption-telemetry) off; a run given `true`, the default, leaves no
+line that sets it. A `LOOM_BIND_HOST` other than loopback publishes Loom beyond this host,
 and the server refuses to start that way without `LOOM_PUBLIC_BASE_URL` and sign-in:
 install with `LOOM_SKIP_START=1`, set them in `.env` (below), then run the install command
 again without `LOOM_SKIP_START=1`.

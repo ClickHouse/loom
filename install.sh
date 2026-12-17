@@ -77,9 +77,9 @@ main() {
   }
 
   # Settings this run is given that .env keeps, so a later `docker compose` in the
-  # install directory, which reads only .env, uses the same address, images and
-  # adoption telemetry switch.
-  KEPT_SETTINGS="LOOM_PORT LOOM_BIND_HOST LOOM_IMAGE_REPOSITORY LOOM_EXTRACTOR_IMAGE_REPOSITORY LOOM_CLICKHOUSE_IMAGE LOOM_ADOPTION_TELEMETRY_ENABLED"
+  # install directory, which reads only .env, uses the same address and images. The
+  # adoption telemetry switch is kept on its own, after them.
+  KEPT_SETTINGS="LOOM_PORT LOOM_BIND_HOST LOOM_IMAGE_REPOSITORY LOOM_EXTRACTOR_IMAGE_REPOSITORY LOOM_CLICKHOUSE_IMAGE"
   # given KEY: the value this run was given for KEY, empty when none.
   given() {
     eval "printf '%s' \"\${$1-}\""
@@ -435,12 +435,16 @@ main() {
     printf 'Loom will use its bundled ClickHouse\n'
   fi
   for key in $KEPT_SETTINGS; do
-    given_value=$(given "$key")
-    [ -n "$given_value" ] || continue
-    # On is the default: a run that turns it on leaves no line that sets the switch, and
-    # one commented opt-out line to uncomment (the template's, or the first line it had).
-    if [ "$key" = LOOM_ADOPTION_TELEMETRY_ENABLED ] && [ "$given_value" = true ]; then
-      awk -v off="# $key=false" -v key="$key=" '
+    [ -z "$(given "$key")" ] || set_env "$key" "$(given "$key")"
+  done
+  # The adoption telemetry switch this run was given, read as true or false above. On is
+  # the default, so a run that turns it on leaves no line that sets it: where .env holds
+  # no commented opt-out line (the template's), the first such line becomes one, so the
+  # template's "uncomment to turn it off" still has a line to uncomment.
+  case ${telemetry-} in
+    false) set_env LOOM_ADOPTION_TELEMETRY_ENABLED false ;;
+    true)
+      awk -v off="# LOOM_ADOPTION_TELEMETRY_ENABLED=false" -v key="LOOM_ADOPTION_TELEMETRY_ENABLED=" '
         { line[NR] = $0 }
         $0 == off { commented = 1 }
         END {
@@ -451,10 +455,8 @@ main() {
         }
       ' "$INSTALL_DIR/.env" >"$tmp_dir/env.updated"
       mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
-      continue
-    fi
-    set_env "$key" "$given_value"
-  done
+      ;;
+  esac
   # A model server on this machine (Ollama) for Loom's model jobs, no key:
   # offered on a new install when Ollama answers here. An install already set up keeps
   # its models (the dashboard's Models & keys does not show in .env).

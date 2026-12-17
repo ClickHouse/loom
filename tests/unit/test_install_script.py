@@ -575,6 +575,20 @@ def test_turning_telemetry_on_keeps_the_template_opt_out_the_one_line(install) -
     )
 
 
+def test_turning_telemetry_on_over_an_env_without_the_template_line_adds_no_line(install) -> None:
+    run, target = install
+    assert run().returncode == 0
+    env_file = target / ".env"
+    # An .env an older release's template wrote: no opt-out line, commented or not.
+    env_file.write_text(
+        env_file.read_text().replace("\n# LOOM_ADOPTION_TELEMETRY_ENABLED=false\n", "\n")
+    )
+    on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="true")
+    assert on.returncode == 0, on.stderr
+    assert TELEMETRY_NOTICE in on.stdout
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in env_file.read_text()
+
+
 def test_compose_reads_each_hand_set_false_value_as_false(tmp_path: Path) -> None:
     docker = shutil.which("docker")
     if not docker or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:
