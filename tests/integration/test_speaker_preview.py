@@ -164,17 +164,23 @@ def test_a_namespace_preview_lists_exactly_what_the_identifiers_reach_and_writes
         lambda: len(ch_client.query(_AUDIT, parameters={"org": org}).result_rows) >= 1,
         description="the preview's audit row",
     )
+    # The server flushes request events independently of the audit row.
+    [(kind, args)] = wait_until(
+        lambda: (
+            ch_client.query(
+                "SELECT kind, toJSONString(args) FROM loom.agent_events"
+                " WHERE org = {org:String} AND operation = 'erasure.speaker_preview'",
+                parameters={"org": org},
+            ).result_rows
+        ),
+        description="the preview's request event",
+    )
     after = residue(ch_client, "loom", frozenset({org}))
     # Beside the audit row, the request's own telemetry row, as every op writes one.
     assert {t: n - before.get(t, 0) for t, n in after.items() if n != before.get(t, 0)} == {
         "audit_log": 1,
         "agent_events": 1,
     }
-    [(kind, args)] = ch_client.query(
-        "SELECT kind, toJSONString(args) FROM loom.agent_events"
-        " WHERE org = {org:String} AND operation = 'erasure.speaker_preview'",
-        parameters={"org": org},
-    ).result_rows
     assert kind == "request" and "@" not in args and SLACK_ID not in args, args
 
     [block] = answer["namespaces"]
