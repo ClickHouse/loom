@@ -490,6 +490,7 @@ server/memory/app/intent_marks.py::flush::1                                     
 server/memory/app/key_supersession.py::supersede_same_key_rows::1                      write
 server/memory/app/kind_edges.py::link_structural::1                                    noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
+server/memory/app/kind_status.py::after_erased_user::1                                 write
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/fanout.py::_prepare_knowledge::1                         noted_by_caller  # _leg_error notes the knowledge leg
 server/memory/app/move.py::_redirect_source::1                                         write

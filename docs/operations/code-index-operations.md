@@ -708,7 +708,10 @@ nonempty directories without their own working tree are refused without replacin
 their contents. Use a separate empty path for the compiler checkout, or point
 `scip_checkout_dir` at an existing standalone checkout root.
 A worker whose project prerequisites are absent records a skip in `workers.status`; the Tree-sitter tier
-remains available. TypeScript projects have their dependencies installed
+remains available. The text a pass records there (a skip, a failed installer and its
+exit, a timeout) is served to a caller that every org admits, and with auth off
+([worker status](./monitoring.md#worker-status) says where it is for any other caller).
+TypeScript projects have their dependencies installed
 automatically in their checkout.
 
 Compiler reconciliation batches file paths and symbol keys by both item count and
@@ -1027,7 +1030,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   first boot under the Postgres authority keeps the batches still pending and those that
   failed; `code.scip_status` answers 404 for a batch applied before it. A kept batch past
   the cap fails at its apply, naming it: raise the setting the same way, then run
-  `loom code scip-retry` on it.
+  `loom code scip-retry` on it. A retry needs the batch's parts, kept 7 days: in
+  `code_scip_parts`, or under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3` in
+  the bucket, whose lifecycle rule
+  ([backups](backup-and-recovery.md#compiler-tier-upload-parts)) expires them; a batch whose
+  part is gone fails naming it, and its producer uploads it again.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
@@ -2717,7 +2724,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 419). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 424). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -2841,7 +2848,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 419). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 424). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds. A batch that publishes while a native pass builds keeps the watermark, so

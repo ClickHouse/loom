@@ -661,13 +661,17 @@ sequenceDiagram
    namespace committed before its check (`pg_admission.wait_searchable`, 503
    `PROJECTION_BEHIND` past `LOOM_PG_PROJECTION_WAIT_MS`, which the caller may send
    again), then reads its peers the same way with sequential consistency. A peer revised
-   after that wait and not yet published is still ranked by its earlier vector. ClickHouse
+   after that wait and not yet published is still ranked by its earlier vector, and so is
+   a parked one and, on self-managed replicas, one sent before a replica confirmed it. ClickHouse
    ranks the namespace's vectors; the rows of the peers in the writer's scope are then
    read from their heads (`pg_memory.heads_by_keys`), not from `loom.memory`, which
    trails them. The pinned peers outside that scope are ranked by a statement that
    joins their `loom.memory` rows to their vectors, and a read that passes 2,048 vectors
    without enough live peers takes the one-statement join, as under ClickHouse. A head
    that moved after the capture is a revision of the gap the commit examines (below).
+   After a batch commits, its value-update linking (`value_updates`) reads its peers from
+   the heads too, and retires only a row that still holds the value it judged and still
+   applies everywhere.
 4. **Commit.** A commit by a writer who is not a person whose rows the whole namespace
    would be served first takes the organisation's policy generations
    (`pg_memory.policy_generations`, unless the write's admission already holds them),
@@ -2238,10 +2242,17 @@ isolation gate: reads of ClickHouse alone, among them `memory.keys`, `memory.sta
 record's writer counts as live only if the authority holds its
 decision head; whether a live decision is still proposed is read from ClickHouse alone.
 Records of every kind and the edges between rows are read from ClickHouse under both
-authorities: `hypothesis.record` and `requirement.record` read the writer's active record
-there and its live row from the authority, and a hypothesis's status reads the key's
-active records and evidence edges from ClickHouse and the heads of the key and of the
-experiments linked to it from the authority.
+authorities: `hypothesis.record`, `requirement.record` and `experiment.record` read the
+writer's active record there and its live row from the authority, `experiment.record` reads
+its evidence edges from ClickHouse and the hypotheses it tests from the authority, and a
+hypothesis's status reads the key's active records and evidence edges from ClickHouse and
+the heads of the key and of the experiments linked to it from the authority. A version
+written over a head that makes an experiment start or stop counting as evidence sets that
+status once it is committed, its publication pending or not
+(`lifecycle.insert_versions_over_heads`), as do each committed page of a `memory.clear` and
+each committed batch of a `namespace.restore`. The user erasure's `kinds.recompute` step
+finds the erased user's experiment keys in ClickHouse's `loom.memory`, whose rows the step
+before it tombstoned.
 
 The blacklist sweep waits until ClickHouse holds the memory rows committed in the
 pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential

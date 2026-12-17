@@ -56,7 +56,7 @@ from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.app import run_feedback
+from server.memory.app import kind_status, run_feedback
 from server.memory.app.code_links import queue_lease
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import budget
@@ -105,9 +105,7 @@ async def _step_verify_residue(
         org, scope_type, scope_value, spellings=spellings
     )
     if scope_type == "namespace":  # and the scope's objects left in the document bucket
-        per_table[erasure_census.OBJECT_RESIDUE] = await erasure_census.object_residue(
-            org, scope_value
-        )
+        per_table.update(await erasure_census.bucket_residue(org, scope_value))
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
     holder["verified_at"] = datetime.now(UTC).replace(tzinfo=None)
@@ -121,6 +119,8 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     loom.code_* table keyed by (org, namespace) — leaves with the namespace, once no
     work begun before the erasure was recorded may still write it."""
     await erasing.refuse_while_in_use(org, namespaces_of(namespace), recorded())
+    # The parts of its compiler-tier uploads kept in the bucket, under the Postgres authority.
+    await memory_steps.delete_scip_parts_by_namespace(org, namespace)
     return await memory_steps.purge_code_index_by_namespace(
         org,
         namespace,
@@ -204,6 +204,13 @@ async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.delete_read_receipts_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+async def _step_recompute_kinds_of_user(org: str, user_id: str) -> int:
+    """The status of the hypotheses the user's experiments assessed, set again once the
+    user's rows are tombstoned: those experiments no longer count. As the process, over
+    each whole namespace, never the user's scope."""
+    return await kind_status.after_erased_user(org, user_id, actor=_INDEX_RESET_ACTOR)
 
 
 async def _step_delete_code_links_by_user(org: str, user_id: str) -> int:
@@ -1022,6 +1029,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
     ("consolidated.tombstone", graph_steps.tombstone_consolidated_dependents_by_user),
+    # An experiment written after the step is recomputed by its own write.
+    ("kinds.recompute", _step_recompute_kinds_of_user),
     # The search rows of the user, of those summaries and of the shared copies of either,
     # once neither can be promoted again: the copies' are found through the copies.
     ("memory_embeddings.tombstone", graph_steps.delete_search_rows_by_user),

@@ -435,6 +435,15 @@ async def consumer_orgs(since_seconds: int, *, ch: _CHClient | None = None) -> l
     )
 
 
+async def directory_orgs(*, ch: _CHClient | None = None) -> list[str]:
+    """The orgs of the namespace directory, for what is served only where every org
+    admits the caller (`admin_routes.every_org_admits`). Every row counts, whatever its
+    state: an org too many is asked its decision, and no directory org is missed."""
+    ch = ch or _default_client()
+    rows = await ch.query_all("SELECT DISTINCT org FROM loom.namespaces")
+    return [str(r["org"]) for r in rows]
+
+
 # ----------------------------------------------------------------------
 # Fleet observability
 # ----------------------------------------------------------------------

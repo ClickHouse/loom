@@ -1350,6 +1350,25 @@ class ErasureOps:
         )
 
 
+class ExperimentOps:
+    """The `experiment.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def record(
+        self, body: _ops.ExperimentRecordBody | None = None, /, **options: Any
+    ) -> _ops.ExperimentRecordOutput:
+        """`experiment.record`."""
+        return cast(
+            "_ops.ExperimentRecordOutput",
+            await self._agent.call("experiment.record", body, **options),
+        )
+
+
 class ExtractionPolicyOps:
     """The `extraction_policy.*` operations."""
 
@@ -5072,6 +5091,7 @@ _GROUPS: dict[str, Any] = {
     "decision": DecisionOps,
     "entity": EntityOps,
     "erasure": ErasureOps,
+    "experiment": ExperimentOps,
     "extraction_policy": ExtractionPolicyOps,
     "facts": FactsOps,
     "grants": GrantsOps,
@@ -5130,6 +5150,7 @@ class OpsClient:
     decision: DecisionOps
     entity: EntityOps
     erasure: ErasureOps
+    experiment: ExperimentOps
     extraction_policy: ExtractionPolicyOps
     facts: FactsOps
     grants: GrantsOps
