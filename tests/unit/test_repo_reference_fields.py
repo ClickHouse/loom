@@ -51,7 +51,8 @@ REFUSED = [
     "<https://ci:made-up@git.example/acme/api>",
     "git clone https://ci:made-up@git.example/acme/api",
     "url=https://ci:made-up@git.example/acme/api",
-    # A user and no password: no `:` stands before the `@`, so `://` alone refuses these.
+    # A user and no password: a `/` stands between the only `:` and the `@`, so `://` alone
+    # refuses these.
     '"https://made-up@git.example/acme/api"',
     "git clone https://made-up@git.example/acme/api",
     "https:/ci:made-up@git.example/acme/api",

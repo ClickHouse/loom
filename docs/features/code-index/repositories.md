@@ -685,15 +685,16 @@ a URL and may hold user info. The second refusal reads
 and neither holds a part of the value. An operation answers it as a 422
 `VALIDATION_FAILED`, and `loom decisions extract --repo` exits 2 before it connects. A
 `loom` command the Python SDK serves that sends the value as it read it shows the
-refusal of the operation it calls. `loom why`, `loom catch-up` and `loom runs active`
-send the `host/owner/name` of the checkout's remote or of the value, or else a value
-that holds neither `://` nor an `@` as given, and the coding-agent plugins send
-`host/owner/name`, `owner/name` or `repo:<id>`. Where a `loom docs` command looks up
-the repository of the checkout's origin, an origin the operation refuses is read as a
-checkout of a repository this server does not index. A stored value that would be
-refused is answered as an empty text: `session.brief_get` leaves it out of `repos`, and
-`repo` of `session.brief_list`, a skill's `origin.source.repo` and an instruction
-reference's `repo_name` are `""`.
+refusal of the operation it calls. `loom why`, `loom catch-up` and `loom runs` with no
+action send the `host/owner/name` of the checkout's remote or of the value, or else a
+value that holds neither `://` nor an `@` as given. `loom pr decisions` sends the
+`host/owner/name` of the value, of gh's default repository or of the checkout's remote.
+The coding-agent plugins send `host/owner/name`, `owner/name` or `repo:<id>`. Where a
+`loom docs` command looks up the repository of the checkout's origin, an origin the
+operation refuses is read as a checkout of a repository this server does not index. A
+stored value that would be refused is answered as an empty text: `session.brief_get`
+leaves it out of `repos`, and `repo` of `session.brief_list`, a skill's
+`origin.source.repo` and an instruction reference's `repo_name` are `""`.
 
 Three kinds of value are not read
 by this rule. Registering a remote is stricter: `code.repo.add` and
