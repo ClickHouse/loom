@@ -149,6 +149,11 @@ server/knowledge/app/connected_restore.py::offline_refusal::1                   
 server/knowledge/app/conversations.py::_embed_turn::1                                  write  # conversation.append: the turn is stored; its embedding row records the failure
 server/knowledge/app/corrections_apply.py::_resolve::1                                 write  # the resolve of a report after its fix is published; the answer's own line for the report says resolve_failed
 server/knowledge/app/datasets.py::_forget_quietly::1                                   write  # a snapshot the approval no longer serves; an erasure deletes it
+server/knowledge/app/decision_link_pass.py::_orgs::1                                   logged_only_nonanswer  # the decision-link worker's pass: a failed org read keeps the orgs it read last, noted on the pass
+server/knowledge/app/decision_link_pass.py::_probes.one::1                             logged_only_nonanswer  # the decision-link worker's pass: an org whose probes fail is noted on the pass and not checked; its targets still bound the low-water mark
+server/knowledge/app/decision_link_pass.py::backfill_step::1                           logged_only_nonanswer  # the decision-link worker's backfill: one namespace's failure is noted on the pass, counted failing and retried next pass
+server/knowledge/app/decision_link_pass.py::check_namespace::1                         logged_only_nonanswer  # the decision-link worker's pass: one namespace's failure is noted on the pass, counted failing and retried next pass
+server/knowledge/app/decision_link_pass.py::sweep_step::1                              logged_only_nonanswer  # the decision-link worker's daily sweep: a failed slice is noted on the pass, counted failing, and the sweep resumes from its cursor next pass
 server/knowledge/app/discussion_writes.py::_record::1                                  write  # a stored document's turn map: the write stands and reads section, the failure counted deferred; a move's copy raises it and keeps its source
 server/knowledge/app/document_effects.py::_outdate_drafts::1                           write  # a published write's drafts effect: the write stands, and a draft it missed reads outdated anyway
 server/knowledge/app/document_effects.py::_wave::1                                     write  # a published write's anchoring: the write stands, the failure is counted deferred and the next parse repairs it
@@ -409,6 +414,7 @@ server/memory/app/decision_extract.py::_put_back::1                             
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
 server/memory/app/decision_extract.py::_record_edges::1                                write
 server/memory/app/decision_extract.py::symbol_definitions::1                           logged_only_nonanswer
+server/memory/app/decision_purge.py::_focus_resting::1                                 write  # queuing the settle of the pages resting on a confirmed purge's keys: the purge stands, and the daily decision-link sweep plans the pages whose live edges name them
 server/memory/app/decision_purge.py::_purge_group::1                                   write  # a purged key's summaries' downgrade, best effort: the purge goes on to its residue check
 server/memory/app/decision_review.py::_erasure_reaching::1                             fail_closed  # an unread erasure ledger stores no upgrade record, as a running namespace erasure: persist_adopted refuses 503 or stores nothing
 server/memory/app/decision_review.py::_repair_pairs::1                                 logged_only_nonanswer  # the lineage worker's review leg: one decision's failed repair stays pending for the next run
@@ -520,6 +526,7 @@ server/memory/app/pg_delivery.py::deliver_namespace::1                          
 server/memory/app/pg_lanes.py::Lanes.run::1                                            logged_only_nonanswer
 server/memory/app/pg_lanes.py::Lanes.run::2                                            logged_only_nonanswer
 server/memory/app/pg_lanes.py::_pass::1                                                logged_only_nonanswer
+server/memory/app/pg_lanes.py::_send_pass::1                                           logged_only_nonanswer
 server/memory/app/pipeline.py::_adopt_one::1                                           write
 server/memory/app/pipeline.py::_adoption_landed::1                                     write
 server/memory/app/pipeline.py::_conflict_policy::1                                     settings

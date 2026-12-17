@@ -1469,19 +1469,25 @@ def test_the_request_hash_covers_name_display_name_origin_and_nonce_not_the_emai
 
 
 class _Attempts:
-    """loom.auth_attempts on a list: every limit's counts, the windows ignored."""
+    """loom.auth_attempts on a list, in either store: every (kind, key digest)'s count,
+    the windows ignored."""
 
     def __init__(self) -> None:
         self.rows: list[tuple[str, str]] = []
 
-    async def counts(self, gates: list[Any], *, released: bool) -> list[int]:
+    async def tallies(self, gates: list[Any], *, released: bool) -> dict[tuple[str, str], int]:
         windows = {g.window_s for g, _ in gates}
         if len(windows) != 1:
             raise ValueError("limits counted together share one window")
-        return [self.rows.count((g.kind, attempts._digest(k))) for g, k in gates]
+        return {pair: self.rows.count(pair) for pair in set(self.rows)}
 
     async def insert(self, kinds_keys: list[tuple[str, str]], _at: Any) -> None:
         self.rows += [(kind, attempts._digest(key)) for kind, key in kinds_keys]
+
+    async def insert_digests(self, pairs: list[tuple[str, str]], at: Any = None) -> datetime:
+        """The Postgres store's insert: the pairs come digested."""
+        self.rows += list(pairs)
+        return datetime.now(UTC)
 
     def of(self, kind: str) -> int:
         return sum(1 for k, _ in self.rows if k == kind)
@@ -1494,8 +1500,14 @@ def signup(
     from server.observability import metrics
 
     counted = _Attempts()
-    monkeypatch.setattr(attempts, "_counts", counted.counts)
+    monkeypatch.setattr(attempts, "_tallies", counted.tallies)
     monkeypatch.setattr(attempts, "_insert", counted.insert)
+    monkeypatch.setattr(attempts.pg_attempts, "insert", counted.insert_digests)
+
+    async def _admit_new(*_a: Any) -> bool:
+        return True  # the process's new-key budget is not what these tests count
+
+    monkeypatch.setattr(attempts, "admit_new", _admit_new)
     monkeypatch.setattr(attempts, "_at", lambda: None)
     monkeypatch.setattr(attempts, "_known_over", attempts.TtlCache(1.0, name="t", maxsize=10))
     monkeypatch.setattr(settings, "self_signup_new_org", True)

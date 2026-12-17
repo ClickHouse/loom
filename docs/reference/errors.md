@@ -76,6 +76,22 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   a code store, the tool is not a code or tracker tool and the connection reaches `loom_op`:
   check the name against `namespace.list_mine` before requesting a grant. A namespace that
   does not exist gets the same refusal and the same step.
+- The refusals of the role gate, the collection gate, the member claim check, the history
+  policy gate and the code or tracker index name the org and namespace a request sent as
+  one quoted name, `'<org>/<namespace>'`: between single quotes, with each quote mark,
+  backslash, line break, control character, separator and character that renders as
+  nothing written as an escape (an apostrophe is `\x27`). A refusal with no org names the
+  namespace alone the same way. A name that is not valid UTF-8, that is more than 2,046
+  bytes as an answer lists it (the bound of
+  [unknown fields](./http-api.md#unknown-and-removed-fields)), or whose quoted form is
+  more than 2,046 bytes, is written `(name not shown)` and is never cut.
+  `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH` and the refusal of branches that
+  could not be checked write the name they quote by the same rule, `(name not shown)`
+  included. The fields follow the name alone, as sent: the code or tracker index refusal
+  carries `namespace` whenever the namespace itself can be listed, also where the text
+  writes `(name not shown)` for the pair, and leaves it out otherwise; `UNKNOWN_BRANCH`
+  carries an empty `branch` for a branch that cannot be listed. The text is for a person:
+  a client reads `code` and `detail`.
 - Some codes add fields to `detail`: `errors` and `errors_more` on a validation failure,
   `current_sha256` on a precondition failure, `retry_after_s` on the retryable
   refusals, `table` and `migration` on `SCHEMA_PENDING`, `reason` (and `left_s`) on the
@@ -207,9 +223,10 @@ configuration; the server does not provision another runtime or retry setup in t
 background. The exceptions, with auth off, are `revocation_list_unready` and
 `signing_keyring_unready`: the token state an answer's tool calls are checked against
 is not fresh, and each clears once the process next reads its own table
-(`loom.revoked_tokens` or `loom.signing_keys`) from ClickHouse, so they are classed
-`dependency` with a `Retry-After` of 5 seconds (`retryable` is `false` from the
-`assistant.ask` op, which is not idempotent). See [assistant setup](../operations/assistant.md).
+(`loom.revoked_tokens` from ClickHouse, `loom.signing_keys` from ClickHouse or, under the
+Postgres authority, from Postgres), so they are classed `dependency` with a `Retry-After` of
+5 seconds (`retryable` is `false` from the `assistant.ask` op, which is not idempotent). See
+[assistant setup](../operations/assistant.md).
 
 The SDKs' default policy is under [Python SDK](./python-sdk.md#retries-and-logging) and
 [TypeScript SDK](./typescript-sdk.md#retries-pacing-and-logging); the codes they never
@@ -789,6 +806,10 @@ Raised in `server/identity/app/org_signup.py`.
 #### `MAPPING_FAILED`
 
 Raised in `server/tracker/app/sources.py`.
+
+#### `MIRROR_BEHIND`
+
+HTTP 503, raised as `server.core.pg_mirrors.MirrorBehindError`. 503 — a security mirror in ClickHouse does not yet hold every change its Postgres head committed for an org the read covers, so the read could admit what the change took away. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `MISDIRECTED_REQUEST`
 
