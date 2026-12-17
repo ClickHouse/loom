@@ -494,6 +494,45 @@ def test_erase_sends_the_saved_preview_with_the_flags(
     assert not path.exists()
 
 
+def test_erase_asks_the_session_at_the_server_written_otherwise(
+    erase_spy: Any,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an erase without --requester refuses the session `loom call` sends
+    because LOOM_BASE_URL or --server writes the session's server otherwise: another
+    host case, the default port, a trailing slash."""
+    import httpx
+    from loom import credentials
+
+    monkeypatch.setattr(credentials, "CREDENTIALS_FILE", tmp_path / "credentials")
+    for var in ("LOOM_API_KEY", "LOOM_CLIENT_ID", "LOOM_PROFILE", "LOOM_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    tokens = {"access_token": "a1", "refresh_token": "r1", "expires_in": 3600}
+    credentials._save("default", "https://loom.example", tokens, session="s")
+    asked: list[str] = []
+
+    def whoami(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers["authorization"])
+        return httpx.Response(200, json={"subject": "dana@acme.com"})
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        credentials.httpx,
+        "Client",
+        lambda *a, **kw: real(*a, **{**kw, "transport": httpx.MockTransport(whoami)}),
+    )
+    spy = erase_spy({"erasure_id": "3f1c", "status": "in_progress"})
+    monkeypatch.setenv("LOOM_BASE_URL", "https://Loom.example:443/")
+    for server in ((), ("--server", "https://LOOM.example/")):
+        path = _saved(tmp_path, _answer(FULL))
+        code, _, err = _erase(capsys, *server, "--preview-file", str(path), "--confirm", "erase")
+        assert (code, err) == (0, "")
+        assert spy.calls[-1]["requester"] == "dana@acme.com"
+    assert asked == ["Bearer a1"] * 2
+
+
 def test_erase_sends_the_removal_request_it_answers(
     erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

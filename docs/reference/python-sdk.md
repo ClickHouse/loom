@@ -37,7 +37,12 @@ the first line of `~/.loom/token`, the file `loom mint-token --save` writes. A
 stored session is used only for the server it signed in to. `loom.whoami()` asks
 who that credential is, in the same order, at `server=`, else `LOOM_BASE_URL`,
 else the server `loom login` signed in to, else localhost, as `loom call` picks
-it; with `profile` named, who that session is. `loom.login(org=…)` signs in at
+it; with `profile` named, who that session is. A session is asked at its own server,
+however the address writes it. The answer names a session in `profile`, and any other
+credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
+no `profile`. A refused session names the `loom login` to run; a refused key, bot or
+token file says the server refused that credential and to replace it, unset it or
+delete the file, since a new sign-in would not be sent while it is set. `loom.login(org=…)` signs in at
 that org's [cell](../architecture/cells.md), as the router's lookup names it,
 waiting out its 429s for at most `wait_s` seconds; the session is then the cell
 host's, so point `base_url` (or `LOOM_BASE_URL`) at the host it prints.

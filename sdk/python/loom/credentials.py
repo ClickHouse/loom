@@ -1017,40 +1017,50 @@ def call_server() -> str:
     return os.environ.get("LOOM_BASE_URL") or signed_in_server() or DEFAULT_SERVER
 
 
+# What to do about a credential the server refused, by the source that named it.
+_REFUSED_FIX = {"~/.loom/token": "replace or delete it"}
+
+
 def whoami(profile: str | None = None, server: str | None = None) -> dict[str, Any]:
     """Who the server verifies you as, asked with the credential a call sends
-    (`loom.agent._credentials`): with `profile` named, that session at the server it
-    signed in to; otherwise at `server`, else `call_server()`, LOOM_API_KEY, else a bot's
-    LOOM_CLIENT_ID, else the session stored for that server, else `~/.loom/token`. A key
-    is not sent to an address the transport refuses. The answer names the credential
-    (`profile`, or `credential`) and the address asked, without any `user:password@`,
-    query or fragment."""
-    # The agent and the transport import this module.
-    from loom.agent import _credentials
-    from loom.transport import checked_base_url, first_key
+    (`loom.transport.resolve_credential`): with `profile` named, that session at the
+    server it signed in to; otherwise at `server`, else `call_server()`, LOOM_API_KEY,
+    else a bot's LOOM_CLIENT_ID, else the session stored for that server, else
+    `~/.loom/token`. A key is not sent to an address the transport refuses. The answer
+    names the credential (`profile` for a session, else `credential`) and the address
+    asked, without any `user:password@`, query or fragment. A refused session names the
+    sign-in to run; a refused key, bot or token file names that credential."""
+    # The transport imports this module.
+    from loom.transport import checked_base_url, resolve_credential
 
-    server, key, auth = _credentials(server if profile else server or call_server(), None, profile)
-    profile = auth.profile if isinstance(auth, StoredLogin) else default_profile()
+    server, key, auth, source = resolve_credential(
+        server if profile else server or call_server(), None, profile
+    )
+    doing = "asking the server who you are"
     if isinstance(auth, StoredLogin):
-        token = access_token(profile, server=server)  # this server's token, or none
+        # The session's own server: the call's address may write it otherwise.
+        profile, server = auth.profile, auth.server
+        token = access_token(profile, server=server)
         bearer, used = _bearer(token, f"the token from login:{profile}"), {"profile": profile}
-    elif auth is not None:  # a bot's login
+    elif auth is not None or key:
         server = checked_base_url(server)
-        bearer, used = _bearer(auth.token(), "LOOM_CLIENT_ID"), {"credential": "LOOM_CLIENT_ID"}
-    elif key:
-        server = checked_base_url(server)
-        env = first_key(os.environ.get("LOOM_API_KEY"))
-        named = "LOOM_API_KEY" if key == env else "~/.loom/token"
-        bearer, used = _bearer(key, named), {"credential": named}
+        sent = auth.token() if auth is not None else key or ""
+        named = f"the token from bot:{auth.profile}" if auth is not None else source
+        bearer, used = _bearer(sent, named), {"credential": source}
     else:
+        profile = default_profile()
         raise AuthInvalid(
             f"not signed in (profile {profile!r}); run `{login_command(profile, server)}`"
         )
     with _server(server) as client:
         r = client.get("/v1/whoami", headers={"Authorization": bearer})
-    if r.status_code != 200:
-        raise _failed(r, "asking the server who you are", profile, server)
-    return {**used, "server": server_shown(server), **_json(r)}
+    if r.status_code == 200:
+        return {**used, "server": server_shown(server), **_json(r)}
+    if "credential" in used and r.status_code in (401, 403) and _oauth_error(r) != "access_denied":
+        # Signing in changes nothing while this credential is the one a call sends.
+        fix = _REFUSED_FIX.get(source, "replace or unset it")
+        raise AuthInvalid(f"{doing}: HTTP {r.status_code}; the server refused {source}; {fix}")
+    raise _failed(r, doing, profile or default_profile(), server)
 
 
 def stored_login(server: str, profile: str | None = None) -> StoredLogin | None:

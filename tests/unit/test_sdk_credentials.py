@@ -2128,6 +2128,73 @@ def test_whoami_asks_with_the_token_file_a_call_sends(
     assert seen == ["Bearer sk-saved-token"]
 
 
+def test_whoami_asks_with_the_session_at_the_server_the_call_writes_otherwise(
+    server, monkeypatch, capsys
+) -> None:
+    """Fails when `whoami()` or `loom whoami` refuses the session `loom call` sends because
+    LOOM_BASE_URL writes its server with a trailing slash."""
+    credentials._save("default", _SERVER, _TOKENS, session="s")
+    monkeypatch.setenv("LOOM_BASE_URL", f"{_SERVER}/")
+    out = credentials.whoami()
+    assert (out["profile"], out["server"], out["bearer"]) == ("default", _SERVER, "Bearer a1")
+    assert cli.main(["whoami"]) == 0
+    assert json.loads(capsys.readouterr().out)["profile"] == "default"
+
+
+@pytest.mark.parametrize(
+    ("token_file", "named", "fix"),
+    [
+        (False, "LOOM_API_KEY", "replace or unset it"),
+        (True, "~/.loom/token", "replace or delete it"),
+    ],
+)
+def test_whoami_refused_names_the_credential_and_no_sign_in(
+    server, monkeypatch, tmp_path, capsys, token_file: bool, named: str, fix: str
+) -> None:
+    """Fails when `whoami()` or `loom whoami`, refused with a key or the token file, tells
+    the person to sign in, which leaves that credential the one a call sends; or when a
+    busy server's answer is not one to retry."""
+    if token_file:
+        (tmp_path / "token").write_text("sk-old\n")
+    else:
+        monkeypatch.setenv("LOOM_API_KEY", "sk-old")
+    monkeypatch.setenv("LOOM_BASE_URL", _SERVER)
+    said = f"asking the server who you are: HTTP 401; the server refused {named}; {fix}"
+    server.queued["/v1/whoami"] = [httpx.Response(401), httpx.Response(403), httpx.Response(503)]
+    with pytest.raises(AuthInvalid) as refused:
+        credentials.whoami()
+    assert str(refused.value) == said
+    assert cli.main(["whoami"]) == 1
+    assert capsys.readouterr().err == f"loom whoami: {said.replace('401', '403')}\n"
+    with pytest.raises(BackendUnavailable, match="HTTP 503; retry"):
+        credentials.whoami()
+
+
+def test_whoami_asks_with_a_bot_after_the_key_and_before_the_session(server, monkeypatch) -> None:
+    """Fails when `whoami()` asks for a bot (LOOM_CLIENT_ID) with another bearer than the
+    token its exchange gave, names another credential, or takes the credentials in
+    another order than a call: LOOM_API_KEY, then the bot, then the stored session."""
+    from loom import machine
+
+    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+        assert (url, data["client_id"]) == (f"{_SERVER}/oauth/token", "deploy")
+        return httpx.Response(200, json={"access_token": "bot-token", "expires_in": 3600})
+
+    monkeypatch.setattr(machine.httpx, "post", post)
+    for var in ("LOOM_WORKLOAD_TOKEN_FILE", "ACTIONS_ID_TOKEN_REQUEST_URL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "ci-token")
+    monkeypatch.setenv("LOOM_CLIENT_ID", "deploy")
+    monkeypatch.setenv("LOOM_BASE_URL", _SERVER)
+    credentials._save("default", _SERVER, _TOKENS, session="s")
+    out = credentials.whoami()
+    assert (out["credential"], out["bearer"]) == ("LOOM_CLIENT_ID", "Bearer bot-token")
+    assert "profile" not in out
+    monkeypatch.setenv("LOOM_API_KEY", "sk-ci-key")
+    out = credentials.whoami()
+    assert (out["credential"], out["bearer"]) == ("LOOM_API_KEY", "Bearer sk-ci-key")
+
+
 @pytest.mark.parametrize("address", ["https://ci:made-up@loom.example", "http://host/a@b"])
 def test_whoami_sends_the_key_to_no_address_a_call_refuses(
     server, monkeypatch, capsys, address: str

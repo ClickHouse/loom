@@ -34508,7 +34508,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "print what --apply would send, send nothing (the default off a terminal)",
+           "help": "print what --apply would send, send nothing (the default, but for a key with no hash at a terminal)",
            "metavar": null
           },
           {

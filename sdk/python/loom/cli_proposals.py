@@ -293,8 +293,8 @@ def add_parser(sub: Any) -> None:
         )
         if name == "reject":
             decide.add_argument("--reason", metavar="TEXT", help="why, stored with the rejection")
-        asks = "a key with no hash is shown and asked about" if name == "accept" else ""
-        add_apply_flags(decide, sends=f"{name} the proposals", terminal=asks)
+        asks = "a key with no hash" if name == "accept" else ""
+        add_apply_flags(decide, sends=f"{name} the proposals", asks_for=asks)
         # None, not True: with neither flag a terminal accept asks; it never asks past a
         # named --dry-run.
         decide.set_defaults(dry_run=None)

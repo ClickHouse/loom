@@ -2359,7 +2359,7 @@ def test_the_accept_flags_say_what_a_terminal_does_with_neither(
         cli.main(["proposals", "accept", "--help"])
     shown = " ".join(capsys.readouterr().out.split())
     assert "(default: dry run; at a terminal, a key with no hash is shown and asked about)" in shown
-    assert "send nothing (the default off a terminal)" in shown
+    assert "send nothing (the default, but for a key with no hash at a terminal)" in shown
     with pytest.raises(SystemExit):
         cli.main(["proposals", "reject", "--help"])
     shown = " ".join(capsys.readouterr().out.split())
