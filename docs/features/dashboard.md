@@ -1144,6 +1144,40 @@ A count that is not known when a confirm opens is left out rather than waited fo
 in a Repairs rollback, which reads its count before its confirm opens. A namespace with no
 watched edge reads no count.
 
+### Kinds and the Why section
+
+A memory recorded as a requirement, hypothesis or experiment, and a decision while it is
+set aside, is served with its kind and status (`kind_state`). Its drawer shows them as one
+badge beside the key, such as **hypothesis · refuted**, followed for a refuted hypothesis by
+its label, "(refuted by exp:latency-run, 14 Dec)". A set-aside memory's words follow its
+status under Metadata: `Active · set aside: a premise changed, "hyp:x", 15 Dec`. On the
+Memories page, in the list and in a search, a refuted or set-aside memory carries the same
+label as a badge, so a memory nobody pursues any more never reads as current. A memory of
+no kind, and a decision that is not set aside, carry no badge: a decision's stage is its
+status.
+
+The drawer's **Why** section, closed by default, reads the memory's chain when it is
+opened (`memory.chain`, three edges out): what the memory rests on and the evidence for and
+against it, one sentence per edge, newest first, each end with its kind and status:
+
+> exp:latency-run (experiment, done) refutes hyp:ledger-latency (hypothesis, refuted): "p99
+> rose to 80 ms with FINAL" (14 Dec, alice).
+
+Each sentence ends with **Open**, which opens the memory at the far end of the edge.
+**Show what rests on it** turns the section to the memories that rest on this one, under
+the heading **What rests on it**; pressed again, it turns back. Suggestions nobody accepted
+are listed apart under **Suggested (not accepted)** and are never drawn as an edge. A
+linked memory the reader cannot read, or one that does not exist (deleted, or linked before
+anyone wrote it), is counted and never named, and the count does not say which:
+"2 linked rows you cannot read or that do not exist", or "The only links lead to rows you
+cannot read or that do not exist (2)." when no other memory links. With no link at all the
+section says "Nothing this rests on yet." or "Nothing rests on this yet.", and a chain
+longer than one answer ends with "Showing part of a longer chain; open a row to follow it
+further." A memory with no live row, such as one opened from **Recently deleted**, says
+"This memory has no live row, so it has no chain." A failed read says "The chain could not
+be read." with the reason and **Retry**; a server a release behind answers that it does not
+know the operation, and its list entries carry no badge.
+
 ### Skills
 
 **Skills** (`/skills`) lists the [skills](skills.md) the server holds and the ones your
@@ -3636,6 +3670,10 @@ routes serve the dashboard; they are not an integration surface.
 - `decision.precedents`: a question's panel reads the precedents like it when it opens,
   with the viewer role on the question's namespace and on the asking run's namespace when
   the person reads that one.
+- `memory.chain`: the memory drawer's [Why section](#kinds-and-the-why-section) reads it
+  when it is opened, at **Show what rests on it** and at **Retry**, three edges out, with
+  the viewer role on the memory's namespace. It counts the linked rows the caller cannot
+  read or that do not exist, and names none of them.
 - `decision.chain`: an answered question's panel reads the decision its answer recorded,
   one hop upstream, for the answer's own words, its reasoning and who answered, with the
   viewer role on the decision's namespace.

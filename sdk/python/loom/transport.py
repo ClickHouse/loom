@@ -26,6 +26,7 @@ import asyncio
 import contextlib
 import contextvars
 import logging
+import os
 import platform
 import re
 import sys
@@ -36,7 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 
@@ -45,12 +46,21 @@ from loom._logging import is_header_name, logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
-from loom.credentials import StoredLogin, _header_text
+from loom.credentials import (
+    DEFAULT_SERVER,
+    StoredLogin,
+    _header_text,
+    login_command,
+    same_server,
+    signed_in_server,
+    stored_login,
+)
 from loom.errors import (
     _NEVER_RETRIED,
     DEFAULT_RETRY_AFTER_S,
     INVALID_RESPONSE_CODE,
     NETWORK_ERROR_CODE,
+    AuthInvalid,
     BackendUnavailable,
     LoomError,
     PastTimeNotAnswered,
@@ -58,7 +68,7 @@ from loom.errors import (
     _set_sdk_class,
     from_response,
 )
-from loom.machine import MachineLogin
+from loom.machine import MachineLogin, machine_login
 from loom.retry import DEFAULT_MAX_RETRY_AFTER_S, DEFAULT_RETRY_POLICY, RetryPolicy, coerce_policy
 from loom.session_protection import (
     SessionProtection,
@@ -409,6 +419,58 @@ def checked_base_url(base_url: str) -> str:
         _set_sdk_class(bad, "input", False)
         raise bad
     return address
+
+
+class Credential(NamedTuple):
+    """What a call sends, and where (`resolve_credential`). `source` names it:
+    `login:<profile>`, `api_key`, `LOOM_API_KEY`, `LOOM_CLIENT_ID`, `~/.loom/token`, or ""
+    when there is none."""
+
+    server: str
+    key: str | None
+    auth: StoredLogin | MachineLogin | None
+    source: str
+
+
+def resolve_credential(
+    base_url: str | None, api_key: str | None, profile: str | None
+) -> Credential:
+    """The server and credential a call uses. A `profile` named here is the `loom login`
+    session to use, on the server it signed in to; a `base_url` given with a profile that
+    holds a session is judged as the transport judges it (`checked_base_url`) before it
+    is compared with that server. Otherwise the server is `base_url=`, else
+    LOOM_BASE_URL, else localhost, and the credential, first found wins: `api_key=`,
+    LOOM_API_KEY, a bot's LOOM_CLIENT_ID (loom.machine), the session of LOOM_PROFILE
+    (else `default`) for that server, `~/.loom/token` (what `loom mint-token --save`
+    writes); an `api_key=` or a LOOM_API_KEY that is empty or only whitespace counts as
+    not given."""
+    if profile:
+        server = signed_in_server(profile)
+        if server is None:
+            raise AuthInvalid(
+                f"not signed in (profile {profile!r}); run `{login_command(profile, base_url)}`"
+            )
+        if base_url:
+            # The comparison below reads no `user:password@`: the address is judged as
+            # given, not as the session's server.
+            checked_base_url(base_url)
+        if first_key(api_key) or (base_url and not same_server(base_url, server)):
+            raise ValueError(
+                f"profile {profile!r} is a session for {server_shown(server)}; "
+                "pass one or the other"
+            )
+        return Credential(server, None, StoredLogin(profile, server), f"login:{profile}")
+    base_url = base_url or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER
+    if key := first_key(api_key):
+        return Credential(base_url, key, None, "api_key")
+    if key := first_key(os.environ.get("LOOM_API_KEY")):
+        return Credential(base_url, key, None, "LOOM_API_KEY")
+    if bot := machine_login(base_url):
+        return Credential(base_url, None, bot, "LOOM_CLIENT_ID")
+    if auth := stored_login(base_url):
+        return Credential(base_url, None, auth, f"login:{auth.profile}")
+    key = token_from_file()
+    return Credential(base_url, key, None, "~/.loom/token" if key else "")
 
 
 class Transport:
