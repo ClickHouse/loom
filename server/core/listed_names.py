@@ -2,7 +2,9 @@
 
 An answer lists a name a caller chose whole or not at all: a name that is empty, is not
 valid UTF-8 or is past the bound on listed names is written `NAME_NOT_SHOWN`, never cut
-(`shown_name`, `quoted_name`). A refusal names the org and namespace a request sent as one
+(`shown_name`, `quoted_name`). In a sentence the name stands between single quotes, with
+each quote mark, backslash, control character, separator and character that renders as
+nothing written as an escape. A refusal names the org and namespace a request sent as one
 such name (`quoted_scope`). The transports bound the argument names an answer lists with
 the same rule (`names_fit`).
 """
@@ -10,9 +12,12 @@ the same rule (`names_fit`).
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote
+
+from server.core.invisible_chars import backslash_escape_invisible
 
 # The bytes of names an answer lists. A response head then fits one 4,096-byte page for an
 # answer that lists 2,046 bytes of unread names after 900 of the op's own unapplied fields:
@@ -65,13 +70,38 @@ def shown_name(name: Any) -> str | None:
     return name if isinstance(name, str) and names_fit((name,)) else None
 
 
+_QUOTE_MARK = re.compile("(['\"])")
+
+
+def _escaped(name: str) -> str:
+    """`name` as it stands between the quotes of a quoted name: what `repr` escapes (a
+    backslash, a control character, a separator, a character that does not print), each
+    character that renders as nothing, and each quote mark as its hexadecimal escape.
+    `repr` doubles a backslash of the name first, so no two names share one text."""
+    # The pieces between the quote marks hold none, so `repr` writes each between single
+    # quotes with no quote mark escaped; the marks are the odd pieces.
+    return "".join(
+        f"\\x{ord(piece):02x}" if at % 2 else backslash_escape_invisible(repr(piece)[1:-1])
+        for at, piece in enumerate(_QUOTE_MARK.split(name))
+    )
+
+
 def quoted_name(name: Any) -> str:
-    """The name as an answer's sentence holds it: quoted, or `NAME_NOT_SHOWN`."""
+    """The name as an answer's sentence holds it: whole between single quotes and escaped
+    (`_escaped`), so the text between the quotes holds no quote mark and nothing a reader
+    cannot see. `NAME_NOT_SHOWN` when the name cannot be listed, or when its quoted form
+    is past the bound on a listed name: the escape of a quote mark is longer than
+    `names_fit` counts the mark."""
     shown = shown_name(name)
-    return NAME_NOT_SHOWN if shown is None else repr(shown)
+    if shown is None:
+        return NAME_NOT_SHOWN
+    quoted = f"'{_escaped(shown)}'"
+    fits = len(quoted.encode()) <= _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
+    return quoted if fits else NAME_NOT_SHOWN
 
 
-def quoted_scope(org: str | None, namespace: str | None) -> str:
+def quoted_scope(org: str, namespace: str | None) -> str:
     """`<org>/<namespace>` as a refusal names it: the pair as one name, quoted and
-    escaped, or `NAME_NOT_SHOWN` when it cannot be listed (`quoted_name`)."""
+    escaped, or `NAME_NOT_SHOWN` when it cannot be listed (`quoted_name`). The pair is
+    written as one name, so a part that holds the separator is not told apart."""
     return quoted_name(f"{org}/{namespace}")

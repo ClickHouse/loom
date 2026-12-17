@@ -5,10 +5,13 @@ what to do nor that every other connection and code tool will refuse the same wa
 model keeps retrying. This module shapes that refusal: one line naming the principal, the
 index, and the ways in, plus `retry: false` so a model (or the plugin) stops. Its `code`
 is the role refusal's on both transports (`AUTH_INSUFFICIENT`); `reason: NO_REPO_ACCESS`
-names the cause, beside the `namespace` it was refused on. HTTP carries the same fields in
-its 403 detail (`reason_fields`); there, when the check itself could not run, the reason
-is `ACCESS_UNVERIFIED` and `retry` is true. Over MCP the refusal is the same either way.
-`retry` and the error envelope's `retryable` agree; a client may read either.
+names the cause, beside the `namespace` it was refused on when it can be listed. The field
+follows the namespace alone, so it is present, with the namespace as sent, also where the
+text writes `(name not shown)` for the pair or for the quoted namespace. HTTP carries the
+same fields in its 403 detail (`reason_fields`); there, when the check itself could not
+run, the reason is `ACCESS_UNVERIFIED` and `retry` is true. Over MCP the refusal is the
+same either way. `retry` and the error envelope's `retryable` agree; a client may read
+either.
 """
 
 from __future__ import annotations

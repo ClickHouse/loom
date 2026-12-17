@@ -215,7 +215,7 @@ async def test_scoped_token_capped_on_a_repository_it_names_names_the_grant(
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"this token's claim on '{ORG}/{CODE_NS}' goes no further than the grant held there, "
+        f"the reach of this token on '{ORG}/{CODE_NS}' goes no further than the grant held there, "
         f"which does not allow VIEWER.{SCOPED_GRANT}"
     )
     assert not getattr(ei.value, "unverified", False)
@@ -649,7 +649,7 @@ async def test_flat_viewer_refused_on_a_repository_names_the_join(
 
 _UNCOVERED = f"principal 'someone@x' cannot access '{ORG}/{CODE_NS}' (JWT namespaces + no grant)."
 _CAPPED_WRITE = (
-    f"this token's claim on '{ORG}/{CODE_NS}' goes no further than the grant held there, which "
+    f"the reach of this token on '{ORG}/{CODE_NS}' goes no further than the grant held there, which "
     "does not allow WRITER. An admin of the namespace can raise the grant."
 )
 # A flat token that names the repository, whose write claim leaves it out.
@@ -796,7 +796,7 @@ async def test_flat_viewer_refused_on_a_memory_namespace_does_not(plane) -> None
         pytest.param(
             _flat_viewer(MEMORY_NS),
             "viewer",
-            f"this token's claim on '{ORG}/{MEMORY_NS}' goes no further than the grant held "
+            f"the reach of this token on '{ORG}/{MEMORY_NS}' goes no further than the grant held "
             "there, which does not allow WRITER. An admin of the namespace can raise the grant.",
             id="capped",
         ),
@@ -879,7 +879,7 @@ async def test_a_member_below_the_role_is_told_to_raise_the_grant_not_to_join(
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=namespace)
     if claimed:
         said = (
-            f"this token's claim on '{ORG}/{namespace}' goes no further than the grant held "
+            f"the reach of this token on '{ORG}/{namespace}' goes no further than the grant held "
             "there, which does not allow WRITER. An admin of the namespace can raise the grant."
         )
     else:
@@ -910,7 +910,7 @@ async def test_a_member_below_the_role_is_told_to_raise_the_grant_not_to_join(
         ),
         pytest.param(
             _scoped(CODE_NS, "viewer"),
-            f"this token's claim on '{ORG}/{CODE_NS}' goes no further than the grant held "
+            f"the reach of this token on '{ORG}/{CODE_NS}' goes no further than the grant held "
             "there, which does not allow WRITER. To hold it, the grant held there and the "
             "token's own role must both allow WRITER.",
             id="scoped",
@@ -988,7 +988,7 @@ async def test_a_scoped_token_with_no_live_grant_is_told_of_a_grant_only_if_its_
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.ADMIN, org=ORG, namespace=CODE_NS)
     capped = (
-        f"this token's claim on '{ORG}/{CODE_NS}' goes no further than the grant held there, "
+        f"the reach of this token on '{ORG}/{CODE_NS}' goes no further than the grant held there, "
         "which does not allow ADMIN. To hold it, the grant held there and the token's own "
         "role must both allow ADMIN."
     )
@@ -1044,7 +1044,7 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
     [
         pytest.param(
             _flat_viewer(CODE_NS),
-            f"this token's claim on '{ORG}/{CODE_NS}' goes no further than the grant held "
+            f"the reach of this token on '{ORG}/{CODE_NS}' goes no further than the grant held "
             "there, which does not allow WRITER. An admin of the namespace can raise the "
             f"grant.{MAINTAINER_HINT}",
             id="capped",

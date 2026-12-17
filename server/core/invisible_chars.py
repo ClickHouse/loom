@@ -120,6 +120,14 @@ def strip_invisible(text: str) -> str:
     return _INVISIBLE.sub("", text)
 
 
+def backslash_escape_invisible(text: str) -> str:
+    """`text` with each character that renders as nothing written as `repr` writes one
+    that does not print: `\\xXX`, `\\uXXXX`, or `\\UXXXXXXXX` past the basic plane. For a
+    quoted name (`server.core.listed_names`), where the escape is no longer than the
+    character's escaped JSON form."""
+    return _INVISIBLE.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), text)
+
+
 def json_literal(
     value: object,
     *,
@@ -155,6 +163,7 @@ def export_ranges() -> list[tuple[int, int, str]]:
 __all__ = [
     "FORMAT",
     "HIDDEN",
+    "backslash_escape_invisible",
     "escape_invisible",
     "export_ranges",
     "json_literal",

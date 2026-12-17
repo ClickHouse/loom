@@ -41,7 +41,7 @@ from server.auth.fail_closed import (
 from server.core import request_work
 from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
-from server.core.listed_names import quoted_scope
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.principals import USER, principal_id
@@ -607,7 +607,8 @@ async def _check_authorized_claims(
                 wielding_admits(auth),
                 auth,
             )
-        where = quoted_scope(org, namespace)
+        # A namespace with no org: there is no pair to name.
+        where = quoted_name(namespace)
         raise PermissionError(f"principal {auth.subject!r} cannot access {where}")
 
     # A caller that already read the principal's
@@ -1275,9 +1276,11 @@ def _write_claim_refusal(
 
 
 def _capped_message(org: str, namespace: str, required_role: Role) -> str:
+    # No quote mark stands before the scope, so the ledger row's rule for quoted spans
+    # (`event_args.bounded_error`) takes the scope whole.
     return (
-        f"this token's claim on {quoted_scope(org, namespace)} goes no further than the "
-        f"grant held there, which does not allow {required_role.name}."
+        f"the reach of this token on {quoted_scope(org, namespace)} goes no further than "
+        f"the grant held there, which does not allow {required_role.name}."
     )
 
 
@@ -1469,10 +1472,10 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
         return await read_grant_role(org, namespace, await subject_aliases(org, subject))
     except Exception as e:  # noqa: BLE001 — CH glitch treated as no grant (closed)
         # Don't fail auth open on a CH glitch — treat as no grant.
+        # The scope is the request's: named as a refusal names it (`quoted_scope`).
         log.warning(
-            "namespace_grants lookup failed for %s/%s/%s: %s",
-            log_value(org),
-            log_value(namespace),
+            "namespace_grants lookup failed for %s, subject %s: %s",
+            quoted_scope(org, namespace),
             log_value(subject),
             log_value(e),
         )
