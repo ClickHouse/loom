@@ -660,12 +660,12 @@ the next, since the erasure's hooks do not run again:
   or the admin's next resolve settles.
 
 `erasure.request` with `scope_type` `speaker` takes a `report_id`: the removal request,
-open, taken or waiting for evidence in a namespace of the erasure, that the erasure
-answers. The request is stored `taken` with the erasure's id before the saga is
-registered, and is put back as it was read when the registration fails. A request
-another erasure took is taken over, so the newer erasure resolves it. A resolved or
-dismissed request, or one not in these namespaces, is refused with `reason`
-`report_not_open`.
+open, taken or waiting for evidence in a namespace of the erasure, that the erasure answers.
+The request is stored `taken` with the erasure's id before the saga is registered, and is
+put back as it was read when the registration fails, a write that waits for the user
+erasures run since that read. A request another erasure took is taken over, so the newer
+erasure resolves it. A resolved or dismissed request, or one not in these namespaces, is
+refused with `reason` `report_not_open`.
 
 ## Storage
 

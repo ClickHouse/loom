@@ -442,12 +442,16 @@ async def _rewrite_taken_by(
     report_id: str,
     erasure_id: str,
     changes: Callable[[dict[str, str]], dict[str, Any] | None],
+    *,
+    started_s: int | None = None,
 ) -> dict[str, Any] | None:
     """Write the request's next version with `changes(action)` if it is still taken by
     the speaker erasure `erasure_id`, under its claim (`reports.turn`). Answers the version
     written, None when nothing was (another erasure took it over, an admin changed it,
-    `changes` answered None, or another change holds its claim or kept moving its head)."""
-    started_s = int(time.time())
+    `changes` answered None, or another change holds its claim or kept moving its head).
+    `started_s`: when the caller read what `changes` writes back, if before this call."""
+    if started_s is None:
+        started_s = int(time.time())
 
     async def change() -> dict[str, Any] | None:
         async with reports.turn(org, namespace, report_id) as held:
@@ -686,14 +690,20 @@ async def take_for_erasure(report: dict[str, Any], erasure_id: str) -> None:
             raise reports.busy() from None
 
 
-async def release_for_erasure(report: dict[str, Any], erasure_id: str) -> None:
+async def release_for_erasure(report: dict[str, Any], erasure_id: str, started_s: int) -> None:
     """Hand back a request taken for an erasure whose registration failed: its state,
-    assignee and action as `report_for_erasure` read them. Best effort: the registration's
-    own error is what the caller reads."""
+    assignee and action as `report_for_erasure` read them, after `started_s`. The write
+    waits for the user erasures run since then, so it stores no name one of them cleared.
+    Best effort: the registration's own error is what the caller reads."""
     as_read = {k: report[k] for k in ("state", "assignee", "resolution_action")}
     try:
         await _rewrite_taken_by(
-            report["org"], report["namespace"], report["report_id"], erasure_id, lambda _: as_read
+            report["org"],
+            report["namespace"],
+            report["report_id"],
+            erasure_id,
+            lambda _: as_read,
+            started_s=started_s,
         )
     except Exception as e:  # noqa: BLE001 — the registration's error must reach its caller
         log.warning("removal request %s not handed back: %s", report["report_id"], type(e).__name__)

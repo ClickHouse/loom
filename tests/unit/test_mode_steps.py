@@ -232,11 +232,11 @@ async def test_a_step_that_reads_ahead_reads_each_page_while_the_one_before_comm
 async def test_a_failed_commit_drops_the_page_read_ahead_and_the_copy_resumes(
     db: _Postgres,
 ) -> None:
+    """Fails when a failed commit leaves the read ahead running after the step raised."""
     source = _Source(_rows(5))
     source.read_ahead, source.fail_insert_at = True, 1
-    with pytest.raises(ConnectionError):
+    with pytest.raises(ConnectionError, match="lost"):
         await _run(source)
-    await asyncio.sleep(0)
     assert db.records[STEP] == {"passed_at": None, "cursor": 2} and db.copied == [1, 2]
     # The read past 4 started beside the failed commit and was dropped before it ended.
     assert source.events[-1] == ("read", 4) and source.reads == [None, 2]

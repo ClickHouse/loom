@@ -85,25 +85,27 @@ async def run_once(name: str, step: Step) -> int:
         row = await conn.fetchrow(_READ, name)
         if row is not None and row["passed_at"] is not None:
             return 0
-        read = await _read(step, None if row is None else row["cursor"])
+        page = await _read_page(step, None if row is None else row["cursor"])
         while True:
             # The next page's read, run beside this page's commit; a failed commit drops it.
             ahead = None
-            if step.read_ahead and read.last is not None:
-                ahead = asyncio.create_task(_read(step, read.last))
+            if step.read_ahead and page.last is not None:
+                ahead = asyncio.create_task(_read_page(step, page.last))
             try:
                 async with conn.transaction():
-                    if read.insert is not None:
-                        copied += await read.insert(conn)
-                    if read.last is not None:
-                        await conn.execute(_ADVANCE, name, read.last)
+                    if page.insert is not None:
+                        copied += await page.insert(conn)
+                    if page.last is not None:
+                        await conn.execute(_ADVANCE, name, page.last)
             except BaseException:
                 if ahead is not None:
                     ahead.cancel()
+                    # Wait for it: it does not outlive the step, and an error it raised is read.
+                    await asyncio.gather(ahead, return_exceptions=True)
                 raise
-            if read.last is None:
+            if page.last is None:
                 break
-            read = await ahead if ahead is not None else await _read(step, read.last)
+            page = await ahead if ahead is not None else await _read_page(step, page.last)
         if step.clear is not None:
             await step.clear()
         await conn.execute(_PASS, name)
@@ -115,7 +117,7 @@ async def run_once(name: str, step: Step) -> int:
     return copied
 
 
-async def _read(step: Step, after: Any) -> Page:
+async def _read_page(step: Step, after: Any) -> Page:
     with sequential_reads():
         return await step.page(after)
 

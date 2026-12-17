@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -288,10 +289,11 @@ def _request_steps(world: _World, rid: str) -> dict[str, Callable[[str], Awaitab
 
     async def take_and_hand_back(person: str) -> None:
         world.person = person
+        started_s = int(time.time())
         report = await removals.report_for_erasure(ORG, [NS], rid)
         await removals.take_for_erasure(report, OTHER_ERASURE)
         world.person = f"{person}-later"
-        await removals.release_for_erasure(report, OTHER_ERASURE)
+        await removals.release_for_erasure(report, OTHER_ERASURE, started_s)
 
     async def asked_again(person: str) -> None:
         world.person = ANA

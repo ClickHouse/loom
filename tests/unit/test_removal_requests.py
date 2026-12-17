@@ -12,6 +12,7 @@ failed erasure registration leaves a request taken by it."""
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ import pytest
 
 from server.core import ch, pg
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers as erasure_handlers
 from server.erasure.app import hold_waits, speaker_saga
 from server.erasure.store import hold_waits as hold_waits_store
@@ -82,8 +84,10 @@ class _World:
         self.heads: dict[str, bool] = {}
         self.cited: dict[str, str] = {}
         self.copies_asked: list[Any] = []
-        # The people each fenced write waited for, in the order written.
+        # The people each fenced write waited for, and the time it waited from, in the
+        # order written.
         self.fenced: list[set[str]] = []
+        self.since: list[int] = []
         # Under the Postgres authority: the reports the first boot copied, the frozen notes
         # rewritten, changes another writer makes to a head before a write lands, and the
         # writes in order.
@@ -222,6 +226,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def fenced(row: dict[str, Any], started_s: int, people: set[str], **kw: Any) -> None:
         w.fenced.append(set(people))
+        w.since.append(started_s)
         await kw["insert"](row)
 
     monkeypatch.setattr(record_writes, "fenced_insert", fenced)
@@ -291,6 +296,7 @@ def pg_world(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
     ) -> Any:
         assert (kw["lock_key"], kw["busy"]) == (pg.REPORTS_LOCK_KEY, pg_reports.ReportsBusy)
         world.fenced.append(set(people))
+        world.since.append(started_s)
         return await kw["write"](None)
 
     async def insert_new(conn: Any, row: dict[str, Any]) -> int | None:
@@ -996,13 +1002,14 @@ async def test_an_erasure_takes_an_open_request_and_hands_it_back_on_failure(
 ) -> None:
     world.report(state=state, assignee=assignee)
     world.person = OLGA
+    started_s = int(time.time())
     report = await app.report_for_erasure(ORG, [NS], "rep-1")
     await app.take_for_erasure(report, ERASURE)
     row = world.rows["rep-1"]
     assert (row["state"], row["assignee"]) == ("taken", OLGA)
     assert json.loads(row["resolution_action"])["ref"] == ERASURE
     # Registration failed: the request is back as it was read.
-    await app.release_for_erasure(report, ERASURE)
+    await app.release_for_erasure(report, ERASURE, started_s)
     row = world.rows["rep-1"]
     assert (row["state"], row["assignee"], row["resolution_action"]) == (state, assignee, "")
 
@@ -1015,11 +1022,49 @@ async def test_a_hand_back_waits_for_the_erasure_of_the_admin_it_names_again(
     not hold it, and their name would be stored again after the scrub."""
     world.report(state="taken", assignee=BOB)
     world.person = OLGA
+    started_s = int(time.time())
     report = await app.report_for_erasure(ORG, [NS], "rep-1")
     await app.take_for_erasure(report, ERASURE)
-    await app.release_for_erasure(report, ERASURE)
+    await app.release_for_erasure(report, ERASURE, started_s)
     assert world.rows["rep-1"]["assignee"] == BOB
     assert BOB in world.fenced[-1]
+
+
+@pytest.mark.parametrize("mode", ["world", "pg_world"])
+async def test_a_failed_registration_hands_back_under_the_erasures_since_the_read(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Fails when the hand back of a failed registration waits only for the erasures run
+    since it started: a user erasure of the admin who held the request, run while the saga
+    was prepared, would not hold it, and the name read before would be stored again."""
+    world: _World = request.getfixturevalue(mode)
+    world.report(state="taken", assignee=BOB)
+    world.person = OLGA
+    clock = [1_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+
+    async def prepare(input: ErasureRequestInput, **_: Any) -> ErasureRequestInput:
+        clock[0] += 60
+        return input
+
+    monkeypatch.setattr(speaker_saga, "authorize", AsyncMock(return_value="scope"))
+    monkeypatch.setattr(speaker_saga, "prepare", prepare)
+    monkeypatch.setattr(erasure_handlers, "require_speaker_rollout", AsyncMock())
+    refused = AsyncMock(side_effect=RuntimeError("not registered"))
+    monkeypatch.setattr(erasure_handlers, "run_erasure_detached", refused)
+    body = ErasureRequestInput(
+        org=ORG,
+        scope_type="speaker",
+        scope_value=json.dumps({"namespaces": [NS], "identifiers": {"emails": [ANA]}}),
+        requester="ops@acme.com",
+        preview_sha256="a" * 64,
+        report_id="rep-1",
+    )
+    with pytest.raises(RuntimeError, match="not registered"):
+        await erasure_handlers.handle_erasure_request(body)
+    assert world.rows["rep-1"]["assignee"] == BOB
+    # The take waits from its own read, the hand back from the request's.
+    assert world.since == [1_060, 1_000]
 
 
 async def test_a_newer_erasure_takes_over_a_request_and_resolves_it(world: _World) -> None:

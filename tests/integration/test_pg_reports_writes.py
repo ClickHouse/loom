@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
@@ -232,9 +233,10 @@ async def test_no_report_op_sends_a_clickhouse_statement_naming_the_table(
             await app.handle_knowledge_reports_list(
                 KnowledgeReportsListInput(**scope, group_by=["target"])
             )
+            started_s = int(time.time())
             request = await removal_requests.report_for_erasure(org, [NS], asked.report_id)
             await removal_requests.take_for_erasure(request, ERASURE)
-            await removal_requests.release_for_erasure(request, ERASURE)
+            await removal_requests.release_for_erasure(request, ERASURE, started_s)
             await handle_namespace_worklist(NamespaceWorklistInput(**scope))
             await handle_curator_status(CuratorStatusInput(**scope))
             await handle_memory_definitions_disputes(MemoryDefinitionsDisputesInput(**scope))

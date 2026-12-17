@@ -16,13 +16,17 @@ async def held(
     ch_client: Any, org: str, columns: str, namespace: str = ""
 ) -> list[tuple[Any, ...]]:
     """`columns`, a select list, of each report of `org` (of `namespace` when given),
-    sorted."""
+    sorted. Under Postgres the read closes the pool it opened on this loop, so a later
+    `_in_process.run` in the process can close its own."""
     if pg.enabled():
         where, args = "org = $1", [org]
         if namespace:
             where, args = "org = $1 AND namespace = $2", [org, namespace]
         sql = f"SELECT {columns} FROM loom.knowledge_reports WHERE {where}"
-        rows = [tuple(r) for r in await pg.fetch(sql, *args)]
+        try:
+            rows = [tuple(r) for r in await pg.fetch(sql, *args)]
+        finally:
+            await pg.close_pool()
     else:
         where = "org = {org:String}" + (" AND namespace = {ns:String}" if namespace else "")
         rows = ch_client.query(
