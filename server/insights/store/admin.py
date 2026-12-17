@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
-from server.core.ch_params import none_of, one_of
+from server.core.ch_params import none_of
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
@@ -23,12 +23,11 @@ Hidden = Sequence[tuple[str, str]]
 def _orgs_terms(orgs: Sequence[str], hidden: Hidden) -> tuple[list[str], dict[str, Any]]:
     """The terms and parameters that keep a read to the orgs its caller may read (`orgs`),
     without the namespaces of them it may not (`hidden`, as `(org, namespace)`: a name is
-    another org's too). Each list is bound in as many parameters as it needs, the pair
-    list when it is empty too, so two reads whose lists each fit one parameter send one
-    statement text."""
-    in_orgs, bound = one_of("org", orgs, "orgs")
+    another org's too). The pair list is bound in as many parameters as it needs, when it
+    is empty too, so two reads whose pair lists each fit one parameter send one statement
+    text."""
     not_hidden, pairs = none_of("(org, namespace)", hidden, "ns_hidden", of="Tuple(String, String)")
-    return [in_orgs, not_hidden], {**bound, **pairs}
+    return ["org IN {orgs:Array(String)}", not_hidden], {"orgs": list(orgs), **pairs}
 
 
 def _orgs_filter(orgs: Sequence[str] | None, hidden: Hidden = ()) -> tuple[str, dict[str, Any]]:

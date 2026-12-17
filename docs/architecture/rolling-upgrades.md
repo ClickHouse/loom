@@ -7570,21 +7570,22 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      (`loom bot create --replace`). The rows N writes are ordinary bot rows, which N-1
      reads as it reads any other, and a rollback needs no step.
      `tests/unit/test_namespace_release_bot_registry.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 390. **The names an org-wide listing leaves out are bound in as many parameters as they
      need** (no migration): N's `namespace.list`, `namespace.browse` with `query`,
      `admin.users`, `erasure.list`, `erasure.export`, the `sources_without_reader` of
      `erasure.status`, the rollups scoped to every namespace of an org and the
-     platform-admin diagnostics bind the restricted namespaces they leave out, and the
-     diagnostics the orgs they read, in one statement: a list that fits one parameter as
-     one, a longer list in as many parameters as it needs. A call is answered by the
-     build of the replica it reaches, so this holds for every call once every replica
-     runs N. The cursor of the org-wide legal-hold list (`knowledge.legal_hold.list`
-     naming `["*"]`) is bound to the parameters of its filter, so where N binds the names
-     it leaves out in more than one parameter and N-1 binds them in one, each build
-     refuses the cursor the other issued and a client paging it starts again; every other
-     cursor of these listings resumes on either build. Nothing is stored, so a rollback
-     needs no step. `tests/unit/test_ch_params.py` and
+     platform-admin diagnostics bind the restricted namespaces they leave out in one
+     statement: a list that fits one parameter as one, a longer list in as many
+     parameters as it needs. A call is answered by the build of the replica it reaches,
+     so this holds for every call once every replica runs N. The cursor of the org-wide
+     legal-hold list (`knowledge.legal_hold.list` naming `["*"]`) is bound to the
+     parameters of its filter, so where N binds the names it leaves out in more than one
+     parameter and N-1 binds them in one, each build refuses the cursor the other issued
+     and a client paging it starts again; every other cursor of these listings resumes on
+     either build. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_ch_params.py` and
      `tests/unit/test_context_restricted_resolution.py` check N's side, and the
      mixed-version gate does not check this rule.
 

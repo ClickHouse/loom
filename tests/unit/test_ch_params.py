@@ -157,10 +157,7 @@ def test_the_positive_form_of_a_longer_list_is_a_disjunction_over_the_same_param
     assert sql == (
         "(scope_value IN {hidden:Array(String)} OR scope_value IN {hidden_1:Array(String)})"
     )
-    assert params == {
-        name.replace("ns_hidden", "hidden"): part
-        for name, part in none_of("x", _LONG, "ns_hidden")[1].items()
-    }
+    assert params == none_of("x", _LONG, "hidden")[1]
 
 
 def test_the_array_form_is_one_hasany_term_or_a_disjunction_over_the_same_parameters() -> None:

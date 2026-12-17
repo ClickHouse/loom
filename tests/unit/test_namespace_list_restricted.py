@@ -234,15 +234,14 @@ async def test_names_that_fit_one_parameter_are_one_term_and_read_the_directory_
     handler_client: _Recording, tmp_path: Path
 ) -> None:
     """For the three restricted namespaces of the rows the statement holds one
-    `NOT IN` term over the one parameter `ns_hidden`, and answering it reads the rows
-    that text reads. Fails when a short list gains a term, a parameter or a read."""
+    `NOT IN` term over the one parameter `ns_hidden`, and answering it reads 14 rows.
+    Fails when a short list gains a term, a parameter or a read."""
     assert _names(await _list(_caller("boss", "*"))) == _STANDARD
     ((sql, params),) = handler_client.sent
     assert " ".join(sql.split()) == _ONE_PARAMETER_TEXT
     assert [name for name in params if name.startswith("ns_hidden")] == ["ns_hidden"]
     assert params["ns_hidden"] == ["crypt", "repo", "vault"]
-    kept = KeptCH(tmp_path, *_ROWS)
-    assert kept.rows_read(sql, params) == kept.rows_read(_ONE_PARAMETER_TEXT, params)
+    assert KeptCH(tmp_path, *_ROWS).rows_read(sql, params) == 14
 
 
 @needs_clickhouse
