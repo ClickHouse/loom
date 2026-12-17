@@ -412,6 +412,11 @@ _PERSON_FIELD_INSTEAD = {
         "`loom knowledge source add --members-notified`. Show the person the notice from a "
         f"dry run (members_notified false) and ask them. {_NO_WORKAROUND}"
     ),
+    "optout_reaction": (
+        "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
+        "Exclusion rules) or with `loom sources optout-reaction --reaction` (the "
+        f"clickhouse-loom CLI, signed in with `loom login`). {_NO_WORKAROUND}"
+    ),
 }
 
 

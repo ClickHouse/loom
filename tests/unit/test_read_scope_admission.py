@@ -1020,7 +1020,7 @@ def test_code_ops_under_an_unresolved_scope_are_admitted_and_their_memory_reads_
 ) -> None:
     """A code-index op has a user field and no session field, so under an own_session
     ceiling its scope never resolves; it is admitted (it reaches no user's rows) and a
-    memory read inside it raises the bound refusal."""
+    memory read inside it raises the bound refusal or is not made."""
     token = _auth(read_scope="own_session", read_user_id="u1")
     gates.read_scope(OPERATIONS_BY_NAME[name], token, SimpleNamespace(user_id="u1"))
     with pytest.raises(IdentityIncompleteError):

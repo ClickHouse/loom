@@ -83,8 +83,7 @@ class TestDecodeControls:
             ("gdrive", {"follow_store": 1}),
             ("recording", {"follow_store": 2}),
             ("recording", {"optout_reaction": "x" * 101}),
-            ("slack", {"retention_days": 30}),
-            ("slack", {"retention_days": 0, "optout_reaction": "no_entry"}),
+            ("slack", {"optout_reaction": "x" * 101}),
             ("gdrive", {"retention_days": 0, "optout_reaction": "no_entry"}),
             ("gdrive", {"retention_days": "thirty"}),
         ],
@@ -95,10 +94,11 @@ class TestDecodeControls:
         with pytest.raises(ControlsUnreadable):
             sc.decode_controls(_row(**over), kind=kind, source_id=SID)
 
-    def test_slack_takes_no_retention_but_decodes_none(self) -> None:
-        assert "slack" not in sc.RETENTION_KINDS
-        got = sc.decode_controls(_row(retention_days=0), kind="slack", source_id=SID)
-        assert got.controls.retention_days == 0
+    def test_slack_decodes_its_retention_and_its_reaction(self) -> None:
+        assert "slack" in sc.RETENTION_KINDS and sc.REACTION_KINDS == {"slack"}
+        row = _row(retention_days=30, optout_reaction="no_entry_sign")
+        got = sc.decode_controls(row, kind="slack", source_id=SID).controls
+        assert (got.retention_days, got.optout_reaction) == (30, "no_entry_sign")
 
 
 class TestMerge:
