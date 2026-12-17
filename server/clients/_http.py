@@ -10,11 +10,12 @@ Callers pass their own per-request timeout when the default is too short.
 A request goes to the address its sender was given. These clients follow a
 redirect only to the scheme, host and port of the request it answers (a model
 server that adds a trailing slash, a repository's new path on its forge), with
-the request as it was. A redirect to any other address is the answer, with its
-status and its body, and no request goes there: a caller reads it as it reads
-any status that is no success. A call that passes `follow_redirects=False`
-follows none, and a client for a caller-supplied address (webhook delivery)
-builds its own.
+the request's headers: a 307 or a 308 keeps the method and the body, and a POST
+answered a 301, a 302 or a 303 is sent again as a GET without the body. A
+redirect to any other address is the answer, with its status and its body, and
+no request goes there: a caller reads it as it reads any status that is no
+success. A call that passes `follow_redirects=False` follows none, and a client
+for a caller-supplied address (webhook delivery) builds its own.
 
 The model client runs `_on_request` before every request it sends: while the
 gateway is required no model call leaves for a host

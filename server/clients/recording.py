@@ -189,7 +189,8 @@ def zoom_download_allowed(url: str) -> bool:
 async def zoom_download(token: str, url: str, *, max_bytes: int) -> str:
     """A transcript file's text, read up to `max_bytes`; TooLarge past it. A link that
     answers a redirect to another of the store's hosts is read there once, without the
-    token; a redirect off the store's hosts, and a second one, is the VendorError."""
+    token; a redirect off the store's hosts, and a second one to another address, is
+    the VendorError."""
     if not zoom_download_allowed(url):
         raise ValueError("not a download link of the store")
     what = "transcript download"

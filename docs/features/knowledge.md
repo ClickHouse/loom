@@ -2247,8 +2247,8 @@ refused file, and checked once more on each periodic full listing and on a full 
 request. A transcript whose download link is not on the store's own hosts is given up
 on under `transcript_off_host`, and the token is never sent there. A link that answers a
 redirect to another of the store's hosts is read there once, without the token; a redirect
-off the store's hosts, and a second redirect, leaves the transcript unread until a later
-pass.
+off the store's hosts, and a second redirect to another address, leaves the transcript
+unread until a later pass.
 
 | `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                           |
 | ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
