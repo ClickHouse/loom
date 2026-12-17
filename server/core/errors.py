@@ -1511,9 +1511,10 @@ class AssistantUnavailableError(LoomServerError):
     gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
     LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
     the revocation list or signing keyring its answer tokens are checked against is not fresh,
-    retryable since each clears once the process next reads its own table (loom.revoked_tokens
-    or loom.signing_keys) from ClickHouse. `detail.reason` names the refusal; `/v1/health`
-    reports a configured assistant that cannot answer."""
+    retryable since each clears once the process next reads its own table: loom.revoked_tokens
+    from ClickHouse, loom.signing_keys from ClickHouse or, under the Postgres authority, from
+    Postgres. `detail.reason` names the refusal; `/v1/health` reports a configured assistant
+    that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503
@@ -1562,6 +1563,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),
     "ADMISSION_CONTENDED": ("capacity", True),
     "PROJECTION_BEHIND": ("capacity", True),
+    "MIRROR_BEHIND": ("capacity", True),
     "DIRECTORY_RECONCILING": ("capacity", True),
     # Passing results for the held text end it; resending the same write alone does not.
     "CHECKS_REQUIRED": ("input", False),

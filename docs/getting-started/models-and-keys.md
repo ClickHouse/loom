@@ -471,7 +471,7 @@ provider](#a-model-server-on-your-machine-no-api-key) for general LLM calls to a
 that only serves Chat Completions. It sends no static API key; it authenticates only
 with a configured workload token. The [native
 assistant](../operations/assistant.md#configuration) has its own provider and model
-settings. Its `openai` route uses Chat Completions.
+settings. Its `openai` route uses the Responses API too.
 
 ```dotenv
 LOOM_LLM_PROVIDER=openai
