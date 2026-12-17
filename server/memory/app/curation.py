@@ -941,13 +941,14 @@ async def redact_version(
 
     await redact_candidates(org, target, head_now, copies)
     await _scrub_profile_derivatives(org, target, profiles, through=through)
-    # A link or kind suggestion bound to the redacted text quotes or paraphrases it, unless
-    # the live head still serves that text (a pin, a touch or a kind copied it there).
+    # Drop the link and kind suggestions bound to the redacted version, which quote or
+    # paraphrase its text, unless the live head still serves that text (a pin, a touch or
+    # a kind adoption copied it there).
     if target.content_sha256 != _live_sha(head_now):
         from server.memory.app import link_suggestions
 
         await link_suggestions.scrub_redacted(
-            org, target.namespace, target.memory_key, target.content_sha256
+            org, target.namespace, target.memory_key, target.memory_id, target.content_sha256
         )
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer; each carries the keys of the memory it was

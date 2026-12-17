@@ -388,6 +388,53 @@ async def test_redact_scrubs_pending_suggestions(control_plane_url, mint_test_to
 
 
 @pytest.mark.asyncio
+async def test_redact_leaves_another_users_suggestions_on_the_same_text(
+    control_plane_url, mint_test_token
+) -> None:
+    """Another user's row at the key holds the redacted text too, and so its hash, which
+    covers the text alone: the redaction drops the suggestions bound to the redacted row
+    and leaves those bound to the other user's row, which still serves the text."""
+    from loom import Agent
+
+    from server.core.datetimes import naive_utc_now_ms
+    from server.memory.store import link_suggestions as store
+    from tests.integration._suggestions import pending
+
+    ns = f"redact-suggest-users-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        first, old, _, other = await _two_versions_and_a_target(a, ns)
+        wrote = await a.memory.set("k", _SECRET, memory_type="semantic", user_id="u-b")
+        assert wrote["memory_id"] != old.memory_id
+        assert wrote["content_sha256"] == old.content_sha256
+        theirs = old.model_copy(update={"memory_id": wrote["memory_id"], "user_id": "u-b"})
+        at = naive_utc_now_ms()
+        # A kind's fingerprint is its key and kind, and a link's its keys and relation, so
+        # each pair differs from the other row's.
+        mine = [pending(old, other, at=at), pending(old, at=at, kind="requirement")]
+        kept = [
+            pending(other, theirs, at=at, relation="derived_from"),
+            pending(theirs, at=at, kind="decision"),
+        ]
+        await store.put_suggestions([*mine, *kept])
+        result = await a.memory.redact(first["memory_id"], first["version"], reason="pii")
+        assert result["redacted"] is True
+    for s in mine:
+        got = await _newest(ORG, ns, s)
+        assert (got["state"], got["decision_code"]) == ("dropped", "redacted"), s["id"]
+    for s in kept:
+        got = await _newest(ORG, ns, s)
+        assert (got["state"], got["reason"], got["quote"]) == (
+            "pending",
+            s["reason"],
+            s["quote"],
+        ), s["id"]
+    assert await _suggestions_left(ORG, ns, [s["id"] for s in kept]) == 2
+
+
+@pytest.mark.asyncio
 async def test_redact_keeps_suggestions_while_the_head_holds_the_text(
     control_plane_url, mint_test_token
 ) -> None:
@@ -512,7 +559,7 @@ async def test_redact_deletes_every_version_holding_text() -> None:
     )
     ids = [refreshed["id"], accepted["id"], older["id"]]
     assert await _suggestions_left(ORG, ns, ids) == 5
-    dropped = await link_suggestions.scrub_redacted(ORG, ns, "k", "a" * 64)
+    dropped = await link_suggestions.scrub_redacted(ORG, ns, "k", redacted.memory_id, "a" * 64)
     assert dropped == 2
     assert await _suggestions_left(ORG, ns, ids) == 0
     states = {s["id"]: (await _newest(ORG, ns, s))["state"] for s in (refreshed, accepted, older)}
@@ -560,5 +607,5 @@ async def test_redact_retry_purges_without_a_pending_row() -> None:
         [store.suggestion_version(s, state="dropped", now=now, decision_code="redacted")]
     )
     assert await _suggestions_left(ORG, ns, [s["id"]]) == 1
-    assert await link_suggestions.scrub_redacted(ORG, ns, "k", "c" * 64) == 0
+    assert await link_suggestions.scrub_redacted(ORG, ns, "k", redacted.memory_id, "c" * 64) == 0
     assert await _suggestions_left(ORG, ns, [s["id"]]) == 0

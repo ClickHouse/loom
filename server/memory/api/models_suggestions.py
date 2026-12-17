@@ -141,7 +141,8 @@ class MemorySuggestionDecideInput(BaseModel):
     ids: list[Annotated[str, Field(min_length=WIRE_ID_HEX, max_length=WIRE_ID_HEX)]] = Field(
         min_length=1, max_length=DECIDE_IDS
     )
-    # `accept` writes each suggestion's kind or link; `reject` refuses it for good.
+    # `accept` writes each suggestion's kind or link; `reject` refuses its pair for good,
+    # at its keys for every user of the namespace.
     decision: Literal["accept", "reject"]
     # The user you act as when the token is not narrowed to one: an accepted kind is set
     # on team rows and on this user's rows; `'-'` (the default) for team rows only.
@@ -188,5 +189,5 @@ class SuggestionDecided(BaseModel):
 
 
 class MemorySuggestionDecideOutput(BaseModel):
-    # One answer per id, in the order sent.
+    # One answer per distinct id, in the order first sent.
     results: list[SuggestionDecided]

@@ -52,9 +52,9 @@ the text of a version, and what this module scrubs:
     (`kind_record_scrubs`). The live head's record stays. A record of another schema
     that a caller wrote with `memory.record.write`, and one `memory.set_from_messages`
     projected from a transcript, are no version's copy.
-  loom.memory_suggestions, a link or kind suggestion bound to the redacted text at either
-    end: its `reason` and `quote` copy or paraphrase that text. A pending one gets a
-    `dropped` version with both blanked, and every older version that still holds
+  loom.memory_suggestions, a link or kind suggestion bound to the redacted version at
+    either end: its `reason` and `quote` copy or paraphrase that text. A pending one gets
+    a `dropped` version with both blanked, and every older version that still holds
     either, a decided suggestion's earlier pending ones included, is deleted
     (`link_suggestions.scrub_redacted`), unless the live head holds the text too.
   The user's profiles built from the memory: a profile worker writes what a

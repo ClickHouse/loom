@@ -200,7 +200,10 @@ def _reads() -> list[tuple[str, Callable[[RecordingCH], Any]]]:
         ("pending_count", lambda ch: store.pending_count("o", "team", now=NOW, ch=ch)),
         ("pending_for_keys", lambda ch: store.pending_for_keys("o", "team", keys, now=NOW, ch=ch)),
         ("pending_for_rows", lambda ch: store.pending_for_rows("o", "team", ["m-1"], ch=ch)),
-        ("pending_naming", lambda ch: store.pending_naming("o", "team", "k", "a" * 64, ch=ch)),
+        (
+            "pending_naming",
+            lambda ch: store.pending_naming("o", "team", "k", "m-1", "a" * 64, ch=ch),
+        ),
         (
             "pending_kind_rows",
             lambda ch: store.pending_kind_rows("o", "team", exclude_keys=[], now=NOW, ch=ch),
@@ -228,18 +231,28 @@ async def test_redacted_text_purge_counts_every_version_then_deletes_them() -> N
     reason or quote under the blank current one; the delete waits for every replica, and
     a count of none submits nothing."""
     ch = RecordingCH().on("count() AS n FROM loom.memory_suggestions", [{"n": 3}], times=1)
-    assert await store.purge_redacted_text("o", "team", "auth/login", "a" * 64, ch=ch) == 3
+    assert await store.purge_redacted_text("o", "team", "auth/login", "m-1", "a" * 64, ch=ch) == 3
     count, delete = ch.statements()
     assert "FINAL" not in count.sql
     assert delete.sql.startswith("ALTER TABLE loom.memory_suggestions DELETE")
     assert delete.sql.endswith("SETTINGS mutations_sync = 2")
     for statement in (count, delete):
         assert "(reason != '' OR quote != '')" in statement.sql
-        assert "memory_sha256 = {sha:String}" in statement.sql
-        assert "target_sha256 = {sha:String}" in statement.sql
-        assert statement.params == {"org": "o", "ns": "team", "key": "auth/login", "sha": "a" * 64}
+        # The row id binds each end: another identity's row at the key, with the same text
+        # and so the same hash, keeps its suggestions.
+        assert "memory_id = {mid:String} AND memory_sha256 = {sha:String}" in statement.sql
+        assert "target_memory_id = {mid:String} AND target_sha256 = {sha:String}" in statement.sql
+        assert statement.params == {
+            "org": "o",
+            "ns": "team",
+            "key": "auth/login",
+            "mid": "m-1",
+            "sha": "a" * 64,
+        }
     again = RecordingCH().on("count() AS n FROM loom.memory_suggestions", [{"n": 0}])
-    assert await store.purge_redacted_text("o", "team", "auth/login", "a" * 64, ch=again) == 0
+    assert (
+        await store.purge_redacted_text("o", "team", "auth/login", "m-1", "a" * 64, ch=again) == 0
+    )
     [only] = again.statements()
     assert only.kind == "query_one"
 

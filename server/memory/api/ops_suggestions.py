@@ -27,7 +27,8 @@ memory_suggestions = Operation(
 
 # Any writer of the namespace decides a suggestion; a kind on another person's user- or
 # session-scoped row, and a link accepted by a token narrowed to one user or session,
-# answer not_permitted per id.
+# answer not_permitted per id. A reject, narrowed or not, refuses the pair at its keys
+# for every user of the namespace.
 memory_suggestion_decide = Operation(
     name="memory.suggestion_decide",
     maturity="experimental",

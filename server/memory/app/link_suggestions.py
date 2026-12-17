@@ -16,8 +16,9 @@ suggestion's reason or quote, which copy or paraphrase its text.
 
 A decision reads each id's ends by id in the caller's read scope before any other check,
 so an id naming a row the caller cannot read answers `not_found` whatever its state. A
-reject records the refusal, whatever the ends hold now. An accept takes the hash the
-reviewer read and both ends at the revisions the suggestion was made from, then writes
+reject records the refusal, whatever the ends hold now; a fingerprint has no user axis, so
+the pair is refused at its keys for every user of the namespace. An accept takes the hash
+the reviewer read and both ends at the revisions the suggestion was made from, then writes
 as the caller, one write per group: every kind, then the structural links, then the
 evidence links, then the status of each hypothesis they touch. An edge already live is
 accepted as it stands, never written again, since writing a live watched edge again
@@ -37,7 +38,8 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from itertools import batched, chain
+from itertools import batched, chain, groupby
+from operator import itemgetter
 from typing import Any, Final
 
 from server.core.ch import own_write_reads
@@ -357,18 +359,13 @@ async def pending_for_keys(org: str, namespace: str, keys: Sequence[str]) -> lis
     return await _listed(org, namespace, _visible(rows, ends, held_seen)[0], _me(), now)
 
 
-# The metric event each decided state counts as.
-_EVENTS: Final[Mapping[str, str]] = {
-    "accepted": "accepted",
-    "rejected": "rejected",
-    "stale": "dropped",
-    "dropped": "dropped",
-}
-
-
 def _counted(versions: Iterable[Mapping[str, Any]]) -> None:
-    """Count the suggestion versions written, by their state's event, type and relation."""
-    counts = Counter((_EVENTS[v["state"]], v["type"], v["relation"]) for v in versions)
+    """Count the suggestion versions written, by their state, type and relation: a `stale`
+    version counts as dropped."""
+    counts = Counter(
+        ("dropped" if v["state"] == "stale" else v["state"], v["type"], v["relation"])
+        for v in versions
+    )
     for (event, type_, relation), n in counts.items():
         metrics.record_link_suggestions(event, type=type_, relation=relation, n=n)
 
@@ -394,21 +391,27 @@ class _Call:
     versions: list[dict[str, Any]] = field(default_factory=list)
 
     def undecided(self, r: Mapping[str, Any], code: str) -> None:
-        """Answer that `r` is left as it is, for `code`; `row_changed` writes it stale."""
-        state = str(r["state"])
-        if code == "row_changed":
-            self.versions.append(
-                store.suggestion_version(
-                    r, state="stale", now=self.now, decided_at=self.now, decision_code=code
-                )
+        """Answer that `r` is left as it is, for `code`; nothing is written."""
+        self.out[r["id"]] = SuggestionDecided(
+            id=r["id"], decided=False, state=str(r["state"]), code=code
+        )
+
+    def stale(self, r: Mapping[str, Any]) -> None:
+        """Write `r` stale, since a row it names changed, and answer `row_changed`."""
+        code = "row_changed"
+        self.versions.append(
+            store.suggestion_version(
+                r, state="stale", now=self.now, decided_at=self.now, decision_code=code
             )
-            state = "stale"
-        self.out[r["id"]] = SuggestionDecided(id=r["id"], decided=False, state=state, code=code)
+        )
+        self.out[r["id"]] = SuggestionDecided(id=r["id"], decided=False, state="stale", code=code)
 
     def decided(
         self, r: Mapping[str, Any], state: domain.SuggestionState, answer: SuggestionDecided
     ) -> None:
-        """Record `r` decided: its version in `state`, naming the decider and the note."""
+        """Record `r` decided: its version in `state`, naming the decider and the note. A
+        decision that names no decider keeps no note, which the user erasure could not
+        reach."""
         self.versions.append(
             store.suggestion_version(
                 r,
@@ -416,7 +419,7 @@ class _Call:
                 now=self.now,
                 decided_by=self.decider,
                 decided_at=self.now,
-                decision_note=self.input.note,
+                decision_note=self.input.note if self.decider else "",
             )
         )
         self.out[r["id"]] = answer
@@ -459,7 +462,10 @@ def _code(
         return "expired"
     sha = input.approved_sha256.get(r["id"])
     if input.decision == "reject":
-        # A reject refuses the pair, which the fingerprint holds whatever the text.
+        # A reject refuses the pair, which the fingerprint holds whatever the text. The
+        # fingerprint has no user axis either, so a narrowed token's reject refuses the pair
+        # at its keys for every user of the namespace: it only stops a suggestion, while an
+        # accepted edge is served to every reader of its keys.
         return "changed" if sha is not None and sha != domain.content_sha256(r) else ""
     if sha != domain.content_sha256(r):
         return "changed"
@@ -482,9 +488,9 @@ def _code(
 async def decide(
     org: str, namespace: str, input: MemorySuggestionDecideInput
 ) -> list[SuggestionDecided]:
-    """Accept or reject each suggestion `input.ids` names, one answer per id in the order
-    sent. The writes are a fixed number whatever the ids: a reject records the refusal
-    first, so a failed version insert leaves the id pending and the pair refused."""
+    """Accept or reject each suggestion `input.ids` names, one answer per distinct id in the
+    order first sent. The writes are a fixed number whatever the ids: a reject records the
+    refusal first, so a failed version insert leaves the id pending and the pair refused."""
     now, scope = naive_utc_now(), request_scope()
     call = _Call(org, namespace, input, now, decider=deciding_actor())
     held_seen = await capture_review.visible_to(org, namespace)
@@ -507,6 +513,8 @@ async def decide(
         code = _code(r, memory, target, input, now, scope)
         if code == "not_found":
             call.out[sid] = SuggestionDecided(id=sid, decided=False, code=code)
+        elif code == "row_changed":
+            call.stale(r)
         elif code:
             if code == "expired":
                 metrics.record_link_suggestions("expired", type=r["type"], relation=r["relation"])
@@ -525,6 +533,10 @@ async def decide(
     return [call.out[sid] for sid in ids]
 
 
+# A suggestion's type and relation, which `domain.accept_group` takes.
+_type_and_relation: Final = itemgetter("type", "relation")
+
+
 @dataclass
 class _Accepted:
     """What an accept stands on as its groups write: the kind each end's key holds, stored
@@ -541,11 +553,12 @@ async def _accept(
     queue: Sequence[tuple[Mapping[str, Any], MemoryRow, MemoryRow | None]],
     scope: ReadFilters,
 ) -> None:
-    """Write the accepted suggestions as the caller, one write per group: the kinds, the
-    structural links, the evidence links, then the status of every hypothesis they touch.
-    A group whose write fails answers `write_failed` for its own ids, and the others stand.
-    The rule `memory.link` and `experiment.record` keep holds here too, while the kinds gate
-    is open: a planned experiment neither supports nor refutes."""
+    """Write the accepted suggestions as the caller, one write per group in
+    `domain.accept_group` order (the kinds, the structural links, the evidence links), then
+    the status of every hypothesis they touch. A group whose write fails answers
+    `write_failed` for its own ids, and the others stand. The rule `memory.link` and
+    `experiment.record` keep holds here too, while the kinds gate is open: a planned
+    experiment neither supports nor refutes."""
     writer = writer_actor()
     edges = {r["id"]: _edge(r) for r, _, _ in queue if r["type"] == "link"}
     with own_write_reads():
@@ -568,10 +581,12 @@ async def _accept(
     if kinds:
         await _adopt(call, kinds, acc, writer)
     planned = await _planned_sources(call, edges.values(), scope) if gate else set()
-    for group in (domain.STRUCTURAL, domain.EVIDENCE):
-        await _link(
-            call, [r for r, _, _ in queue if r["relation"] in group], edges, live, planned, acc
-        )
+    links = [r for r, _, _ in queue if r["type"] == "link"]
+    for _, group in groupby(
+        domain.order_for_accept(links, _type_and_relation),
+        key=lambda r: domain.accept_group(*_type_and_relation(r)),
+    ):
+        await _link(call, list(group), edges, live, planned, acc)
     rows = {r["id"]: r for r, _, _ in queue}
     if acc.recheck and gate:
         await _recompute(call, acc, rows, writer)
@@ -601,7 +616,7 @@ async def _adopt(
     for r, m in kinds:
         adopted = got.get(str(m.memory_id))
         if adopted is None or adopted.kind != r["suggested_kind"]:
-            call.undecided(r, "row_changed")
+            call.stale(r)
             continue
         acc.kind_at[m.memory_key] = adopted.kind
         acc.done[r["id"]] = SuggestionDecided(
@@ -805,20 +820,23 @@ async def release_held(org: str, namespace: str, memory_ids: Sequence[str]) -> N
         degradations.partial("memory.proposal_decide", "suggestions_not_released", type(e).__name__)
 
 
-async def scrub_redacted(org: str, namespace: str, memory_key: str, sha256: str) -> int:
-    """Drop the pending suggestions bound to the redacted revision `sha256` of `memory_key`
-    at either end, with their reason and quote blanked, then delete every older version
-    that still holds them, a retry's included; the count dropped. Raises: a redaction that
-    left the text in place is not done."""
+async def scrub_redacted(
+    org: str, namespace: str, memory_key: str, memory_id: str, sha256: str
+) -> int:
+    """Drop the pending suggestions bound at either end to the redacted revision `sha256`
+    of the row `memory_id` at `memory_key`, with their reason and quote blanked, then
+    delete every older version that still holds them, a retry's included; the count
+    dropped. Another identity's row at the key keeps its suggestions, whatever its text.
+    Raises: a redaction that left the text in place is not done."""
     # Read sequentially, as `drop_for_rows`: a stale read would drop a decided suggestion.
     with own_write_reads():
-        rows = await store.pending_naming(org, namespace, memory_key, sha256)
+        rows = await store.pending_naming(org, namespace, memory_key, memory_id, sha256)
     now = naive_utc_now()
     dropped = [
         store.suggestion_version(r, state="dropped", now=now, decision_code="redacted")
         for r in rows
     ]
     await store.put_suggestions(dropped)
-    await store.purge_redacted_text(org, namespace, memory_key, sha256)
+    await store.purge_redacted_text(org, namespace, memory_key, memory_id, sha256)
     _counted(dropped)
     return len(dropped)

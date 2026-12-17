@@ -376,6 +376,25 @@ async def test_reject_blanks_text_keeps_note_and_writes_a_refusal(world: World) 
     assert world.writes() == [] and world.linked == []
 
 
+async def test_a_decision_with_no_decider_keeps_no_note(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A call over MCP on a server without sign-in names no one; a note kept with no decider
+    # would escape the user erasure, which reaches a note through `decided_by`.
+    monkeypatch.setattr(link_suggestions, "deciding_actor", lambda: "")
+    a, b = head("m-1", "auth/login"), head("m-2", "auth/tokens")
+    world.add(a, b)
+    s = stored(a, b)
+    world.rows = [s]
+    assert codes(await decide([s], "reject", note="not related")) == [(True, "rejected", "")]
+    (version,) = world.versions
+    assert (version["state"], version["decided_by"], version["decision_note"]) == (
+        "rejected",
+        "",
+        "",
+    )
+
+
 async def test_accept_requires_the_hash(world: World) -> None:
     a, b = head("m-1", "auth/login"), head("m-2", "auth/tokens")
     world.add(a, b)
@@ -521,7 +540,8 @@ async def test_link_under_a_narrowed_token_not_permitted(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # An edge has no user axis: a token narrowed to ana accepts no link, even between two
-    # of her own rows, while it still sets a kind on her row and rejects.
+    # of her own rows, while it still sets a kind on her row. Its reject is recorded: the
+    # refusal stops the pair being suggested at its keys for every user, and writes no edge.
     mine = head("m-1", "auth/login", user_id="ana")
     world.add(mine, head("m-2", "auth/tokens", user_id="ana"))
     link, on_mine = stored(mine, world.heads["m-2"]), kind(mine, "requirement")
@@ -865,16 +885,26 @@ async def test_redaction_scrub_reads_states_sequentially(
     s = stored(a, b)
     sequential: list[bool] = []
 
-    async def pending_naming(org: str, namespace: str, key: str, sha: str) -> list[dict[str, Any]]:
+    bound: list[tuple[str, ...]] = []
+
+    async def pending_naming(
+        org: str, namespace: str, key: str, mid: str, sha: str
+    ) -> list[dict[str, Any]]:
         sequential.append(sequential_reads_active())
+        bound.append((key, mid, sha))
         return [s]
 
-    async def purged(*_a: Any, **_k: Any) -> int:
+    async def purged(org: str, namespace: str, key: str, mid: str, sha: str) -> int:
+        bound.append((key, mid, sha))
         return 1
 
     monkeypatch.setattr(store, "pending_naming", pending_naming)
     monkeypatch.setattr(store, "purge_redacted_text", purged)
-    assert await link_suggestions.scrub_redacted(ORG, NS, "auth/login", a.content_sha256) == 1
+    assert (
+        await link_suggestions.scrub_redacted(ORG, NS, "auth/login", "m-1", a.content_sha256) == 1
+    )
     # A stale read would write `dropped` over a decision another replica just wrote.
     assert sequential == [True]
+    # Both statements name the redacted row, not only its key and hash.
+    assert bound == [("auth/login", "m-1", a.content_sha256)] * 2
     assert [(v["state"], v["decision_code"]) for v in world.versions] == [("dropped", "redacted")]
