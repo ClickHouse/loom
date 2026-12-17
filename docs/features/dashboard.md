@@ -3105,7 +3105,9 @@ row is named by the first 12 characters of its content hash, and a resolved repo
 carries its revision as the server writes it in text.
 
 **Accept and publish** is shown while the plan awaits review or is published in part. An
-accept is not undone, so it asks first. It sends the hash of the plan on the page, so a plan that changed since the page read it is
+accept is not undone, so it asks first. The question counts the items not published yet,
+and reads **Accept** rather than **Accept and publish** for a stale plan and for one whose
+items are all published, where the accept resolves the reports still open. It sends the hash of the plan on the page, so a plan that changed since the page read it is
 refused and nothing is published; the page then reads the plan again and says "The plan
 changed since you opened it. Read it again before accepting." The server decides who may
 accept. Where it does not offer the call the button stays in view, unavailable, with the
@@ -3115,9 +3117,9 @@ while an accept runs sends nothing.
 
 A stale plan is one whose target or source moved under it. When the row an unpublished
 item changes moved, or a document it cites changed, is gone or is too large to check, a
-warning above the button says that accepting marks the plan stale and publishes nothing.
-The button still works: the server stores the plan stale, the page reads it again and
-shows why for each item, and neither button is offered. The next open of the same inputs
+warning above the button says that accepting marks the plan stale and that an item
+another writer changed is not published. The button still works: the server stores the
+plan stale, the page reads it again and shows why for each item, and neither button is offered. The next open of the same inputs
 starts a new attempt.
 
 After an accept the page shows one line for each item ("Published and promoted to every

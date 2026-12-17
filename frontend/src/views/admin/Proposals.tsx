@@ -33,7 +33,9 @@ import { actorKind } from "../../lib/tasks";
 import { actorName } from "../../lib/grantSubject";
 import { CITATIONS_NOT_FOUND, citationsMissed } from "../../lib/citationReasons";
 import { toast, toastError, toastErrorLine, toastWithId, type ToastAction } from "../../components/Toast";
-import { humanizeError } from "../../lib/errorWords";
+import { errorLine } from "../../lib/errorWords";
+import { isLostConnection } from "../../lib/errors";
+import { refusedField } from "../../lib/notApplied";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
 import { Alert } from "../../components/ui/Alert";
@@ -84,17 +86,17 @@ const HASH_NOT_LISTED =
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
 /** What a reopen of the rejected `keys` answered: how many came back, and why each other
- *  did not, in the words of its code. */
-function reopenedLine(keys: string[], r: { decided: number; results: ProposalDecision[] }) {
+ *  did not, in the words of its code; `rejected` is the panel's word for a rejection. */
+function reopenedLine(keys: string[], r: { decided: number; results: ProposalDecision[] }, rejected: string) {
   const left = r.results.filter((one) => !one.decided);
   const why = left
     .slice(0, 3)
     .map(
       (one) =>
-        `${one.memory_key}: ${(UNDECIDED.get(one.code ?? "") ?? (one.reason || "not reopened")).replace(/\.$/, "")}`,
+        `${one.memory_key}: ${(codeWords(one.code, rejected) ?? (one.reason || "not reopened")).replace(/\.$/, "")}`,
     );
-  const more = left.length > 3 ? ` and ${left.length - 3} more` : "";
-  const notReopened = why.length > 0 ? `Not reopened: ${why.join("; ")}${more}.` : "Not reopened.";
+  if (left.length > 3) why.push(`and ${left.length - 3} more`);
+  const notReopened = why.length > 0 ? `Not reopened: ${why.join("; ")}.` : "Not reopened.";
   const all = r.decided === keys.length;
   if (r.decided === 0) return { line: notReopened, all };
   const head = all
@@ -105,28 +107,32 @@ function reopenedLine(keys: string[], r: { decided: number; results: ProposalDec
   return { line: all ? head : `${head}. ${notReopened}`, all };
 }
 
-/** Why a reopen failed, and what follows: a server a release behind refuses `reopen` with
- *  a 422, which no later Undo changes (`unavailable`); a failure the server marks
- *  retryable, a 429, a 503 or a lost connection may pass, so the Undo is offered again
- *  (`retry`); any other is an error. */
+/** Why a reopen failed, and what follows: a server a release behind refuses `reopen` as a
+ *  value its `decision` does not take, which no later Undo changes (`unavailable`); a
+ *  failure the server marks retryable, a 429, a 503, a lost connection or a timeout may
+ *  pass, so the Undo is offered again (`retry`); any other is an error. */
 function reopenFailure(e: unknown): { line: string; kind: "unavailable" | "retry" | "error" } {
-  if (e instanceof ApiError && e.status === 422)
+  if (refusedField(e, ["decision"]))
     return { line: "Not reopened: this deployment does not undo a rejection yet.", kind: "unavailable" };
-  const retry = !(e instanceof ApiError) || e.detail.retryable === true || e.status === 429 || e.status === 503;
-  return { line: `Undo failed: ${humanizeError(e, { bare: true })}`, kind: retry ? "retry" : "error" };
+  const name = typeof e === "object" && e !== null && "name" in e ? String(e.name) : "";
+  const retry =
+    e instanceof ApiError
+      ? e.detail.retryable === true || e.status === 429 || e.status === 503
+      : name === "TimeoutError" || isLostConnection(e instanceof Error ? e.message : String(e));
+  return { line: `Undo failed: ${errorLine(e)}`, kind: retry ? "retry" : "error" };
 }
 
 /** The toast's Undo of a rejection: each key waits again at the hash it was rejected with
  *  (`reopen`), and `after` follows the answer, so the list is read again. A failure that
  *  may pass comes back with its Undo, as a delete's does. */
-function undoRejection(scope: Scope, hashes: Record<string, string>, after: () => void): ToastAction {
+function undoRejection(scope: Scope, hashes: Record<string, string>, rejected: string, after: () => void): ToastAction {
   const keys = Object.keys(hashes);
   return {
     label: "Undo",
     run: () => {
       decideProposals(scope, keys, "reopen", hashes)
         .then((r) => {
-          const said = reopenedLine(keys, r);
+          const said = reopenedLine(keys, r, rejected);
           toast(said.line, said.all ? "ok" : "info");
         })
         .catch((e) => {
@@ -137,7 +143,7 @@ function undoRejection(scope: Scope, hashes: Record<string, string>, after: () =
               failed.line,
               "info",
               e,
-              failed.kind === "retry" ? { action: undoRejection(scope, hashes, after) } : {},
+              failed.kind === "retry" ? { action: undoRejection(scope, hashes, rejected, after) } : {},
             );
         })
         .finally(after);
@@ -680,7 +686,7 @@ export function ProposalsPanel() {
         // or not one this caller decides here: the words of a code this build knows, else
         // the server's sentence.
         toast(
-          `Not decided: ${UNDECIDED.get(result?.code ?? "") ?? (result?.reason || "it is no longer a proposal")}`,
+          `Not decided: ${codeWords(result?.code, words.reject.done) ?? (result?.reason || "it is no longer a proposal")}`,
           "info",
         );
       else {
@@ -696,7 +702,7 @@ export function ProposalsPanel() {
         } else if (result?.status === "conflicted") toast(`${words.accept.done}; ${conflicts}`, "ok");
         else if (decision === "reject")
           toast(words.reject.done, "ok", {
-            action: undoRejection(scope, read, () => {
+            action: undoRejection(scope, read, words.reject.done, () => {
               useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
               setReload((n) => n + 1);
             }),
@@ -1422,13 +1428,18 @@ const UNDECIDED = new Map([
   ["value_refused", "An earlier deletion refuses this text. Delete the proposal."],
   ["checks_required", "A required suite's checks are not satisfied for this text."],
   ["not_writer", "Only its writer decides this here; an administrator decides the rest."],
-  ["not_rejected", "Not dropped, so there is nothing to bring back."],
 ]);
+
+/** The words of `code`, with `not_rejected` in `rejected`, the panel's word for a rejection. */
+function codeWords(code: string | undefined, rejected: string): string | undefined {
+  if (code === "not_rejected") return `Not ${rejected.toLowerCase()}, so there is nothing to bring back.`;
+  return UNDECIDED.get(code ?? "");
+}
 
 /** Why `proposal` was left undecided: the words of its result's code, or the server's
  *  sentence for a code this build does not know and for a server a release behind, which
  *  sends none. */
-function undecidedWords(result: ProposalDecision | undefined, proposal: MemoryProposal): string {
+function undecidedWords(result: ProposalDecision | undefined, proposal: MemoryProposal, rejected: string): string {
   // The result names the key's newest row. Only when that is this proposal's own row did
   // someone decide it before this call reached it: another row holds the key once the
   // proposal is gone.
@@ -1436,7 +1447,7 @@ function undecidedWords(result: ProposalDecision | undefined, proposal: MemoryPr
     if (result.status === "active" || result.status === "conflicted") return "Already accepted.";
     if (result.status === "rejected") return "Already rejected.";
   }
-  return UNDECIDED.get(result?.code ?? "") ?? (result?.reason || "Not decided.");
+  return codeWords(result?.code, rejected) ?? (result?.reason || "Not decided.");
 }
 
 /** What a batch's answer left: how many of the proposals sent were decided, each one left
@@ -1502,6 +1513,7 @@ function BatchDialog({
   // The plan this dialog was mounted with: it is drawn until the dialog has closed.
   const [plan] = useState(batch);
   const accept = plan?.decision === "accept";
+  const rejectedWord = DECISION_WORDS[mine ? "mine" : "all"].reject.done;
   const proposals = plan?.proposals ?? [];
   const [reads, setReads] = useState<Record<string, Read>>({});
   const [reason, setReason] = useState("");
@@ -1573,7 +1585,7 @@ function BatchDialog({
             : {},
         undecided: sending
           .filter((p) => !byKey.get(p.memory_key)?.decided)
-          .map((p) => ({ key: p.memory_key, why: undecidedWords(byKey.get(p.memory_key), p) })),
+          .map((p) => ({ key: p.memory_key, why: undecidedWords(byKey.get(p.memory_key), p, rejectedWord) })),
         missed:
           plan.decision === "accept"
             ? decided
@@ -1599,10 +1611,11 @@ function BatchDialog({
   const undoRejected = async () => {
     if (!result || undo.busy) return;
     const keys = Object.keys(result.rejected);
-    setUndo({ busy: true, line: "", again: true });
+    // A retried Undo keeps the line of the last one while it runs.
+    setUndo((last) => ({ ...last, busy: true }));
     try {
       const r = await decideProposals(scope, keys, "reopen", result.rejected);
-      setUndo({ busy: false, line: reopenedLine(keys, r).line, again: false });
+      setUndo({ busy: false, line: reopenedLine(keys, r, rejectedWord).line, again: false });
     } catch (e) {
       const failed = reopenFailure(e);
       setUndo({ busy: false, line: failed.line, again: failed.kind === "retry" });
@@ -1610,10 +1623,10 @@ function BatchDialog({
     // The list is read again.
     onAnswered([]);
   };
-  // Once the Undo answers, the focus it held goes to Close.
+  // Once the Undo answers and is not offered again, the focus it held goes to Close.
   useEffect(() => {
-    if (undo.line) close.current?.focus();
-  }, [undo.line]);
+    if (undo.line && !undo.again) close.current?.focus();
+  }, [undo.line, undo.again]);
 
   // The plan's buttons leave with the plan: Close takes the focus they held.
   useEffect(() => {
@@ -1624,7 +1637,9 @@ function BatchDialog({
   return (
     <Modal
       open={batch !== null}
-      onOpenChange={(open) => !open && !busy && onClose()}
+      // Escape, an outside click and the header's close wait for the call that runs, so its
+      // answer is not lost.
+      onOpenChange={(open) => !open && !busy && !undo.busy && onClose()}
       title={`${verb} ${mine ? "memories" : "proposals"}`}
       description={planWords}
       className="w-full max-w-[720px]"

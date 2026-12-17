@@ -11,7 +11,7 @@ import { FOUND_NOTE } from "../../lib/citationReasons";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { axeViolations } from "../../test/axe";
 import { CorrectionDetail } from "./CorrectionDetail";
-import { acceptConfirmText, PLAN_CHANGED, PLAN_STALE_WARNING } from "./CorrectionPlan";
+import { PLAN_CHANGED, PLAN_STALE_WARNING } from "./CorrectionPlan";
 
 // An accept asks first: the person answers Accept and publish unless a test says otherwise.
 vi.mock("../../components/ConfirmDialog", async (original) => ({
@@ -321,23 +321,6 @@ describe("A correction's plan", () => {
 
   // Fails if a stray click on Accept and publish publishes: the person is asked first, and
   // Cancel sends nothing.
-  // Fails if the confirm of a plan an accept marks stale promises a publish, counts items an
-  // earlier accept published, or promises a procedure revision serves.
-  it("words the accept's confirm by what it would do", () => {
-    const fact = item({ item: "a" });
-    const done = item({ item: "b" });
-    const procedure = item({ item: "c", action: "procedure" });
-    expect(acceptConfirmText([fact, done, procedure], new Set(["b"]), true)).toBe(
-      `${PLAN_STALE_WARNING} An accept is not undone.`,
-    );
-    expect(acceptConfirmText([fact, done], new Set(["b"]), false)).toBe(
-      "1 item is published as shown, and readers are served it from now on. An accept is not undone: a later correction replaces what it published.",
-    );
-    expect(acceptConfirmText([fact, done, procedure], new Set(), false)).toBe(
-      "2 items are published as shown, and readers are served them from now on. 1 procedure revision is published as a new revision of its procedure, which may first run under test. An accept is not undone: a later correction replaces what it published.",
-    );
-  });
-
   it("asks before an accept, and Cancel sends nothing", async () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     const { ops } = await open(planned(), json({ correction: planned(), outcomes: [], reports: [] }), read(planned()));
@@ -347,6 +330,57 @@ describe("A correction's plan", () => {
     );
     expect(ops()).toEqual(["get"]);
     expect(accept()).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails if the confirm of a plan an accept marks stale promises a publish or names its
+  // button so, counts an item an earlier accept published, says a procedure revision is not
+  // served, or, with every item published, promises a publish instead of the open reports.
+  it("words the accept's confirm by what it would do", async () => {
+    const asked = async (held: Correction) => {
+      cleanup();
+      vi.mocked(confirmAction).mockClear();
+      vi.mocked(confirmAction).mockResolvedValueOnce(false);
+      await open(held);
+      await userEvent.click(accept());
+      await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+      const { title, message, confirmLabel } = vi.mocked(confirmAction).mock.calls[0][0];
+      return [title, message, confirmLabel];
+    };
+    expect(await asked(planned({ plan: [item({ target_changed: true })] }))).toEqual([
+      "Accept this plan?",
+      `${PLAN_STALE_WARNING} An accept is not undone.`,
+      "Accept",
+    ]);
+    const four = [
+      item({ item: "a" }),
+      item({ item: "b" }),
+      item({ item: "c", action: "procedure" }),
+      item({ item: "d", action: "procedure" }),
+    ];
+    const open2 = (["rep-1", "rep-2"] as const).map((id) => ({
+      report_id: id,
+      state: "open",
+      reason: "resolve_failed",
+    }));
+    const partly = planned({
+      plan_state: "partly_applied",
+      plan_items: 4,
+      applied_items: 1,
+      plan: four,
+      outcomes: [{ item: "b", state: "applied" }],
+      reports: open2,
+    });
+    expect(await asked(partly)).toEqual([
+      "Accept and publish this plan?",
+      "1 item is published as shown, and readers are served it from now on. 2 procedure revisions are published and served at once, and each stays under test until its procedure's evaluation keeps it or restores the graph before it. An accept is not undone: a later correction replaces what it published.",
+      "Accept and publish",
+    ]);
+    const settled = four.map((one) => ({ item: one.item, state: "applied" }));
+    expect(await asked({ ...partly, applied_items: 4, outcomes: settled })).toEqual([
+      "Accept this plan?",
+      "Every item is published. The accept resolves what it can of the 2 reports still open.",
+      "Accept",
+    ]);
   });
 
   // Fails if a rejection is sent with no reason, the page keeps the decision buttons on

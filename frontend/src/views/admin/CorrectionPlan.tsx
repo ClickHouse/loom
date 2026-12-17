@@ -70,16 +70,16 @@ const SOURCE_CHANGED = new Set(["superseded", "missing", "too_large"]);
 const DECIDABLE = new Set(["awaiting_review", "partly_applied"]);
 
 export const PLAN_STALE_WARNING =
-  "A target or a source changed since this plan was prepared. Accepting will mark it stale and publish nothing.";
+  "A target or a source changed since this plan was prepared. Accepting will mark it stale; an item another writer changed is not published.";
 export const PLAN_CHANGED = "The plan changed since you opened it. Read it again before accepting.";
 
-/** What the accept's confirm says: of a plan an accept would mark stale, that; else what
- *  it publishes of the items not published yet. A procedure revision may land under test,
- *  so it is not promised to serve. */
-export function acceptConfirmText(items: CorrectionPlanItem[], published: Set<string>, warned: boolean): string {
-  const after = "An accept is not undone: a later correction replaces what it published.";
+/** What the accept's confirm says: of a plan an accept would mark stale, that; of one with
+ *  every item published, that it settles the reports still open; else what it publishes of
+ *  the items not published yet. A procedure revision serves at once, under test. */
+function acceptConfirmText(left: CorrectionPlanItem[], openReports: number, warned: boolean): string {
   if (warned) return `${PLAN_STALE_WARNING} An accept is not undone.`;
-  const left = items.filter((item) => !published.has(item.item));
+  if (left.length === 0)
+    return `Every item is published. The accept resolves what it can of the ${openReports === 1 ? "report" : `${fmtInt(openReports)} reports`} still open.`;
   const procedures = left.filter((item) => item.action === "procedure").length;
   const facts = left.length - procedures;
   const said: string[] = [];
@@ -89,9 +89,9 @@ export function acceptConfirmText(items: CorrectionPlanItem[], published: Set<st
     );
   if (procedures > 0)
     said.push(
-      `${procedures === 1 ? "1 procedure revision is" : `${fmtInt(procedures)} procedure revisions are`} published as a new revision of its procedure, which may first run under test.`,
+      `${procedures === 1 ? "1 procedure revision is" : `${fmtInt(procedures)} procedure revisions are`} published and served at once, and ${procedures === 1 ? "it stays" : "each stays"} under test until its procedure's evaluation keeps it or restores the graph before it.`,
     );
-  return [...said, after].join(" ");
+  return [...said, "An accept is not undone: a later correction replaces what it published."].join(" ");
 }
 
 /** A revision's name: the head of its content hash. */
@@ -187,7 +187,8 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
   const reports = correction.reports ?? [];
   const published = new Set(outcomes.filter((o) => o.state === "applied").map((o) => o.item));
   // An accept judges only the items it has not published.
-  const warned = decidable && items.some((item) => !published.has(item.item) && staleNow(item));
+  const left = items.filter((item) => !published.has(item.item));
+  const warned = decidable && left.some(staleNow);
 
   useEffect(() => {
     // The buttons leave with the decision: the focus they held goes to the plan's heading.
@@ -197,11 +198,13 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
   const accept = async () => {
     if (inFlight.current) return;
     inFlight.current = true;
-    // An accept is not undone, so a stray click asks first.
+    // An accept is not undone, so a stray click asks first. One that publishes nothing new
+    // is not called a publish.
+    const publishes = !warned && left.length > 0;
     const yes = await confirmAction({
-      title: warned ? "Accept this plan?" : "Accept and publish this plan?",
-      message: acceptConfirmText(items, published, warned),
-      confirmLabel: "Accept and publish",
+      title: publishes ? "Accept and publish this plan?" : "Accept this plan?",
+      message: acceptConfirmText(left, reports.filter((report) => report.state === "open").length, warned),
+      confirmLabel: publishes ? "Accept and publish" : "Accept",
     });
     if (!yes || !mounted.current) {
       inFlight.current = false;
