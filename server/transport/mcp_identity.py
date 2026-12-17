@@ -40,9 +40,8 @@ from server.transport.mcp_runs import CallerSession
 _MCP_AGENT_BY_SESSION: TtlCache[CallerSession, str] = TtlCache(
     math.inf, name="transport.mcp_agents", maxsize=4096
 )
-# A caller keeps the agents of one part in this many of the cache's entries, so its
-# handshakes drop its own sessions, and another caller's only once this many callers are
-# each at their share.
+# A caller keeps the agents of one part in this many of the cache's entries: past it, its
+# handshakes drop its own least recently used sessions.
 # not a setting: the cache's cap is the knob, and the share is read from it at each handshake
 _CALLERS_AT_FULL_SHARE = 64
 # The caller of a key: every field but the session id.
