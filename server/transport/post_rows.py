@@ -30,9 +30,9 @@ log = logging.getLogger("server.transport.post_rows")
 
 # The most checks a stored answer records. A repeat asks each one again before it is
 # served, so the bound is the most gate checks a replay costs; a call past it stores no
-# answer and its repeat runs.
-# not a setting: a deployment that raised it would only make a replay cost more checks,
-# and one that lowered it would run more repeats again.
+# answer and its repeat runs. Raised, a replay costs more checks; lowered, more repeats
+# run again.
+# not a setting: it bounds what a replay costs, and no deployment gains from another value
 MAX_HANDLER_CHECKS = 32
 
 
