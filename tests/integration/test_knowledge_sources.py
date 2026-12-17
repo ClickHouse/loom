@@ -250,6 +250,9 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "flagged_pinned": 0,
         "unextracted": 0,
         "extract_error": "",
+        "slack_changes_reflected_at": "",
+        "slack_reply_edits_reflected_at": "",
+        "slack_old_reply_edits_reflected_at": "",
     }
 
     wrong = {"org": org, "namespace": ns, "name": name, "confirm": "x"}

@@ -23,6 +23,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from server.auth.fail_closed import marks_unverified
+from server.core.listed_names import quoted_scope
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision
 
 if TYPE_CHECKING:
@@ -104,7 +105,7 @@ async def authorize_op(
         if not await is_member(auth, org, namespace):
             raise
         if write_ceiling(auth, org, namespace) is None:
-            raise PermissionError(_claim_refusal(name, f"{org}/{namespace}")) from None
+            raise PermissionError(_claim_refusal(name, quoted_scope(org, namespace))) from None
         _member_write.set(True)
 
 

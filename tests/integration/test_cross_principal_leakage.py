@@ -261,6 +261,7 @@ _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "code.repo.add": "adding a repository is closed to a token scoped to namespaces",
     "code.repo.remote_branches": "the read that prepares code.repo.add",
     "erasure.export": "names a scope, not a namespace, so the gate has none to check",
+    "erasure.speaker_preview": "names a list of namespaces, which its handler checks one by one",
 }
 # blacklist / erasure / grants: each is seeded with a canary and probed as
 # tenant B. The id-addressed ops (blacklist.remove / sweep, erasure.status)
@@ -603,6 +604,12 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
     if "since" in model.model_fields and model.model_fields["since"].is_required():
         # A window that opens an hour before the call: the walk reaches an op that needs one.
         hints["since"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    if "identifiers" in model.model_fields:
+        # erasure.speaker_preview: one person, by email, in the namespace probed.
+        hints["namespaces"] = [namespace]
+        hints["identifiers"] = {"emails": ["canary@example.com"]}
+        # Its optional selection is the preview's own, not a worker source's resources.
+        del hints["selection"]
     out: dict[str, Any] = {}
     for fname, field in model.model_fields.items():
         literal = typing.get_args(field.annotation)
@@ -3139,7 +3146,10 @@ async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learn
 
         seen = (await post(ana, "memory.get_by_id", {"memory_id": memory_id})).json()
         assert (seen["origin"], seen["caller_participant"]) == ("meeting", True), seen
-        assert seen["review_actions"] == ["confirm"] and seen["review_refusals"] == {}, seen
+        assert seen["review_actions"] == ["confirm"], seen
+        # A reader is refused the edit and the mark-wrong a writer makes.
+        writer_only = {"correct": "writer_required", "reject": "writer_required"}
+        assert seen["review_refusals"] == writer_only, seen
         assert (seen["quote"]["link"], seen["quote"]["permalink"]) == ("", ""), seen["quote"]
         confirm = {"memory_id": memory_id, "action": "confirm"}
         confirm["if_match_sha256"] = seen["content_sha256"]
@@ -3148,7 +3158,7 @@ async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learn
         assert (out.json()["participant"], out.json()["namespace"]) == (True, ns_y), out.text
 
         other = (await post(cy, "memory.get_by_id", {"memory_id": memory_id})).json()
-        assert other["review_refusals"] == {"confirm": "not_participant"}, other
+        assert other["review_refusals"] == {"confirm": "not_participant", **writer_only}, other
         said = other["review_refusal_text"]["confirm"]
         assert cy in said and ana not in said, said  # Ana is named as the confirmer only
         refused = await post(cy, "decision.review", confirm)
