@@ -8,15 +8,18 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from server.erasure.store.census import namespace_tables
 from server.erasure.store.steps_pg import PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
 from tests.unit._pg_tables import migrated_sql
+from tests.unit.test_migrations_additive import _without_comments
 
 ROOT = Path(__file__).resolve().parents[2]
 _CREATE = re.compile(r"CREATE\s+(?:\w+\s+)*TABLE\s+(?:IF NOT EXISTS\s+)?([\w.]+)\s*\(", re.I)
-_ALTER = re.compile(r"ALTER\s+TABLE\s+(?:IF EXISTS\s+)?([\w.]+)([^;]*);", re.I)
-_ADD_COLUMN = re.compile(r"ADD\s+COLUMN\s+(?:IF NOT EXISTS\s+)?`?(\w+)", re.I)
+_ALTER = re.compile(r"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?([\w.\"]+)([^;]*);", re.I)
+_ADD_COLUMN = re.compile(r"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?[`\"]?(\w+)", re.I)
 
 _DERIVED = "derived from rows the check reads, or rebuilt from them"
 _REQUEST = "records an admitted request (telemetry, audit, usage), not the name's content"
@@ -26,9 +29,9 @@ _CONFIG = "shapes or refuses writes; holds no content and names no outside targe
 _TRANSIENT = "a short-lived claim or projection in Keeper"
 _STORED_ANSWER = (
     "a stored answer of a keyed call, served only to the subject, operation and key it "
-    "was stored for, so a later owner of the name reads none; row_namespace names the "
-    "namespace that held the row its call addressed, and the namespace erasure deletes "
-    "the org's stored answers"
+    "was stored for, so a later owner of the name is served no answer but one of its own "
+    "call; row_namespace names the namespace that held the row its call addressed, and "
+    "the namespace erasure deletes the org's stored answers"
 )
 _SOURCE_CONTROLS = (
     "a source's retention controls, changes or kept items: settings, ids and counts, no "
@@ -233,10 +236,32 @@ def _keyed_by_name(sql: str) -> set[str]:
         if any(_names_a_namespace(c) for c in re.findall(r"^\s*`?(\w+)`?\s", body, re.M)):
             out.add(m.group(1))
     # A column a later migration adds keys its table as one of its CREATE does.
-    for m in _ALTER.finditer(sql):
-        if any(_names_a_namespace(c) for c in _ADD_COLUMN.findall(m.group(2))):
-            out.add(m.group(1))
+    bare = _without_comments(sql)
+    parsed = 0
+    for m in _ALTER.finditer(bare):
+        added = [c for c in _ADD_COLUMN.findall(m.group(2)) if _names_a_namespace(c)]
+        if added:
+            out.add(m.group(1).replace('"', ""))
+            parsed += len(added)
+    every = [c for c in _ADD_COLUMN.findall(bare) if _names_a_namespace(c)]
+    assert parsed == len(every), f"a namespace column added outside a statement read here: {every}"
     return out
+
+
+def test_a_namespace_column_an_alter_table_adds_keys_its_table() -> None:
+    sql = (
+        "CREATE TABLE IF NOT EXISTS loom.a (\n    id text\n);\n"
+        "-- as ALTER TABLE loom.other did\n"
+        "ALTER TABLE loom.a ADD COLUMN IF NOT EXISTS row_namespace text, ADD COLUMN note text;\n"
+        'ALTER TABLE IF EXISTS ONLY "loom"."b" ADD COLUMN note text, ADD COLUMN "ns_owner" text;\n'
+        "ALTER TABLE loom.c ADD COLUMN note text;\n"
+    )
+    assert _keyed_by_name(sql) == {"loom.a", "loom.b"}
+
+
+def test_a_namespace_column_added_outside_a_statement_read_here_fails() -> None:
+    with pytest.raises(AssertionError, match="outside a statement read here"):
+        _keyed_by_name("EXECUTE 'ALTER TABLE ' || t || ' ADD COLUMN row_namespace text';")
 
 
 def test_every_clickhouse_table_keyed_by_namespace_is_read_or_exempt() -> None:
