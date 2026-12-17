@@ -562,11 +562,11 @@ up, since a resend leaves the highest version: a failed send retries its jobs wi
 attempts cap. When ClickHouse refused nothing the loop stops for the pass and the jobs are
 due again after `LOOM_PG_DELIVERY_INTERVAL_SECONDS`; any other failure retries them after a
 backoff that doubles from that interval up to 300 s, and the loop goes on with the next
-kind. A round refused for a value of its rows, by the driver or by one of the server's parse
-and out-of-range codes (`ch_errors.refused_a_row`), is first sent again in halves, each
-halved again while so refused, so the rows of one job ClickHouse cannot store hold back only
-that job. A pass that claimed a job is not idle, and its row in `loom.worker_status` counts
-the jobs claimed, completed and released for a retry.
+kind. A round refused for a value of its rows, by the driver or by the server
+(`ch_errors.refused_a_row`), is first sent again in halves, each halved again while so
+refused, so the rows of one job ClickHouse cannot store hold back only that job. A pass that
+claimed a job is not idle, and its row in `loom.worker_status` counts the jobs claimed,
+completed and released for a retry.
 Each kind has a backlog source, its kind less `.publish`: its ready and running jobs
 counted through `jobs_due` and the age of the oldest org's next job
 (`pg_publish_jobs.backlog`), none parked. The retention worker sweeps its done and

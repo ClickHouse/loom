@@ -68,10 +68,7 @@ def test_the_edges_of_the_range_are_accepted() -> None:
     assert (written.valid_at, written.valid_to) == (first, last)
 
 
-@pytest.mark.parametrize("at", [datetime(1900, 1, 1), datetime(2106, 2, 7, 6, 28, 16)])
-def test_a_decision_time_its_record_cannot_hold_is_refused(at: datetime) -> None:
-    """decision.record writes its memory row before its record, so the time is refused
-    before either."""
+def _decision(**over: Any) -> DecisionRecordInput:
     body = {
         "org": "o",
         "namespace": "n",
@@ -81,8 +78,18 @@ def test_a_decision_time_its_record_cannot_hold_is_refused(at: datetime) -> None
         "reasoning": "r",
         "outcome": "x",
     }
+    return DecisionRecordInput.model_validate(body | over)
+
+
+@pytest.mark.parametrize("at", [datetime(1900, 1, 1), datetime(2106, 2, 7, 6, 28, 16)])
+def test_a_decision_time_its_record_cannot_hold_is_refused(at: datetime) -> None:
+    """decision.record writes its memory row before its record, so the time is refused
+    before either."""
     with pytest.raises(ValidationError, match="between 1970 and 2106"):
-        DecisionRecordInput.model_validate(body | {"valid_at": at})
+        _decision(valid_at=at)
+
+
+def test_a_decision_time_at_the_first_edge_or_omitted_is_accepted() -> None:
     first = datetime(1970, 1, 1, tzinfo=UTC)
-    assert DecisionRecordInput.model_validate(body | {"valid_at": first}).valid_at == first
-    assert DecisionRecordInput.model_validate(body).valid_at is None
+    assert _decision(valid_at=first).valid_at == first
+    assert _decision().valid_at is None
