@@ -1481,6 +1481,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `retention_pending` | `int` | Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. |
 | `pending_changes` | `list[PendingChange]` | Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. |
 | `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
+| `follow_store` | `bool` | Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always removed. |
+| `store_check` | `StoreCheck \| None` | Recording sources, namespace admins only: the Zoom check follow_store is turned on against; absent for everyone else and for another kind. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
 | `optout_reaction` | `str` | slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's controls cannot be read. |
 | `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
@@ -1689,6 +1691,8 @@ Set, preview or cancel one source's retention: a partial update.
 | `dry_run` | `bool` | `False` | Answer would_delete and a preview_sha256, and write nothing. |
 | `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document. |
 | `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same values. |
+| `follow_store` | `bool \| None` | `None` | Recording sources: delete copies of transcripts Zoom deleted; turning it on needs a finished store check; unset leaves it. |
+| `start_store_check` | `bool` | `False` | Recording sources: start a store check, or answer the one running; writes nothing else; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1702,6 +1706,8 @@ Set, preview or cancel one source's retention: a partial update.
 | `previous` | `RetentionValues \| None` | The values in force before a call that changed them at once; null otherwise. |
 | `restored` | `str` | What a cancel kept, as a sentence. |
 | `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
+| `follow_store` | `bool` | Whether copies of transcripts Zoom deleted are deleted, in force now. |
+| `store_check` | `StoreCheck \| None` | The source's Zoom check, answered to a call that starts one or turns follow_store on; null otherwise. |
 
 ## `knowledge.source.set_rules`
 

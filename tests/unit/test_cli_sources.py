@@ -328,6 +328,21 @@ def test_show_prints_an_admins_view_with_a_cancel_command_that_reads_back(
     assert lines[6].startswith("Deferred by legal holds: 2 (")
 
 
+def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _admin_view() | {"follow_store": False, "recording_links": True}
+    wired(ScriptedServer(knowledge_source_inspect=[view | {"store_check": _check("done")}]))
+    code, out, _ = _run(capsys, "show")
+    lines = out.splitlines()
+    assert code == 0
+    assert lines[2] == "  2 documents have no date and are kept."
+    assert lines[3] == "Delete transcripts Zoom has deleted: off."
+    assert "Zoom check" in lines[4]
+    assert lines[5].startswith("Pending pc_31 (retention)")
+    assert lines[7] == "Recording links: on."
+
+
 @pytest.mark.parametrize(
     ("kind", "scope", "clause"),
     [
@@ -1251,3 +1266,245 @@ def test_an_email_rule_the_token_cannot_check_prints_the_missing_scope(
     )
     code, _, err = _run(capsys, "rules", "add", "--email", "ana@acme.com", "--dry-run")
     assert code == 1 and "users:read.email" in err
+
+
+# ---- the Zoom check and follow-the-store ----
+
+
+def _body_keys(sent: dict[str, Any]) -> set[str]:
+    """The keys of a body the command chose: not the identity every call carries."""
+    return set(sent) - {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
+
+
+def _check(state: str, **over: Any) -> dict[str, Any]:
+    return {
+        "state": state,
+        "checked": 512,
+        "total": 1030,
+        "missing_at_store": 412,
+        "started_at": "2026-12-12T10:00:00Z",
+        "finished_at": "2026-12-13T09:00:00Z" if state in ("done", "stale") else None,
+        "usable_until": "2026-12-20T09:00:00Z" if state in ("done", "stale") else None,
+        "error": "",
+        **over,
+    }
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("--check-store", "--retention-days", "30"),
+        ("--check-store", "--follow-store"),
+        ("--check-store", "--dry-run"),
+        ("--cancel-pending", "pc_31", "--check-store"),
+        ("--cancel-pending", "pc_31", "--no-follow-store"),
+    ],
+)
+def test_the_store_flags_that_do_not_go_together_exit_2_with_no_request(
+    wired: Wire, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...]
+) -> None:
+    server = wired(ScriptedServer())
+    code, _, err = _run(capsys, "retention", *flags)
+    assert code == 2 and err and not server.bodies
+
+
+def test_follow_store_and_no_follow_store_are_refused_by_the_parser(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(ScriptedServer())
+    with pytest.raises(SystemExit) as e:
+        _run(capsys, "retention", "--follow-store", "--no-follow-store")
+    assert e.value.code == 2 and not server.bodies
+
+
+def test_check_store_sends_the_start_alone_and_prints_the_state(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    running = _check("running", checked=0)
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(changed=True, store_check=running)],
+            knowledge_source_inspect=[_inspect()],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--check-store")
+    assert code == 0
+    (sent,) = server.sent(SET)
+    assert {k: v for k, v in sent.items() if k in _body_keys(sent)} == {
+        "name": NAME,
+        "start_store_check": True,
+    }
+    assert "Checking Zoom: 0 of 1,030 transcripts." in out
+
+
+def test_a_follow_store_dry_run_prints_the_apply_command_with_the_switch(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    done = _check("done")
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[
+                _answer(store_check=done, would_delete=_would(412) | {"store_check": done})
+            ],
+            knowledge_source_inspect=[_inspect()],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--follow-store", "--dry-run")
+    assert code == 0 and server.sent(SET)[0]["follow_store"] is True
+    assert "Zoom no longer has 412 of 1,030 transcripts." in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply) == {
+        "name": NAME,
+        "follow_store": True,
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
+
+
+def test_a_follow_store_confirm_that_opens_a_change_names_what_it_deletes(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    change = {
+        "id": "pc_32",
+        "cause": "store_check",
+        "by_type": {"meeting_transcript": 1},
+        "deletes_at": "2026-12-13T15:05:00Z",
+    }
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(changed=True, pending_change=change)],
+            knowledge_source_inspect=[_inspect()],
+        )
+    )
+    code, out, _ = _run(
+        capsys, "retention", "--follow-store", "--confirm", NAME, "--preview-sha256", HASH
+    )
+    assert code == 0 and "Retention change" not in out
+    assert out.splitlines()[0] == (
+        "Change pc_32 turns on deleting transcripts Zoom deleted: "
+        "1 meeting transcript will be deleted at 2026-12-13 15:05 UTC."
+    )
+    assert "--cancel-pending pc_32" in out
+
+
+def test_a_follow_store_dry_run_with_no_check_prints_the_command_that_starts_one(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(store_check=_check("none", checked=0))],
+            knowledge_source_inspect=[_inspect()],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--follow-store", "--dry-run")
+    assert code == 0
+    start = out.splitlines()[-1].removeprefix("Start one with: ")
+    assert _retention_body(start) == {"name": NAME, "start_store_check": True}
+
+
+def test_store_check_required_prints_the_command_that_starts_one(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refused = _refused(
+        409,
+        "PRECONDITION_FAILED",
+        reason="store_check_required",
+        store_check=_check("none", checked=0),
+    )
+    wired(ScriptedServer(knowledge_source_set_retention=[refused]))
+    code, _, err = _run(capsys, "retention", "--follow-store", "--confirm", NAME)
+    assert code == 1
+    assert err.strip() == (
+        "Loom needs a finished Zoom check first. Start one with: "
+        "loom sources retention --namespace legal --name board-calls --check-store --org acme"
+    )
+
+
+def test_no_follow_store_prints_what_it_keeps(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(changed=True, follow_store=False)],
+            knowledge_source_inspect=[_inspect()],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--no-follow-store")
+    assert code == 0 and server.sent(SET)[0]["follow_store"] is False
+    assert "board-calls keeps transcripts Zoom deleted." in out
+
+
+@pytest.mark.parametrize("following", [True, False], ids=["following", "not-following"])
+def test_a_no_follow_store_dry_run_says_what_it_keeps_and_deletes_nothing(
+    wired: Wire, capsys: pytest.CaptureFixture[str], following: bool
+) -> None:
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(follow_store=following)],
+            knowledge_source_inspect=[_inspect()],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--no-follow-store", "--dry-run")
+    sent = server.sent(SET)[0]
+    assert code == 0 and sent["follow_store"] is False and sent["dry_run"] is True
+    assert "Retention of" not in out
+    if not following:
+        assert (
+            out.strip() == "board-calls keeps transcripts Zoom deleted already; nothing to change."
+        )
+        return
+    assert out.splitlines()[0] == (
+        "board-calls would keep transcripts Zoom deleted; turning this off deletes nothing."
+    )
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply) == {"name": NAME, "follow_store": False}
+
+
+@pytest.mark.parametrize(
+    ("following", "check", "line"),
+    [
+        (False, _check("running"), "Checking Zoom: 512 of 1,030 transcripts."),
+        (
+            False,
+            _check("done"),
+            "Zoom check finished: Zoom no longer has 412 of 1,030 transcripts. Turn on "
+            "deletion from this check until 2026-12-20: loom sources retention --namespace "
+            "legal --name board-calls --follow-store --dry-run --org acme",
+        ),
+        (
+            False,
+            _check("failed", error="Zoom refused the credential: rotate it."),
+            "Zoom check stopped: Zoom refused the credential: rotate it. Check again: loom "
+            "sources retention --namespace legal --name board-calls --check-store --org acme",
+        ),
+        (
+            False,
+            _check("stale"),
+            "The Zoom check is older than 7 days. Check again: loom sources retention "
+            "--namespace legal --name board-calls --check-store --org acme",
+        ),
+        (True, _check("done"), None),
+        (True, _check("failed", error="Zoom refused the credential: rotate it."), None),
+        (True, _check("stale"), None),
+    ],
+    ids=["running", "done", "failed", "stale", "following", "following-failed", "following-stale"],
+)
+def test_show_prints_the_switch_and_the_store_check(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    following: bool,
+    check: dict[str, Any],
+    line: str | None,
+) -> None:
+    view = _inspect(retention_days=0, retention_scope="all", follow_store=following)
+    wired(ScriptedServer(knowledge_source_inspect=[view | {"store_check": check}]))
+    code, out, _ = _run(capsys, "show")
+    lines = out.splitlines()
+    assert code == 0
+    assert f"Delete transcripts Zoom has deleted: {'on' if following else 'off'}." in lines
+    kept = "while Zoom has them" if following else "until someone deletes them in Loom"
+    assert any(kept in x for x in lines), lines
+    if line is None:
+        assert not any("Zoom check" in x or "--check-store" in x for x in lines)
+    else:
+        assert line in lines

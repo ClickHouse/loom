@@ -3154,6 +3154,10 @@ class KnowledgeSettings(BaseModel):
     # at once (what a released legal hold let go beyond one pass's share); a pass with
     # nothing left waits the worker's 900 s interval.
     knowledge_source_governance_behind_interval_seconds: int = Field(default=30, ge=1)
+    # Seconds the store check waits after a pass that left checking to do (a check or a
+    # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
+    # interval.
+    knowledge_store_check_behind_interval_seconds: int = Field(default=15, ge=1)
     # Documents one pass fetches, writes, retires or mines for decisions across the
     # namespace sources; the rest wait for the next pass. Also the documents the turns a
     # sync request starts may fetch, write or retire in one sync interval, all of them
