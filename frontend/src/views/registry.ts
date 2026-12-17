@@ -30,7 +30,6 @@ export const VIEW_LOADERS = {
   "admin:suites": () => import("./admin/Suites"),
   "admin:activity": () => import("./admin/Audit"),
   "admin:usage": () => import("./admin/Spending"),
-  "admin:agents": () => import("./admin/Agents"),
   "admin:users": () => import("./admin/Users"),
   "admin:orgs": () => import("./admin/Orgs"),
   "admin:settings": () => import("./admin/DeploymentSettings"),

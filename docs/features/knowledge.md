@@ -555,7 +555,7 @@ it or an org admin requests.
 
 The sources of a collection left with no reader keep syncing: Loom retires none of them.
 The status of any user erasure in the org (`erasure.status`, and the details of an erasure
-on the dashboard's Erasures page) names them, as the org stands when it is read
+on the Erasures tab of the dashboard's Holds and erasures page) names them, as the org stands when it is read
 ([sources left without a reader](./memory/retention-and-erasure.md#sources-left-without-a-reader)).
 An org admin then erases the collection with a `namespace` erasure, or asks a platform
 admin to grant it a reader.
@@ -4954,8 +4954,9 @@ opens it.
 
 ### Moving documents
 
-In the dashboard, **Move to…** on a document row or selection offers the places the
-person writes, namespaces and collections alike, **My files** included. It moves the
+In the dashboard, **Move to…** on a document row or selection offers the collections the
+person writes, **My files**, and the namespace picked at the top when the person adds
+documents there; never the place the documents are in. It moves the
 documents: each document lives in one place. Before confirmation it says who can read
 them at the destination. In **All documents** or an everywhere search, a selection
 must come from one place; each row uses its own place. Cancelling before confirmation

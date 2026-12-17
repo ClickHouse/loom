@@ -773,11 +773,13 @@ written by a build that keeps no census. The receipt's fields:
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
   names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
   `loom authority migrate` pre-copy while one exists, `objects.document_originals` for the
-  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a
+  document bucket in a namespace scope (and, under the Postgres authority,
+  `objects.code_scip_parts` for its compiler-tier upload parts there), and
+  `provider_rebuild_copies` summed over a
   provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
   no org column). A count is every row of the scope, a tombstoned one too ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
-  `objects.document_originals` counts a first listing page, so it reads as "at least".
+  Each `objects.` count is a first listing page, so it reads as "at least".
 - `purge`: true, as every saga deletes its scope's rows; a lightweight delete's bytes stay
   on disk until a merge or the compaction pass removes them (see "Deleted, never tombstoned"
   above). False on a row an older build wrote, whose saga may have tombstoned them.
@@ -1079,14 +1081,14 @@ answer say what changed in the sources since. How matching, the bounds and the a
 
 **Every action on every surface.**
 
-| Surface    | Preview a person's words                                                             |
-| ---------- | ------------------------------------------------------------------------------------ |
-| API        | `POST /v1/erasure.speaker_preview`                                                   |
-| MCP        | `loom_op`                                                                            |
-| Python     | `agent.erasure.speaker_preview(namespaces=[...], emails=[...])`                      |
-| TypeScript | `client.call("erasure.speaker_preview", ...)`                                        |
-| CLI        | `loom erasure speaker preview --namespace eng --email ana@acme.com --save ana.json`  |
-| Dashboard  | Audit log, Erasures, **Erase data**, then **A person's words in meetings and chats** |
+| Surface    | Preview a person's words                                                                      |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| API        | `POST /v1/erasure.speaker_preview`                                                            |
+| MCP        | `loom_op`                                                                                     |
+| Python     | `agent.erasure.speaker_preview(namespaces=[...], emails=[...])`                               |
+| TypeScript | `client.call("erasure.speaker_preview", ...)`                                                 |
+| CLI        | `loom erasure speaker preview --namespace eng --email ana@acme.com --save ana.json`           |
+| Dashboard  | Holds and erasures, Erasures, **Erase data**, then **A person's words in meetings and chats** |
 
 The CLI prints what could not be checked first, then one line per document ending with
 its `NS/ADDRESS`, name-only matches first; `--skip-document NS/ADDRESS` leaves that
@@ -1171,14 +1173,14 @@ preview names the source and does not search it, and a speaker erasure does not 
 those copies; later syncs drop the person's turns. Erasing the namespace, which covers
 its mirrors, removes the copies.
 
-| Surface    | Erase a person's words                                                                        |
-| ---------- | --------------------------------------------------------------------------------------------- |
-| API        | `POST /v1/erasure.request` with `scope_type` `speaker`                                        |
-| MCP        | `loom_op`                                                                                     |
-| Python     | `agent.erasure.request_speaker_from_preview({"request": ..., "answer": ...}, requester=...)`  |
-| TypeScript | `client.call("erasure.request", ...)`                                                         |
-| CLI        | `loom erasure speaker erase --preview-file ana.json --confirm erase`                          |
-| Dashboard  | Audit log, Erasures, **Erase data**, **A person's words in meetings and chats**, **Continue** |
+| Surface    | Erase a person's words                                                                                 |
+| ---------- | ------------------------------------------------------------------------------------------------------ |
+| API        | `POST /v1/erasure.request` with `scope_type` `speaker`                                                 |
+| MCP        | `loom_op`                                                                                              |
+| Python     | `agent.erasure.request_speaker_from_preview({"request": ..., "answer": ...}, requester=...)`           |
+| TypeScript | `client.call("erasure.request", ...)`                                                                  |
+| CLI        | `loom erasure speaker erase --preview-file ana.json --confirm erase`                                   |
+| Dashboard  | Holds and erasures, Erasures, **Erase data**, **A person's words in meetings and chats**, **Continue** |
 
 How the steps, suppression, holds and recovery work:
 [speaker erasure](../../architecture/speaker-erasure.md#the-erasure).
@@ -1216,14 +1218,14 @@ hold is released. A namespace keeps at most 10,000 entries; an erasure past that
 sx_41a2c9e0b7d1`, or **Remove…** and type the entry id. The audit log records the
    removal.
 
-| Surface    | List the words kept out                                | Remove an entry                                                               |
-| ---------- | ------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| API        | `POST /v1/erasure.suppressions_list`                   | `POST /v1/erasure.suppressions_remove`                                        |
-| MCP        | `loom_op`                                              | not listed: a namespace admin removes it on the dashboard or the CLI          |
-| Python     | `agent.erasure.suppressions_list(namespace="eng")`     | `agent.erasure.suppressions_remove(namespace="eng", entry_id=ID, confirm=ID)` |
-| TypeScript | `client.call("erasure.suppressions_list", ...)`        | `client.call("erasure.suppressions_remove", ...)`                             |
-| CLI        | `loom erasure suppressions list --namespace eng`       | `loom erasure suppressions remove ID --namespace eng --confirm ID`            |
-| Dashboard  | Audit log, Erasures, **Words kept out after erasures** | **Remove…** on the entry                                                      |
+| Surface    | List the words kept out                                         | Remove an entry                                                               |
+| ---------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| API        | `POST /v1/erasure.suppressions_list`                            | `POST /v1/erasure.suppressions_remove`                                        |
+| MCP        | `loom_op`                                                       | not listed: a namespace admin removes it on the dashboard or the CLI          |
+| Python     | `agent.erasure.suppressions_list(namespace="eng")`              | `agent.erasure.suppressions_remove(namespace="eng", entry_id=ID, confirm=ID)` |
+| TypeScript | `client.call("erasure.suppressions_list", ...)`                 | `client.call("erasure.suppressions_remove", ...)`                             |
+| CLI        | `loom erasure suppressions list --namespace eng`                | `loom erasure suppressions remove ID --namespace eng --confirm ID`            |
+| Dashboard  | Holds and erasures, Erasures, **Words kept out after erasures** | **Remove…** on the entry                                                      |
 
 A speaker erasure's **Details** links to the panel (**Words kept out**) when the erasure
 reached the selected namespace. How an entry is read and removed: [speaker erasure](../../architecture/speaker-erasure.md#words-kept-out).
@@ -1323,7 +1325,7 @@ numbers restart in each namespace, so a hold is addressed by its namespace and i
 | Python     | `agent.client.knowledge.legal_hold_place(...)`, `legal_hold_list`, `legal_hold_get` | `legal_hold_update`, `legal_hold_release`          |
 | TypeScript | `client.call("knowledge.legal_hold.place", ...)`                                    | `client.call("knowledge.legal_hold.release", ...)` |
 | CLI        | `loom holds place`, `loom holds list`, `loom holds show`                            | `loom holds update`, `loom holds release`          |
-| Dashboard  | Admin, Legal holds                                                                  | the hold's panel, **Release…**                     |
+| Dashboard  | Admin, Holds and erasures, Legal holds                                              | the hold's panel, **Release…**                     |
 
 **What waits on a hold.** A background deletion that meets a held document (a sync's
 retirement of a document gone from its store, a removed source's documents, an assigned

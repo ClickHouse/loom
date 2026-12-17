@@ -289,7 +289,7 @@ _COPY_RULE_PERSON = (
 )
 # It names no reading op: a read-only connection routes no admin op, so none would reach.
 _LEGAL_HOLD_PERSON = (
-    "only a namespace admin changes or releases a legal hold, on the Legal holds page or "
+    "only a namespace admin changes or releases a legal hold, on the Holds and erasures page or "
     "with loom holds: tell the user"
 )
 # One text for both group edits: a maintainer makes them outside the chat.
@@ -335,8 +335,9 @@ _INSTEAD: dict[str, str] = {
         "the user, and read the counts with knowledge.source.inspect"
     ),
     "erasure.suppressions_remove": (
-        "a namespace admin removes a words-kept-out entry on the Erasures page, under Words "
-        "kept out after erasures, or with `loom erasure suppressions remove`: tell the user"
+        "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
+        "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
+        "remove`: tell the user"
     ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
