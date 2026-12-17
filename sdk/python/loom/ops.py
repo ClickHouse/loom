@@ -21417,6 +21417,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     copies_delete_at: NotRequired[str]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     notice: NotRequired[str]
+    optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]
 
 

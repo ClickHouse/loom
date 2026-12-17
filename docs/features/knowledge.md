@@ -2422,8 +2422,10 @@ unthreaded message that carries it; Loom removes the ones it holds, with their d
 at each channel's next read, within a day. The token needs `reactions:read`
 (`BAD_CONFIG`, `reason` `scope_missing`). A new reaction needs `confirm`, the source's
 name: without it the update answers `CONFIRM_REQUIRED` with the source's `documents`,
-since Loom cannot count the threads that carry it before it reads Slack. A removal a
-legal hold defers is cancelled if the reaction is cleared before the hold ends, and still
+since Loom cannot count the threads that carry it before it reads Slack. The update
+answers `optout_reaction`, the reaction it stored (`""` when it cleared one), or null
+when the reaction was already that, and its audit row names the reaction only when it
+changed. A removal a legal hold defers is cancelled if the reaction is cleared before the hold ends, and still
 happens if the source was removed. Clearing it brings removed threads back at their
 channel's next read. The notice names the reaction once set, and `list` and `inspect`
 answer it to every reader as `optout_reaction`; Source details lists it as the last row of

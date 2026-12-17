@@ -19,8 +19,11 @@ from server.knowledge.app import slack_sources
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.source_controls import SOURCE_CONTROLS_MIGRATION
-from tests.unit.slack_fake import SCOPES
+from server.knowledge.domain.source_controls import (
+    SOURCE_CONTROLS_MIGRATION,
+    ControlsUnreadable,
+)
+from tests.unit.slack_fake import OTHER_TOKEN, SCOPES, TEAM
 from tests.unit.test_knowledge_source_slack import (
     LINK,
     TITLE,
@@ -33,6 +36,7 @@ from tests.unit.test_knowledge_source_slack import (
 )
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
+from tests.unit.test_knowledge_sources import NS, ORG
 
 NAME = "eng-slack"
 
@@ -88,15 +92,16 @@ def test_a_confirmed_reaction_is_written_asks_for_a_turn_and_changes_the_notice(
     assert (row["optout_reaction"], row["retention_days"]) == ("no_entry_sign", 30)
     assert _detail(world)["requested_at"]
     assert out.notice == _notice(retention_days=30, optout_reaction="no_entry_sign")
+    assert out.optout_reaction == "no_entry_sign"
     subject = app.source_update_audit_subject(body, out.model_dump())
     assert subject["optout_reaction"] == "no_entry_sign"
-    # The same name again needs no confirm and writes nothing.
+    # The same name again needs no confirm, writes nothing and is no change to audit.
     world.slack.requests.clear()
-    again = asyncio.run(
-        app.handle_knowledge_source_update(_update(optout_reaction="no_entry_sign"))
-    )
+    same = _update(optout_reaction="no_entry_sign")
+    again = asyncio.run(app.handle_knowledge_source_update(same))
     assert world.controls[NAME]["version"] == row["version"] and world.slack.requests == []
-    assert again.notice == out.notice
+    assert again.notice == out.notice and again.optout_reaction is None
+    assert "optout_reaction" not in app.source_update_audit_subject(same, again.model_dump())
 
 
 def test_clearing_the_reaction_needs_no_confirm_and_the_notice_drops_it(world: _World) -> None:
@@ -142,6 +147,32 @@ def test_unreadable_controls_refuse_a_reaction_and_answer_no_notice(world: _Worl
         )
     )
     assert listed.sources[0].notice == "" and listed.sources[0].optout_reaction == ""
+
+
+def test_controls_unreadable_under_the_lease_refuse_with_nothing_written(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when controls that turn unreadable between the probe and the lease answer a
+    500, or after the source row was written."""
+    src = _added(world)
+    _with_reactions(world)
+    world.set_controls(src, retention_days=30)
+    real = slack_sources.source_controls.stored_controls
+    reads: list[str] = []
+
+    async def stored_controls(src: Any, **kw: Any) -> Any:
+        reads.append(src.name)
+        if len(reads) > 1:  # the read under the lease
+            raise ControlsUnreadable("a later build's scope")
+        return await real(src, **kw)
+
+    monkeypatch.setattr(slack_sources.source_controls, "stored_controls", stored_controls)
+    before, controls = dict(world.store.rows), dict(world.controls[NAME])
+    body = _update(optout_reaction="no_entry_sign", confirm=NAME, mine_decisions=False)
+    detail = _refusal(app.handle_knowledge_source_update(body))
+    assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "retention_unreadable")
+    assert len(reads) == 2
+    assert world.store.rows == before and world.controls[NAME] == controls
 
 
 def test_list_and_inspect_name_the_retention_and_the_reaction(world: _World) -> None:
@@ -227,3 +258,52 @@ def test_a_refused_token_answers_credential_refused_for_a_rule(world: _World) ->
     rule = Rule("r_1", kind, value, keys, "", "", world.now[0])
     detail = _refusal(slack_sources.require_rule_scopes("xoxb-test-fake-bot-token-one", [rule]))
     assert detail["code"] == "CREDENTIAL_REFUSED"
+
+
+def test_an_add_writes_its_retention_and_a_slack_id_rule_before_the_source_goes_active(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the source row is written before its controls or its rules, so a first
+    turn could run without them, or when a rule by Slack id asks Slack for a scope."""
+    from server.knowledge.store import source_rules as rules_store
+
+    written: list[tuple[dict[str, Any], bool, bool]] = []
+
+    async def first_no(*_: Any, **__: Any) -> int:
+        return 1
+
+    async def insert(rows: Any, **_: Any) -> None:
+        active = (ORG, NS, NAME) in world.store.rows
+        written.extend((dict(r), NAME in world.controls, active) for r in rows)
+
+    monkeypatch.setattr(rules_store, "next_rule_no", first_no)
+    monkeypatch.setattr(rules_store, "rules_next_version", first_no)
+    monkeypatch.setattr(rules_store, "insert", insert)
+    person = {"kind": "participant", "value": {"slack_user_id": "U0000ANA1"}}
+    world.slack.scopes = "channels:history,channels:read"
+    asyncio.run(
+        app.handle_knowledge_source_add(_add(retention={"retention_days": 30}, rules=[person]))
+    )
+    ((row, controls_first, active),) = written
+    assert (row["rule_id"], row["kind"]) == ("r_1", "participant")
+    assert controls_first and not active
+    assert world.controls[NAME]["retention_days"] == 30
+    assert (ORG, NS, NAME) in world.store.rows
+    assert world.slack.methods().count("auth.test") == 1  # the probe's, none for the rule
+
+
+def test_an_add_checks_a_rule_s_scopes_on_the_token_it_sends(world: _World) -> None:
+    """Fails when the scope check reads another token than the add's own."""
+    world.slack.scopes = "channels:history,channels:read"
+    world.slack.tokens[OTHER_TOKEN] = (SCOPES, TEAM)
+    body = _add(
+        credential=OTHER_TOKEN,
+        dry_run=True,
+        rules=[{"kind": "participant", "value": {"email": "ana@acme.com"}}],
+    )
+    asyncio.run(app.handle_knowledge_source_add(body))
+    bearers = {
+        r.headers["authorization"] for r in world.slack.requests if r.url.path == "/api/auth.test"
+    }
+    assert bearers == {f"Bearer {OTHER_TOKEN}"}
+    assert world.store.rows == {}

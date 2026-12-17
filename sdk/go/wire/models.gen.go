@@ -10715,6 +10715,7 @@ type KnowledgeSourceUpdateOutput struct {
 	CopiesDeleteAt   *string                             `json:"copies_delete_at,omitempty"`
 	Channels         *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
 	Notice           *string                             `json:"notice,omitempty"`
+	OptoutReaction   Optional[string]                    `json:"optout_reaction,omitempty"`
 	RecordingLinks   *bool                               `json:"recording_links,omitempty"`
 }
 

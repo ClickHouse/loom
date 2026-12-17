@@ -76,6 +76,8 @@ class _Docs:
         self.versions: dict[str, dict[int, str]] = {}
         self.items: list[tuple[dict[str, Any], DiscussionItem, dict[str, Any]]] = []
         self.removals: list[tuple[str, list[str]]] = []
+        # The rule id each privacy_remove call named ('' for another cause).
+        self.removal_rules: list[str] = []
         self.retired: list[str] = []
         self.purges: list[dict[str, Any]] = []
         # The addresses whose removal a hold deferred, as `deferred_uris` reads them.
@@ -158,6 +160,7 @@ class _Docs:
     async def privacy_remove(self, org: str, ns: str, uris: Any, **kw: Any) -> RemoveResult:
         held = kw["held"]
         self.removals.append((kw["cause"], list(uris)))
+        self.removal_rules.append(kw.get("rule_id", ""))
         out = RemoveResult()
         for uri in uris:
             if held.covers(kw["source"].name, uri):

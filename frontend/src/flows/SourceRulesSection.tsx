@@ -24,6 +24,8 @@ import {
 } from "../lib/knowledgeSources";
 import {
   isPreviewStale,
+  MEMBER_BY,
+  type MemberBy,
   NOTE_CHARS,
   occurrenceWindow,
   previewLines,
@@ -53,6 +55,8 @@ interface Fields {
   date: string;
   timezone: string;
   thread: string;
+  /** How a Slack participant rule names the person; "" until picked, read from `attendee`. */
+  by: MemberBy | "";
   note: string;
 }
 
@@ -64,16 +68,25 @@ function emptyFields(): Fields {
     date: "",
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     thread: "",
+    by: "",
     note: "",
   };
 }
 
-/** A Slack member ID, as the server's `slack_user_id` takes it. */
-const MEMBER_ID = /^[UW][A-Z0-9]{8,}$/;
+/** A Slack member ID: U or W, then capitals and digits, at least one a digit. */
+const MEMBER_ID = /^[UW](?=[A-Z0-9]*\d)[A-Z0-9]{8,}$/;
+
+/** How a typed person reads until one is picked: with an "@" an email, a member ID's shape
+ *  a member ID, anything else a name. */
+export function memberBy(who: string): MemberBy {
+  if (who.includes("@")) return "email";
+  return MEMBER_ID.test(who) ? "slack_user_id" : "speaker_name";
+}
 
 /** The rule the form asks for; null until its value is complete. An attendee with an "@"
- *  is an email, on a Slack source a member ID is one, anything else a name as shown. A
- *  thread is its link, which the server parses. */
+ *  is an email, anything else a name as shown; on a Slack source the person picks email,
+ *  member ID or name, preset from what they typed. A thread is its link, which the server
+ *  parses. */
 export function ruleOf(kind: RuleKind | "", f: Fields, source = ""): RuleInput | null {
   const note = f.note.trim() ? { note: f.note.trim() } : {};
   const meeting = f.meetingId.replace(/\s+/g, "");
@@ -85,8 +98,8 @@ export function ruleOf(kind: RuleKind | "", f: Fields, source = ""): RuleInput |
     case "participant": {
       const who = f.attendee.trim();
       if (!who) return null;
-      if (source === "slack" && MEMBER_ID.test(who)) return { kind, value: { slack_user_id: who }, ...note };
-      return { kind, value: who.includes("@") ? { email: who } : { speaker_name: who }, ...note };
+      const by = source === "slack" ? f.by || memberBy(who) : who.includes("@") ? "email" : "speaker_name";
+      return { kind, value: { [by]: who }, ...note };
     }
     case "thread": {
       const link = f.thread.trim();
@@ -457,6 +470,17 @@ function RuleFields({
           <p id={hintId} className="mt-1 text-xs text-text-muted">
             {slack ? RULE_WORDS.memberHelp : RULE_WORDS.attendeeHelp}
           </p>
+          {slack && (
+            <div className="mt-2">
+              <ChoiceGroup
+                label={RULE_WORDS.matchBy}
+                inline
+                value={fields.by || memberBy(fields.attendee.trim())}
+                onChange={(v) => set({ by: v })}
+                options={MEMBER_BY}
+              />
+            </div>
+          )}
         </div>
       )}
       {kind === "thread" && (

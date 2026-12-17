@@ -1111,10 +1111,10 @@ def test_a_new_reaction_off_a_terminal_prints_the_message_and_the_command(
     code, out, err = _optout(capsys, "--reaction", "no_entry_sign")
     assert code == 1 and out == ""
     assert "1,234 documents" in err.splitlines()[0]
-    assert err.splitlines()[-1] == OPTOUT_APPLY
+    assert err.splitlines()[1:] == ["Nothing was changed. Set it with:", f"  {OPTOUT_APPLY}"]
     assert len(server.sent(UPDATE)) == 1
     code, _, err = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", "wrong")
-    assert code == 1 and err.splitlines()[-1] == OPTOUT_APPLY and "wrong" not in err
+    assert code == 1 and err.splitlines()[-1] == f"  {OPTOUT_APPLY}" and "wrong" not in err
 
 
 def test_a_new_reaction_at_a_terminal_asks_for_the_name(
@@ -1128,13 +1128,40 @@ def test_a_new_reaction_at_a_terminal_asks_for_the_name(
     )
     shown = _at_terminal(monkeypatch, " board ")
     code, out, _ = _optout(capsys, "--reaction", "no_entry_sign")
-    assert code == 0 and shown == ["Type board to confirm: "]
+    assert code == 0 and shown == ["Type board to set it: "]
     assert _optout_sent(server)[-1] == {
         "name": BOARD,
         "optout_reaction": "no_entry_sign",
         "confirm": "board",
     }
     assert out.startswith("Set the opt-out reaction of board.")
+
+
+@pytest.mark.parametrize("typed", ["other", "", None], ids=["other", "empty", "end-of-input"])
+def test_a_name_typed_wrong_at_a_terminal_changes_nothing_with_one_request(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    typed: str | None,
+) -> None:
+    """Fails when a wrong, empty or missing answer is sent to the server, or is worded
+    otherwise than the design's line."""
+    server = wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_slack()], knowledge_source_update=[_optout_required()]
+        )
+    )
+    _at_terminal(monkeypatch, *([] if typed is None else [typed]))
+    if typed is None:
+
+        def end_of_input(prompt: str = "") -> str:
+            raise EOFError
+
+        monkeypatch.setattr("builtins.input", end_of_input)
+    code, out, err = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", "wrong")
+    assert code == 1 and out == ""
+    assert err.splitlines()[-1] == "Nothing was changed."
+    assert len(server.sent(UPDATE)) == 1
 
 
 def test_the_apply_command_quotes_a_value_with_a_space(
@@ -1147,7 +1174,7 @@ def test_the_apply_command_quotes_a_value_with_a_space(
     )
     _, _, err = _optout(capsys, "--reaction", "no entry", "--namespace", "eng")
     assert err.splitlines()[-1] == (
-        "loom sources optout-reaction --namespace eng --name board --reaction 'no entry' "
+        "  loom sources optout-reaction --namespace eng --name board --reaction 'no entry' "
         "--confirm board"
     )
 

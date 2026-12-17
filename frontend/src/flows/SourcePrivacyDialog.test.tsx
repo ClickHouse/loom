@@ -1207,12 +1207,27 @@ describe("SourcePrivacyDialog: a Slack source", () => {
     await user.click(within(rules).getByRole("button", { name: "Preview" }));
     expect(await within(rules).findByText(scope)).toBeInTheDocument();
 
+    // A handle in capitals with digits reads as a member ID until the person picks Name.
+    const who = within(rules).getByRole("textbox", { name: "Person's email, Slack member ID or name" });
+    await user.clear(who);
+    await user.type(who, "UNDERWOOD12");
+    expect(within(rules).getByRole("radio", { name: "Slack member ID" })).toBeChecked();
+    await user.click(within(rules).getByRole("radio", { name: "Name" }));
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(setSourceRules).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(setSourceRules).mock.calls[2]![2]).toEqual({
+      add: [{ kind: "participant", value: { speaker_name: "UNDERWOOD12" } }],
+      dry_run: true,
+    });
+    await user.click(await within(rules).findByRole("button", { name: /^Cancel/ }));
+    await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+
     const link = "https://acme.slack.com/archives/C0123ABCD/p1733234567000100";
     await user.click(within(rules).getByRole("radio", { name: "Never read this thread…" }));
     await user.type(within(rules).getByRole("textbox", { name: "Thread link" }), link);
     await user.click(within(rules).getByRole("button", { name: "Preview" }));
-    await waitFor(() => expect(setSourceRules).toHaveBeenCalledTimes(3));
-    expect(vi.mocked(setSourceRules).mock.calls[2]![2]).toEqual({
+    await waitFor(() => expect(setSourceRules).toHaveBeenCalledTimes(4));
+    expect(vi.mocked(setSourceRules).mock.calls[3]![2]).toEqual({
       add: [{ kind: "thread", value: { permalink: link } }],
       dry_run: true,
     });

@@ -52,6 +52,16 @@ export const RULE_CHOICES: Readonly<Record<string, readonly { kind: RuleKind; la
   ],
 };
 
+/** How a Slack participant rule names the person: the server's identifier fields. */
+export type MemberBy = "email" | "slack_user_id" | "speaker_name";
+
+/** The choice a Slack participant rule's person is matched by. */
+export const MEMBER_BY: readonly { value: MemberBy; label: string }[] = [
+  { value: "email", label: "Email address" },
+  { value: "slack_user_id", label: "Slack member ID" },
+  { value: "speaker_name", label: "Name" },
+];
+
 /** The section's fixed words. */
 export const RULE_WORDS = {
   heading: "Exclusion rules",
@@ -67,6 +77,7 @@ export const RULE_WORDS = {
   member: "Person's email, Slack member ID or name",
   memberHelp:
     "An email or a member ID (U…) matches one person; a name matches anyone shown with it. Matching by email needs the users:read.email scope.",
+  matchBy: "Match by",
   threadLink: "Thread link",
   threadHelp: "Copy link on the thread's first message, or on a reply, in Slack.",
   noteHelp: "Why the rule exists. Only namespace admins read it.",

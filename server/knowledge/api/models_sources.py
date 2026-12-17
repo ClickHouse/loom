@@ -1376,6 +1376,11 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     # Slack only: the notice to post in each channel as it reads after the update, so a
     # client can tell when it changed; '' for other kinds, and when it could not be built.
     notice: str = ""
+    optout_reaction: str | None = Field(
+        default=None,
+        description="Slack only: the opt-out reaction this call stored, '' when it cleared "
+        "one; null when the call left the reaction as it was, and for other kinds.",
+    )
     recording_links: bool = Field(
         default=False,
         description="Recording source only: whether citations of its transcripts carry the "

@@ -1001,7 +1001,9 @@ async def _check_thread(t: _Turn, cid: str, ts: str, copy: dict[str, str]) -> st
     same = [m for m in page.messages if m.get("ts") == ts]
     if not same:
         return await _missing_thread(t, cid, ts, copy["source_uri"])
-    return "" if await _thread(t, cid, same[0]) else "stop"
+    if not await _thread(t, cid, same[0]):
+        return "stop"
+    return "channel" if cid in t.unreadable else ""
 
 
 def _give_up_day(t: _Turn, cid: str, before: str, lo: datetime) -> str:
@@ -1234,23 +1236,18 @@ async def _thread(
         t.waiting.add(f["id"])
         return True
     refetch = prior is not None and (edited or tomb or replies != stored_replies)
-    # `sync_item`'s own unchanged test: only a thread it fetches is worth a name lookup.
-    fetching = (
-        refetch
-        or prior is None
-        or (prior["source_revision"], prior["source_uri"])
-        != (
-            f["modifiedTime"],
-            uri,
-        )
-    )
+    # Only a thread `sync_item` fetches is worth a name lookup.
+    fetching = not _skipped_unchanged(prior, f, uri, refetch=refetch)
     try:
-        meta, read = await _listing_meta(t, cid, parent, f, uri, fetching=fetching)
+        got = await _listing_meta(t, cid, parent, f, uri, fetching=fetching)
     except ParticipantsUnreadable:
         sync.wait(
             f, t.result, "participants_unreadable", "users.info or conversations.replies failed"
         )
         return True
+    if got is None:
+        return True  # the channel's error: its listing stops on `t.unreadable`
+    meta, read = got
     fetch = functools.partial(
         _fetch_thread, t, cid, f, uri, prior, reactions=meta.reactions, read=read
     )
@@ -1268,17 +1265,30 @@ async def _thread(
     )
 
 
+def _skipped_unchanged(
+    prior: dict[str, str] | None, f: dict[str, Any], uri: str, *, refetch: bool
+) -> bool:
+    """`sync_item`'s own unchanged test: a copy at this revision and address, not fetched
+    again, is skipped with nothing written."""
+    return (
+        not refetch
+        and prior is not None
+        and (prior["source_revision"], prior["source_uri"]) == (f["modifiedTime"], uri)
+    )
+
+
 # A thread's replies as one read of them answered, and when.
 _Read = tuple[list[dict[str, Any]], datetime]
 
 
 async def _listing_meta(
     t: _Turn, cid: str, parent: Mapping[str, Any], f: dict[str, Any], uri: str, *, fetching: bool
-) -> tuple[ItemMeta, _Read | None]:
+) -> tuple[ItemMeta, _Read | None] | None:
     """What the gate judges a listed thread by: its listing, with the names of the
     members it names for a thread `sync_item` will fetch (a failed lookup raises only
     when a rule compares names), and every author once its replies are read when a rule
-    needs repliers the listing left out. ParticipantsUnreadable when either read fails."""
+    needs repliers the listing left out. ParticipantsUnreadable when either read fails;
+    None when the replies read failed on the channel itself (its legs end)."""
     strict = _rules_need_names(t)
     people = (
         await t.users.resolve(slack_domain.listed_ids(parent), strict=strict) if fetching else {}
@@ -1301,6 +1311,9 @@ async def _listing_meta(
         return meta, None  # the fetch answers it as any thread gone or too large
     except slack.VendorError as e:
         _raise_unless_channel(e)
+        if _channel_error(e):
+            _channel_failed(t, cid, e)
+            return None
         raise ParticipantsUnreadable(sync.client_error(e)) from e
     t.fetched.add(str(f["id"]))
     people = await t.users.resolve(slack_domain.mentioned(messages), strict=strict)
@@ -1493,7 +1506,7 @@ async def _day_item(
     got = await _kept_messages(t, cid, f, uri, messages, prior)
     if got is None:
         return True
-    day, kept = got
+    day, kept, drops = got
     f = _day_file(t, cid, d, kept)
     key = slack_domain.listing_sha256(f["name"], kept)
     if prior is not None and prior["listing_sha256"] == key:
@@ -1509,6 +1522,8 @@ async def _day_item(
         _write, t, f, uri, rendered, prior, read_at=t.now, listing_sha256=listing
     )
     refetch = prior is not None and prior["text_sha256"] != _hash(f, rendered)
+    if not _skipped_unchanged(prior, f, uri, refetch=refetch):
+        drops.count_unchecked()
     return await sync.sync_item(
         t.src,
         f,
@@ -1541,11 +1556,12 @@ async def _kept_messages(
     uri: str,
     messages: list[dict[str, Any]],
     prior: dict[str, str] | None,
-) -> tuple[ItemMeta, list[dict[str, Any]]] | None:
-    """The day as the gate judges it and the messages it keeps; None when nothing is
-    written: the day kept out whole (retention or a `document` rule: a stored copy is
-    governance's), a name a rule compares unread, a drop of a message the copy may hold
-    waiting for its rule's hour, or every message dropped (the stored copy removed)."""
+) -> tuple[ItemMeta, list[dict[str, Any]], _Drops] | None:
+    """The day as the gate judges it, the messages it keeps and how they were judged;
+    None when nothing is written: the day kept out whole (retention or a `document` rule:
+    a stored copy is governance's), a name a rule compares unread, a drop of a message
+    the copy may hold waiting for its rule's hour, or every message dropped (the stored
+    copy removed)."""
     message_ts, _ = slack_domain.shape(messages)
     day = slack_domain.day_meta(
         item_id=str(f["id"]),
@@ -1577,7 +1593,7 @@ async def _kept_messages(
             t.remove(uri, cause=drops.cause, rule_id=drops.rule_id if drops.cause == "rule" else "")
         t.result.skipped += 1
         return None
-    return day, kept
+    return day, kept, drops
 
 
 @dataclass(slots=True)
@@ -1585,7 +1601,9 @@ class _Drops:
     """Whether a channel-day's message is left out: it carries the opt-out reaction (at
     once: a person's request), or a rule keeps it out (a message the stored copy may hold
     only once the rule is an hour old, `pending` until then). `cause` and `rule_id`: the
-    first drop's, what removes the stored copy when every message is dropped."""
+    first drop's, what removes the stored copy when every message is dropped. A message
+    kept is checked as not final, since the day may be skipped unchanged; `kept` holds
+    its meta until `count_unchecked`."""
 
     t: _Turn
     cid: str
@@ -1595,6 +1613,7 @@ class _Drops:
     cause: str = ""
     rule_id: str = ""
     pending: bool = False
+    kept: list[ItemMeta] = field(default_factory=list)
 
     def __call__(self, m: Mapping[str, Any]) -> bool:
         t = self.t
@@ -1609,8 +1628,9 @@ class _Drops:
         if t.optout and t.optout in one.reactions:
             self.cause = self.cause or "optout"
             return True
-        reason = t.gate.check(one)
+        reason = t.gate.check(one, final=False)
         if not reason:
+            self.kept.append(one)
             return False
         if self._may_be_stored(m) and _young(t, reason):
             self.pending = True
@@ -1619,6 +1639,12 @@ class _Drops:
         self.cause = self.cause or "rule"
         self.rule_id = self.rule_id or reason
         return True
+
+    def count_unchecked(self) -> None:
+        """The rules each kept message leaves undecided, counted once the day is to be
+        written (as `sync_item` counts an item it does not skip unchanged)."""
+        for one in self.kept:
+            self.t.gate.check(one)
 
     def _may_be_stored(self, m: Mapping[str, Any]) -> bool:
         if self.prior is None:
@@ -2119,6 +2145,8 @@ async def _probe_day(t: _Turn, cid: str, d: date, cutoff: datetime) -> bool:
     for m in messages or []:
         if _returned(t, cid, m, cutoff) and not await _thread(t, cid, m):
             return False
+        if cid in t.unreadable:
+            return False  # the thread's read failed on the channel: the round stops
     return True
 
 
@@ -2167,7 +2195,8 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     a = slack_domain.parse_address(uri)
     assert a is not None
     cid, ts = a.channel_id, a.thread_ts
-    if t.gate.check(slack_domain.recheck_meta(d, channel_name=t.name(cid))):
+    # Not final: the full check after the re-read counts what this one cannot judge.
+    if t.gate.check(slack_domain.recheck_meta(d, channel_name=t.name(cid)), final=False):
         return "kept"  # retention or a `document` rule: the stored copy is governance's
     read_at = utc_now()
     try:
@@ -2198,10 +2227,11 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     if t.optout and t.optout in reactions:
         t.remove(uri, cause="optout")
         return "removed"
-    if kept := _kept_on_reread(t, f, uri, rendered, d, reactions):
-        return kept
     replies = _reply_count(messages)
-    if d["text_sha256"] == _hash(f, rendered) and d["reply_count"] == str(replies):
+    unchanged = d["text_sha256"] == _hash(f, rendered) and d["reply_count"] == str(replies)
+    if kept := _kept_on_reread(t, f, uri, rendered, d, reactions, final=not unchanged):
+        return kept
+    if unchanged:
         return "unchanged"
     if t.run.left <= 0:
         return "stop"
@@ -2218,10 +2248,13 @@ def _kept_on_reread(
     rendered: Rendered,
     d: dict[str, str],
     reactions: tuple[str, ...],
+    *,
+    final: bool,
 ) -> str:
     """'kept' when the gate keeps a re-read thread out (never written); the copy is
     handed on as stale only when the re-read moved its revision, else the stored sweep
-    finds it."""
+    finds it. `final` False for a thread the re-read leaves unchanged: nothing is written,
+    so no rule counts it unchecked."""
     a = slack_domain.parse_address(uri)
     assert a is not None
     meta = slack_domain.rendered_meta(
@@ -2234,7 +2267,7 @@ def _kept_on_reread(
         thread_ts=a.thread_ts,
         reactions=reactions,
     )
-    reason = t.gate.check(meta)
+    reason = t.gate.check(meta, final=final)
     if not reason:
         return ""
     moved = d["source_revision"] != f["modifiedTime"]

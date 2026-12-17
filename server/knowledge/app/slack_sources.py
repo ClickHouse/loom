@@ -55,6 +55,7 @@ from server.knowledge.domain.source_controls import (
     SOURCE_CONTROLS_MIGRATION,
     Controls,
     ControlsUnreadable,
+    StoredControls,
 )
 from server.knowledge.domain.sources import (
     DEFAULT_BACKFILL_DAYS,
@@ -596,14 +597,7 @@ async def _optout_change(
     a new non-empty name without `confirm` = the source's name (CONFIRM_REQUIRED, with the
     source's document count: Loom cannot count the threads that carry the reaction before
     it reads Slack); a token without reactions:read. Clearing needs neither."""
-    try:
-        stored = await source_controls.controls_of(src)
-    except ControlsUnreadable:
-        raise PreconditionFailedError(
-            "Loom couldn't read this source's controls: save its retention again with "
-            "knowledge.source.set_retention, then set its opt-out reaction.",
-            reason=RETENTION_UNREADABLE,
-        ) from None
+    stored = (await _stored_controls(src)).controls
     if name == stored.optout_reaction:
         return False
     if not name:
@@ -629,10 +623,21 @@ def _optout_confirm_message(name: str, documents: int) -> str:
     )
 
 
-async def _write_optout(fresh: KnowledgeSource, name: str) -> None:
-    """Write the reaction into the source's controls as the store holds them now, its
-    retention and scope carried forward; the caller holds the sources lease."""
-    stored = await source_controls.stored_controls(fresh)
+async def _stored_controls(src: KnowledgeSource) -> StoredControls:
+    """The source's stored controls; unreadable ones refuse the reaction, retryable."""
+    try:
+        return await source_controls.stored_controls(src)
+    except ControlsUnreadable:
+        raise PreconditionFailedError(
+            "Loom couldn't read this source's controls: save its retention again with "
+            "knowledge.source.set_retention, then set its opt-out reaction.",
+            reason=RETENTION_UNREADABLE,
+        ) from None
+
+
+async def _write_optout(fresh: KnowledgeSource, stored: StoredControls, name: str) -> None:
+    """Write the reaction into the source's controls as `stored` (read under the sources
+    lease the caller holds) has them, its retention and scope carried forward."""
     if stored.controls.optout_reaction != name:
         await source_controls.write_controls(
             fresh,
@@ -669,6 +674,8 @@ async def _write(
             )
         if source_ops._moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
+        # Read before any write, so controls turned unreadable refuse with nothing written.
+        controls = await _stored_controls(fresh) if optout is not None else None
         # The config is written back whole: a row an older build rewrote lost it.
         updated = dataclasses.replace(fresh, items=items, config={**fresh.config, **change.config})
         if input.mine_decisions is not None:
@@ -679,8 +686,8 @@ async def _write(
         if any(getattr(updated, c) != getattr(fresh, c) for c in columns):
             # A slack source's credential never moves column: every other one is carried.
             await store.insert_source(updated)
-        if optout is not None:
-            await _write_optout(fresh, optout)
+        if optout is not None and controls is not None:
+            await _write_optout(fresh, controls, optout)
         state = await source_ops._read_state(updated)
         detail = domain.json_object(state.get("detail", ""))
         keys: dict[str, Any] = {}
@@ -743,6 +750,7 @@ async def update(
         repo=updated.repo,
         channels=channels_answer(updated, detail),
         notice=notice,
+        optout_reaction=optout,
     )
 
 

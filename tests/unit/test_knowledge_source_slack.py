@@ -38,6 +38,7 @@ from server.knowledge.app import (
     source_probes,
     source_sync,
     source_sync_slack,
+    suppression,
 )
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
@@ -73,6 +74,8 @@ class _World(SimpleNamespace):
     # What the gate `_sync_turn` opens hands the turn: the held set and the rules.
     held: HeldSet
     rules: RuleSet | None
+    # The namespace's speaker suppression the gate holds; None: no entry.
+    suppressor: suppression.Suppressor | None
     # The gate each turn ran under, in order.
     gates: list[source_gate.Gate]
 
@@ -150,6 +153,7 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
         controls={},
         held=held_set_of([]),
         rules=None,
+        suppressor=None,
         gates=[],
     )
     _governance_rows(w, monkeypatch)
@@ -937,6 +941,9 @@ def _turn(
         kept_before={},
         known={},
         rules=world.rules,
+        suppressor=world.suppressor
+        if world.suppressor is not None
+        else suppression.Suppressor.of(src.org, []),
     )
     world.gates.append(gate)
     with source_gate.bound(gate):

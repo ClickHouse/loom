@@ -1,23 +1,48 @@
 """Speaker erasure on a Slack thread: the suppressor every discussion write applies
 (`suppression.Suppressor`, inside `discussion_writes.write_item`) finds a person by Slack
 member ID or email through the thread's turn map, replaces their messages with the
-placeholder, keeps them under a legal hold, and never retitles a chat. The Slack turn has
-no suppressor call of its own."""
+placeholder, records one `speaker.suppressed` row per write, keeps them under a legal hold
+with a wait row, and never retitles a chat. The Slack turn has no suppressor call of its
+own, and its reply rotation does not rewrite a thread the suppressor changed."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
-from server.knowledge.app import source_sync_slack, suppression
+from server.knowledge.app import (
+    discussion_writes,
+    source_gate,
+    source_sync,
+    source_sync_slack,
+    suppression,
+)
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import slack
-from server.knowledge.domain.discussion import DiscussionItem
+from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.slack import Person
+from server.knowledge.domain.source_controls import Controls
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
+from tests.unit.test_knowledge_source_slack import DESIGN, _added, _turn, _World
+from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
+from tests.unit.test_knowledge_source_slack import world as world
+from tests.unit.test_knowledge_source_sync_slack import ANA as SYNC_ANA
+from tests.unit.test_knowledge_source_sync_slack import _Docs, _requests_of
+from tests.unit.test_knowledge_source_sync_slack import _thread as _listed_thread
+from tests.unit.test_knowledge_source_sync_slack import docs as docs
+
+# The real write, kept before the turn harness's `docs` fixture replaces it.
+WRITE_ITEM = discussion_writes.write_item
+SRC = KnowledgeSource(org="acme", namespace="eng", name="eng-slack", kind="slack", source_id="s1")
 
 ORG = "acme"
 CID = "C0123ABCD"
@@ -120,3 +145,137 @@ def test_the_slack_turn_has_no_suppressor_call_of_its_own() -> None:
     a re-check of a suppressed thread finds it unchanged and never writes erased words."""
     text = Path(source_sync_slack.__file__).read_text(encoding="utf-8")
     assert "suppression." not in text and "Suppressor" not in text and ".apply(" not in text
+
+
+# ---- through `write_item` -------------------------------------------------------------
+
+
+class _Writes:
+    """What `write_item` did with a Slack thread: the text it stored, the hold reads, the
+    `speaker.suppressed` rows and the wait rows."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, holds: tuple[int, ...] = ()) -> None:
+        from server.erasure.app import hold_waits
+        from server.knowledge.app import legal_holds
+        from server.observability import audit
+
+        self.stored: list[str] = []
+        self.hold_reads: list[str] = []
+        self.audits: list[tuple[str, list[dict[str, Any]]]] = []
+        self.waits: list[dict[str, Any]] = []
+
+        async def write_document(src: Any, f: Any, uri: str, content: str, **kw: Any) -> bool:
+            self.stored.append(content)
+            return True
+
+        async def held_documents(
+            org: str, ns: str, uris: list[str], *, held: Any = None
+        ) -> dict[str, tuple[int, ...]]:
+            self.hold_reads.extend(uris)
+            return {u: holds for u in uris} if holds else {}
+
+        async def emit_many(event: str, *, subjects: Any, **kw: Any) -> None:
+            self.audits.append((event, list(subjects)))
+
+        async def record_waits(org: str, ns: str, *a: Any, **kw: Any) -> int:
+            self.waits.append(kw)
+            return 1
+
+        monkeypatch.setattr(source_sync, "write_document", write_document)
+        monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+        monkeypatch.setattr(audit, "emit_many", emit_many)
+        monkeypatch.setattr(hold_waits, "record_waits", record_waits)
+
+
+def _write(person: sm.HashedPerson, holds: dict[str, tuple[int, ...]]) -> DiscussionItem:
+    """`_thread()` written by `write_item` under a turn's gate holding the person's entry
+    and the namespace's holds."""
+    item = _thread()
+    gate = source_gate.Gate(
+        SRC,
+        Controls(SRC.source_id, 0, "all"),
+        HeldSet({}, holds),
+        AT,
+        kept_before={},
+        known={},
+        suppressor=_suppressor(person),
+    )
+
+    async def go() -> None:
+        with source_gate.bound(gate):
+            assert await WRITE_ITEM(
+                SRC, {"id": "x", "modifiedTime": "t"}, item, ingested_format="slack"
+            )
+
+    asyncio.run(go())
+    return item
+
+
+@pytest.mark.parametrize(
+    "person",
+    [{"slack_user_ids": [ANA]}, {"emails": ["ana@example.com"]}],
+    ids=["slack_id", "email"],
+)
+def test_a_slack_write_replaces_the_persons_messages_and_records_one_row(
+    monkeypatch: pytest.MonkeyPatch, person: dict[str, list[str]]
+) -> None:
+    w = _Writes(monkeypatch)
+    item = _write(_person(**person), {})
+    [text] = w.stored
+    assert text.count(PLACEHOLDER) == 2 and "ship on Friday" not in text
+    [(event, [row])] = w.audits
+    assert event == suppression.SUPPRESSED_EVENT
+    assert row["entry_id"] == "sx_1" and row["turns"] == 2
+    assert row["address_sha256"] == address_sha256(item.meta.address)
+    assert w.waits == [] and w.hold_reads == []
+
+
+def test_a_held_slack_write_keeps_the_persons_messages_and_records_a_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _Writes(monkeypatch, holds=(4,))
+    item = _write(_person(slack_user_ids=[ANA]), {"other://doc": (9,)})
+    [text] = w.stored
+    assert "ship on Friday" in text and PLACEHOLDER not in text  # a hold wins
+    assert w.hold_reads == [item.meta.address] and w.audits == []
+    [wait] = w.waits
+    assert wait["suppression_entry"] == "sx_1" and wait["turns"] == {item.meta.address: 2}
+
+
+def test_the_rotation_does_not_rewrite_a_thread_the_suppressor_changed(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the turn hashes what the suppressor stored rather than its own
+    rendering: every re-read would then find the thread changed and write it again."""
+    src = _added(world, backfill_days=60)
+    world.suppressor = _suppressor(_person(slack_user_ids=[SYNC_ANA]))
+    w = _Writes(monkeypatch)
+
+    async def write_document(
+        src: Any,
+        f: Any,
+        uri: str,
+        content: str,
+        *,
+        turn_map: TurnMap,
+        item_meta: ItemMeta,
+        extra_metadata: dict[str, Any] | None,
+        **kw: Any,
+    ) -> bool:
+        """The store as the turn's fakes read it back."""
+        item = DiscussionItem(item_meta, f["name"], content, turn_map, extra_metadata or {})
+        return await docs.write_item(src, f, item, **kw)
+
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", WRITE_ITEM)
+    monkeypatch.setattr(source_sync, "write_document", write_document)
+    start = world.now[0] - timedelta(days=20)
+    ts = _listed_thread(world, DESIGN, start, [start + timedelta(hours=1)])
+    _turn(world, src, monkeypatch)
+    ((_, item, _),) = docs.items
+    assert PLACEHOLDER in item.text and "the plan" not in item.text
+    assert len(w.audits) == 1
+    world.slack.messages[DESIGN] = []  # only the rotation reads it now
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    replies = [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")]
+    assert replies == [ts] and len(docs.items) == 1

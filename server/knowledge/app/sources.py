@@ -110,7 +110,6 @@ from server.knowledge.app import (
     sources_queue,
 )
 from server.knowledge.app.code_readers import readable_repo
-from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -3060,9 +3059,10 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             attested["notice_sha256"] = sha256_text(response["notice"])
     if input.read_again:
         attested["read_again"] = domain.channel_ids(input.read_again)  # as the update applied them
-    if input.optout_reaction is not None:
-        # As stored: '' when cleared. An emoji name, never a person.
-        attested["optout_reaction"] = slack_domain.optout_name(input.optout_reaction)
+    if (optout := response.get("optout_reaction")) is not None:
+        # The reaction the call stored, '' when cleared; none when it changed nothing. An
+        # emoji name, never a person.
+        attested["optout_reaction"] = optout
     return {
         "org": input.org,
         "namespace": input.namespace,

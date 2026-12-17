@@ -149,6 +149,8 @@ _OPTOUT_NOT_APPLIED: Final = (
 _CONFIRM_WITH_CLEAR: Final = (
     "loom sources optout-reaction: --confirm goes with --reaction: clearing needs no confirm"
 )
+_NOTHING_CHANGED: Final = "Nothing was changed."
+_SET_IT_WITH: Final = "Nothing was changed. Set it with:"
 EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 
 
@@ -740,16 +742,9 @@ async def _optout(args: argparse.Namespace, base_url: str | None) -> int:
         try:
             # The notice before, so the answer says when the change rewrote it.
             before = await agent.call(INSPECT, {"name": args.name, "details": True})
-            if args.clear:
-                answer: Mapping[str, Any] | int = await send("")
-            else:
-                answer = await _confirm_by_name(
-                    send,
-                    name=args.name,
-                    confirm=args.confirm,
-                    lead=lambda d: f"loom sources: {_line(d.get('message') or '')}",
-                    apply=optout_apply_command(args),
-                )
+            answer: Mapping[str, Any] | int = (
+                await send("") if args.clear else await _optout_confirmed(send, args)
+            )
         except NotAppliedError:
             print(_OPTOUT_NOT_APPLIED, file=sys.stderr)
             return EXIT_REFUSED
@@ -769,6 +764,35 @@ async def _optout(args: argparse.Namespace, base_url: str | None) -> int:
     _say(out, lines)
     cli_output.print_notes(answer)
     return EXIT_OK
+
+
+async def _optout_confirmed(
+    send: Callable[[str], Awaitable[Mapping[str, Any]]], args: argparse.Namespace
+) -> Mapping[str, Any] | int:
+    """A new reaction, sent with the `--confirm` given. Answered CONFIRM_REQUIRED, the
+    server's message; then at a terminal the source's name asked for and, typed right,
+    sent again (anything else changes nothing, with no second request), and off one the
+    command that sets it. Answers the server's answer, or exit 1."""
+    try:
+        return await send(args.confirm)
+    except LoomError as e:
+        if e.code != "CONFIRM_REQUIRED":
+            raise
+        detail = e.detail if isinstance(e.detail, Mapping) else {}
+        message = _line(detail.get("message") or e)
+    print(f"loom sources: {message}", file=sys.stderr)
+    if not on_terminal():
+        print(f"{_SET_IT_WITH}\n  {optout_apply_command(args)}", file=sys.stderr)
+        return EXIT_REFUSED
+    try:
+        with contextlib.redirect_stdout(sys.stderr):  # input() prompts there
+            typed = await asyncio.to_thread(input, f"Type {_line(args.name)} to set it: ")
+    except EOFError:
+        typed = ""
+    if typed.strip() != args.name.strip():
+        print(_NOTHING_CHANGED, file=sys.stderr)
+        return EXIT_REFUSED
+    return await send(typed.strip())
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
