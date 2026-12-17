@@ -11,7 +11,7 @@ import { FOUND_NOTE } from "../../lib/citationReasons";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { axeViolations } from "../../test/axe";
 import { CorrectionDetail } from "./CorrectionDetail";
-import { PLAN_CHANGED, PLAN_STALE_WARNING } from "./CorrectionPlan";
+import { acceptConfirmText, PLAN_CHANGED, PLAN_STALE_WARNING } from "./CorrectionPlan";
 
 // An accept asks first: the person answers Accept and publish unless a test says otherwise.
 vi.mock("../../components/ConfirmDialog", async (original) => ({
@@ -321,6 +321,23 @@ describe("A correction's plan", () => {
 
   // Fails if a stray click on Accept and publish publishes: the person is asked first, and
   // Cancel sends nothing.
+  // Fails if the confirm of a plan an accept marks stale promises a publish, counts items an
+  // earlier accept published, or promises a procedure revision serves.
+  it("words the accept's confirm by what it would do", () => {
+    const fact = item({ item: "a" });
+    const done = item({ item: "b" });
+    const procedure = item({ item: "c", action: "procedure" });
+    expect(acceptConfirmText([fact, done, procedure], new Set(["b"]), true)).toBe(
+      `${PLAN_STALE_WARNING} An accept is not undone.`,
+    );
+    expect(acceptConfirmText([fact, done], new Set(["b"]), false)).toBe(
+      "1 item is published as shown, and readers are served it from now on. An accept is not undone: a later correction replaces what it published.",
+    );
+    expect(acceptConfirmText([fact, done, procedure], new Set(), false)).toBe(
+      "2 items are published as shown, and readers are served them from now on. 1 procedure revision is published as a new revision of its procedure, which may first run under test. An accept is not undone: a later correction replaces what it published.",
+    );
+  });
+
   it("asks before an accept, and Cancel sends nothing", async () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     const { ops } = await open(planned(), json({ correction: planned(), outcomes: [], reports: [] }), read(planned()));

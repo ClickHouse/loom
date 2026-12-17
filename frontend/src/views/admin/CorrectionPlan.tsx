@@ -73,6 +73,27 @@ export const PLAN_STALE_WARNING =
   "A target or a source changed since this plan was prepared. Accepting will mark it stale and publish nothing.";
 export const PLAN_CHANGED = "The plan changed since you opened it. Read it again before accepting.";
 
+/** What the accept's confirm says: of a plan an accept would mark stale, that; else what
+ *  it publishes of the items not published yet. A procedure revision may land under test,
+ *  so it is not promised to serve. */
+export function acceptConfirmText(items: CorrectionPlanItem[], published: Set<string>, warned: boolean): string {
+  const after = "An accept is not undone: a later correction replaces what it published.";
+  if (warned) return `${PLAN_STALE_WARNING} An accept is not undone.`;
+  const left = items.filter((item) => !published.has(item.item));
+  const procedures = left.filter((item) => item.action === "procedure").length;
+  const facts = left.length - procedures;
+  const said: string[] = [];
+  if (facts > 0)
+    said.push(
+      `${facts === 1 ? "1 item is" : `${fmtInt(facts)} items are`} published as shown, and readers are served ${facts === 1 ? "it" : "them"} from now on.`,
+    );
+  if (procedures > 0)
+    said.push(
+      `${procedures === 1 ? "1 procedure revision is" : `${fmtInt(procedures)} procedure revisions are`} published as a new revision of its procedure, which may first run under test.`,
+    );
+  return [...said, after].join(" ");
+}
+
 /** A revision's name: the head of its content hash. */
 const short = (sha256: string) => sha256.slice(0, 12);
 
@@ -176,11 +197,10 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
   const accept = async () => {
     if (inFlight.current) return;
     inFlight.current = true;
-    // The accept publishes every item at once and is not undone, so a stray click asks
-    // first.
+    // An accept is not undone, so a stray click asks first.
     const yes = await confirmAction({
-      title: "Accept and publish this plan?",
-      message: `Its ${items.length === 1 ? "item is" : `${fmtInt(items.length)} items are`} published as shown, and readers are served ${items.length === 1 ? "it" : "them"} from now on. An accept is not undone: a later correction replaces what it published.`,
+      title: warned ? "Accept this plan?" : "Accept and publish this plan?",
+      message: acceptConfirmText(items, published, warned),
       confirmLabel: "Accept and publish",
     });
     if (!yes || !mounted.current) {

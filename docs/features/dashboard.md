@@ -2132,7 +2132,8 @@ drafts it outdates and the source whose next sync overwrites the edit. A draft o
 text says `Publishing applies its links; revision N stays live`. A character that displays
 as nothing is shown as `⟨U+XXXX⟩`, and a draft that adds any says how many. **Publish**
 (`knowledge.draft_decide` with the hash of the draft text shown) takes an optional note
-and **Reject** a required one; a draft changed since the dialog read it is refused and
+and asks first, with the focus on **Cancel**, since a publish is not undone; **Reject**
+takes a required one; a draft changed since the dialog read it is refused and
 read again. An outdated draft offers only **Reject**, a decided one shows its decision,
 and a token that is not a person's sees why both are unavailable. The tab's count joins
 the Review queue's badge for a writer, and **Document drafts in collections** names the
@@ -3007,8 +3008,9 @@ first: every correction for an admin, and for anyone else the corrections they o
 The server decides which, and the tab names no opener. A row names the correction by the
 report it was opened on, its kind and item as on the Reports tab ("and 1 more" when it
 was opened on more than one), or as "Correction" and the first 12 characters of its id
-when no report opened it, with its attempt after the first. It shows when it last
-changed, its state (**Open**, **Closed** or **Cancelled**, with **Interrupted** on an
+when no report opened it, with its attempt after the first; two rows that would read the
+same (two first attempts on one report) add the first 12 characters of their ids. It shows
+when it last changed, its state (**Open**, **Closed** or **Cancelled**, with **Interrupted** on an
 open one that has had no write for longer than its idle limit), its
 result, the state of its change plan, who opened it and what it cost in US dollars. A plan
 that published changes says how many ("Rejected, 1 of 3 published"). Three presets
@@ -3020,7 +3022,7 @@ failure and **Retry** under them. The tab does not poll: it reads when it opens,
 filter changes, after a cancel and after a decision on a plan. Below `writer` the tab
 names the role it takes and reads nothing. The tab reads `knowledge.corrections.list`;
 the newest 200 reports of `knowledge.reports.list` for their names, when it opens and
-again after a cancel and after a decision on a plan (an older report is named "Report"
+again after a cancel, after a decision on a plan and at **Retry** (an older report is named "Report"
 and the first 12 characters of its id); and, for an opened correction,
 `knowledge.corrections.get`. **Cancel correction…** and **Reject plan…** call
 `knowledge.corrections.cancel`, and **Accept and publish** calls
@@ -3297,10 +3299,12 @@ and says how many hold it. While rows are selected the toolbar holds **Reject…
   its rejection sends, the one the list served, cut to 12 digits: the whole hash is its
   tooltip on hover and on keyboard focus, and **Copy** beside it copies the whole hash. A
   row the list served no hash for, or whose hash another listed proposal of its key lists,
-  shows none and is left out, with the reason. The toast after a rejection, here or from a
-  proposal's review, offers **Undo**, which puts each rejected fact back in the queue under
+  shows none and is left out, with the reason. The plan's result offers **Undo**, as the
+  toast after a proposal's review does: it puts each rejected fact back in the queue under
   the hash it was rejected with (`memory.proposal_decide` with `decision` `reopen`, see
-  [proposals](memory/writing.md#proposals)).
+  [proposals](memory/writing.md#proposals)), says how many came back ("Back in the queue: 3
+  of 5") and why each other did not. A failure that may pass offers **Undo** again; a
+  server a release behind, which does not reopen, is said to be unavailable.
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
   and bidirectional control characters drawn as code points (`U+202E`), marks a proposal
   that lands in Conflicts when accepted, and leaves out, by name, a text it could not read

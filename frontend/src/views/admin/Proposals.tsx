@@ -8,6 +8,7 @@ import { Switch } from "@clickhouse/click-ui/Switch";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
+  ApiError,
   decideProposals,
   getMemoryById,
   getNamespace,
@@ -31,7 +32,8 @@ import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { actorKind } from "../../lib/tasks";
 import { actorName } from "../../lib/grantSubject";
 import { CITATIONS_NOT_FOUND, citationsMissed } from "../../lib/citationReasons";
-import { toast, toastError, type ToastAction } from "../../components/Toast";
+import { toast, toastError, toastErrorLine, toastWithId, type ToastAction } from "../../components/Toast";
+import { humanizeError } from "../../lib/errorWords";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
 import { Alert } from "../../components/ui/Alert";
@@ -81,19 +83,63 @@ const HASH_NOT_LISTED =
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
+/** What a reopen of the rejected `keys` answered: how many came back, and why each other
+ *  did not, in the words of its code. */
+function reopenedLine(keys: string[], r: { decided: number; results: ProposalDecision[] }) {
+  const left = r.results.filter((one) => !one.decided);
+  const why = left
+    .slice(0, 3)
+    .map(
+      (one) =>
+        `${one.memory_key}: ${(UNDECIDED.get(one.code ?? "") ?? (one.reason || "not reopened")).replace(/\.$/, "")}`,
+    );
+  const more = left.length > 3 ? ` and ${left.length - 3} more` : "";
+  const notReopened = why.length > 0 ? `Not reopened: ${why.join("; ")}${more}.` : "Not reopened.";
+  const all = r.decided === keys.length;
+  if (r.decided === 0) return { line: notReopened, all };
+  const head = all
+    ? keys.length === 1
+      ? "Back in the queue"
+      : `Back in the queue: ${r.decided}`
+    : `Back in the queue: ${r.decided} of ${keys.length}`;
+  return { line: all ? head : `${head}. ${notReopened}`, all };
+}
+
+/** Why a reopen failed, and what follows: a server a release behind refuses `reopen` with
+ *  a 422, which no later Undo changes (`unavailable`); a failure the server marks
+ *  retryable, a 429, a 503 or a lost connection may pass, so the Undo is offered again
+ *  (`retry`); any other is an error. */
+function reopenFailure(e: unknown): { line: string; kind: "unavailable" | "retry" | "error" } {
+  if (e instanceof ApiError && e.status === 422)
+    return { line: "Not reopened: this deployment does not undo a rejection yet.", kind: "unavailable" };
+  const retry = !(e instanceof ApiError) || e.detail.retryable === true || e.status === 429 || e.status === 503;
+  return { line: `Undo failed: ${humanizeError(e, { bare: true })}`, kind: retry ? "retry" : "error" };
+}
+
 /** The toast's Undo of a rejection: each key waits again at the hash it was rejected with
- *  (`reopen`), and `after` follows the answer, so the list is read again. */
+ *  (`reopen`), and `after` follows the answer, so the list is read again. A failure that
+ *  may pass comes back with its Undo, as a delete's does. */
 function undoRejection(scope: Scope, hashes: Record<string, string>, after: () => void): ToastAction {
+  const keys = Object.keys(hashes);
   return {
     label: "Undo",
     run: () => {
-      decideProposals(scope, Object.keys(hashes), "reopen", hashes)
-        .then((r) =>
-          r.decided > 0
-            ? toast("Back in the queue", "ok")
-            : toast("Not reopened: it was decided again since it was rejected", "info"),
-        )
-        .catch((e) => toastError("Undo failed", e))
+      decideProposals(scope, keys, "reopen", hashes)
+        .then((r) => {
+          const said = reopenedLine(keys, r);
+          toast(said.line, said.all ? "ok" : "info");
+        })
+        .catch((e) => {
+          const failed = reopenFailure(e);
+          if (failed.kind === "error") toastErrorLine(failed.line, e);
+          else
+            toastWithId(
+              failed.line,
+              "info",
+              e,
+              failed.kind === "retry" ? { action: undoRejection(scope, hashes, after) } : {},
+            );
+        })
         .finally(after);
     },
   };
@@ -1399,6 +1445,8 @@ function undecidedWords(result: ProposalDecision | undefined, proposal: MemoryPr
 interface BatchResult {
   decided: number;
   sent: number;
+  /** Of a rejection, the hash each rejected key was rejected with: what its Undo sends. */
+  rejected: Record<string, string>;
   undecided: { key: string; why: string }[];
   missed: { key: string; said: string }[];
 }
@@ -1519,6 +1567,10 @@ function BatchDialog({
       setResult({
         decided: decided.length,
         sent: sending.length,
+        rejected:
+          plan.decision === "reject"
+            ? Object.fromEntries(decided.map((p) => [p.memory_key, hashes[p.memory_key]]))
+            : {},
         undecided: sending
           .filter((p) => !byKey.get(p.memory_key)?.decided)
           .map((p) => ({ key: p.memory_key, why: undecidedWords(byKey.get(p.memory_key), p) })),
@@ -1530,14 +1582,6 @@ function BatchDialog({
             : [],
       });
       onAnswered(decided.map((p) => p.memory_id));
-      if (plan.decision === "reject" && decided.length > 0)
-        toast(`${DECISION_WORDS[mine ? "mine" : "all"].reject.done} ${decided.length}`, "ok", {
-          action: undoRejection(
-            scope,
-            Object.fromEntries(decided.map((p) => [p.memory_key, hashes[p.memory_key]])),
-            () => onAnswered([]),
-          ),
-        });
     } catch (e) {
       // No answer, so nothing is known to be decided: the plan stays open for another try.
       toastError("Decision failed", e);
@@ -1545,6 +1589,31 @@ function BatchDialog({
       setBusy(false);
     }
   };
+
+  // The rejection's Undo, in the result: what it answered, and whether it is offered again.
+  const [undo, setUndo] = useState<{ busy: boolean; line: string; again: boolean }>({
+    busy: false,
+    line: "",
+    again: true,
+  });
+  const undoRejected = async () => {
+    if (!result || undo.busy) return;
+    const keys = Object.keys(result.rejected);
+    setUndo({ busy: true, line: "", again: true });
+    try {
+      const r = await decideProposals(scope, keys, "reopen", result.rejected);
+      setUndo({ busy: false, line: reopenedLine(keys, r).line, again: false });
+    } catch (e) {
+      const failed = reopenFailure(e);
+      setUndo({ busy: false, line: failed.line, again: failed.kind === "retry" });
+    }
+    // The list is read again.
+    onAnswered([]);
+  };
+  // Once the Undo answers, the focus it held goes to Close.
+  useEffect(() => {
+    if (undo.line) close.current?.focus();
+  }, [undo.line]);
 
   // The plan's buttons leave with the plan: Close takes the focus they held.
   useEffect(() => {
@@ -1568,7 +1637,8 @@ function BatchDialog({
     >
       {/* Mounted with the plan, so the result is said when it lands. */}
       <p role="status" className={`m-0 text-sm ${result ? "mb-3" : ""}`}>
-        {result && `${done} ${result.decided} of ${result.sent}`}
+        {/* After an Undo, what it answered takes the result's place. */}
+        {result && (undo.line || `${done} ${result.decided} of ${result.sent}`)}
       </p>
       {result ? (
         <>
@@ -1687,9 +1757,17 @@ function BatchDialog({
       )}
       <ModalFooter>
         {result ? (
-          <Button ref={close} type="secondary" htmlType="button" onClick={onClose}>
-            Close
-          </Button>
+          <>
+            {/* A rejection is undone here, in the dialog that holds the focus. */}
+            {result.decided > 0 && !accept && undo.again && (
+              <BusyButton type="secondary" htmlType="button" busy={undo.busy} onClick={() => void undoRejected()}>
+                Undo
+              </BusyButton>
+            )}
+            <Button ref={close} type="secondary" htmlType="button" disabled={undo.busy} onClick={onClose}>
+              Close
+            </Button>
+          </>
         ) : (
           <>
             <Button ref={cancel} type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
