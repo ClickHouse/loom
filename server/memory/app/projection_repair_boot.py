@@ -11,9 +11,13 @@ every entry of it, so a page reads the sizes of up to `_ROWS` failures first, th
 whole only those that fit `_BYTES` (at least one). No process writes the table during the
 boot, so both reads find the same failures.
 
-It leaves out a failure in the scope of an erasure the ledger has not completed, and one
-whose identity Postgres cannot store, which it counts in the log. Its clear then deletes
-every row of the ClickHouse table, those it left out included.
+It leaves out a failure in the namespace or of the writer of an erasure the ledger has not
+completed (a session's erasure deletes no failure), and one whose identity Postgres cannot
+store, which it counts in the log. Its clear then deletes every row of the ClickHouse table
+but those of the unfinished erasures, which their ClickHouse step deletes
+(`projection_failures.delete`). It refuses to run while the ledger holds a namespace list it
+cannot read or a scope type no build knows, as `heads_copied:working_memory` does: left out,
+that org's failures would never be repaired.
 """
 
 from __future__ import annotations
@@ -44,6 +48,14 @@ def _fitting(sizes: list[int]) -> int:
 
 
 def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
+    if unfinished.orgs:
+        raise RuntimeError(
+            "the erasure ledger holds an unfinished erasure whose namespace list cannot be "
+            f"read or whose scope type is unknown, of org(s) {sorted(unfinished.orgs)!r}; "
+            "correct it before this build serves (docs/operations/upgrades.md, the full "
+            "stop from 1.4)"
+        )
+
     async def page(cursor: list[str] | None) -> mode_steps.Page:
         after = None if cursor is None else mode_steps.key_of(cursor)
         sizes = await pf.carried_sizes(ch, after, _ROWS)
@@ -53,7 +65,7 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         for row in rows:
             carried_row = pf.carried_job(row)
             job = carried_row.job
-            if not unfinished.covers(job.org, job.namespace, job.user_id, job.session_id):
+            if not unfinished.covers(job.org, job.namespace, job.user_id):
                 carried.append(carried_row)
 
         async def insert(conn: Any) -> int:
@@ -70,6 +82,6 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         return mode_steps.Page(insert, last)
 
     async def clear() -> None:
-        await pf.clear_failures(ch)
+        await pf.clear_failures(ch, unfinished.namespaces, unfinished.users)
 
     return mode_steps.Step(page, clear)

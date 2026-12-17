@@ -18,10 +18,9 @@ from typing import Any
 
 import pytest
 
-from server.auth.context import OrgScopeFilter
+from server.auth.context import OrgScopeFilter, every_namespace_scope
 from server.core import jobs, mode_steps, pg
 from server.core.ch import get_client
-from server.core.naming import not_reserved_sql
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import steps_pg
 from server.memory.app import projection_failures as pf
@@ -188,15 +187,18 @@ async def test_a_resolve_ends_the_job_a_run_holds(dsn: str) -> None:
     assert resolved.failure_id == failure_id and resolved.resolved_at is not None
 
 
-async def test_a_scope_leaves_out_a_namespace_it_hides(dsn: str) -> None:
+async def test_a_scope_leaves_out_a_namespace_it_hides(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     hidden = await _record(namespace="priv")
     shown = await _record(namespace="open")
-    # As `every_namespace_scope` and `resolve_org_scope` build them.
-    scope = OrgScopeFilter(
-        accessible=True,
-        where=f" AND {not_reserved_sql()} AND namespace NOT IN {{ns_hidden:Array(String)}}",
-        params={"ns_hidden": ["priv"]},
-    )
+
+    async def hides(org: str) -> list[str]:
+        return ["priv"]
+
+    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", hides)
+    scope = await every_namespace_scope(ORG)
+    # As `resolve_org_scope` builds a member's.
     named = OrgScopeFilter(
         accessible=True,
         where=" AND namespace IN {ns_list:Array(String)}",
@@ -341,7 +343,7 @@ async def test_the_first_boot_copies_the_active_and_abandoned_failures_once(
         _ch_row(ORG, 4, "active", projection=pf.FOLLOW_OWED),
         _ch_row(ORG, 5, "active", user_id="erased"),
     ]
-    clears: list[bool] = []
+    clears: list[Any] = []
 
     async def carried(ch: Any, after: Any, limit: int) -> list[dict[str, Any]]:
         kept = [
@@ -355,8 +357,8 @@ async def test_the_first_boot_copies_the_active_and_abandoned_failures_once(
     async def sizes(ch: Any, after: Any, limit: int) -> list[int]:
         return [100] * len(await carried(ch, after, limit))
 
-    async def clear(ch: Any) -> None:
-        clears.append(True)
+    async def clear(ch: Any, namespaces: Any, writers: Any) -> None:
+        clears.append((namespaces, writers))
 
     monkeypatch.setattr(pf, "carried_sizes", sizes)
     monkeypatch.setattr(pf, "carried_failures", carried)
@@ -368,7 +370,7 @@ async def test_the_first_boot_copies_the_active_and_abandoned_failures_once(
     copied = await mode_steps.run_once(name, step)
     again = await mode_steps.run_once(name, step)
 
-    assert (copied, again, clears) == (3, 0, [True])
+    assert (copied, again, clears) == (3, 0, [(frozenset(), {(ORG, "erased")})])
     by_id = {r["id"].int: r for r in await pg.fetch("SELECT * FROM loom.jobs")}
     assert sorted(by_id) == [1, 3, 4]
     assert by_id[1]["state"] == "ready"

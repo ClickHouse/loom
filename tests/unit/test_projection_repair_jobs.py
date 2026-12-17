@@ -573,9 +573,15 @@ def test_an_active_failure_is_carried_ready_and_an_abandoned_one_failed() -> Non
 
 
 def _boot(
-    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], sizes: list[int]
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[dict[str, Any]],
+    sizes: list[int],
+    unfinished: Unfinished | None = None,
 ) -> tuple[Any, list[Any]]:
-    """The step over `rows` of `sizes` bytes, each read recorded."""
+    """The step over `rows` of `sizes` bytes, each read recorded, a user's erasure
+    unfinished unless `unfinished` names others."""
+    if unfinished is None:
+        unfinished = Unfinished(users=frozenset({("o", "erased")}))
     reads: list[Any] = []
 
     def past(after: Any) -> int:
@@ -591,7 +597,6 @@ def _boot(
 
     monkeypatch.setattr(pf, "carried_sizes", carried_sizes)
     monkeypatch.setattr(pf, "carried_failures", carried)
-    unfinished = Unfinished(users=frozenset({("o", "erased")}))
     return projection_repair_boot.mode_step(None, unfinished), reads
 
 
@@ -627,6 +632,51 @@ async def test_the_step_pages_by_key_and_leaves_out_an_erasure_s_rows(
     assert copies == [[1, 3], [4]]
 
 
+async def test_a_session_erasure_leaves_no_failure_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the step leaves out a failure by the session its payload names: no
+    session erasure deletes a failure, so the clear would drop it unrepaired."""
+    rows = [_ch_row(1, "active", payload='{"user_id": "u1", "session_id": "s1"}')]
+    unfinished = Unfinished(sessions=frozenset({("o", "n", "s1")}), session_orgs=frozenset({"o"}))
+    step, _ = _boot(monkeypatch, rows, [10], unfinished)
+    copies: list[Any] = []
+
+    async def copy(conn: Any, carried_rows: list[jobs.Carried]) -> jobs.Copied:
+        copies.extend(c.job.id.int for c in carried_rows)
+        return jobs.Copied(len(carried_rows), 0)
+
+    monkeypatch.setattr(jobs, "copy", copy)
+    page = await step.page(None)
+    assert page.insert is not None and await page.insert(None) == 1
+    assert copies == [1]
+
+
+async def test_the_clear_spares_the_rows_the_step_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cleared: list[Any] = []
+
+    async def clear(ch: Any, namespaces: Any, writers: Any) -> None:
+        cleared.append((namespaces, writers))
+
+    monkeypatch.setattr(pf, "clear_failures", clear)
+    unfinished = Unfinished(
+        namespaces=frozenset({("o", "gone")}),
+        users=frozenset({("o", "erased")}),
+        sessions=frozenset({("o", "n", "s1")}),
+    )
+    step = projection_repair_boot.mode_step(None, unfinished)
+    assert step.clear is not None
+    await step.clear()
+    assert cleared == [({("o", "gone")}, {("o", "erased")})]
+
+
+def test_the_step_refuses_an_erasure_whose_scope_it_cannot_read() -> None:
+    """Fails when the step runs past a namespace list it cannot read: it would leave out
+    the org's failures, which no repair would then reach."""
+    with pytest.raises(RuntimeError, match="cannot be read"):
+        projection_repair_boot.mode_step(None, Unfinished(orgs=frozenset({"o"})))
+
+
 async def test_a_page_stops_at_its_bytes_and_reads_whole_only_what_fits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -652,7 +702,7 @@ async def test_the_copy_reads_sizes_then_rows_by_key_range() -> None:
 
     await pf.carried_sizes(ch, after, 1000)
     await pf.carried_failures(ch, after, 3)
-    await pf.clear_failures(ch)
+    await pf.clear_failures(ch, {("o", "gone")}, {("o", "erased")})
 
     sizes, read, clear = ch.calls
     for sent in (sizes, read):
@@ -662,7 +712,9 @@ async def test_the_copy_reads_sizes_then_rows_by_key_range() -> None:
         assert {f"a{n}": v for n, v in enumerate(after)}.items() <= sent.params.items()
     assert "length(payload)" in sizes.sql and " payload," not in sizes.sql
     assert (sizes.params["lim"], read.params["lim"]) == (1000, 3)
-    assert clear.sql.startswith("ALTER TABLE loom.memory_projection_failures DELETE WHERE 1")
+    assert clear.sql.startswith("ALTER TABLE loom.memory_projection_failures DELETE WHERE NOT")
+    assert "(org, JSONExtractString(payload, 'user_id')) IN {uid:" in clear.sql
+    assert clear.params == {"ns": [("o", "gone")], "uid": [("o", "erased")]}
     assert "mutations_sync = 0" in clear.sql
 
 

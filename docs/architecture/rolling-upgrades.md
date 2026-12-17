@@ -8265,12 +8265,14 @@ those tables in ClickHouse as before.
      the step `queue_carried:memory_projection_failures`, which copies the active and
      abandoned failures from `loom.memory_projection_failures` at their ids and creation
      times, an abandoned one failed with its reason, and then deletes every row of the
-     ClickHouse table. N-1 records and replays in ClickHouse alone, where N neither reads
-     nor claims: N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N. Under the ClickHouse authority N records and replays in
-     ClickHouse with the statements N-1 runs. A rollback is the full stop's restore; N-1
-     ignores the jobs, so a failure recorded on N is not replayed by N-1.
-     `tests/unit/test_projection_repair_jobs.py` and
+     ClickHouse table but those in the namespace or of the writer of an unfinished erasure,
+     which it does not copy and that erasure's ClickHouse step deletes. The step refuses to
+     run while an unfinished erasure's scope cannot be read. N-1 records and replays in
+     ClickHouse alone, where N neither reads nor claims: N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse
+     authority N records and replays in ClickHouse with the statements N-1 runs. A rollback
+     is the full stop's restore; N-1 ignores the jobs, so a failure recorded on N is not
+     replayed by N-1. `tests/unit/test_projection_repair_jobs.py` and
      `tests/integration/test_projection_repairs_pg.py` check the paths; the mixed-version
      gate does not check this rule.
 

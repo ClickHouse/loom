@@ -585,7 +585,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "queue_carried:code_scip_batches": _code_scip_batches,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
-    # The active and abandoned projection failures, then the ClickHouse table emptied.
+    # The active and abandoned projection failures, then the ClickHouse rows deleted but for
+    # the unfinished erasures'.
     "queue_carried:memory_projection_failures": _memory_projection_failures,
 }
 

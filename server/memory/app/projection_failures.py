@@ -1724,9 +1724,17 @@ def carried_job(row: Mapping[str, Any]) -> jobs.Carried:
     return jobs.Carried(job, "ready", due_at=due, created_at=created)
 
 
-async def clear_failures(ch: Any) -> None:
-    """Submit the delete of every failure, not waited for: under the Postgres authority no
-    path reads the table once the first boot copied the active and abandoned ones."""
+async def clear_failures(
+    ch: Any, namespaces: Collection[tuple[str, str]], writers: Collection[tuple[str, str]]
+) -> None:
+    """Submit the delete of every failure but those in the `namespaces` or of the `writers`
+    (each with its org) of an erasure not completed, which its own step deletes. Not waited
+    for: under the Postgres authority no path reads the table once the first boot copied the
+    active and abandoned ones."""
     await ch.execute(
-        "ALTER TABLE loom.memory_projection_failures DELETE WHERE 1 SETTINGS mutations_sync = 0"
+        "ALTER TABLE loom.memory_projection_failures DELETE WHERE NOT ("
+        "(org, namespace) IN {ns:Array(Tuple(String, String))} "
+        "OR (org, JSONExtractString(payload, 'user_id')) IN {uid:Array(Tuple(String, String))}"
+        ") SETTINGS mutations_sync = 0",
+        params={"ns": sorted(namespaces), "uid": sorted(writers)},
     )
