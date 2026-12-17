@@ -37,6 +37,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "principal_groups": "empty by design",
     "principal_group_members": "empty by design",
     "collections": "empty by design",
+    "runtime_overrides": "empty by design",
     "memory_current": "copied, scope unit",
     "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",

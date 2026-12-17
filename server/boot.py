@@ -766,6 +766,18 @@ def _shared_unpartition(ch: Any, unfinished: Unfinished) -> Step:
     return shared_boot.unpartition_step(ch, unfinished)
 
 
+# The runtime overrides' rows into their Postgres table (`server.core.pg_overrides`); the
+# ClickHouse table stays as it was.
+COPY_OVERRIDES = "table_copied:runtime_overrides"
+
+
+def _copy_overrides(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: the rows have no org, so no erasure reaches them."""
+    from server.core import runtime_overrides
+
+    return runtime_overrides.copy_step(ch)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -841,6 +853,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
     "shared_copy": _shared_copy,
     "shared_unpartition": _shared_unpartition,
+    COPY_OVERRIDES: _copy_overrides,
 }
 
 
