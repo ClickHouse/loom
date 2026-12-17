@@ -57,8 +57,9 @@ class _TraceCH:
 
     def __init__(self, trace: dict[str, list[tuple[str, str]]]) -> None:
         self.trace = trace
-        # (step, table): a step's INSERT ... SELECT rewrite makes its rows stop matching.
-        self.rewritten: set[tuple[str, str]] = set()
+        # (step, table, where): a step's INSERT ... SELECT rewrite makes the rows its
+        # WHERE reads stop matching; a count by another WHERE still finds the rest.
+        self.rewritten: set[tuple[str, str, str]] = set()
         self.executed: list[str] = []  # every statement sent to execute, in order
         self.inserted: list[str] = []  # the table of each row insert, in order
 
@@ -77,7 +78,8 @@ class _TraceCH:
             return {"term_rows": 0}
         # A rewrite adds newer versions: the older ones still match a count bound by version.
         done = "version <" not in sql and any(
-            f"FROM {t} " in sql for step, t in self.rewritten if step == _STEP.get()
+            step == _STEP.get() and f"FROM {t} " in sql and where in sql
+            for step, t, where in self.rewritten
         )
         return {"n": 0 if done else 1}
 
@@ -105,7 +107,9 @@ class _TraceCH:
             return [{"group_id": "g"}]
         # A lineage scrub's round: one key until its stamp is written.
         if "AS top FROM loom.decision_sources" in sql:
-            stamped = (_STEP.get(), "loom.decision_sources") in self.rewritten
+            stamped = any(
+                (step, t) == (_STEP.get(), "loom.decision_sources") for step, t, _ in self.rewritten
+            )
             return [] if stamped else [_AnyRow()]
         # A resting page's decision mark row: its parts hold the read's needle.
         if "AS mark_id, parts FROM" in sql:
@@ -129,10 +133,13 @@ class _TraceCH:
             entry = ("LIGHTWEIGHT", m.group(1))
         else:
             entry = ("OTHER", sql.split()[0])
-            # A rewrite: its rows stop matching the count. The copy of a user's cancels
-            # writes rows with no identity, outside the scope, and rewrites none of it.
+            # A rewrite: the rows its WHERE reads (`rewrite_live_rows`' form) stop matching.
+            # A lease or the lineage stamp has no such WHERE: '' stands for every row of
+            # its table. The copy of a user's cancels writes rows with no identity,
+            # outside the scope, and rewrites none of it.
             if sql.startswith("INSERT INTO ") and sql != steps_memory._KEEP_OTHERS_CANCELS:
-                self.rewritten.add((_STEP.get(), sql.split()[2]))
+                where = sql.partition(" FINAL WHERE ")[2].removesuffix(")")
+                self.rewritten.add((_STEP.get(), sql.split()[2], where))
         self.trace.setdefault(_STEP.get(), []).append(entry)
         self.executed.append(sql)
 
