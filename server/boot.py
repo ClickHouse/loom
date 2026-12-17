@@ -529,6 +529,12 @@ def _working_memory(ch: Any, unfinished: Unfinished) -> Step:
     return working_memory_boot.mode_step(ch, unfinished)
 
 
+def _code_scip_batches(ch: Any, unfinished: Unfinished) -> Step:
+    from server.code.app import scip_boot
+
+    return scip_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -555,6 +561,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "table_copied:signing_keys": _copy_signing_keys,
     # The live working-memory blocks; the ClickHouse table is kept.
     "heads_copied:working_memory": _working_memory,
+    # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
+    "queue_carried:code_scip_batches": _code_scip_batches,
 }
 
 
