@@ -228,10 +228,12 @@ class CuratorReports(BaseModel):
     """The namespace's open problem reports in counts, and the documents they are about.
     A report is open until it is resolved or dismissed. No word of a report is served."""
 
-    # The open reports of each kind. A `missing` report flags no fact and no document.
+    # The open reports of each kind. A `missing` report flags no fact and no document, nor
+    # does a `remove` one (a removal request, which the Reports tab resolves).
     missing: int = 0
     incorrect: int = 0
     outdated: int = 0
+    remove: int = 0
     # When the oldest open report of any kind was filed, in UTC to the millisecond; null
     # when none is open.
     oldest_at: str | None = None

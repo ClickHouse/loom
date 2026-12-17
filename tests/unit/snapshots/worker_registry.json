@@ -585,7 +585,7 @@
    "sharded": false
   },
   {
-   "behind_interval_seconds": null,
+   "behind_interval_seconds": 5,
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -1830,7 +1830,7 @@
    "sharded": false
   },
   {
-   "behind_interval_seconds": null,
+   "behind_interval_seconds": 5,
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -3177,7 +3177,7 @@
    "sharded": false
   },
   {
-   "behind_interval_seconds": null,
+   "behind_interval_seconds": 5,
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -3809,6 +3809,23 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.tasks.workers.lease_sweep:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 60.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 1,
+   "max_pass_seconds": null,
+   "name": "task_event_send",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.tasks.workers.task_event_send:run_pass"
    },
    "sharded": false
   },
@@ -4473,7 +4490,7 @@
    "sharded": false
   },
   {
-   "behind_interval_seconds": null,
+   "behind_interval_seconds": 5,
    "deadline_seconds()": 600.0,
    "due_scope": null,
    "first_pass_due": null,

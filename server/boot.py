@@ -409,12 +409,13 @@ async def start_postgres(ch: Any) -> None:
     their fence, the provider configuration lock, is a `loom.leases` row, and Postgres's
     own migrations take no lease. Then each delivery an older build wrote is pointed at a
     journal copy of its revision (`pg_memory.point_old_deliveries`), before this process's
-    workers start."""
+    workers start, and the scratch table of a reconcile cut off is dropped
+    (`restore_backlog.drop_leftover`) before an erasure can run."""
     from server.core import pg, pg_profile
 
     global SKIPPED_PG_MIGRATIONS
     if pg.enabled():
-        from server.memory.store import pg_journal, pg_memory
+        from server.memory.store import pg_journal, pg_memory, restore_backlog
 
         await pg_profile.check_recorded_deployment(ch)
         SKIPPED_PG_MIGRATIONS = tuple(f"pg:{name}" for name in await pg_profile.start())
@@ -422,6 +423,7 @@ async def start_postgres(ch: Any) -> None:
         # exist before this process's first commit, whether a worker keeps them or not.
         await pg_journal.prepare()
         await pg_memory.point_old_deliveries()
+        await restore_backlog.drop_leftover(ch)
 
 
 async def require_storage_authority(ch: Any) -> None:
@@ -622,9 +624,18 @@ async def _fenced_boot_migrations(
     if not enabled:
         return run_boot_migrations_if_enabled(migrate, enabled=False, pending=pending)
     if not pending():
-        # A no-op restart performs no DDL and needs no provider Keeper lock.
+        # A no-op restart applies no migration and needs no provider Keeper lock.
         # In particular, never turn an advisory/fail-open ledger probe into
         # permission to invoke a migration runner that could apply changes.
+        from server.core import pg
+
+        if pg.enabled():
+            # the code-link queue's view, when a ClickHouse restore brought it back or the
+            # link worker failed to drop it: two reads, and the drop when it is due, whose
+            # wait for the replicas is short (`link_queue_view.STEP_WAIT_S`)
+            from server.core.schema.migrate import drop_link_queue_view
+
+            await asyncio.to_thread(drop_link_queue_view)
         return 0
     from server.insights.app.provider_barrier import enroll_before_migrations
 

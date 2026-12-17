@@ -596,7 +596,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
       Name left empty, `loom token create` without `--name`). N has no
       `/v1/me/setup/mcp_config`, which N-1's dashboard calls. N refuses `saves_to` beside
       `*` and a collection before `*`, which N-1 mints (dropping `saves_to`). A retry once
-      the rollout ends works.
+      the rollout ends works. N also refuses a `roles` entry of `admin/token.mint` that is
+      not `viewer`, `writer` or `admin` as written, which N-1 serves; the name as written
+      works on both builds.
     - _A mint N-1 accepts._ A named list mint is saved by N-1, which answers without
       `saves_to`, `mcp_url`, `reads_everything`, `roles` and `clients`; N's dashboard
       fills those from the page (its own `/mcp`, the claim) and shows the token. A list
@@ -7625,8 +7627,43 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_review_brief_runs.py` check N's side, and the mixed-version gate
      does not check this rule.
 
-393. **A session erasure's audit rows around its ledger rows** (migration
-     `262_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+393. **A session's end is judged from the runs inside the read scope** (no migration, no
+     stored form): on N, for a request narrowed to one user or session, `fact_scope_ended`
+     on `memory.search`, `memory.list` and `loom_search` with `include_scoped`, the
+     `(session ended)` label of a search hit, the rows `memory.list` lists under
+     `applies: "ended"` and the `scoped_ended` count of a session-start `context.pack`
+     count only the runs inside the request's read scope, and the label of a session
+     memory that has not ended names the goal of the newest run inside the scope. A
+     process answers by its own build and remembers a runs read for a minute on its own,
+     so this holds for every such request once every process runs N.
+     `tests/unit/test_scope_ended.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+394. **Removal requests** (migration 262: the `resolution_action` and `remove_what`
+     columns of `loom.knowledge_reports`): rules 2 and 3. A report's row is replaced whole
+     and each build names the columns it writes, and N-1's `ReportKindWire` does not list
+     `remove`. N files a removal request, stores a `resolution_action` and takes a
+     request with a speaker erasure only once every live replica runs migration 262
+     (`reports.require_fleet(REMOVAL_REQUEST_MIGRATION)`); until then
+     `knowledge.reports.request_removal`, `knowledge.reports.update` with
+     `resolution_action` and `erasure.request` with `report_id` answer 503 `OVERLOADED`
+     with `retry_after_s` 30, and write nothing. N-1 has no
+     `knowledge.reports.request_removal`. It refuses `resolution_action` on
+     `knowledge.reports.update` with 422 `UNKNOWN_ARGUMENT` and writes nothing, so the
+     same call succeeds once it reaches an N replica. It ignores `report_id` on
+     `erasure.request` and names it in `ignored_args`: the erasure runs, the request
+     stays as it was, and an admin records the erasure on it with **Done by a speaker
+     erasure…** or `loom reports resolve --removal speaker_erasure --removal-ref <id>`.
+     N-1 serves no `remove_what`, `resolution_action`, `requester_email` or
+     `cited_document`, and the Ask to remove… control is N's. After a rollback N-1 answers
+     500 on a list or a read that holds a removal request, and its next write of one
+     drops both columns; before a rollback the operator deletes the rows of kind
+     `remove`. `tests/unit/test_knowledge_reports.py` and
+     `tests/unit/test_removal_requests.py` check the gate and the N-1 refusal; the
+     mixed-version gate does not check this rule.
+
+395. **A session erasure's audit rows around its ledger rows** (migration
+     `263_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and its
@@ -7657,7 +7694,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 261: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 262: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window and the shutdown drain (`receipts_from`), and

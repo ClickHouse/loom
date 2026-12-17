@@ -2116,6 +2116,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.reports.list", body, **options),
         )
 
+    async def reports_request_removal(
+        self, body: _ops.KnowledgeReportsRequestRemovalBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeReportsRequestRemovalOutput:
+        """`knowledge.reports.request_removal`."""
+        return cast(
+            "_ops.KnowledgeReportsRequestRemovalOutput",
+            await self._agent.call("knowledge.reports.request_removal", body, **options),
+        )
+
     async def reports_submit(
         self, body: _ops.KnowledgeReportsSubmitBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeReportsSubmitOutput:

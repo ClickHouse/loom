@@ -2,6 +2,7 @@
 saved speaker preview answered, and follow the erasures.
 
   loom erasure speaker erase --preview-file ana.json --reference PRIV-4411 --confirm erase
+  loom erasure speaker erase --preview-file ana.json --report REPORT_ID --confirm erase
   loom erasure status ERASURE_ID
   loom erasure list --email ana@acme.com
 
@@ -9,8 +10,9 @@ saved speaker preview answered, and follow the erasures.
 built from it (`loom.erasure.speaker_request_from_preview`). Before it asks, it prints the
 namespaces the preview did not check, the mirrored sources it does not change, and the
 selected documents that match by name only. The file is deleted once the erasure started
-(`--keep-preview` keeps it). Exit 0 on an answer, 1 when the server refuses, 2 on a usage
-error.
+(`--keep-preview` keeps it). `--report` names the removal request the erasure answers: the
+erasure takes it, and resolves it when it finishes. Exit 0 on an answer, 1 when the server
+refuses, 2 on a usage error.
 """
 
 from __future__ import annotations
@@ -67,6 +69,12 @@ def add_erase_parser(speaker_cmds: Any) -> None:
     )
     erase.add_argument(
         "--requester", help="who asked for the erasure (default: the signed-in subject)"
+    )
+    erase.add_argument(
+        "--report",
+        default="",
+        metavar="REPORT_ID",
+        help="the removal request this erasure answers; it resolves when the erasure finishes",
     )
     erase.add_argument(
         "--keep-preview", action="store_true", help="keep the preview file once started"
@@ -306,6 +314,7 @@ async def _erase(
             include_naming_decisions=args.delete_naming_decisions,
             retitle_later=not args.no_retitle_later,
             reference=args.reference,
+            report_id=args.report,
         )
 
 
@@ -349,6 +358,8 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
     words = [f"Erasure {erasure_id}"]
     if args.reference:
         words.append(f"({_line(args.reference)})")
+    if args.report:
+        words.append(f"for removal request {_line(args.report)}")
     line = " ".join(words) + " started."
     if not args.keep_preview:
         with contextlib.suppress(FileNotFoundError):

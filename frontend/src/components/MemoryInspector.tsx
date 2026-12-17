@@ -38,6 +38,7 @@ import {
 } from "../api/memoryLifecycle";
 import type { StewardTarget } from "../api/stewardship";
 import type { ReportProblemProps } from "../flows/ReportProblemDialog";
+import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { sharedTagVocabulary } from "../lib/sharedReads";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
@@ -231,6 +232,10 @@ function namespaceWideTerm(memoryKey: string, row: MemoryDetail): string | null 
 // A report of the memory opens on a click too: its chunk loads on the first open.
 const ReportProblemDialog = lazy(() =>
   import("../flows/ReportProblemDialog").then((m) => ({ default: m.ReportProblemDialog })),
+);
+// Ask to remove… on a meeting or chat decision loads on its first open too.
+const AskToRemoveDialog = lazy(() =>
+  import("../flows/AskToRemoveDialog").then((m) => ({ default: m.AskToRemoveDialog })),
 );
 
 // The served revisions of the memory are read when their section opens: the chunk loads then.
@@ -435,6 +440,8 @@ export function MemoryInspector({
   // A report of the memory, filed in a dialog over the drawer. It holds the row and the
   // revision it was opened on, as the stewardship dialog holds its row.
   const [reportOf, setReportOf] = useState<Pick<ReportProblemProps, "target" | "read" | "owner"> | null>(null);
+  // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
+  const [askingRemoval, setAskingRemoval] = useState(false);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
   const menuHandsOff = useRef(false);
@@ -541,6 +548,7 @@ export function MemoryInspector({
     copyOpen ||
     stewardOf !== null ||
     reportOf !== null ||
+    askingRemoval ||
     sourceThread !== null ||
     reasonDialog !== null ||
     redacting !== null ||
@@ -817,6 +825,7 @@ export function MemoryInspector({
   const mayAmend = !repository && why("memory.amend") === null;
   const judgeReason = why("memory.outcome");
   const reportReason = why("knowledge.reports.submit");
+  const removalReason = why("knowledge.reports.request_removal");
   // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
   // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
   // the token's flat writer claim, which a token scoped per namespace never passes, and the
@@ -1723,6 +1732,17 @@ export function MemoryInspector({
                 owner: { user_id: row.user_id, session_id: row.session_id },
               });
             }),
+          },
+        // A participant of the meeting or thread a decision came from asks the namespace's
+        // admins to remove it, or their words in it.
+        !repository &&
+          detail.memory_type === "decision" &&
+          (detail.origin === "meeting" || detail.origin === "chat") &&
+          !!detail.memory_id && {
+            label: ASK_TO_REMOVE,
+            icon: "trash",
+            reason: removalReason,
+            onSelect: handOff(() => setAskingRemoval(true)),
           },
         !repository &&
           drawerMarks &&
@@ -2787,6 +2807,16 @@ export function MemoryInspector({
                 place={{ org: identity.org, namespace: identity.namespace }}
                 {...reportOf}
                 onClose={() => setReportOf(null)}
+              />
+            </Suspense>
+          )}
+          {askingRemoval && detail?.memory_id && (
+            <Suspense fallback={null}>
+              <AskToRemoveDialog
+                place={{ org: identity.org, namespace: identity.namespace }}
+                target={{ memory_id: detail.memory_id }}
+                noun={detail.origin === "chat" ? "thread" : "meeting"}
+                onClose={() => setAskingRemoval(false)}
               />
             </Suspense>
           )}
