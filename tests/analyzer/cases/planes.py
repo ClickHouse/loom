@@ -2821,9 +2821,11 @@ async def _copy_rule_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.for_namespace(ORG, NS, ["runbooks", "notes"], ch=ch)
 
 
-# The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
-# `*` claim renders the whole-org branch, the corpus's listed claim the member one.
-_ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
+# The handlers whose reads turn on the caller's claim: the org-wide reads
+# `resolve_org_scope` scopes (an org admin's `*` claim renders the whole-org branch, its
+# own listed claim the reach branch, a listed claim with no reach, `member`, the member
+# one), and memory.for_file, whose gate reads a member's grant on a restricted namespace.
+_CLAIMED = frozenset({"cost", "learnings", "audit", "agents", "memory_for_file"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3303,7 +3305,7 @@ def cases() -> list[Case]:
             _handler_drive(module),
             {
                 "filled": (False,) if name in _FILL_INERT else (False, True),
-                **({"claim": ("listed", "*")} if name in _ORG_ROLLUPS else {}),
+                **({"claim": ("listed", "member", "*")} if name in _CLAIMED else {}),
             },
             rows=_memory_ops_rows if name == "_memory_ops" else _HANDLER_ROWS,
         )
