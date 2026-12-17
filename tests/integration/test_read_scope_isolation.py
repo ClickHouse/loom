@@ -144,7 +144,7 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "target": {ApplyTarget: {"keys": ["canary"]}, RemovalTarget: {"source_uri": "doc://canary"}},
     # knowledge.legal_hold.place: one document held.
     "targets": {list: [{"kind": "document", "value": "doc://canary"}]},
-    # erasure.speaker_preview and code.repo.remove_all: the namespaces named.
+    # code.repo.remove_all: the namespaces named (erasure.speaker_preview names V's, below).
     "namespaces": {list: ["canary"]},
     # erasure.speaker_preview: one person, by email.
     "identifiers": {SpeakerIdentifiersInput: {"emails": ["canary@example.com"]}},
@@ -537,6 +537,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
             out.pop(name, None)
         else:
             out[name] = value
+    if "identifiers" in fields:
+        out["namespaces"] = [seed.ns]  # erasure.speaker_preview: a gate that let W in answers 200
     return out
 
 
@@ -971,6 +973,7 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
         },
     )
     assert r.status_code == 200 and seed.nonce_v in r.text, f"brief: {r.text[:300]}"
+    assert r.json()["closed_at"] is None, f"brief closed: {r.text[:300]}"
 
 
 def test_a_narrowed_token_cannot_reach_any_blacklist_op(
