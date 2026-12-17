@@ -404,25 +404,23 @@ async def refresh_instance_state(ch: Any) -> None:
 async def start_postgres(ch: Any) -> None:
     """Under the Postgres authority, refuse a Postgres that is not the deployment
     ClickHouse records (`pg_profile.check_recorded_deployment`), then open it, apply its
-    migrations, check its commit durability (`pg_profile.start`) and add the memory
-    journal's partitions ahead (`pg_journal.prepare`). Before the ClickHouse migrations:
-    their fence, the provider configuration lock, is a `loom.leases` row, and Postgres's
-    own migrations take no lease. Then each delivery an older build wrote is pointed at a
-    journal copy of its revision (`pg_memory.point_old_deliveries`), before this process's
-    workers start, and the scratch table of a reconcile cut off is dropped
-    (`restore_backlog.drop_leftover`) before an erasure can run."""
+    migrations and check its commit durability (`pg_profile.start`), then ready the memory
+    journal (`pg_journal.start`) before this process's first commit and before its workers
+    start, and drop the scratch table of a reconcile cut off
+    (`restore_backlog.drop_leftover`) before an erasure can run. Before the ClickHouse
+    migrations: their fence, the provider configuration lock, is a `loom.leases` row, and
+    Postgres's own migrations take no lease."""
     from server.core import pg, pg_profile
 
     global SKIPPED_PG_MIGRATIONS
     if pg.enabled():
-        from server.memory.store import pg_journal, pg_memory, restore_backlog
+        from server.memory.store import pg_journal, restore_backlog
 
         await pg_profile.check_recorded_deployment(ch)
         SKIPPED_PG_MIGRATIONS = tuple(f"pg:{name}" for name in await pg_profile.start())
         # Each commit writes its journal row into its hour's partition: the hours ahead
         # exist before this process's first commit, whether a worker keeps them or not.
-        await pg_journal.prepare()
-        await pg_memory.point_old_deliveries()
+        await pg_journal.start(migrating=settings.boot_migrate)
         await restore_backlog.drop_leftover(ch)
 
 

@@ -216,8 +216,8 @@ async def count_conflict_backlog(
                              OR (toUnixTimestamp(e.conflict_checked_at) = 0
                                  AND m.created_at < now() - INTERVAL 60 SECOND)),
                         'pending_judgement',
-                    toUnixTimestamp(e.conflict_checked_at) = 2, 'resolver_judged',
-                    e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement',
+                    toUnixTimestamp(e.conflict_checked_at) IN (2, 3), 'resolver_judged',
+                    e.conflict_checked_at > toDateTime(3, 'UTC'), 'pending_judgement',
                     'cosine_only'
                 ) AS judgement,
                 multiIf(

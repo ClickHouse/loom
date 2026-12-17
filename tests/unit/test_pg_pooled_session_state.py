@@ -35,7 +35,9 @@ _DEDICATED = {
     "server/identity/store/pg_transfers.py": 1,
     "server/knowledge/app/source_states_boot.py": 1,  # the copy's lock (`pg.migration_session`)
     "server/knowledge/store/pg_source_lock.py": 3,  # the source lease (`pg.lock_session`)
-    "server/memory/store/pg_journal.py": 2,  # the journal partitions' drops (`pg.dedicated`)
+    # the journal partitions' drops (`pg.dedicated`) and the deliveries' commit time
+    # (`pg.migration_session`)
+    "server/memory/store/pg_journal.py": 3,
 }
 
 

@@ -748,23 +748,11 @@ writes those tables in ClickHouse as before.
     procedure](../operations/upgrades.md#upgrade-procedure), step 12). No gate holds the
     rollout, and the mixed-version gate does not check this rule.
 43. **A revision's delivery time** (`delivered_at` on `loom.memory_revisions`, Postgres
-    migration `010_revision_delivered_at.sql`): under the Postgres authority N stamps a
-    revision it delivers more than 15 minutes after its commit, and the payload clearing
-    pass takes an unstamped one as delivered within 15 minutes of `committed_at`
-    ([payload clearing](storage-authority.md#payload-clearing)). N-1 completes a late
-    delivery without the stamp, so a revision it delivered late counts as delivered
-    earlier than it was, by up to that delivery's lateness, and stays so. Turn
-    `LOOM_PG_PAYLOAD_CLEAR_ENABLED` on no sooner than one clearing horizon after N
-    serves alone: every revision N-1 delivered is then past the horizon from its real
-    delivery. A rollback to N-1 starts that wait again: turn the switch off before it,
-    and on again no sooner than one clearing horizon after N serves alone after the roll
-    forward. The switch is off by default, and N-1 runs no clearing pass. N-1's delivery
-    cannot send a revision whose payload was cleared. Once a clearing pass has run,
-    `loom reconcile` runs only with a build that carries 010, and that build is the one
-    the deployment starts on after it; a rollback waits until N owes no claimable
-    delivery for a cleared revision, and while N-1 serves a retry of parked deliveries
-    leaves the cleared revisions out ([rollback](../operations/upgrades.md#rollback)).
-    No gate holds the rollout, and the mixed-version gate does not check this rule.
+    migration `010_revision_delivered_at.sql`): N neither stamps nor reads it, and runs no
+    payload clearing pass; it stays in the rows older builds wrote. N is the first release
+    after 1.4, whose upgrade is a full stop, so no N-1 process clears a payload or completes
+    a delivery beside it. A rollback is the full stop's restore. No gate holds the rollout,
+    and the mixed-version gate does not check this rule.
 
 44. **Document sources on any namespace** (`knowledge.source.*` without the trunk
     check): N-1 still refuses `add`, `check`, `rotate` and `sync_now` on a namespace
@@ -7007,7 +6995,7 @@ writes those tables in ClickHouse as before.
      `observe.extract:event:…`) `clear` with no peers (`memory_stage.disputes_nothing`),
      so neither the event nor its peers are marked `conflicted`; its revision probes no
      restatement, and it owes the conflict resolver no judgement. N-1 still marks both
-     for the events it writes, and the conflict resolver judges those rows as before. A
+     for the events it writes; N's conflict resolver releases those pairs (rule 406). A
      rollback changes no data. `tests/unit/test_memory_stage.py` and
      `tests/integration/test_conflicts_stage.py` check N's side; the mixed-version gate
      does not check this rule.
@@ -7908,7 +7896,24 @@ writes those tables in ClickHouse as before.
      behind. `tests/unit/test_refusal_scope_names.py` checks N's answers. The
      mixed-version gate does not check this rule.
 
-406. **The agent, user and session a history rule's leaves over the event trace read**
+406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
+     value of `memory_embeddings.conflict_checked_at`): N never judges an event
+     `observe_extract` distilled (source trace `observe.extract:event:…`). Its turn clears
+     every pair it is in, both sides, audited as `disputes_nothing`, and stamps its vector
+     rows `1970-01-01 00:00:03` (`RELEASED_MARK`); a claim's turn clears the claim's pairs
+     with live events the same way, and N's recheck reads a conflicted event an older
+     build judged (`1970-01-01 00:00:02`) once more for that. N reads `RELEASED_MARK` as no
+     queue entry and a real verdict time as one only above it. N-1 reads it as an older
+     build's verdict time, so while N-1 leads the workers it judges a released row that is
+     still `conflicted` (a pair a pinned row keeps) as it judged events before, stamps it
+     judged, and N releases it again. One pair can stay for a person: a claim written
+     close to a released event that N-1 judges `flag` against it, when the event is not
+     read again before the rollout ends. N-1's backlog count shows such rows as pending,
+     N's as judged. A rollback leaves the released rows as they are; N-1 judges the
+     conflicted ones, as before. `tests/unit/test_conflict_resolver.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
+407. **The agent, user and session a history rule's leaves over the event trace read**
      (no migration, no stored form, no statement): on N, for every call a rule applies
      to, judged before its handler or in it, the `formerly`, `count_within` and
      `not_since` leaves are bound to the agent, user and session the call's ledger row is
@@ -7925,7 +7930,7 @@ writes those tables in ClickHouse as before.
      `tests/unit/test_policy_breadth.py` check N's side; the mixed-version gate does not
      check this rule.
 
-407. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
+408. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
      stored form, no statement): on N `blacklist.sweep` with a namespace's pattern is
      judged in its handler by the rules of the pattern's namespace, once the handler has
      admitted the caller as a writer there and before a row is tombstoned, beside the
@@ -7944,7 +7949,7 @@ writes those tables in ClickHouse as before.
      `tests/unit/test_restricted_access_row_by_id.py` check N's side; the mixed-version
      gate does not check this rule.
 
-408. **History rules of an erasure's namespace judge its status read sent with no
+409. **History rules of an erasure's namespace judge its status read sent with no
      token** (no migration, no stored form, no statement): on N, on a server that
      verifies no token, `erasure.status` of the erasure of a namespace or of a session
      makes the row check a read with a token makes: the handler notes the erasure's
