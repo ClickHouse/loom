@@ -23,10 +23,11 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   ClickHouse's row and audit trail are as they were. The promoted node of a failover may
   hold writes the deployment committed on it before it stopped: the reconcile refuses when
   one is in the scope of an erasure it would run again and was committed after that erasure
-  completed (`later_writes`), since running it again would delete what no writer asked to
-  delete. Either way the replay answers' step runs too: it drops the org's whole cache, in
-  both stores, as in any erasure. A step that fails is reported, and the reconcile is run
-  again; the next run selects the erasure again from the other store.
+  completed, or when the journal dropped a memory write of that scope committed then, which
+  it can no longer count (`later_writes`), since running it again would delete what no
+  writer asked to delete. Either way the replay answers' step runs too: it drops the org's
+  whole cache, in both stores, as in any erasure. A step that fails is reported, and the
+  reconcile is run again; the next run selects the erasure again from the other store.
 - An erasure with no terminal state is left to the recovery worker (`requeue`): after a
   ClickHouse restore its checkpoint is written again with every step to run but the
   Postgres ones the ledger records as committed (when the restored row shows it ended,
@@ -148,22 +149,24 @@ def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     return [(n, step) for n, step in steps if n in PG_STEPS]
 
 
-async def later_writes(point: datetime) -> list[tuple[dict[str, Any], int]]:
+async def later_writes(point: datetime) -> list[tuple[dict[str, Any], int | None]]:
     """The erasures completed after `point` whose Postgres steps, run again on Postgres
     restored to `point`, would delete writes committed after the erasure completed, each
-    with how many. A restore holds none of them; the promoted node of a failover holds what
-    the deployment committed on it before it stopped."""
-    found: list[tuple[dict[str, Any], int]] = []
+    with how many, or None when the journal dropped some (`steps_pg.pg_written_after`). A
+    restore holds none of them; the promoted node of a failover holds what the deployment
+    committed on it before it stopped."""
+    found: list[tuple[dict[str, Any], int | None]] = []
     for entry in await completed_since("postgres", point):
-        if count := await _written_after(entry):
+        count = await _written_after(entry)
+        if count != 0:
             found.append((entry, count))
     return found
 
 
-async def _written_after(entry: Mapping[str, Any]) -> int:
+async def _written_after(entry: Mapping[str, Any]) -> int | None:
     """The writes in erasure `entry`'s scope committed after it completed that the steps the
-    restored ledger row does not record would delete. From the second after its
-    completion's, as the ledger keeps whole seconds."""
+    restored ledger row does not record would delete, or None when the journal dropped some.
+    From the second after its completion's, as the ledger keeps whole seconds."""
     org, scope_type, value = entry["org"], entry["scope_type"], entry["scope_value"]
     marked = await pg_ledger.pg_steps(org, str(entry["id"]))
     steps = {n for n, _ in _replayed(scope_type, "postgres") if n in PG_ONLY_STEPS} - marked

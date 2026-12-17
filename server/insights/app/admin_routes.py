@@ -21,7 +21,7 @@ from server.auth import authz
 from server.auth.authz import unwielded_note
 from server.core import pg
 from server.core.ch import set_query_tag
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, BackendUnavailableError, LoomServerError
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.paths import MIGRATIONS_DIR
@@ -225,6 +225,18 @@ async def _add_public_counts(
         merged[worker]["counts_28d"] = reading
 
 
+async def _serves_pass_text(auth: AuthInfo | None) -> bool:
+    """Whether `workers.status` serves `auth` the text a pass wrote, which can name any
+    org: where every org admits it (`every_org_admits`). Not while that cannot be read."""
+    try:
+        return await every_org_admits(auth)
+    except Exception as e:  # noqa: BLE001 — the status answers without the text
+        # The 503 of a per-org decision that cannot be read lands here too: worker health
+        # answers, and no text is served for an org that was not decided.
+        log.warning("workers.status: pass text not served (%s)", type(e).__name__)
+        return False
+
+
 @admin_router.get("/v1/admin/workers.status")
 async def admin_workers_status(
     auth: Annotated[Any, Depends(require_admin)] = None,
@@ -249,11 +261,19 @@ async def admin_workers_status(
 
     `repositories` under the document anchor worker lists the repositories of the orgs
     the caller may read, and is absent while one org's decision cannot be read.
+
+    A pass runs for every org, so the text it wrote can name any of them: `last_error`,
+    `namespace` and the strings of `last_outcome` and `detail` are served where every org
+    of the namespace directory admits the subject the token acts for, and with auth off.
+    Any other caller, and every token caller while the orgs or one org's decision cannot
+    be read, gets each row without `last_error` and `namespace`, with `last_outcome` and
+    `detail` cut to their numbers and flags; `last_error_kind`, the state and the counts
+    are served to every caller.
     """
     from server.core.datetimes import utc_now
     from server.workers import status_store
     from server.workers.registry import RUNS_UNDER_TEXT, worker_descriptions, worker_meta
-    from server.workers.status import get_registry
+    from server.workers.status import get_registry, shown_worker_row
 
     snapshot = get_registry().snapshot()
     store_rows = await status_store.latest_rows()
@@ -292,6 +312,9 @@ async def admin_workers_status(
     now = utc_now()
     for row in merged.values():
         row["state"] = status_store.worker_state(row, now)
+    if not await _serves_pass_text(auth):
+        # After the state, which reads the whole row.
+        merged = {name: shown_worker_row(row) for name, row in merged.items()}
     return WorkersStatusOutput.model_validate(
         {
             "workers": merged,
@@ -705,6 +728,12 @@ async def admin_ratelimit_set(
       {namespace, op_class, clear: true}        — remove
       {org,       op_class, capacity, rate}     — install (org-tier)
       {org,       op_class, clear: true}        — remove (org-tier)
+
+    A namespace override names no org: it applies to the namespace of that name in every
+    org. It is installed or removed with auth off, or by a caller every org of the
+    namespace directory admits; any other caller answers 403 `AUTH_INSUFFICIENT`, the
+    same for every name, and the orgs or a decision that cannot be read answer 503. An
+    org override is decided in the org its body names.
     """
     from server.core import runtime_overrides as ro
     from server.core.ratelimit import Limit, get_limiter
@@ -723,6 +752,12 @@ async def admin_ratelimit_set(
     if org:
         # A cell sets limits only for an org it holds, after the gate's subject check.
         await admit_org(info, org, "set a rate limit for")
+    elif not await every_org_admits(info):
+        # The message is one for every name: it tells nothing of which org holds it.
+        raise AuthInsufficientError(
+            "a namespace's rate limit applies to that name in every org, and an org "
+            "refuses the subject this token acts for: set the limit of an org instead"
+        )
     limiter = get_limiter()
     if input.clear:
         if ns:
@@ -1282,26 +1317,49 @@ async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     an org the cell holds (`server.auth.tenancy`): every route whose body names the
     org it acts in admits it here before anything else. As at the op gate, the subject
     the token acts for is checked in that org first (`tenancy.acted_for_and_held`), so one
-    the gate refuses there learns nothing of where the org is placed, nor records it. A
-    route that acts in every org when its body names none (`sso.adopt`, `sso.unlink`,
-    `sso.password_link`) admits each org it finds accounts in too, and a bot route the
-    org of the bot it acts on (`bots.disable`, `bots.provision_agent`) or moves out of
-    another org (`bots.create`), before it writes."""
+    the gate refuses there learns nothing of where the org is placed, nor records it. The
+    403 names the org the body named. An org a route finds from a row instead, by a name
+    its body gave, is decided by `admits_found_row`."""
     from server.auth import tenancy
     from server.core.naming import named
 
     refuse_foreign_org(info, org, action)
-    # A body naming no org ("" or "-") is checked in the token's own org; any other value,
-    # `*` and a padded name among them, as sent, since the route acts in it as sent.
-    named_org = named(org)
-    try:
-        await tenancy.acted_for_and_held(named_org, info)
-    except PermissionError as e:
-        where = "the token's own org" if named_org is None else f"org {org!r}"
-        message = f"cannot {action} {where}: {tenancy.refused_because(e, info)}"
+    refused = await _refused_in(info, org)
+    if refused is not None:
+        where = "the token's own org" if named(org) is None else f"org {org!r}"
+        message = f"cannot {action} {where}: {tenancy.refused_because(refused, info)}"
         raise HTTPException(
             status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message}
-        ) from e
+        ) from refused
+
+
+async def admits_found_row(info: AuthInfo | None, org: str) -> bool:
+    """Whether a route may act on a row it found in `org` by a name its body gave, which
+    names no org: `admit_org`'s check as a verdict. False where the org refuses the
+    caller, whose row the route then answers as it answers a name nobody holds, never
+    with a 403 that tells the name is held or where. A route that acts in every org when
+    its body names none (`sso.adopt`, `sso.unlink`, `sso.password_link`) asks it of each
+    org it finds accounts in, and a bot route of the org of the bot it acts on
+    (`bots.disable`, `bots.provision_agent`) or moves out of another org (`bots.create`),
+    before it writes. What the cell refuses in an org that admits the subject (a
+    suspended org, another cell's, one with no row) and a decision that cannot be read
+    raise as they do in `admit_org`."""
+    return await _refused_in(info, org) is None
+
+
+async def _refused_in(info: AuthInfo | None, org: str) -> PermissionError | None:
+    """The refusal of `info` in `org` by the op gate's order (`tenancy.acted_for_and_held`),
+    None when it is admitted. Anything else that check raises passes through."""
+    from server.auth import tenancy
+    from server.core.naming import named
+
+    # A body naming no org ("" or "-") is checked in the token's own org; any other value,
+    # `*` and a padded name among them, as sent, since the route acts in it as sent.
+    try:
+        await tenancy.acted_for_and_held(named(org), info)
+    except PermissionError as e:
+        return e
+    return None
 
 
 # Subject checks one read runs at once: on a cold memo each reads a few statements.
@@ -1339,6 +1397,33 @@ async def admitted_orgs(info: AuthInfo | None, orgs: Iterable[str]) -> list[str]
     return [org for org in spanned if passed[named(org)]]
 
 
+async def every_org_admits(info: AuthInfo | None) -> bool:
+    """Whether every org of the namespace directory admits the subject the token acts for
+    (`admitted_orgs`, whose verdict of each org this is); True with auth off, where there
+    is no subject to check. What names no org and holds for every org, the text of a
+    worker's pass and a namespace's rate limit, is served or set only where this passes.
+    The orgs are asked `_ORG_CHECKS_AT_ONCE` at a time, and none after one that refuses.
+    The first check that cannot be read raises its 503, and so does a directory that
+    cannot be read."""
+    if info is None:
+        return True
+    try:
+        orgs = sorted(set(await admin_repo.directory_orgs()))
+    except LoomServerError:
+        raise
+    except Exception as e:  # whatever failed: answered as a decision that cannot be read
+        # The answer carries no cause, so the log names its class.
+        log.warning("admin: the namespace directory's orgs were not read (%s)", type(e).__name__)
+        raise BackendUnavailableError(
+            "the orgs of the namespace directory cannot be read yet"
+        ) from e
+    for start in range(0, len(orgs), _ORG_CHECKS_AT_ONCE):
+        batch = orgs[start : start + _ORG_CHECKS_AT_ONCE]
+        if len(await admitted_orgs(info, batch)) != len(batch):
+            return False
+    return True
+
+
 async def hidden_namespaces(
     info: AuthInfo | None, orgs: Iterable[str] | None
 ) -> list[tuple[str, str]]:
@@ -1351,7 +1436,6 @@ async def hidden_namespaces(
     and ends the others, so the read never answers for part of its orgs."""
     from server.auth.directory import ClassificationUnavailable, directory
     from server.code.domain.index.repos import derived_once
-    from server.core.errors import BackendUnavailableError, LoomServerError
 
     spanned = sorted(set(orgs or ()))
     if info is None or not spanned:
@@ -1461,6 +1545,17 @@ async def admin_namespace_adopt(
 
     info = await require_org_admin(request)
     await admit_org(info, input.org, "adopt a namespace in")
+    if info is not None and not authz.org_wide_admin(info, input.org):
+        # Adoption makes a namespace's admin: an org admin's own token only, never a
+        # delegated or impersonated one or a third-party client's session.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": f"adopting a namespace of org {input.org!r} needs an org admin "
+                "of it signed in itself, or a platform admin",
+            },
+        )
     actor = info.subject if info is not None else (single_user_subject() or "dev-admin")
 
     from server.auth.sharing import is_collection

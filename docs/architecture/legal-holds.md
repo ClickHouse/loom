@@ -95,7 +95,7 @@ A background deletion that meets a held document leaves it live and writes a `de
 record in `loom.document_removals`: the address, the cause, the source, the hold numbers
 that covered it and, for a deletion that needs one, its change id. The record's id is
 `hold:<cause>`, so a second deferral of one address for one cause is the same record.
-The Legal holds page, `loom holds show` and `would_run` count these records by cause.
+The Holds and erasures page, `loom holds show` and `would_run` count these records by cause.
 
 | Path                                                                   | Cause                                                         | After the release                                                                     |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -213,13 +213,14 @@ them out of anyone else's. A writer whose delete is refused learns that a namesp
 preserves the document, and nothing about the matter.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
-the org that the caller may read. It needs an org admin, reads the visible namespaces
-before its `LIMIT`, and answers `partial` when restricted namespaces or collections were
-left out. When the server can't tell which namespaces are restricted, it refuses with
-`AUTH_INSUFFICIENT`, `detail.reason` `classification_unavailable`.
+the org that the caller may read. It needs an org admin signed in itself, reads the
+visible namespaces before its `LIMIT`, and answers `partial` when restricted namespaces,
+repositories its reach does not cover or collections were left out. When the server can't
+tell which namespaces the caller may read, it refuses with `AUTH_INSUFFICIENT`,
+`detail.reason` `classification_unavailable`.
 
 MCP lists `place`, `list` and `get`, and hides `update` and `release`: a release lets
-deferred deletions run, and a person decides that on the Legal holds page or with
+deferred deletions run, and a person decides that on the Holds and erasures page or with
 `loom holds`.
 
 ## Changing and releasing
@@ -267,7 +268,11 @@ A user's documents are those with a row of the user in any document table: rows 
 wrote, drafts the user wrote, decided or authorized, and document versions of any writer
 that name the user as publisher, protector or hidden-passage reviewer. A held document of
 another writer that names the user keeps the name until its hold is released, and the
-release blanks it.
+release blanks it. The code ingest pass copies no setting to the document a file gets
+under a new repository id from a repository's document that was under legal hold when
+the pass read the namespace's holds, or from one whose erasure a released hold still
+owes (a `waiting` row of `loom.erasure_hold_waits`), so a name the hold keeps stays at
+the held address, where the release blanks it.
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by

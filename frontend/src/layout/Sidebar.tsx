@@ -4,14 +4,14 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
-import { countNewAgents, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countNewAgents, openConflicts, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { memoryReadLimits } from "../lib/readScope";
 import { countDocumentDrafts } from "../api/documentDraftCount";
 import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import {
   sharedBudgetStatus,
-  sharedHasAutoResolved,
+  sharedHealth,
   sharedReviewCount,
   sharedSkillDraftCount,
   sharedUpstreamProbe,
@@ -27,7 +27,7 @@ import { useRunsBadge } from "./useRunsBadge";
 // How long a remembered badge answer is shown before the idle refresh replaces it — one
 // poll interval.
 const BADGE_SESSION_TTL_MS = 60_000;
-// The agents badge, and the Review queue's upstream dot, read every fifth minute tick
+// The new-clients count on Usage, and the Review queue's upstream dot, read every fifth minute tick
 const AGENTS_EVERY_N_TICKS = 5;
 // The Review queue's dot: upstream notes wait. Never a count: one upstream change can flag
 // hundreds of memories, which would drown the count of decisions.
@@ -96,6 +96,15 @@ export const RAIL_GROUPS: NavGroup[] = [
         hint: "your runs in every namespace you read; History lists the namespace picked above",
       },
       { id: "tasks", label: "Tasks", icon: "email", scope: "org" },
+      // Flow (route id "sharing"): where the caller's own memories go, across the namespaces
+      // they hold a grant on, from a read every signed-in caller may make.
+      {
+        id: "sharing",
+        label: "Flow",
+        icon: "share-network",
+        scope: "namespace",
+        hint: "across the namespaces you hold a grant on; Tool activity lists the namespace picked above",
+      },
     ],
   },
   {
@@ -167,20 +176,22 @@ export const DOCS_LINK: NavLink = { label: "Documentation", icon: "book", href: 
 // Badges are layered on at render time by `adminItems` so the
 // labels can come straight from the const while count / warning
 // state stays reactive.
-// The drawer reads as three workflows — Review (decide something), Observe (see what
-// happened), Access (who may) — rather than a flat list. ADMIN_GROUPS is the rendering
-// order; ADMIN_BASE stays the flat list adminItems and the tests read. Guardrails (the
-// blacklist) is in the drawer so it is reachable from somewhere other than Settings.
+// The drawer reads as two workflows — Rules (what Loom refuses, keeps or must not break)
+// and Observe (see what happened) — then Access and Deployment for the operators.
+// ADMIN_GROUPS is the rendering order; ADMIN_BASE stays the flat list adminItems and the
+// tests read.
 export const ADMIN_GROUPS: NavGroup[] = [
   {
-    label: "Review",
+    label: "Rules",
     items: [
+      // Guardrails: the org's extraction rules and model-call switch, listed for an org admin
+      // alone. A namespace's never-save patterns are on Settings › Memory.
       { id: "admin:guardrails", label: "Guardrails", icon: "line-in-circle", scope: "namespace" },
-      // Policies: history rules over what an agent may do next — forbid /
-      // require an action based on the caller's own recent trace.
+      // Policies: history rules over what an agent may do next — forbid / require an action
+      // based on the caller's own recent trace. Listed while the deployment checks them.
       { id: "admin:policies", label: "Policies", icon: "secure", scope: "namespace" },
-      // Legal holds: the documents a namespace admin preserves for a matter.
-      { id: "admin:legal_holds", label: "Legal holds", icon: "lock", scope: "namespace" },
+      // The documents a namespace admin preserves for a matter, and the erasures that skip them.
+      { id: "admin:legal_holds", label: "Holds and erasures", icon: "lock", scope: "namespace" },
       // Regression suites: the cases a change to the namespace's memory keys and document
       // addresses must not break. The entry opens the picked namespace's suites, and
       // `adminItems` lists it for a memory namespace alone. A shared collection's suites
@@ -193,27 +204,17 @@ export const ADMIN_GROUPS: NavGroup[] = [
     items: [
       { id: "admin:health", label: "Health", icon: "activity", scope: "namespace" },
       { id: "admin:activity", label: "Audit log", icon: "history", scope: "namespace" },
-      // Flow (route id "sharing" — stable deep links): a READ-ONLY observability
-      // view — where memories flow (writes/recalls, cross-namespace reach,
-      // per-tool producer/consumer activity, memberships).
-      { id: "sharing", label: "Flow", icon: "share-network", scope: "namespace" },
+      // Spend, the daily cap, and on its Clients tab the AI clients that write to Loom.
       { id: "admin:usage", label: "Usage", icon: "dollar", scope: "namespace" },
-      { id: "admin:agents", label: "Agents", icon: "plug", scope: "namespace" },
     ],
   },
 ];
 export const ADMIN_BASE: NavItem[] = ADMIN_GROUPS.flatMap((g) => g.items);
 
-/** A view that lives in the admin drawer: the `admin:` ids and the routes
- * filed there under a stable non-prefixed id (Flow). The drawer opens on a deep link to
- *  any of them. Review queue keeps its `admin:` id and address and is a rail entry. */
+/** A view that lives in the admin drawer: the `admin:` ids. The drawer opens on a deep
+ *  link to any of them. Review queue keeps its `admin:` id and address and is a rail entry. */
 export function isDrawerView(v: View): boolean {
-  if (v === "admin:review_queue") return false;
-  return (
-    v.startsWith("admin:") ||
-    ADMIN_BASE.some((i) => i.id === v) ||
-    [...ADMIN_OPERATOR_ONLY, ...ADMIN_PLATFORM_ONLY].some((i) => i.id === v)
-  );
+  return v.startsWith("admin:") && v !== "admin:review_queue";
 }
 
 // Operator-only items — shown only when the caller's JWT carries
@@ -253,30 +254,49 @@ export function groupAdminItems(visible: NavItem[]): NavGroup[] {
   return out;
 }
 
+/** The Usage badge's name: the clients new in the last 24 hours. */
+export function newClientsLabel(n: number): string {
+  return `${n} ${n === 1 ? "client" : "clients"} new in the last 24 hours`;
+}
+
 /** The Admin entries a caller sees, in the drawer's order, with their badges. None unless
  *  the caller admins the namespace (an admin grant from list_mine, or an admin claim), so a
- *  viewer never sees an entry with a 403 behind it. The operator entries follow the
- *  caller's claims. The sidebar and the phone's More sheet both list these. */
+ *  viewer never sees an entry with a 403 behind it. Guardrails holds the org's rules and is
+ *  listed for an org admin; Policies is listed while the deployment checks rules
+ *  (`policiesOn`, from `/v1/health`). The operator entries follow the caller's claims. The
+ *  sidebar and the phone's More sheet both list these. */
 export function adminItems(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
   namespace: string,
   badges: AdminBadges | null,
+  policiesOn = false,
 ): NavItem[] {
   if (!isNamespaceAdmin(whoami, mine, namespace)) return [];
   const memory = isMemoryNamespace(namespace, mine);
-  // Over cap on Usage is a warning dot; Agents counts the clients new in the last 24 h.
+  const orgAdmin = hasOrgAdminClaim(whoami);
   return (
     [...ADMIN_BASE, ...operatorItems(whoami)]
       // A suite covers memory keys and document addresses, and the entry opens the picked
       // namespace's: a code index or a tracker namespace has no entry for it.
       .filter((item) => memory || item.id !== "admin:suites")
+      .filter((item) => orgAdmin || item.id !== "admin:guardrails")
+      .filter((item) => policiesOn || item.id !== "admin:policies")
       .map((item): NavItem => {
-        if (item.id === "admin:usage" && badges?.overCap) return { ...item, badge: 999, badgeTone: "warn" };
-        if (item.id === "admin:agents" && badges?.newAgents) return { ...item, badge: badges.newAgents };
+        if (item.id !== "admin:usage") return item;
+        // Over cap is a warning dot; otherwise the count of the clients new in the last 24 h.
+        if (badges?.overCap) return { ...item, badge: 999, badgeTone: "warn" };
+        if (badges?.newAgents)
+          return { ...item, badge: badges.newAgents, badgeLabel: newClientsLabel(badges.newAgents) };
         return item;
       })
   );
+}
+
+/** Whether a `/v1/health` answer says the deployment checks history policies: `shadow` or
+ *  `enforce`. An answer without the key (an older server) or no answer reads as off. */
+export function policiesChecked(health: Record<string, unknown> | null): boolean {
+  return health?.policy_mode === "shadow" || health?.policy_mode === "enforce";
 }
 
 export function Sidebar() {
@@ -316,7 +336,7 @@ export function Sidebar() {
   const review = reviewEntry(whoami, roleRead, namespaceHere, roleRead.rows);
   const pollsBadges = review === "counted";
   // Drafts, agents and health require the whole namespace. The server can scope
-  // conflicts and retirements to a pinned user. The sidebar has no IDs to supply.
+  // conflicts to a pinned user. The sidebar has no IDs to supply.
   const { readScope, pinned } = memoryReadLimits(storedToken(), whoami);
   const wholeNamespace = !readScope;
   const canCountRows = wholeNamespace || (readScope === "own_user" && pinned);
@@ -325,8 +345,8 @@ export function Sidebar() {
   useRunsBadge();
   const runsNeedYou = useStore((s) => s.runsNeedYou);
   const rail = railGroups(review, badges, runsNeedYou);
-  const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges);
-
+  const policiesOn = useStore((s) => s.policiesOn);
+  const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges, policiesOn);
   // Fetch the conflict and proposal counts + recent auto-resolutions + budget + agents activity
   // on identity change and refresh every 60s. All are fail-quiet — a missing backend op
   // just leaves its badge hidden. Only for a known role on this namespace: a token-only
@@ -351,7 +371,7 @@ export function Sidebar() {
     let cancelled = false;
     const fetch_ = async () => {
       const tasks: Promise<void>[] = [];
-      const next: AdminBadges = { conflicts: null, autoResolved: false, overCap: false, newAgents: 0 };
+      const next: AdminBadges = { conflicts: null, overCap: false, newAgents: 0 };
       // The first read after a decision counts again, where a minute's poll takes what is held.
       const fresh = decisionsCounted.current !== decisions;
       if (canCountRows && canCall("conflicts.list", roleHere, whoami)) {
@@ -362,7 +382,7 @@ export function Sidebar() {
           // with the Review queue page, whose fresh count it takes.
           sharedReviewCount({ org: identity.org, namespace: identity.namespace }, fresh)
             .then((r) => {
-              next.conflicts = r.total ?? 0;
+              next.conflicts = openConflicts(r) ?? 0;
               next.proposals = r.proposals;
             })
             .catch(() => {
@@ -397,28 +417,9 @@ export function Sidebar() {
             }),
         );
       }
-      // The three reads below are an admin's, as its drawer is: a viewer's token reaches
-      // them too, and a viewer has no entry that would show their answers.
+      // The reads below are an admin's, as its drawer is: a viewer's token reaches them
+      // too, and a viewer has no entry that would show their answers.
       const drawer = roleHere === "admin";
-      // The Review queue shows the Auto-resolved tab only to a role that reaches both.
-      if (
-        drawer &&
-        canCountRows &&
-        canCall("memory.auto_retirements", roleHere, whoami) &&
-        canCall("audit.list", roleHere, whoami)
-      ) {
-        tasks.push(
-          // Whether the Auto-resolved tab has a row (`hasAutoResolved` says what it reads).
-          // Shared with the Review queue page, which asks the same question.
-          sharedHasAutoResolved({ org: identity.org, namespace: identity.namespace })
-            .then((found) => {
-              next.autoResolved = found;
-            })
-            .catch(() => {
-              /* hide */
-            }),
-        );
-      }
       if (drawer && canCall("cost.budget_status", roleHere, whoami)) {
         tasks.push(
           sharedBudgetStatus({ org: identity.org, namespace: identity.namespace })
@@ -430,7 +431,21 @@ export function Sidebar() {
             }),
         );
       }
-      // The agents badge is a number that changes a few times a day. It asks the server
+      // The deployment's policy mode, which lists Policies in the drawer, read apart from
+      // the badges, which do not wait on it. The shared answer is kept a minute, which the
+      // poll outlives, so it costs one /v1/health a minute per visible admin tab. It runs
+      // only where this poll does, on a memory namespace: a code or tracker namespace keeps
+      // the sign-in read until a reload. No answer keeps the mode as it was.
+      if (drawer) {
+        void sharedHealth()
+          .then((h) => {
+            if (h && !cancelled) useStore.setState({ policiesOn: policiesChecked(h) });
+          })
+          .catch(() => {
+            /* keep */
+          });
+      }
+      // The new-clients count is a number that changes a few times a day. It asks the server
       // for the count (one aggregate, no rows) and only every fifth tick — five minutes —
       // where every other badge keeps the minute. 16,528 row listings in seven days for
       // it.

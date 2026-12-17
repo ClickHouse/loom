@@ -64,7 +64,8 @@ _held: ContextVar[tuple[float, tuple[Lease, ...]] | None] = ContextVar(
 
 async def to_its_end_within_claims[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
     """`to_its_end` past the change's bound, so the caller learns whether `write` landed even
-    then, but not past the claims it holds: cut off there (TimeoutError), it may still
+    then, but not past the claims it holds: cut off there (TimeoutError), or by a
+    cancellation of the task it runs in (a stop that does not wait for it), it may still
     commit, so the claims are left to expire by their TTL, and it never lands after a later
     holder's write."""
     held = _held.get()
@@ -72,11 +73,15 @@ async def to_its_end_within_claims[T](write: Coroutine[Any, Any, T], *, name: st
 
     async def capped() -> T:
         cap = asyncio.timeout(left)
+        stopped = False
         try:
             async with cap:
                 return await write
+        except asyncio.CancelledError:  # the task is stopped: what `write` sent may land
+            stopped = True
+            raise
         finally:
-            if cap.expired():
+            if stopped or cap.expired():
                 for lease in held[1] if held else ():
                     lease.let_expire()
 

@@ -849,6 +849,7 @@ class AuthSettings(BaseModel):
     # "shadow" records verdicts in loom.policy_decisions without blocking;
     # "enforce" denies (403 POLICY_FORBIDDEN) and records them too. In
     # enforce, writes fail closed on evaluation errors; reads never do.
+    # Advertised in GET /v1/health as policy_mode.
     policy_mode: Literal["off", "shadow", "enforce"] = "off"
     # Cap on any rule's look-back window, in seconds.
     policy_max_window_seconds: int = 86_400
@@ -1576,6 +1577,11 @@ class CodeSettings(BaseModel):
     code_scip_max_part_bytes: int = 8 * 1024 * 1024
     # Max `total_parts` of one code.scip_ingest upload; more is refused.
     code_scip_max_parts: int = 512
+    # Under the Postgres authority, max bytes of the parts one code.scip_ingest batch has
+    # recorded; a part that would take the batch past it is refused. The apply worker holds
+    # a batch whole while it parses it, about 20 times this in memory. The ClickHouse
+    # authority bounds a batch by `code_scip_max_part_bytes` times `code_scip_max_parts`.
+    code_scip_max_batch_bytes: Annotated[int, LIVE] = Field(default=256 * 1024 * 1024, ge=1)
     # C++ compiler-tier per-merge deltas: scip-clang over changed TUs when
     # git_head outruns scip_commit. Needs the configured checkout and a
     # scip-clang binary; CPU-heavy in bursts.
@@ -2506,9 +2512,9 @@ class ContextSettings(BaseModel):
     session_brief_window_chars: Annotated[int, LIVE] = Field(default=24_000, ge=2000)
     # Most windows (and model revision calls) per brief save; the last window takes the rest.
     session_brief_max_windows: Annotated[int, LIVE] = 4
-    # Seconds a per-process (org, namespace, agent) mentor profile is cached
-    # (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
-    # section, no call hints, empty mentor.brief).
+    # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
+    # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
+    # the mentor everywhere (no pack section, no call hints, empty mentor.brief).
     mentor_ttl_seconds: Annotated[int, LIVE] = 3600
     # At most this many hints per session, each code once, counted in each namespace
     # the session calls and for each user it names there.
@@ -3372,9 +3378,9 @@ class McpSettings(BaseModel):
     # list overrides the toolset defaults. Empty leaves loading to the host.
     mcp_always_load_tools: str = "auto"
     # Seconds without a tool call after which the mcp_session_run_sweep worker
-    # closes an MCP session's implicit run (one per token and `Mcp-Session-Id`,
-    # begun on the first run-scoped tool call); with no background workers
-    # anywhere, idle runs stay open. At least 60: each web process re-checks its
+    # closes an MCP session's implicit run (one per token subject, pinned end user
+    # and `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background
+    # workers anywhere, idle runs stay open. At least 60: each web process re-checks its
     # cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window
     # would close runs a process still treats as open.
     mcp_session_run_idle_seconds: int = Field(default=1800, ge=60)
@@ -3435,7 +3441,9 @@ class MemorySettings(BaseModel):
     # Characters each injected working-memory block renders before it is cut with "(truncated)".
     memory_scratchpad_max_chars: int = Field(default=2000, ge=1)
     # Seconds a working_memory.set, append, replace or delete waits for another write to the
-    # same block to finish; past it the write answers 503 and writes nothing.
+    # same block to finish; past it the write answers 503 and writes nothing. Under the
+    # Postgres authority a write waits on the block's row instead, as long as any commit
+    # waits for a lock (`pg_commit_lock_timeout_ms`).
     working_memory_lease_wait_s: Annotated[float, LIVE] = Field(default=1.0, gt=0)
 
     # ---- pre-edit block ----
@@ -6577,13 +6585,18 @@ class StorageSettings(BaseModel):
     # timeout, read timeout or pool wait.
     document_blob_min_age_seconds: int = 3600
     # Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an
-    # object in document_s3_bucket); an original is read from where its row says.
+    # object in document_s3_bucket); an original is read from where its row says. Under
+    # the Postgres authority it also places a new compiler-tier upload's parts.
     document_object_store: Literal["clickhouse", "s3"] = "clickhouse"
     # The S3-compatible bucket originals are written to, read from and erased from;
-    # required with document_object_store=s3 and while any object is left under the prefix.
+    # required with document_object_store=s3 and while any object is left under the prefix
+    # or the compiler-tier parts' root: an erasure of a namespace whose originals or parts
+    # lie elsewhere fails.
     document_s3_bucket: str = ""
     # Key prefix inside document_s3_bucket; each object is
-    # `<prefix>/<org>/<namespace>/<sha256>/<write id>`.
+    # `<prefix>/<org>/<namespace>/<sha256>/<write id>`. Compiler-tier upload parts sit
+    # beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days
+    # after they are written.
     document_s3_prefix: str = "loom/originals"
     # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
     document_s3_endpoint_url: str = ""
@@ -6615,7 +6628,9 @@ class StorageSettings(BaseModel):
     # Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are
     # kept; 0 = forever. The Postgres authority refuses it.
     retention_memory_embeddings_days: int = 0
-    # Days `loom.conversations` rows are kept; 0 = forever.
+    # Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a
+    # thread's title, metadata and run_id are deleted too, once unchanged for this long
+    # with no turn of the thread left; ClickHouse-only keeps them.
     retention_conversations_days: int = 0
     # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are in
     # use: a table TTL deletes rows a hold keeps.
@@ -6762,7 +6777,8 @@ class StorageSettings(BaseModel):
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
     # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
-    # from Postgres beside its legs; a search of a namespace with more waits for them.
+    # from Postgres beside its legs; a search of a namespace with more waits for the
+    # publication of those not parked.
     pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.
@@ -6833,8 +6849,8 @@ class StorageSettings(BaseModel):
     pg_delivery_idle_interval_seconds: int = 10
     # Deliveries one publication lane pass or security mirror sender pass claims (a tenth
     # in outage mode), the audit rows one delivery pass publishes, the jobs of each publish
-    # kind one round of its publish loop claims, the rows one retention sweep batch
-    # deletes, and the revisions one payload clearing batch checks.
+    # kind one round of its publish loop claims, and the rows one retention sweep batch
+    # deletes.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
     # Rows of a projection that one insert of the delivery worker's publish loop sends at
     # most; a round's rows go in as few inserts as it allows.
@@ -6843,15 +6859,10 @@ class StorageSettings(BaseModel):
     # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
     # older time, a delivery settled after its lease).
     pg_sweep_rescan_seconds: Annotated[int, LIVE] = Field(default=600, ge=60)
-    # The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse
-    # backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md).
-    pg_payload_clear_enabled: bool = False
-    # Seconds between payload clearing passes.
-    pg_payload_clear_interval_seconds: int = Field(default=60, ge=1)
-    # Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is
+    # Minutes between the starts of scheduled ClickHouse backups. The journal's horizon is
     # never under it plus 60.
     ch_backup_interval_minutes: Annotated[int, LIVE] = Field(default=1440, ge=1)
-    # Minutes a delivered revision keeps its payload: 0 is twice the backup interval plus 60;
+    # Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60;
     # under the interval plus 60 or the insert bound plus 60, it is raised to the larger.
     pg_payload_restore_horizon_minutes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Memories one Postgres commit of a `namespace.restore` writes; each batch commits
@@ -6959,18 +6970,39 @@ def retention_cache_cap_s() -> int:
 # ===== Task ===================================================================
 
 
+def _ended_tasks_retention(days: int) -> int:
+    """A week at least: a reminder's turn posts the week's reminder again when it finds
+    none under the week's key, so a shorter retention would post one the week has had."""
+    if 0 < days < 7:
+        raise ValueError("must be 0 (keep every task) or at least 7 days")
+    return days
+
+
 class TaskSettings(BaseModel):
     """The task inbox workers and what run.complete does to a run's rows."""
 
     # ---- task inbox ----
     # Lease sweeper: return expired leases to todo, resume deferred tasks at
-    # resume_at, escalate stale triage, and put right lease rows a race left out of
-    # step with their task.
+    # resume_at, escalate stale triage, and, under ClickHouse-only, put right lease rows a
+    # race left out of step with their task.
     task_lease_sweep_enabled: bool = True
-    # Seconds between task-lease sweep passes while there is work.
+    # Seconds between task-lease sweep passes while there is work; under the Postgres
+    # authority, between every two passes.
     task_lease_sweep_interval_seconds: int = 60
-    # Seconds between task-lease sweep passes that found nothing.
+    # Seconds between task-lease sweep passes that found nothing, under ClickHouse-only.
     task_lease_sweep_idle_interval_seconds: int = 300
+    # Under the Postgres authority, seconds a process keeps the inbox row task.claim,
+    # task.heartbeat, task.pull and task.defer read, so an edit of its lease length,
+    # default claimant or defer cap made in another process reaches them within this
+    # time; 0 reads it every call. ClickHouse-only reads it every call.
+    task_inbox_cache_seconds: Annotated[int, LIVE] = Field(default=5, ge=0)
+    # Under the Postgres authority, days a task in done, failed, wont_do or cancelled is
+    # kept after it ended, then deleted by the tasks_pg_retention_sweep worker; 0 keeps
+    # every task, 1 to 6 is refused. Its events stay in loom.task_events. ClickHouse-only
+    # keeps every task and ignores it.
+    retention_ended_tasks_days: Annotated[int, LIVE, AfterValidator(_ended_tasks_retention)] = (
+        Field(default=0, ge=0)
+    )
     # Under the Postgres authority, seconds between passes of the always-on worker that
     # sends the task events committed in loom.task_outbox to ClickHouse.
     task_event_send_interval_seconds: int = Field(default=1, ge=1)
@@ -7729,6 +7761,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "erasure.suppressions_list": 1000,
     # A point read of the entry and a synchronous insert of its next version.
     "erasure.suppressions_remove": 1000,
+    # As decision.record, plus the kinds gate's fleet read, the reads of the edges the
+    # experiment holds and of the tested keys' heads, and the tests' edge insert; a call
+    # whose outcome or result changed adds one writing recompute of the tested keys (26
+    # statements on ClickHouse, 74 in all for one tested key). Against a local server,
+    # timed over HTTP after 20 warm-up calls, 200 reruns alternating the outcome measured
+    # p50 1,038 ms and p99 1,850 ms, at a statement p99 of 40 ms. Priced as statements
+    # times the statement p99: 74 at 40 ms, about 3,000 ms.
+    "experiment.record": 3000,
     # A point read, a sync insert when the scope holds a policy, the audit row, then two
     # point reads, or for scope org one point read and the org's namespace policies.
     "extraction_policy.clear": 100,
@@ -8041,6 +8081,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.bulk_get": 80,
     # One CH insert + N embeds; the audit-row wait runs beside the graph legs.
     "memory.bulk_set": 300,
+    # Both walks side by side, each hop one edge read (two legs of at most 1,000 rows) and
+    # one read of the reached keys' rows, at most 200 keys a walk; then the version ladder,
+    # the kind states of refuted or set-aside rows, a hypothesis's evidence, record history
+    # and sources, the seed's decision record and the pending suggestions, side by side.
+    # Default depth 3; depth 4 is the "depth_4" shape. bench/upstream_note_cost.py
+    # --scenario chain (a namespace of 10^6 edges, both ways, 399 rows shown, 15
+    # statements) measured p50 203-210 ms and p99 254-450 ms over 200 calls.
+    "memory.chain": 500,
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
@@ -8283,6 +8331,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "ops.projection_failures.list": 300,
     "ops.projection_failures.resolve": 500,
     "ops.projection_failures.retry": 3000,
+    # add: an account read, then under the org's lease a row read and insert; remove: the
+    # same reads and insert, then the token cutoff's write.
+    "org.admin.add": 300,
+    "org.admin.remove": 400,
     # One router call: a create, an update or a delete is one directory transaction under
     # the name lock, a get or a list one read.
     "org.create": 300,
@@ -8522,7 +8574,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "webhook.remove": 400,
     # A working-memory write (set, append, replace, delete): the block's lease (three Keeper
     # statements), a sequential head read, a clock read and one guarded insert; uncontended
-    # p99 115-125 ms on a local server.
+    # p99 115-125 ms on a local server. Under the Postgres authority, one transaction.
     "working_memory.append": 160,
     "working_memory.delete": 160,
     "working_memory.get": 40,
@@ -8701,9 +8753,40 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.for_file": {"own_namespaces": 550, "documents": 200},
     "memory.append_batch": {"webhook": 350},
     "memory.apply_everywhere": {"webhook": 300},
-    "memory.bulk_set": {"webhook": 350},
-    "memory.delete": {"webhook": 80},
-    "memory.delete_version": {"webhook": 130},
+    # "kinds": the write changed a hypothesis's evidence (an experiment row that starts or
+    # stops counting, a hypothesis row live over no live row or brought back), so the
+    # liveness hook reads the kinds gate and the experiments' evidence edges and
+    # recomputes the hypotheses, which `lifecycle.hear_kind_changes` notes. Priced as the
+    # op's base budget plus memory.delete's measured "kinds" price; not measured.
+    "memory.bulk_set": {"webhook": 350, "kinds": 3000},
+    # "kinds": the deleted row is an experiment, so the liveness hook reads the kinds gate
+    # and the experiment's evidence edges and recomputes the hypotheses they point at: one
+    # writing recompute, 27 statements on ClickHouse in a namespace that holds earlier
+    # deletes' refusal rows (the status mirror's refusal check reads their anchors), 67 in
+    # all. "webhook_kinds": the same delete announced to a webhook, noted after the hook.
+    # Against a local server, timed over HTTP after 20 warm-up calls, 200 deletes of
+    # experiments that each refuted a hypothesis measured p50 978 ms and p99 1,584 ms (67
+    # statements, statement p99 40 ms), and with a webhook p50 961 ms and p99 1,485 ms
+    # (68 statements, statement p99 39 ms). Priced as statements times the statement p99:
+    # 67 at 40 ms, about 2,700 ms, and 68 at 40 ms, about 2,750 ms.
+    "memory.delete": {"webhook": 80, "kinds": 2700, "webhook_kinds": 2750},
+    # "depth_4": a walk four hops deep, whose last edge read takes a frontier of up to 197
+    # keys through the `to_key` bloom index, which passes most of the namespace's granules.
+    # The same bench (401 rows shown, 19 statements, 3.3 million edge rows read) measured
+    # p50 272-307 ms and p99 333-384 ms over 200 calls.
+    "memory.chain": {"depth_4": 800},
+    # "kinds" and "webhook_kinds": as memory.delete's, over this op's base budgets; not
+    # measured.
+    "memory.delete_version": {"webhook": 130, "kinds": 2800, "webhook_kinds": 2850},
+    # "evidence": a supports, validates, refutes or tests edge from any key, which adds the
+    # kinds gate's fleet read, for an outcome relation the planned check's read of the
+    # source's rows, the read of the stored edge whose declaration a re-link keeps, and one
+    # recompute of the target (26 statements on ClickHouse when it writes, 31 in all).
+    # Against a local server, timed over HTTP after 20 warm-up calls, 200 links of one
+    # experiment to another hypothesis each measured p50 445 ms and p99 481 ms, at a
+    # statement p99 of 37 ms; a run before the stored edge's read measured 40 ms. Priced as
+    # statements times the higher statement p99: 31 at 40 ms, 1,240 ms.
+    "memory.link": {"evidence": 1240},
     # "definition": the namespace's claim around a definition's strong read and writes.
     "memory.demote": {"definition": 150},
     "memory.evidence": {"audited": 200},
@@ -8764,7 +8847,33 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
-    "memory.restore": {"undo": 130, "webhook": 130},
+    # "kinds" of these five: as memory.bulk_set's. memory.move's "webhook_kinds": its
+    # source's tombstone announced to a webhook after the hook, as memory.delete's.
+    "memory.restore": {"undo": 130, "webhook": 130, "kinds": 2800},
+    "memory.move": {"kinds": 3100, "webhook_kinds": 3150},
+    "memory.set": {"kinds": 2950},
+    "memory.clear": {"kinds": 3300},
+    "namespace.rollback": {"kinds": 12700},
+    # "kinds" of these too, each over its base budget: a supersede, rejection, duplicate
+    # mark or its reversal, blacklist sweep, expiry, proposal accept or delete through
+    # memory.apply of an experiment row, the delete of an experiment key a conversation
+    # asks memory.set_from_messages to forget, and a copy or snapshot restore of an
+    # experiment or hypothesis row, reach the liveness hook. "webhook_kinds" of the two
+    # that delete: such a delete announced to a webhook, as memory.delete's.
+    "conflicts.resolve": {"kinds": 3200},
+    "conflicts.bulk_accept": {"kinds": 7700},
+    "memory.reject": {"kinds": 2850},
+    "memory.apply": {"kinds": 5700, "webhook_kinds": 5750},
+    "memory.set_from_messages": {"kinds": 5400, "webhook_kinds": 5450},
+    "memory.outcome": {"kinds": 2900},
+    "memory.dedup_resolve": {"kinds": 3100},
+    "memory.proposal_decide": {"kinds": 3500},
+    "memory.copy_to": {"kinds": 3100},
+    "memory.cross_promote": {"kinds": 3100},
+    "memory.sweep_expired": {"kinds": 4700},
+    "blacklist.add": {"kinds": 2750},
+    "blacklist.sweep": {"kinds": 7700},
+    "namespace.restore": {"kinds": 5700},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},
     # "decision": a decision's verify, under its review lease (take and release): the fleet

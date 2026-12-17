@@ -39,6 +39,7 @@ import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { docsUrl } from "../lib/docsLinks";
 import {
+  acceptedRepos,
   CAPABILITY_LABEL,
   contractRows,
   defaultNamespaceFor,
@@ -1431,7 +1432,8 @@ export function EditMappingDialog({
   const [checked, setChecked] = useState<{ fp: string; contract: TrackerContractReport } | null>(null);
   useEffect(() => {
     let live = true;
-    inspectTrackerSource({ org, name: source.name, repos: source.repos })
+    // Only the stored entries the server accepts: one it refuses would refuse the whole call.
+    inspectTrackerSource({ org, name: source.name, repos: acceptedRepos(source.repos) })
       .then((out) => {
         if (!live) return;
         setInspected(out);

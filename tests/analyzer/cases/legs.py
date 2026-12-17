@@ -409,7 +409,7 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from datetime import UTC, datetime
 
     from server.identity.domain.read_scope import ReadFilters
-    from server.memory.store import operator_edges, upstream_reads
+    from server.memory.store import operator_edges, reads, upstream_reads
 
     scope = (
         ReadFilters(scope="own_session", user_id="u1", session_id="s1")
@@ -419,6 +419,12 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await operator_edges.counted_edges(ORG, NS, ["k1", "k2"], ch=ch)
     # Every stored column of the watched edges out of one key, for an edge write to copy.
     await operator_edges.watched_edge_rows(ORG, NS, "k1", ch=ch)
+    # The evidence edges out of experiments, whose hypotheses a status recompute reads.
+    await operator_edges.edge_rows_out(
+        ORG, NS, ["k1", "k2"], relations=("supports", "refutes", "tests", "validates"), ch=ch
+    )
+    # An erased user's experiment keys by namespace (the user erasure's `kinds.recompute`).
+    await reads.experiment_keys_of_user(ORG, "u1", ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
     await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
     await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
@@ -1146,8 +1152,8 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await event_refs.has_cued_refs(ORG, NS, repos, scope=WHOLE_NAMESPACE, ch=ch)
     memory = (NS, AGENT, "u1", "s1", "k", _REF_MID)
     await code_links.heads_by_identity(ORG, [memory], scope=WHOLE_NAMESPACE, ch=ch)
-    # the heads behind a hit's code state, read by (namespace, key)
-    await code_links.served_heads(ORG, [(NS, "k")], scope=WHOLE_NAMESPACE, ch=ch)
+    # the heads behind a hit's code state, read by the identity
+    await code_links.served_heads(ORG, [memory[:5]], scope=WHOLE_NAMESPACE, ch=ch)
     if c["scoped"]:
         # a session-start slot narrowed to one session: its refs, its gap check, its heads,
         # and the heads behind the code state of its listing's rows
@@ -1155,7 +1161,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         await event_refs.cued_in_namespace(ORG, NS, scope=own, cns="code-a", limit=5, ch=ch)
         await event_refs.has_cued_refs(ORG, NS, repos, scope=own, ch=ch)
         await code_links.heads_by_identity(ORG, [memory], scope=own, ch=ch)
-        await code_links.served_heads(ORG, [(NS, "k")], scope=own, ch=ch)
+        await code_links.served_heads(ORG, [memory[:5]], scope=own, ch=ch)
     await event_refs.ref_repos(ch=ch)
     head = {"namespace": NS, "agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k"}
     await event_refs.first_written(ORG, [head | {"mid": _REF_MID, "sha": "a" * 64}], ch=ch)

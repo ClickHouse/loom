@@ -391,6 +391,27 @@ async def test_every_namespace_for_an_org_admin_leaves_out_the_hidden_ones(world
     assert out.unchecked_namespaces == []
 
 
+async def test_an_org_admin_searches_no_repository_its_reach_does_not_cover(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under `["*"]` the repository is left out, by name it is refused as a hidden
+    restricted namespace is, and an unread registry refuses the preview."""
+    from unittest.mock import AsyncMock
+
+    repositories = AsyncMock(return_value=["code-closed"])
+    monkeypatch.setattr(auth_context, "repositories_hidden", repositories)
+    world.discussion = ["eng", "code-closed"]
+    world.docs = [_ana("eng"), _ana("code-closed")]
+    out = await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+    assert [b.namespace for b in out.namespaces] == ["eng"]
+    world.admin_of = set()
+    with pytest.raises(AuthInsufficientError, match="needs admin on code-closed"):
+        await _preview(world, caller=ORG_ADMIN, namespaces=["eng", "code-closed"])
+    repositories.return_value = ["*"]
+    with pytest.raises(AuthInsufficientError, match="classification unavailable"):
+        await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+
+
 async def test_an_org_admin_is_refused_a_hidden_restricted_namespace_by_name(world: World) -> None:
     world.admin_of, world.hidden = set(), ["r"]
     for named in (["r"], ["eng", "r"]):

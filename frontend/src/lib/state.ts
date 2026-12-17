@@ -49,7 +49,6 @@ export type View =
   | "admin:suites"
   | "admin:activity"
   | "admin:usage"
-  | "admin:agents"
   | "admin:users"
   | "admin:orgs"
   | "admin:settings"
@@ -80,7 +79,6 @@ export const ALL_VIEWS: View[] = [
   "admin:suites",
   "admin:activity",
   "admin:usage",
-  "admin:agents",
   "admin:users",
   "admin:orgs",
   "admin:settings",
@@ -145,6 +143,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "admin:activity": ["period", "actor", "event"],
   // Settings carries its open tab (`?tab=memory|system`).
   setup: ["tab"],
+  // Health carries its open tab, or a section, which opens on its tab scrolled to it
+  // (`?tab=good`, `?tab=projections`).
+  "admin:health": ["tab"],
   // The Review queue carries its open tab, the item's key (the pending proposal open on
   // Proposals, the item whose reports the Reports tab lists), the report open on Reports,
   // the correction open on Corrections, the report the Corrections tab's list is filtered
@@ -220,9 +221,12 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?revision=`; without it the page shows the current one), and the shared collection
   // whose suites the page reads in place of the namespace's (`?suites_of=`).
   "admin:suites": ["suite", "revision", "suites_of"],
-  // The hold open on Legal holds, by its namespace and id (hold numbers restart in each
-  // namespace), and whether the page lists every namespace (`all=1`).
-  "admin:legal_holds": ["hold", "hold_ns", "all"],
+  // Holds and erasures carries its open tab (`?tab=erasures`), the hold open on its Legal
+  // holds tab, by its namespace and id (hold numbers restart in each namespace), and whether
+  // that tab lists every namespace (`all=1`).
+  "admin:legal_holds": ["tab", "hold", "hold_ns", "all"],
+  // Usage carries its open tab (`?tab=clients`).
+  "admin:usage": ["tab"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -532,16 +536,14 @@ export function pathnameView(): View | null {
  *  sign-in link brought that it refused is "refused"; a first visit carries null. */
 export type GateReason = "expired" | "ended" | "refused" | null;
 
-/** One namespace's admin badge answer: its open conflicts, pending proposals and skill
- *  drafts that wait (each null or absent when that count is unknown), whether Loom retired
- *  a memory on its own lately, whether it is over its LLM cap, and the agents new in the
- *  last 24 h. */
+/** One namespace's admin badge answer: its open conflicts, pending proposals, and skill
+ *  and document drafts that wait (each null or absent when that count is unknown), whether
+ *  it is over its LLM cap, and the agents new in the last 24 h. */
 export interface AdminBadges {
   conflicts: number | null;
   proposals?: number | null;
   skillDrafts?: number | null;
   documentDrafts?: number | null;
-  autoResolved: boolean;
   overCap: boolean;
   newAgents: number;
   /** Upstream notes wait in the namespace: the Review queue entry's dot. */
@@ -676,6 +678,10 @@ export interface AppState {
   /** The sidebar's latest badge answer for the current namespace, which it writes; the
    *  phone's More sheet reads it too. */
   adminBadges: AdminBadges | null;
+  /** The deployment checks history policies (`policy_mode` shadow or enforce on
+   *  `/v1/health`, which App reads at sign-in): the admin drawer and the phone's More sheet
+   *  list Policies only then. */
+  policiesOn: boolean;
   /** How many of the viewer's own runs need them (the Runs rail badge, `useRunsBadge`); null
    *  while not known, or when the server cannot count them. */
   runsNeedYou: number | null;
@@ -889,6 +895,7 @@ export const useStore = create<AppState>((set, get) => ({
   namespacePickerOpen: false,
   openNamespacePicker: (namespacePickerOpen) => set({ namespacePickerOpen }),
   adminBadges: null,
+  policiesOn: false,
   runsNeedYou: null,
   reviewDecisions: 0,
   inspect: (inspectedMemoryKey, opts) => {

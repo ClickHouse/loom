@@ -942,7 +942,8 @@ boot, and the bucket name and prefix). Its Postgres and ClickHouse both carry th
 id (the pairing check a single deployment already runs). The bucket, when one is set, is
 identified by its name and prefix (a cell without a bucket takes part in no bucket check),
 which no two cells share on any endpoint: no cell's prefix in a bucket of the same name
-nests inside another's or holds it, so an endpoint taken from the environment cannot land in
+nests inside another's or holds it, each prefix counted with the compiler-tier parts root
+`<prefix>-scip` beside it, so an endpoint taken from the environment cannot land inside
 another cell's prefix. No store is identified by its address, so a standby replaced, a
 failover, an address taken from the environment or a restore to a new endpoint changes
 nothing the cell checks. The deployment id, the bucket name and the prefix never change
@@ -1307,13 +1308,18 @@ read-only scope, lists any tenancy row the directory does not place.
   first, with the gate's 403, so it records, places and learns nothing: not whether the
   cell holds the org, nor where it is placed. The other routes outside the registry that
   name an org check it in the gate's order, directly (the task watch) or through
-  `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them; a bot
-  route, and an SSO account route naming no org, admit the org of each row they act on
-  once it is read (`bots.create` also the org of a bot of that name it moves out of
-  another org), and a bot route reads the bot again under the bot's lock before it writes
-  and answers 503 `GRANT_BUSY`, to retry, when a replace moved it to another org
-  meanwhile), so a subject `check_acted_for` refuses there gets a 403 that names
-  no cell. A platform-admin read that names no org (`audit.summary`,
+  `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them), so a
+  subject `check_acted_for` refuses in the org a body names gets a 403 that names no
+  cell. A bot route, and an SSO account route naming no org, find the org of each row
+  they act on once it is read (`bots.create` also the org of a bot of that name it
+  moves out of another org) and ask the same check for a verdict
+  (`admin_routes.admits_found_row`): a row in an org that refuses the subject reads as
+  missing, so the route answers as for a name nobody holds, and `bots.create` answers a
+  403 that names the bot and no org. The cell's own refusals of an org that admits the
+  subject (403 `ORG_SUSPENDED`, 409 `WRONG_CELL`, 404, 503) answer as they do for a
+  body that names the org. A bot route reads the bot again under the bot's lock before
+  it writes and answers 503 `GRANT_BUSY`, to retry, when a replace moved it to another
+  org meanwhile. A platform-admin read that names no org (`audit.summary`,
   `budget.violations`, `consumers`, `events.tail`, `fleet.cost`, `bots.list` and
   `revocations`, of which the last three take none, and the repositories of
   `workers.status`) runs `check_acted_for` once in each org it would read
@@ -1322,14 +1328,19 @@ read-only scope, lists any tenancy row the directory does not place.
   503, never a partial answer, and on `workers.status` leaves the repositories out.
   With no org admitted it answers empty without reading further; `revocations` then
   lists only the rows that name no org, and `workers.status` its workers with no
-  repository. Only those with no verified principal (a sign-up, an agent
-  claim, a signed push, a provider's redirect) check the cell alone, and the census
-  lists them. An op whose org field is named otherwise (`from_org`) reaches the same
-  check through `check_authorized`, and a census test lists every such field. A
-  refusal written before the check (malformed JSON, an unknown argument, a validation
-  failure) names no org the cell does not hold in its telemetry or code trace. A unit
-  test lists every route of the app and fails unless it is marked tenancy-checked or
-  org-free.
+  repository. The text of a worker's pass on `workers.status`, and a namespace's rate
+  limit, name no org and hold for every org: the text is served, and the limit set, only
+  where every org of the namespace directory admits the subject
+  (`admin_routes.every_org_admits`). A platform-admin read that names no org is a call
+  in no one org, so it keeps the rows of a suspended org that admits the subject, and
+  the same read naming that org answers 403 `ORG_SUSPENDED`. Only those with no verified
+  principal (a sign-up, an agent claim, a signed push, a provider's redirect) check the
+  cell alone, and the census lists them. An op whose org field is named otherwise
+  (`from_org`) reaches the same check through `check_authorized`, and a census test
+  lists every such field. A refusal written before the check (malformed JSON, an unknown
+  argument, a validation failure) names no org the cell does not hold in its telemetry
+  or code trace. A unit test lists every route of the app and fails unless it is marked
+  tenancy-checked or org-free.
 - **The CLI declares its orgs.** Every CLI command that connects goes through
   `run_connected`, `connect_checked` or `connect_declared` (`server/cli/_ch.py`), which take
   the orgs the command writes, or why it writes for none. A command that declares an org
@@ -1926,8 +1937,9 @@ created before owner claims: a platform admin issues one with
   (`login.roles_at_issue`). With no router the read sees every removal that returned on
   another replica. A failed read gives a sign-in `writer`, but fails a code exchange, device
   poll or refresh, whose refresh grant would keep the demotion: the client retries. A
-  password sign-in's token never refreshes, so `org.update(remove_org_admin=<subject>)`
-  revokes the row on the org's cell and writes a cutoff on the org and the subject
+  password sign-in's token never refreshes, so a removal
+  (`org.update(remove_org_admin=<subject>)`, or an org admin's `org.admin.remove`) revokes
+  the row on the org's cell and writes a cutoff on the org and the subject
   (`revocation.org_admin_key`), taken from the clock once the revoke returned. A sign-in
   whose read missed the removal was therefore issued before the cutoff, and its token ends
   with it. A revoke that raises may still have landed, so the cutoff is written then too and
@@ -2011,7 +2023,9 @@ would then refuse its reactivation too.
   refresh token and the identity provider's are both still live; after a long suspension
   either may have expired, and then the session ends and its user signs in again. A process
   refuses the org within one sync interval and one cell-state read, and every org once its
-  view is older than the stale bound.
+  view is older than the stale bound. A platform-admin read that names no org is a call
+  in no one org: it keeps the rows of a suspended org that admits its caller, and the same
+  read naming the org answers 403 `ORG_SUSPENDED`.
 - **The release.** The build before the one that writes a suspension already refuses every
   state but `active`, in its gate and in its workers' check, so a process of either build
   refuses a suspended org during the rollout and after a rollback
@@ -2114,9 +2128,10 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing holds no
   row, so a sign-up can take its name: a platform admin's `org.create` registers it first.
   `org.list` lists the rows.
-- **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem writes the
-  row, sign-in reads it by key, and `remove_org_admin` revokes it and writes the same cutoff
-  as on a cell. Each write reads the row and writes its next version under the org's lease,
+- **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem,
+  `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
+  `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a
+  cell. Each write reads the row and writes its next version under the org's lease,
   the directory's, so the later write wins whatever the clocks say. A refused account write
   revokes the row again, as on a cell. A grant that could not take the lease wrote nothing
   and revokes nothing; a write cut off after its insert was sent keeps the lease until its

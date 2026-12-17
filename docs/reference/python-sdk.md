@@ -34,9 +34,18 @@ hour, or the bot's shorter maximum, that it renews itself), then the session
 `loom.login()` / `loom login` stored in `~/.loom/credentials` for that server
 (profile `LOOM_PROFILE`, default `default`; it refreshes itself), and finally
 the first line of `~/.loom/token`, the file `loom mint-token --save` writes. A
-stored session is used only for the server it signed in to. `loom.login(org=…)`
-signs in at that org's [cell](../architecture/cells.md), as the router's lookup names
-it, waiting out its 429s for at most `wait_s` seconds; the session is then the cell
+stored session is used only for the server it signed in to. `loom.whoami()` asks
+who that credential is, in the same order, at `server=`, else `LOOM_BASE_URL`,
+else the server `loom login` signed in to, else localhost, as `loom call` picks
+it; with `profile` named, who that session is. A session is asked at its own server,
+however the address writes it. The answer names a session in `profile`, and any other
+credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
+no `profile`. A refused session names the `loom login` to run. A refused key or bot
+says to replace or unset it, since a call sends it before any sign-in; a refused
+`~/.loom/token` says to replace or delete it, or names the `loom login` that a call
+then sends instead. A session stored for another server is named, not replaced.
+`loom.login(org=…)` signs in at that org's [cell](../architecture/cells.md), as the router's lookup names it,
+waiting out its 429s for at most `wait_s` seconds; the session is then the cell
 host's, so point `base_url` (or `LOOM_BASE_URL`) at the host it prints.
 Routes outside the operation registry are on `agent.account` (service
 accounts, MCP client setup, the default namespace, the sharing summary) and
@@ -237,7 +246,9 @@ process.
   It raises `LoomError` when the server did not apply the filter.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
-  call), adds a fresh `Idempotency-Key` unless you pass `idempotency_key=`
+  call; a read whose `agent` defaults to every agent's rows, such as
+  `memory.search`, gets `"*"` unless `agent_id=` names one), adds a fresh
+  `Idempotency-Key` unless you pass `idempotency_key=`
   (the server honours it only for registry-idempotent ops), and returns the response dict. This is the path for an op or a field the group
   clients do not cover. An op name is two or more parts joined by a dot, each an ASCII
   letter followed by ASCII letters, digits and underscores. Any other value raises
@@ -307,7 +318,8 @@ process.
 ### Typed shapes
 
 `loom.ops` is generated from the server's registry: `OPS` (per op: idempotency,
-role, maturity, latency budget, audit, read-only, client timeout), `OpName` (a
+role, maturity, latency budget, audit, read-only, client timeout, whether
+its `agent` reads every agent's rows by default), `OpName` (a
 `Literal` of every op) and a `TypedDict` per input, body and output model
 (`MemorySearchInput`, `MemorySearchBody`, `MemorySearchOutput`, …) with
 `Required[...]` on the fields the server requires. A `…Body` type is the input
@@ -592,7 +604,20 @@ whose body has neither, or one the SDK raised itself:
   `dependency`, retryable only when the call stored nothing: another replica may know the
   field, but a write was already made without it;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
-  built, with an `input` `LoomError`, not retryable;
+  built, with an `input` `LoomError`, not retryable. So is one that holds an `@`, or
+  `%40` in its host part, where it would read as an `@`, with the message
+  `Transport: base_url must be an http(s) URL without user:password@`, followed by
+  `; an @ in its path is written %40` when what stands before the `@` cannot be told
+  from a path, and for a `%40` in the host part: the client sends nothing to an address
+  that holds a `user:password@`. Such a `base_url` given with a `profile` that holds a
+  session is refused the same way. The client sends no credential to a proxy in front of
+  the server, so such a proxy has to let the Loom token through; a forward proxy is named
+  by the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` variables, which the
+  client reads;
+- an answer with a redirect status (301, 302, 303, 307 or 308) is an `input`
+  `LoomError`, not retryable, whose `.status` is that status, whatever its `Location`
+  header holds. The client follows no redirect: give `base_url` the address the server
+  redirects to;
 - an `api_key` (the argument, `LOOM_API_KEY`, or the first line of `~/.loom/token`) that
   holds a character outside printable ASCII once it is stripped, such as a line break
   inside the argument or a tab inside that first line, is refused the same way when the

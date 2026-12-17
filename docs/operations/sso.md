@@ -511,7 +511,13 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
 
 - `loom bot list` shows them, each with every namespace and role it is
   registered with, a restricted namespace's included (a namespace's release
-  removes it from each bot listed, active or disabled);
+  removes it from each bot listed, active or disabled; a release stopped while
+  it saves a bot keeps the namespace and that bot claimed until the save has
+  answered, or for up to a minute when the save is itself cut off, and until
+  then a change that needs the namespace's claim or that bot's is not made and
+  is sent again: a release, or a create, replace or disable of that bot,
+  answers 503 `GRANT_BUSY`, and a new agent's first exchange under that bot
+  answers 503 `temporarily_unavailable` from `/oauth/token`);
   `loom bot disable --name …` refuses every later
   proof and revokes the tokens the bot holds, and `loom bot create --replace`
   (a new key, fewer roles) revokes them too. A platform admin does the same
@@ -520,13 +526,26 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   `warning` to send the request again if saving it may not have finished),
   `/v1/admin/bots.list`, which lists the bots of the orgs that admit the caller,
   and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
-  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. A
+  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. A route that
+  finds its row by a name, and the org from the row, answers a row in an org that
+  refuses the admin as it answers a name nobody holds: `bots.disable` answers
+  `disabled: false`, `bots.provision_agent` the 422 of an unknown bot, and
+  `sso.adopt`, `sso.unlink` and `sso.password_link` naming no org act on the accounts
+  of the orgs that admit the admin; `sso.unlink` and `sso.password_link` answer as if
+  the others held none. The plan of `sso.adopt` lists the accounts of those orgs and
+  reads its skip reasons over them together; the reason that an address already signs
+  in with SSO is read across the deployment and names no org. A
   `bots.create` whose name is a bot's in another org answers 403 unless the admin
   may act in that org too, even without `replace` over an active bot there, which
-  it then refuses as taken. With `replace`, or over a disabled bot, it moves the
+  it then refuses as taken; the 403 names the bot and no org.
+  With `replace`, or over a disabled bot, it moves the
   bot out of that org: the org left gets an `auth.machine_moved` row with the
   bot's name, the bot's org an `auth.machine_created` row marked `moved`, and
-  neither row names the other org. A `bots.create` whose save returned is audited
+  neither row names the other org. The 422 of a `bots.create` for a name or a
+  token that another trust could take names that trust where the trust's org admits the
+  admin, and no trust where it refuses; the 422 of an `sso.link` to an address that
+  another account names likewise names that account, or the address alone.
+  A `bots.create` whose save returned is audited
   even when what follows fails or the request is cancelled; one whose save raised
   writes no row. Either way it cuts off the tokens of the bot it replaced, or may
   have replaced, a cancelled request too. When another revocation of that bot
@@ -1004,7 +1023,10 @@ its own, an operator cutoff's, SCIM's and the removals of its org admin role,
 each with the `org` it was removed in (`kind`). Without `subject` it lists
 every unexpired one, newest first. Either way it leaves out a row that names an
 org that refuses the caller (an org admin removal there, or a revocation of one
-of its end users); `loom revoke-token --list` on the host lists them all.
+of its end users) and a row of a bot registered in such an org, or of one of the
+bot's agents, whether the row's key or its revoker names the bot; an `sa:` subject
+that is no registered bot's, such as a person's own token, names no org and is
+listed. `loom revoke-token --list` on the host lists them all.
 `since` (RFC 3339) keeps those written since, and `limit` (1 to 10000,
 default 1000) bounds the listed rows. The Python SDK passes them as
 `agent.deployment.routes.revocations(params={"subject": ...})`. To let a person

@@ -8,14 +8,22 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from server.erasure.store.census import namespace_tables
 from server.erasure.store.steps_pg import PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
 from tests.unit._pg_tables import migrated_sql
+from tests.unit.test_migrations_additive import _without_comments
 
 ROOT = Path(__file__).resolve().parents[2]
 _CREATE = re.compile(r"CREATE\s+(?:\w+\s+)*TABLE\s+(?:IF NOT EXISTS\s+)?([\w.]+)\s*\(", re.I)
-_ADD_COLUMN = re.compile(r"ALTER\s+TABLE[^;]*ADD\s+COLUMN\s+(?:IF NOT EXISTS\s+)?`?(\w+)", re.I)
+# The tail stops at the next ALTER TABLE, so a statement with no `;` takes no column of the next.
+_ALTER = re.compile(
+    r"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?([\w.\"]+)((?:(?!ALTER\s+TABLE)[^;])*);", re.I
+)
+# Postgres takes ADD without the word COLUMN.
+_ADD_COLUMN = re.compile(r"\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[`\"]?(\w+)", re.I)
 
 _DERIVED = "derived from rows the check reads, or rebuilt from them"
 _REQUEST = "records an admitted request (telemetry, audit, usage), not the name's content"
@@ -23,6 +31,12 @@ _CODE = "derived from the code index, whose content tables the census reads (cod
 _TRACKER = "a public tracker record or its rollup; no private content"
 _CONFIG = "shapes or refuses writes; holds no content and names no outside target"
 _TRANSIENT = "a short-lived claim or projection in Keeper"
+_STORED_ANSWER = (
+    "a stored answer of a keyed call, served only to the subject, operation and key it "
+    "was stored for, so a later owner of the name is served no answer but one of its own "
+    "call; row_namespace names the namespace that held the row its call addressed, and "
+    "the namespace erasure deletes the org's stored answers"
+)
 _SOURCE_CONTROLS = (
     "a source's retention controls, changes or kept items: settings, ids and counts, no "
     "content; a row counts only for the source id it was written for, which a later "
@@ -63,6 +77,7 @@ EXEMPT: dict[str, str] = {
         "content; read only by the saga of the erasure id they were written for, which a "
         "later owner of the name does not carry, and aged out by their TTL"
     ),
+    "loom.idempotency": _STORED_ANSWER,
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.chunk_vector_state": (
@@ -174,10 +189,12 @@ PG_EXEMPT: dict[str, str] = {
         "by the namespace erasure"
     ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
-    "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
+    "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
-    "loom.memory_journal": "each row beside its revision, which the in-use check reads",
-    "loom.memory_journal_floor": "the highest seq of a namespace's dropped journal partitions",
+    "loom.memory_journal_floor": (
+        "the highest seq and newest commit time of a namespace's dropped journal partitions, "
+        "and the latest time the journal may lack a commit or a late delivery of"
+    ),
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.content_keys": "a memory's content key; beside its rows",
@@ -210,6 +227,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",
     "loom.task_counts": "counts of loom.tasks rows, which the in-use check reads; no content",
     "loom.task_outbox": "task events not yet sent, each beside its task in loom.tasks",
+    "loom.idempotency": _STORED_ANSWER,
 }
 
 
@@ -224,9 +242,43 @@ def _keyed_by_name(sql: str) -> set[str]:
         body = sql[m.end() :].split("\n)", 1)[0]
         if any(_names_a_namespace(c) for c in re.findall(r"^\s*`?(\w+)`?\s", body, re.M)):
             out.add(m.group(1))
-    added = [c for c in _ADD_COLUMN.findall(sql) if _names_a_namespace(c)]
-    assert not added, f"a namespace column added by ALTER TABLE; list its table here: {added}"
+    # A column a later migration adds keys its table as one of its CREATE does.
+    bare = _without_comments(sql)
+    parsed = 0
+    for m in _ALTER.finditer(bare):
+        added = [c for c in _ADD_COLUMN.findall(m.group(2)) if _names_a_namespace(c)]
+        if added:
+            out.add(m.group(1).replace('"', ""))
+            parsed += len(added)
+    every = [c for c in _ADD_COLUMN.findall(bare) if _names_a_namespace(c)]
+    assert parsed == len(every), (
+        f"a namespace column added outside a statement read here: {parsed} of {every} placed"
+    )
     return out
+
+
+def test_a_namespace_column_an_alter_table_adds_keys_its_table() -> None:
+    sql = (
+        "CREATE TABLE IF NOT EXISTS loom.a (\n    id text\n);\n"
+        "-- ALTER TABLE loom.other ADD COLUMN ns_owner text;\n"
+        "ALTER TABLE loom.a ADD COLUMN IF NOT EXISTS row_namespace text, ADD COLUMN note text;\n"
+        'ALTER TABLE IF EXISTS ONLY "loom"."b" ADD COLUMN note text, ADD COLUMN "ns_owner" text;\n'
+        "ALTER TABLE loom.c ADD COLUMN note text;\n"
+        "ALTER TABLE loom.d ADD scope text;\n"
+        "ALTER TABLE loom.e ADD COLUMN note text\n"
+        "ALTER TABLE loom.f ADD COLUMN row_namespace text;\n"
+    )
+    assert _keyed_by_name(sql) == {"loom.a", "loom.b", "loom.d", "loom.f"}
+
+
+def test_a_namespace_column_added_outside_a_statement_read_here_fails() -> None:
+    with pytest.raises(AssertionError, match="outside a statement read here"):
+        _keyed_by_name("EXECUTE 'ALTER TABLE ' || t || ' ADD COLUMN row_namespace text';")
+    with pytest.raises(AssertionError, match=r"0 of \['row_namespace'\] placed"):
+        _keyed_by_name(
+            "ALTER TABLE loom.a ADD COLUMN row_namespace text\n"
+            "ALTER TABLE loom.b ADD COLUMN note text;\n"
+        )
 
 
 def test_every_clickhouse_table_keyed_by_namespace_is_read_or_exempt() -> None:

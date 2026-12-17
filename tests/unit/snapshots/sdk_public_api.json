@@ -885,6 +885,15 @@
             ]
           }
         },
+        "experiment": {
+          "class": "ExperimentOps",
+          "methods": {
+            "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "extraction_policy": {
           "class": "ExtractionPolicyOps",
           "methods": {
@@ -1538,6 +1547,10 @@
               "body",
               "options"
             ],
+            "chain": [
+              "body",
+              "options"
+            ],
             "changes": [
               "body",
               "options"
@@ -2088,6 +2101,14 @@
         "org": {
           "class": "OrgOps",
           "methods": {
+            "admin_add": [
+              "body",
+              "options"
+            ],
+            "admin_remove": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
@@ -4470,7 +4491,8 @@
         "list": [
           "prefix",
           "tags",
-          "limit"
+          "limit",
+          "agent_id"
         ],
         "locate": [
           "memory_key",

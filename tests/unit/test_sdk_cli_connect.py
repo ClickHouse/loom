@@ -127,8 +127,8 @@ def test_connect_uses_the_normal_profile_credentials(wire, monkeypatch, capsys) 
             request.headers["Authorization"] = "Bearer private-profile-bearer"
             yield request
 
-    monkeypatch.setattr("loom.agent.StoredLogin", Login)
-    monkeypatch.setattr("loom.agent.signed_in_server", lambda _profile: "https://profile.test")
+    monkeypatch.setattr("loom.transport.StoredLogin", Login)
+    monkeypatch.setattr("loom.transport.signed_in_server", lambda _profile: "https://profile.test")
     wire.body = {
         "connections": [
             {
@@ -201,14 +201,14 @@ def test_the_sign_in_a_refusal_names_keeps_the_server_of_the_profiles_session(
     leaves out the server that profile's session is for: `loom login` signs in at
     `LOOM_BASE_URL`, else localhost, and replaces the session the profile holds, so the
     copied command moves the profile to another server. Fails too when the address is
-    printed with its `user:password@`, or when a profile that holds no session prints a
-    server."""
+    printed with its fragment, where a credential can ride, or when a profile that holds
+    no session prints a server."""
     hint = "loom connect: could not read your provider dashboard link. Check your server and "
     monkeypatch.setenv("LOOM_BASE_URL", "https://other.loom.example")
     stored = {"access_token": "t", "expires_at": int(time.time()) + 3600}
     profiles = {
         "work": {**stored, "server": "https://staging.loom.example"},
-        "held": {**stored, "server": "https://ci:s3cret@staging.loom.example"},
+        "held": {**stored, "server": "https://staging.loom.example#s3cret"},
     }
     (tmp_path / "credentials").write_text(json.dumps({"profiles": profiles}))
     wire.status = 403
@@ -239,7 +239,7 @@ def test_the_sign_in_a_refusal_names_keeps_the_server_of_the_default_session(
     # The stored file answers in place of the fixture's stand-in.
     monkeypatch.setattr("loom.credentials.signed_in_server", signed_in_server)
     stored = {"access_token": "t", "expires_at": int(time.time()) + 3600}
-    profiles = {"default": {**stored, "server": "https://ci:s3cret@staging.loom.example"}}
+    profiles = {"default": {**stored, "server": "https://staging.loom.example#s3cret"}}
     (tmp_path / "credentials").write_text(json.dumps({"profiles": profiles}))
     wire.status = 403
     server = "https://staging.loom.example"

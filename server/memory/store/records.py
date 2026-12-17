@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -19,6 +19,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
 from server.memory.domain.pr_block_select import KeyRowFacts
+from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.sql import _SEQUENTIAL
 
@@ -164,6 +165,24 @@ ORDER BY memory_key, identity_agent, user_id, session_id, version DESC
 LIMIT 1 BY memory_key, identity_agent, user_id, session_id
 LIMIT {{lim:UInt32}}"""
 
+# Every active or superseded record of one schema of each named writer at its key, oldest
+# first: what each wrote over time, at most `per` a writer (the newest kept). A record's
+# versions are rows of one record id, so FINAL keeps each record's last status.
+_KIND_RECORD_HISTORY = """
+SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
+  record_json, created_at
+FROM loom.memory_records FINAL
+WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
+  AND status IN ('active', 'superseded') AND tombstoned_at IS NULL
+  AND memory_key IN {keys:Array(String)}
+  AND (memory_key, identity_agent, user_id, session_id)
+      IN {writers:Array(Tuple(String, String, String, String))}
+ORDER BY memory_key, identity_agent, user_id, session_id, created_at DESC
+LIMIT {per:UInt32} BY memory_key, identity_agent, user_id, session_id
+LIMIT {lim:UInt32}"""
+# not a setting: the records of one writer at a key the history reads
+KIND_RECORD_HISTORY_PER_WRITER = 200
+
 # The active decision records of several keys, each with its version's id and whether
 # its writer's live row records it as proposed: the stage is on the row, not the record.
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
@@ -230,6 +249,48 @@ PREWHERE org = {org:String}
   AND namespace = {ns:String}
   AND schema_name = {schema:String}
   AND record_id IN {ids:Array(UUID)}
+LIMIT {lim:UInt32}"""
+
+# The assessed fields of one record holding each experiment assessment id named, by the
+# id's field rows (the sort-key prefix plus the bloom index on value_string) and then
+# that record's rows. A closed or deleted record keeps its field rows until an erasure
+# or redaction purges them, and every record holding an id holds the fields it was minted
+# for (`records._with_assessment`), so one record an id tells them. A row an older
+# build's erasure stamped keeps its value (`erasure/store/stamped.py`) and holds nothing.
+# FINAL on both reads: a row written again (an insert retried) or one a newer version
+# stamps is not yet merged away, and each record reads one row a field, so `lim`, the
+# rows of one record an id, never cuts.
+_ASSESSMENT_ROWS = f"""
+SELECT toString(record_id) AS rec, field_name, value_string
+FROM loom.memory_record_fields FINAL
+WHERE org = {{org:String}}
+  AND namespace = {{ns:String}}
+  AND schema_name = {{schema:String}}
+  AND field_name IN {{names:Array(String)}}
+  AND tombstoned_at IS NULL
+  AND record_id IN (
+    SELECT record_id
+    FROM loom.memory_record_fields FINAL
+    WHERE org = {{org:String}}
+      AND namespace = {{ns:String}}
+      AND schema_name = {{schema:String}}
+      AND field_name = '{ASSESSMENT}'
+      AND value_string IN {{ids:Array(String)}}
+      AND tombstoned_at IS NULL
+    LIMIT 1 BY value_string
+  )
+LIMIT {{lim:UInt32}}"""
+
+# Which of some records lie inside a read scope (`/*scope*/`, on the writer's identity),
+# by the sort-key prefix and the record ids, as `_RECORD_STATES` reads them. No FINAL:
+# every version of a record has its writer's identity.
+_RECORDS_IN_SCOPE = """
+SELECT DISTINCT toString(record_id) AS rec
+FROM loom.memory_records
+WHERE org = {org:String}
+  AND namespace = {ns:String}
+  AND schema_name = {schema:String}
+  AND record_id IN {recs:Array(UUID)}/*scope*/
 LIMIT {lim:UInt32}"""
 
 
@@ -325,7 +386,7 @@ class DecisionRecord(NamedTuple):
 
 
 class KindRecord(NamedTuple):
-    """One writer's active record of a kind at a key."""
+    """One writer's record of a kind at a key."""
 
     memory_key: str
     identity: tuple[str, str, str]  # the writer's (agent, user_id, session_id)
@@ -495,6 +556,39 @@ async def active_record(
     return ActiveRecord(row["rid"], row["mid"], row["record_json"], row["created_at"])
 
 
+async def assessed_fields(
+    org: str,
+    namespace: str,
+    schema_name: str,
+    ids: Collection[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, str]]:
+    """The assessed fields (`ASSESSED_FIELDS`) of a record of `schema_name` holding each
+    assessment id of `ids`, by id, whichever writer or key wrote it; an id no record holds
+    any more, or whose record lies outside `scope`, is missing. A record's field rows land
+    in one insert and leave by record id, so a field it holds no row of is one its writer
+    left out (memory.record.write), which the id stands for as empty
+    (`records._with_assessment`)."""
+    ch = ch or _default_client()
+    names = [ASSESSMENT, *ASSESSED_FIELDS]
+    params: dict[str, Any] = {"org": org, "ns": namespace, "schema": schema_name}
+    rows = await ch.query_all(
+        _ASSESSMENT_ROWS,
+        params=params | {"names": names, "ids": sorted(ids), "lim": len(names) * len(ids)},
+    )
+    held: dict[str, dict[str, str]] = {}
+    for r in rows:
+        held.setdefault(str(r["rec"]), {})[str(r["field_name"])] = str(r["value_string"])
+    if held and scope.narrowed:
+        params |= {"recs": sorted(held), "lim": len(held)}
+        sql = _RECORDS_IN_SCOPE.replace("/*scope*/", scope_and(scope, params))
+        inside = {str(r["rec"]) for r in await ch.query_all(sql, params=params)}
+        held = {rec: f for rec, f in held.items() if rec in inside}
+    return {f[ASSESSMENT]: f for f in held.values() if f.get(ASSESSMENT)}
+
+
 async def active_kind_records(
     org: str,
     namespace: str,
@@ -524,6 +618,42 @@ async def active_kind_records(
         )
         for r in rows
     ]
+
+
+async def kind_record_history(
+    org: str,
+    namespace: str,
+    schema: str,
+    writers: Sequence[tuple[str, str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[KindRecord]:
+    """Every active or superseded record of `schema` of each of `writers`, as (memory_key,
+    agent, user_id, session_id), oldest first, the newest
+    `KIND_RECORD_HISTORY_PER_WRITER` of each; the writers bound a slice at a time. Read
+    from ClickHouse under either authority, as every record is."""
+    ch = ch or _default_client()
+    per = KIND_RECORD_HISTORY_PER_WRITER
+    params = {"org": org, "ns": namespace, "schema": schema, "per": per}
+    rows: list[dict[str, Any]] = []
+    for part in chunks(list(writers)):
+        keys = sorted({key for key, *_ in part})
+        rows += await ch.query_all(
+            _KIND_RECORD_HISTORY, params | {"keys": keys, "writers": part, "lim": per * len(part)}
+        )
+    return sorted(
+        (
+            KindRecord(
+                str(r["memory_key"]),
+                (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
+                str(r["rid"]),
+                str(r["record_json"]),
+                r["created_at"],
+            )
+            for r in rows
+        ),
+        key=lambda r: r.created_at,
+    )
 
 
 async def active_decision_records(

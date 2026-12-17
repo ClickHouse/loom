@@ -17,6 +17,7 @@ restricted, so only the token decides. CH-free.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime
 from typing import Any
@@ -59,6 +60,8 @@ PRINCIPALS: dict[str, AuthInfo] = {
     "org_admin": _flat(Role.ORG_ADMIN),
     "org_admin_other_org": _flat(Role.ORG_ADMIN, org="other"),
     "org_admin_wildcard_org": _flat(Role.ORG_ADMIN, org="*"),
+    # A third-party client's session of an org admin: its claim and grants, no org-wide view.
+    "org_admin_client_session": dataclasses.replace(_flat(Role.ORG_ADMIN), session_id="client"),
     "platform_admin": _flat(Role.PLATFORM_ADMIN, org="other"),
     # Flat ORG_ADMIN, but its authority is the per-namespace map: admin on A.
     "scoped": AuthInfo(
@@ -220,6 +223,12 @@ REQUEST: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "403", "user_id": "403", "ns_list": "403"},
     "empty_subject": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
     "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
+    "org_admin_client_session": {
+        "ns_own": "ok",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+    },
     "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
     "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
     "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
@@ -229,11 +238,13 @@ REQUEST: dict[str, dict[str, str]] = {
     "writer": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
 }
 # A namespace export is checked against the namespace; a subject export needs
-# the org-wide view. A platform admin, of any org, reaches every standard namespace.
+# the org-wide view. A platform admin, of any org, reaches every standard namespace, and
+# an org admin every one of its own org (`authz.org_reach`), never on a token of `*`.
 EXPORT: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "empty_subject": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
-    "org_admin": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
+    "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
+    "org_admin_client_session": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
     "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
     "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
@@ -249,7 +260,13 @@ EXPORT: dict[str, dict[str, str]] = {
 STATUS: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
     "empty_subject": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
-    "org_admin": {"ns_own": "ok", "ns_other": "hidden", "user_id": "ok", "ns_list": "ok"},
+    "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
+    "org_admin_client_session": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+    },
     "org_admin_other_org": {
         "ns_own": "hidden",
         "ns_other": "hidden",
@@ -279,6 +296,7 @@ LIST: dict[str, str] = {
     "admin": "ns:['A']",
     "empty_subject": "ns:['A']",
     "org_admin": "org",
+    "org_admin_client_session": "ns:['A']",
     "org_admin_other_org": "ns:['A']",
     "org_admin_wildcard_org": "org",
     "platform_admin": "org",
@@ -341,22 +359,29 @@ async def test_the_status_of_a_namespaces_erasure_notes_that_namespace_for_its_r
     assert request_work.row_namespace() == filed
 
 
-async def test_a_status_read_that_no_namespace_check_admitted_notes_none_for_its_row(
+async def test_a_status_read_notes_the_namespace_only_a_namespace_check_admitted_it_on(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the status of a namespace's erasure notes that namespace for the call's
     ledger row although no check admitted the caller on it: an org admin reads the status
     of a collection's erasure as the org's admin, which admits to the org and not to the
-    collection, and a server that verifies no token checks no namespace."""
+    collection. Fails also when, on a server that verifies no token, the status of a
+    namespace's or a session's erasure is served without the row check, which notes the
+    erasure's namespace, or the status of a collection's erasure skips that check; or
+    when the status of a user's erasure or of a namespace list notes a namespace."""
     monkeypatch.setitem(SCOPES, "collection", ("namespace", f"{COLLECTION_PREFIX}handbook"))
+    monkeypatch.setitem(SCOPES, "session", ("session", '{"namespace": "A", "session_id": "s1"}'))
     set_current_auth(PRINCIPALS["org_admin"])
     request_work.begin()
     assert await _status("collection", monkeypatch) == "ok"
     assert request_work.row_namespace() is None
     set_current_auth(None)
-    request_work.begin()
-    assert await _status("ns_own", monkeypatch) == "ok"
-    assert request_work.row_namespace() is None
+    noted = {"ns_own": ("o", "A"), "session": ("o", "A"), "user_id": None, "ns_list": None}
+    noted["collection"] = ("o", f"{COLLECTION_PREFIX}handbook")
+    for scope, filed in noted.items():
+        request_work.begin()
+        assert await _status(scope, monkeypatch) == "ok", scope
+        assert request_work.row_namespace() == filed, scope
 
 
 async def test_no_auth_context_passes_every_handler(

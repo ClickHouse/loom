@@ -16,28 +16,19 @@ import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { IconButton } from "../../components/IconButton";
-import { PageContainer } from "../../layout/PageContainer";
-import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
-import { PageHeader } from "../../components/ui";
 
 /**
- * Agents — which AI clients have written to Loom in the last N hours.
+ * Usage's Clients tab — which AI clients have written to Loom in the last N hours.
  *
  * Rolls over agent_events, grouping every client request under its
  * self-identified `agent` (claude-desktop, cursor, claude-code, …): a
  * row appearing within seconds of a client write confirms the MCP
- * connection works. Troubleshooting copy lives in the rendered
- * description / empty states below.
+ * connection works. A client's operations and model cost are the Spend tab's
+ * By agent breakdown, not repeated here. Troubleshooting copy lives in the
+ * rendered description / empty states below.
  */
-const HEADERS = [
-  { label: "Client" },
-  { label: "Ops" },
-  { label: "Namespaces" },
-  { label: "Primary" },
-  { label: "LLM cost" },
-  { label: "Last seen" },
-];
+const HEADERS = [{ label: "Client" }, { label: "Namespaces" }, { label: "Primary" }, { label: "Last seen" }];
 const ACTIONS_HEADER = { label: <span className="sr-only">Actions</span>, width: "52px" };
 
 const WINDOWS = [
@@ -47,7 +38,7 @@ const WINDOWS = [
   { value: "720", label: "30 days" },
 ];
 
-export function Agents() {
+export function ClientsPanel() {
   const identity = useStore((s) => s.identity);
   const [windowHours, setWindowHours] = useState<number>(24);
   // The rows read, with the org and window they were read for: another's are not shown.
@@ -97,33 +88,28 @@ export function Agents() {
   if (!identity) return null;
 
   return (
-    <PageContainer>
-      <PageHeader
-        title="Agents"
-        actions={
-          <BusyButton
-            type="secondary"
-            htmlType="button"
-            iconLeft="refresh"
-            onClick={() => setReads((n) => n + 1)}
-            busy={refreshing}
-          >
-            Refresh
-          </BusyButton>
-        }
-      >
-        <ScopeBadge kind="namespace" value={identity.namespace} />
-      </PageHeader>
-      <div className="text-sm text-text-muted mb-4 max-w-[72ch]">
-        The AI clients that write to Loom, when each was last active and how much it writes.{" "}
-        <span className="inline-flex align-middle">
-          <IconButton
-            icon="info-in-circle"
-            size="xs"
-            label="About agents"
-            tooltip="Every client names itself in its requests, and this page rolls them up. If a client you expect is not here within seconds of an action, check its config and restart it."
-          />
-        </span>
+    <>
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="text-sm text-text-muted max-w-[72ch]">
+          The AI clients that write to Loom, when each was last active and where it writes.{" "}
+          <span className="inline-flex align-middle">
+            <IconButton
+              icon="info-in-circle"
+              size="xs"
+              label="About clients"
+              tooltip="Every client names itself in its requests, and this tab rolls them up. If a client you expect is not here within seconds of an action, check its config and restart it."
+            />
+          </span>
+        </div>
+        <BusyButton
+          type="secondary"
+          htmlType="button"
+          iconLeft="refresh"
+          onClick={() => setReads((n) => n + 1)}
+          busy={refreshing}
+        >
+          Refresh
+        </BusyButton>
       </div>
 
       <ListToolbar
@@ -166,7 +152,7 @@ export function Agents() {
         />
       )}
       {!error && rows !== null && rows.length > 0 && (
-        <div data-testid="agents-table" aria-busy={refreshing || undefined}>
+        <div data-testid="clients-table" aria-busy={refreshing || undefined}>
           <Table
             aria-label="Connected clients"
             size="sm"
@@ -178,10 +164,8 @@ export function Agents() {
                 id: r.agent,
                 items: [
                   { label: <AgentBadge agent={r.agent} /> },
-                  { label: <span className="tabular">{r.ops.toLocaleString()}</span> },
                   { label: <span className="tabular">{r.namespaces_touched}</span> },
                   { label: <span className="font-mono text-xs text-text-muted">{r.primary_namespace}</span> },
-                  { label: <span className="tabular">{r.cost_usd > 0 ? `$${r.cost_usd.toFixed(4)}` : "—"}</span> },
                   {
                     label: (
                       // Not seen for a day: said by a badge, not by the colour of the time alone.
@@ -217,6 +201,6 @@ export function Agents() {
         </div>
       )}
       {forget && <ForgetMemoriesDialog agent={forget} onClose={() => setForget(null)} />}
-    </PageContainer>
+    </>
   );
 }

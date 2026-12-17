@@ -327,6 +327,11 @@ class CallContext:
     # Verified token subject ('' when auth is off). Breadth pins exposures by
     # actor and their coarse event participation by subject.
     actor: str = ""
+    # The agent, user and session a breadth leaf keyed by one of them pins, where they
+    # are not the three above: a read files its exposure row under the labels of its
+    # validated input (`*` for a search that names no agent), and its ledger row under
+    # the ones the call sent.
+    exposed_as: tuple[str, str, str] | None = None
 
     def key_clause(self, key: KeyKind) -> tuple[str, dict[str, Any]]:
         """The pin: which slice of the trace this leaf may see."""
@@ -430,12 +435,14 @@ EXPOSURES_TABLE = "loom.memory_exposures"
 
 
 def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | None:
-    """Read ordinary exposures and coarse marked participation under the same pin."""
+    """Read ordinary exposures and coarse marked participation under the same pin: for a
+    key of agent, session or user, the label the exposure rows carry (`ctx.exposed_as`)."""
     params: dict[str, Any] = {
         "p_org": ctx.org,
         "p_ns": ctx.namespace,
         "p_secs": window_seconds(leaf.within),
     }
+    agent, user_id, session_id = ctx.exposed_as or (ctx.agent, ctx.user_id, ctx.session_id)
     now = ctx.now_clause(params)
     common = [
         "org = {p_org:String}",
@@ -451,13 +458,13 @@ def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | Non
         params["p_actor"] = ctx.actor
     elif leaf.key == "agent":
         pin = history_pin = "agent = {p_agent:String}"
-        params["p_agent"] = ctx.agent
+        params["p_agent"] = agent
     elif leaf.key == "session":
         pin = history_pin = "session_id = {p_session:String}"
-        params["p_session"] = ctx.session_id
+        params["p_session"] = session_id
     else:
         pin = history_pin = "user_id = {p_user:String}"
-        params["p_user"] = ctx.user_id
+        params["p_user"] = user_id
     if leaf.operation:
         common.append("operation IN {p_ops:Array(String)}")
         params["p_ops"] = list(leaf.operation)

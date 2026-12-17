@@ -1,8 +1,9 @@
 """knowledge.move: documents moved to another namespace of the org, each with its chunks
 and their vectors, its original file, its tables and its metadata. The source keeps the
-document deleted, as `knowledge.delete` leaves it, so `knowledge.restore` there brings it
-back. The ordering, a cut-off move and an erasure meanwhile are in
-docs/architecture/failure-and-recovery.md, "Knowledge move"."""
+document deleted, and `knowledge.restore` there answers `moved` from the move's own audit
+row, written right after each document's tombstone (`_audit_moved`): it is restored, or
+moved back, from where it went. The ordering, a cut-off move and an erasure meanwhile are
+in docs/architecture/failure-and-recovery.md, "Knowledge move"."""
 
 from __future__ import annotations
 
@@ -176,8 +177,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         if admission.held:
             raise document_gate.refusal(admission)
         # A few sources at a time, each under its own claims. A failure that is not one
-        # source's (`_BUSY`) is raised once every source has answered, so the moves that
-        # finished are audited.
+        # source's (`_BUSY`) is raised once every source has answered, so the others still
+        # move.
         slots = asyncio.Semaphore(_AT_ONCE)
 
         reasons: dict[str, MoveReason] = {}
@@ -197,11 +198,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
                 except Exception as e:  # noqa: BLE001 — raised below, after the others
                     failures.append((uri, e))
 
-        try:
-            await asyncio.gather(*(one(u) for u in uris))
-        finally:
-            # A cancel of the request too: the moves that were made are audited.
-            await _audit_moved(input, to, [u for u in uris if u in moved])
+        await asyncio.gather(*(one(u) for u in uris))
     if failures:
         _raise_first(failures, docs, uris, moved)
     return KnowledgeMoveOutput(
@@ -271,23 +268,18 @@ async def _judge_move(
     )
 
 
-async def _audit_moved(input: KnowledgeMoveInput, to: str, moved: list[str]) -> None:
-    """The row where they went, run to its end however the request ends: the transport
-    writes its row under the source only for a call that answers."""
-    if not moved:
-        return
+async def _audit_moved(doc: DocumentRow, to: str) -> None:
+    """The move's own row where the document went, naming where it came from: the
+    transport writes its row under the source only for a call that answers."""
     from server.observability import audit
 
-    await to_its_end(
-        audit.emit(
-            event_type="knowledge.move",
-            org=input.org,
-            namespace=to,
-            actor=writer_actor(),
-            subject={"from_namespace": input.namespace, "source_uris": moved},
-            request_id=request_id_var.get() or "",
-        ),
-        name=f"knowledge.move audit {to}",
+    await audit.emit(
+        event_type="knowledge.move",
+        org=doc.org,
+        namespace=to,
+        actor=writer_actor(),
+        subject={"from_namespace": doc.namespace, "source_uris": [doc.source_uri]},
+        request_id=request_id_var.get() or "",
     )
 
 
@@ -446,7 +438,7 @@ async def _claimed(
     # meanwhile: a tombstone that lands is a move made, and a refused one takes the copy
     # back.
     await to_its_end(
-        _delete_and_record(doc, moved, copy, _arrival(copy, now_there)),
+        _delete_and_record(doc, dst, moved, copy, _arrival(copy, now_there)),
         name=f"knowledge.move delete {uri}",
     )
     if kept_out is not None:
@@ -564,14 +556,6 @@ def _table_shapes(catalogs: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
     ]
 
 
-def _kept_protection(doc: DocumentRow, there: DocumentRow | None) -> dict[str, Any]:
-    """The protection of `there` when the moved `doc` has none: a protection stays at its
-    address, a deleted document's too, until its setter or an admin removes it."""
-    if doc.protected_by or there is None or not there.protected_by:
-        return {}
-    return protection.columns_of(there)
-
-
 async def _copy(
     doc: DocumentRow,
     dst: str,
@@ -604,7 +588,7 @@ async def _copy(
         revision=revision,
         actor=writer_actor(),
         **originals,
-        **_kept_protection(doc, there),
+        **protection.kept(doc, there),
     )
     copy = _Copy(doc, dst, version, _tables_of(catalogs, dst, version), models, row, there)
     try:
@@ -724,10 +708,15 @@ async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
 
 
 async def _delete_and_record(
-    doc: DocumentRow, moved: set[str], copy: _Copy | None, arrival: WriteContext | None
+    doc: DocumentRow,
+    dst: str,
+    moved: set[str],
+    copy: _Copy | None,
+    arrival: WriteContext | None,
 ) -> None:
-    """Delete the source and record it moved; then the effects of the document where it
-    went (`arrival`) and of its tombstone, once the move stands."""
+    """Delete the source and record it moved, with the move's own row right after its
+    tombstone; then the effects of the document where it went (`arrival`) and of its
+    tombstone, once the move stands."""
     try:
         deleted = await _delete_source(doc)
     # Refused under the Postgres authority, or by a legal hold placed, or the holds unread,
@@ -738,6 +727,11 @@ async def _delete_and_record(
             await _remove_copy(copy)
         raise
     moved.add(doc.source_uri)
+    # Under the claims, within a moment of the tombstone it counts for
+    # (`deletions.removal_events`), or never: a row written once the claims are given up
+    # could land after a move back and a delete, and name that delete a move. A row that
+    # failed (audit writes fail open) leaves a plain delete.
+    await _audit_moved(doc, dst)
     if deleted and arrival is not None and arrival.row is not None:
         # the code state and the sources go with the text: the arrival's parse then finds
         # its anchors and open marks, and the source's tombstone none left to close

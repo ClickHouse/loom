@@ -1,6 +1,6 @@
-"""`loom memory`: the two commands that change many memories at once, each a preview
-written to a file and then a write of what that file names, and the one that makes a
-scoped memory apply everywhere.
+"""`loom memory`: change many memories at once from a preview file, make a scoped memory
+apply everywhere, read and settle user corrections, read a namespace's memory health, and
+copy a memory into another namespace.
 
 `loom memory apply` previews one change over a set of memories, saves the rows that
 would change as a plan file, and applies exactly that file
@@ -19,6 +19,8 @@ dismisses one, and has a declined offer made again (`loom memory user-correction
 `loom memory health`, `consolidations` and `extractions` print a namespace's health
 report or its out-of-date memories, its consolidation runs and its deferred extraction
 batches (`loom memory health --help`).
+
+`loom memory copy` copies one memory into another namespace (`loom memory copy --help`).
 
 What the server did not apply or could not read is printed on standard error after the
 output; with `--json`, only when standard output does not hold the answer, which carries
@@ -266,7 +268,8 @@ def add_parser(sub: Any) -> None:
         "memory",
         help=f"{summary}; preview merges of near-duplicates, or merge the clusters named; "
         "make a scoped memory apply everywhere; list, dismiss and undecline user corrections; "
-        "print a namespace's health report, consolidation runs and extraction batches",
+        "print a namespace's health report, consolidation runs and extraction batches; copy "
+        "a memory into another namespace",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -275,6 +278,7 @@ def add_parser(sub: Any) -> None:
     cli_apply_everywhere.add_parser(commands)
     cli_user_corrections.add_parser(commands)
     cli_memory_health.add_parsers(commands)
+    _copy_parser(commands)
     apply = commands.add_parser(
         "apply",
         help=summary,
@@ -653,11 +657,13 @@ async def _apply(args: argparse.Namespace, base_url: str | None, name: str, data
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom memory apply`, `consolidate`, `apply-everywhere`, `user-corrections` or
-    one of the readers of `cli_memory_health`; a request that fails raises, as every
-    command's does."""
+    """Run `loom memory apply`, `consolidate`, `apply-everywhere`, `user-corrections`,
+    `copy` or one of the readers of `cli_memory_health`; a request that fails raises, as
+    every command's does."""
     if args.memory_command in cli_memory_health.COMMANDS:
         return cli_memory_health.run(args, base_url)
+    if args.memory_command == "copy":
+        return _run_copy(args, base_url)
     if args.memory_command == "consolidate":
         return _run_consolidate(args, base_url)
     if args.memory_command == "apply-everywhere":
@@ -673,6 +679,85 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     else:
         name, data = args.plan, Path(args.plan).read_bytes()
     return asyncio.run(_apply(args, base_url, name, data))
+
+
+# --- `loom memory copy` ---
+
+COPY_OP = "memory.copy_to"
+COPY_DOC = """`loom memory copy`: copy one memory into another namespace.
+
+  loom memory copy deploy/runbook --namespace team --to ops
+  loom memory copy deploy/runbook --namespace team --to ops --as ops/runbook \\
+      --reason "ops runs deploys"
+
+KEY names the memory in `--namespace`, and `--to` the namespace the copy is written into,
+under `--as` (default: KEY). The command posts `memory.copy_to`, which needs viewer on the
+source and writer on the target. The copy is a new memory that names its source, which is
+left as it was; a later change to the source does not reach the copy. `--agent` names the
+source's writer, without it the one written last is copied; `--user-id` and `--session-id`
+narrow it and need `--agent`. `--reason` is kept in the audit row as its hash and length.
+
+`--json` prints the operation's answer.
+
+Exit codes: 0 when the copy was written, 1 when the server refused the call (404
+`NOT_FOUND` when the namespace holds no live memory KEY), 2 for a usage error.
+"""
+
+
+def _copy_parser(commands: Any) -> None:
+    p = commands.add_parser(
+        "copy",
+        help="copy a memory into another namespace",
+        description=COPY_DOC,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("key", metavar="KEY", help="the memory's key")
+    p.add_argument("--namespace", required=True, help="the namespace that holds it")
+    p.add_argument("--to", required=True, metavar="NS", help="the namespace to copy it into")
+    p.add_argument("--as", dest="target_key", metavar="KEY", help="the copy's key (default: KEY)")
+    p.add_argument("--reason", help="why; the audit row keeps its hash and length")
+    p.add_argument("--agent", help="the source's writer agent (default: the one written last)")
+    p.add_argument("--user-id", help="the source's end user; needs --agent (default: none)")
+    p.add_argument("--session-id", help="the source's session; needs --agent (default: none)")
+    p.add_argument("--json", action="store_true", help="print the operation's answer")
+    _session_options(p)
+
+
+def _run_copy(args: argparse.Namespace, base_url: str | None) -> int:
+    # Under any agent the server reads the key with no user or session: refused, not dropped.
+    if not args.agent and (args.user_id, args.session_id) != (None, None):
+        print("loom memory copy: --user-id and --session-id need --agent", file=sys.stderr)
+        return 2
+    given = {
+        "from_user_id": args.user_id,
+        "from_session_id": args.session_id,
+        "target_key": args.target_key,
+        "rationale": args.reason,
+    }
+    body = {
+        "from_namespace": args.namespace,
+        "memory_key": args.key,
+        "to_namespace": args.to,
+        "from_agent": args.agent or "*",
+        **{k: v for k, v in given.items() if v is not None},
+    }
+
+    async def go() -> dict[str, Any]:
+        async with _session(args, base_url) as agent:
+            answer: dict[str, Any] = await agent.call(COPY_OP, {"from_org": agent.org, **body})
+            return answer
+
+    answer = asyncio.run(go())
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+        return 0
+    print(
+        f"Copied {_line(args.key)} from {_line(args.namespace)} to "
+        f"{_line(answer.get('target_namespace'))} as {_line(answer.get('target_key'))} "
+        f"(memory {_line(answer.get('target_memory_id'))})."
+    )
+    print_notes(answer)
+    return 0
 
 
 # --- `loom memory consolidate` ---

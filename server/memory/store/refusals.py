@@ -18,6 +18,7 @@ from contextlib import (
     AbstractAsyncContextManager,
     AsyncExitStack,
     asynccontextmanager,
+    contextmanager,
     nullcontext,
 )
 from contextvars import ContextVar
@@ -54,6 +55,23 @@ _writer: Callable[[], str] | None = None
 _shared_permit: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
     "shared_refusal_permit", default=None
 )
+# The (scope_type, scope_value) of the erasure whose own saga step writes (`within_erasure`).
+_own_erasure: ContextVar[tuple[str, str] | None] = ContextVar("own_erasure", default=None)
+
+
+@contextmanager
+def within_erasure(scope_type: str, scope_value: str) -> Iterator[None]:
+    """Inside it, a step of the erasure of this scope writes status-only versions of rows
+    it does not erase (the status of the hypotheses an erased user's experiments
+    assessed), which wait for every unfinished erasure that may reach them but that one
+    and the user erasures of other users than the rows': a user erasure erases its own
+    user's rows, so two such steps never wait on each other, and the value is unchanged.
+    The refusal check of the values written still runs."""
+    token = _own_erasure.set((scope_type, scope_value))
+    try:
+        yield
+    finally:
+        _own_erasure.reset(token)
 
 
 class RefusalLocked(pg.PostgresUnavailableError):
@@ -451,16 +469,23 @@ def _live_sessions(rows: Sequence[Mapping[str, Any]]) -> dict[_Key, frozenset[st
 
 
 def _wait_for_erasures(
-    rows: Sequence[Mapping[str, Any]], namespace: str, sessions: frozenset[str]
+    rows: Sequence[Mapping[str, Any]], namespace: str, user_id: str, sessions: frozenset[str]
 ) -> None:
     """Refuse intake while the policy read lists (units -1) an unfinished erasure that may
-    reach rows of `namespace` whose session ids are `sessions` (`scopes.may_cover_intake`),
-    or a full page of them. The refusal holds the whole namespace unless only readable
-    session scopes reach the rows."""
-    erasures = [
+    reach rows of `namespace` and `user_id` whose session ids are `sessions`
+    (`scopes.may_cover_intake`), but those a write runs `within_erasure` of, or a full page
+    of them. The refusal holds the whole namespace unless only readable session scopes
+    reach the rows."""
+    listed = [
         (str(r["erasure_type"]), str(r["erasure_value"])) for r in rows if int(r["units"]) < 0
     ]
-    full = len(erasures) >= _ERASURE_ROWS
+    full = len(listed) >= _ERASURE_ROWS
+    own = _own_erasure.get()
+    erasures = [
+        e
+        for e in listed
+        if own is None or not (e == own or (e[0] == "user_id" and e[1] != user_id))
+    ]
     if full or any(may_cover_intake(*e, namespace, sessions) for e in erasures):
         # Asked about no session, an erasure answers yes only if it reaches every row of
         # the namespace; a readable session scope reaches only its own session's rows.
@@ -584,7 +609,7 @@ async def _matches_clickhouse(
         params={**params, "erasures": _ERASURE_ROWS},
     )
     if wait:
-        _wait_for_erasures(lengths, key[1], sessions)
+        _wait_for_erasures(lengths, key[1], key[2], sessions)
     return await _matches_sizes(ch, in_scope, params, inspected, _sizes(lengths))
 
 
@@ -784,7 +809,7 @@ async def _matches_postgres(
     longest = _max_units(inspected)
     rows = await conn.fetch(_PG_POLICY, org, ns, [user], longest, refusals.ANCHOR, _ERASURE_ROWS)
     if wait:
-        _wait_for_erasures(rows, ns, sessions)
+        _wait_for_erasures(rows, ns, user, sessions)
     scopes = [(r["held_kind"], r["holder"], r["kind"], r["units"]) for r in rows if r["units"] >= 0]
     probe = ReadProbe(key, erasure_only=erasure_only, inspected=tuple(inspected))
     (sizes,) = sizes_of([probe], scopes)

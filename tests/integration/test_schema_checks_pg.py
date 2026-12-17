@@ -431,12 +431,15 @@ async def test_the_copy_resumes_from_a_page_that_ends_on_a_key_postgres_cannot_s
     monkeypatch.setattr(schema_checks_boot, "_PAGE", 2)
     afters: list[Any] = []
     walk = store.definition_events
+    # The walk reads the whole table, where another test's org can sort before this one:
+    # the first read starts at this org, so the first page holds `a` and `b\x00`.
+    first = json.dumps([org, "", "", "", "", "1970-01-01T00:00:00.000", str(uuid.UUID(int=0))])
 
     async def stopped_after_one_page(after: Any, *a: Any, **k: Any) -> list[dict[str, Any]]:
         afters.append(after)
         if len(afters) == 2:
             raise ConnectionError("stopped")
-        return await walk(after, *a, **k)
+        return await walk(after or first, *a, **k)
 
     monkeypatch.setattr(store, "definition_events", stopped_after_one_page)
     with pytest.raises(ConnectionError):

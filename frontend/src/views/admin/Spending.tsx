@@ -5,6 +5,7 @@ import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { ProgressBar } from "@clickhouse/click-ui/ProgressBar";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
+import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { Title } from "@clickhouse/click-ui/Title";
 import {
   listCostRollup,
@@ -34,11 +35,59 @@ import { displayAgent, SENTINEL_AGENTS } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { PageContainer } from "../../layout/PageContainer";
 import { AgentSpend } from "./AgentSpend";
-import { Alert, LoadingSkeleton, PageHeader, Stat, Unavailable } from "../../components/ui";
+import { ClientsPanel } from "./Clients";
+import { Alert, LoadingSkeleton, PageHeader, Stat, TabTrigger, Unavailable } from "../../components/ui";
 import { COST_CAP_EFFECT } from "../../lib/costCap";
+import { oneOf } from "../../lib/oneOf";
+import { usePageTab } from "../../lib/usePageTab";
+
+// Usage holds what the namespace spends and the clients that make the calls, one tab each.
+// One name per tab, for its trigger and the document title.
+const USAGE_TABS = { spend: "Spend", clients: "Clients" } as const;
+type UsageTab = keyof typeof USAGE_TABS;
+const USAGE_TAB_IDS = Object.keys(USAGE_TABS) as UsageTab[];
+
+/** Usage: the Spend tab, and on Clients the AI clients that write to Loom (`?tab=clients`). */
+export function Spending() {
+  const identity = useIdentity();
+  const [tab, pickTab] = usePageTab(USAGE_TAB_IDS, "spend");
+  return (
+    <PageContainer>
+      <PageHeader
+        title="Usage"
+        tab={USAGE_TABS[tab]}
+        description="Track model spend by agent and operation, how much of the daily cap is used, and which clients write to Loom."
+      >
+        <ScopeBadge kind="namespace" value={identity.namespace} />
+      </PageHeader>
+      <Tabs
+        value={tab}
+        onValueChange={(v) => {
+          const picked = oneOf(USAGE_TAB_IDS, v);
+          if (picked) pickTab(picked);
+        }}
+      >
+        <Tabs.TriggersList className="mb-5" aria-label="Usage">
+          <TabTrigger value="spend" icon="dollar">
+            {USAGE_TABS.spend}
+          </TabTrigger>
+          <TabTrigger value="clients" icon="plug">
+            {USAGE_TABS.clients}
+          </TabTrigger>
+        </Tabs.TriggersList>
+        <Tabs.Content value="spend">
+          <SpendTab />
+        </Tabs.Content>
+        <Tabs.Content value="clients">
+          <ClientsPanel />
+        </Tabs.Content>
+      </Tabs>
+    </PageContainer>
+  );
+}
 
 /**
- * Usage — LLM operations / cost rollup view.
+ * Usage's Spend tab — LLM operations / cost rollup view.
  *
  * Field shape mirrors loom.agent_cost_rollup MV directly: `cost_usd`,
  * `tokens` (in+out combined), `embed_tokens`, `ops`, `errors`,
@@ -61,7 +110,7 @@ function isBreakdown(v: string): v is Breakdown {
   return Object.hasOwn(BREAKDOWN_QUERY, v);
 }
 
-export function Spending() {
+function SpendTab() {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const [rows, setRows] = useState<CostRow[] | null>(null);
@@ -258,14 +307,7 @@ export function Spending() {
   const pct = budget?.pct_of_cap == null ? null : Math.round(budget.pct_of_cap * 100);
 
   return (
-    <PageContainer>
-      <PageHeader
-        title="Usage"
-        description="Track model spend by agent and operation and see how much of the daily cap is used."
-      >
-        <ScopeBadge kind="namespace" value={identity.namespace} />
-      </PageHeader>
-
+    <>
       {orgBudget && orgBudget.spent_24h_usd !== null && orgBudget.spent_24h_usd > 0 && (
         <div className="mb-4 rounded-xl border border-border bg-surface p-4 flex items-baseline justify-between gap-3">
           <div>
@@ -510,7 +552,7 @@ export function Spending() {
       )}
       {/* Keyed so one namespace's spend never paints under another's badge. */}
       {identity.namespace && <AgentSpend key={rowsKey} />}
-    </PageContainer>
+    </>
   );
 }
 

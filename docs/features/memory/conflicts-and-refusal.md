@@ -42,8 +42,9 @@ so an override for one session is never merged into, a duplicate of or retired b
 the standing rule it sets aside, nor the other way round. Each write is judged:
 
 - A canonical-form match is a **merge**: nothing is written.
-- Cosine at or above the duplicate threshold, with the same content words and no
-  differing values, is a **duplicate**; a value update falls through to the conflict check.
+- Cosine at or above the duplicate threshold, with the same content words (most
+  regular plurals and tenses count as the word) and no differing values, is a
+  **duplicate**; a value update falls through to the conflict check.
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through
   `conflict_with`.
@@ -97,13 +98,18 @@ value-update pass retires it behind a later-dated row. A pinned row is decided.
 An event the observation worker distils from a run (source trace
 `observe.extract:event:…`) disputes nothing either. Events of one run read alike, and
 none is a claim another contradicts, so an event's own `conflict` or `refines` verdict
-answers `clear` with no peers, and it retires no row: not through `refines`, a
-templated batch sibling or the value-update pass. A revision of an event
-(a session distilled again) probes no restatement, and an event owes the conflict
-resolver no judgement. A merge, a duplicate and a pinned peer's refusal still apply. A
-row tagged `event` or `observation` by its writer is judged as any other; only the
-distiller writes the event source trace, and a writer that sets it opts only its own row
-out, as `decision:proposed` does.
+answers `clear` with no peers, and it retires no row: not through `refines`, a templated
+batch sibling or the value-update pass. A revision of an event (a session distilled
+again) probes no restatement, and an event owes the conflict resolver no judgement. A
+claim written close to an event can still flag the pair; the resolver then clears both
+rows' flags with no model call, on either row's turn, and never judges or retires an
+event. The clearing runs on the resolver's passes, so it waits where a judgement waits
+([the conflict resolver](#the-conflict-resolver)). A pinned row keeps its flags, so such
+a pair stays for a person. A replacement never flags an event as a restatement. A merge,
+a duplicate and a pinned peer's refusal still apply. A row tagged `event` or
+`observation` by its writer is judged as any other; only the distiller writes the event
+source trace, and a writer that sets it opts only its own row out, as
+`decision:proposed` does.
 
 No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
 judges flagged and nearby pairs afterwards.
@@ -529,12 +535,16 @@ and `loom definitions withdraw` removes such a record. `allow` and `confirm` pri
 with their hashes and record nothing until they are run again with those hashes and `--apply`;
 `withdraw` is a dry run until `--apply`.
 
-The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
-judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
-flagged the row. A row count is not a count of distinct pairs: a conflict can be linked in both
-directions or belong to a larger cluster. The summary separates authenticated plugin captures,
-caller-written rows, and rows with unknown provenance. The plugin's SessionStart notice uses the
-scoped `conflicts.list` count and links to that namespace's queue.
+The queue counts **conflicts** as a person decides them (`conflicts.list` with `count_only`
+answers them as `open_conflicts`, beside `total`, the conflicted rows): two conflicted rows that name
+each other in `conflict_with` are one conflict, a row that several conflicted rows name back is
+one conflict with each, and a conflicted row that no conflicted row in the reader's scope names
+back is one conflict on its own. Its summary card and `mentor.brief` report **conflicted rows**,
+grouped by whether a resolver judgement is owed, the resolver judged but left the conflict open,
+or only cosine similarity flagged the row, and the card is left out while every count is zero.
+The summary separates authenticated plugin captures, caller-written rows, and rows with unknown
+provenance. The plugin's SessionStart notice uses the scoped `conflicts.list` row count and links
+to that namespace's queue.
 
 A row flagged for restating a replaced value says so: "This memory restates the replaced
 value of `<key>`", with the row that replaced it as side B, and two decisions. **Both
@@ -866,8 +876,8 @@ policy generations learns of a change from them, and its commit refuses one that
 since ([storage authority](../../architecture/storage-authority.md)). It reads no
 watermark, so a change whose generation bump failed reaches it within the cache TTL.
 
-The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
-section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's
+The **Never save** section of the dashboard's Settings (`<server>/settings?tab=memory`)
+manages patterns. The add form's
 **Match as** adds a pattern as **Contains text** (`substring`, chosen when the form opens
 and after each add) or as **Regular expression** (`regex`), and each listed pattern names
 its type in the same words. The patterns Settings suggests are regular expressions, and

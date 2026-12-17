@@ -292,9 +292,8 @@ These tables stay committed:
 | `KeeperMap`                                        | `control_state`, `task_leases` and the migration lock `loom._migration_lock` (and, outside the Postgres authority, `agent_run_claims`, `oauth_signin_state`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                 | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
-migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/control_state`,
-`/loom/task_leases`, `/loom/agent_run_claims`, `/loom/graph_projections`,
-`/loom/namespace_write_keys`), and
+migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
+`/loom/agent_run_claims`, `/loom/graph_projections`, `/loom/namespace_write_keys`), and
 ClickHouse puts them under the server's `keeper_map_path_prefix`. Two deployments whose
 ClickHouse servers share a Keeper and a prefix share these keys: one migration lock and,
 under ClickHouse-only, one workers lease and every claim between them. Give each deployment
@@ -2575,7 +2574,10 @@ versions.
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
   `mutations_sync = 0` and does not wait for it, since no path of that authority reads
   the table again (`loom.knowledge_uploads`, step `queue_carried:knowledge_uploads`;
-  `loom.memory_extraction_queue`, step `queue_carried:memory_extraction_queue`).
+  `loom.memory_extraction_queue`, step `queue_carried:memory_extraction_queue`). The step
+  `queue_carried:memory_projection_failures` submits its delete of
+  `loom.memory_projection_failures` the same way, sparing the namespaces and users of an
+  unfinished erasure, whose own step deletes their rows.
 - **Provider lock recovery** takes over one `loom._migration_lock` Keeper key with a
   conditional `UPDATE` under strict mode, once the key expired and the previous
   owner's participant counts as stopped (retired, or no heartbeat for its
@@ -2594,6 +2596,10 @@ versions.
   deletes the ones left behind. No begin sends a KeeperMap statement: the first boot copies
   the claims the KeeperMap holds and then empties it with
   `TRUNCATE TABLE IF EXISTS loom.agent_run_claims`, also a Keeper key drop.
+- **Task leases** (`loom.task_leases`, KeeperMap) are compare-and-set updates of one task's
+  key, Keeper operations, not MergeTree mutations. Under the Postgres authority a lease is
+  the task row's own columns: the first boot copies the tasks and then empties the KeeperMap
+  with `TRUNCATE TABLE IF EXISTS loom.task_leases`, also a Keeper key drop.
 - **Sign-in state** (`loom.oauth_signin_state`, KeeperMap) holds each code, device
   grant, finished IdP round trip and session's current refresh token. A value changes
   only by a strict-mode compare-and-set: an `INSERT` for a new key, otherwise an
@@ -2603,13 +2609,6 @@ versions.
   are Keeper key operations, not MergeTree mutations. Under the Postgres authority the keys
   are Postgres rows: the upgrade's boot copies them and drops each copied page's keys from
   Keeper, 500 to an `ALTER … DELETE`, and no sweep runs on the KeeperMap.
-- **Control state** (`loom.control_state`, KeeperMap) holds one versioned JSON document
-  per key: names and ids of what the feature controls, no memory or source content. A
-  write is a strict-mode compare-and-set keyed on the `rev` and `gen` read: an `INSERT`
-  for a new key, otherwise an `ALTER … UPDATE`; a create revives a tombstoned key with
-  an `ALTER … UPDATE` at the tombstone's next revision, and `delete_if` writes the
-  reserved tombstone body at the next revision, keeping the key and its row (a tombstone
-  is never reclaimed today). All are Keeper key operations, not MergeTree mutations.
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`, or `loom.leases` rows under the Postgres authority. A grant
   change holds the grant's claim from its read to its write, so a concurrent change of

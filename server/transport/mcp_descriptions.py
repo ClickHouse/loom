@@ -263,9 +263,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
-        "Copy a private memory to scope=shared so other agents in the same "
-        "namespace can see it. Call on 'share this with the team' / 'make "
-        "this visible to other bots'. A definition: promote its namespace-wide "
+        "Copy a private memory into the namespace's shared layer, which "
+        "memory.search reads with scope=shared (the default private scope "
+        "already reads every agent's rows). Call on 'share this with the "
+        "team'. A definition: promote its namespace-wide "
         "row (agent='-') with approved_sha256 set to the content_sha256 "
         "memory.get served."
     ),
@@ -1057,9 +1058,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "hypothesis.record": (
         "Record a hypothesis: a claim the team expects to test, with what would show it "
-        "wrong. Re-recording the key revises it; pass status only to change its status. A "
-        "writer's first record of the key also reads the supports, validates or refutes links "
-        "already into it from experiment rows."
+        "wrong. Re-recording the key revises it; pass status only to change its status. "
+        "Experiments set its status through supports, validates or refutes links."
     ),
     "requirement.record": (
         "Record a standing requirement with its reasons, source and exception. Not a run's "
@@ -1070,6 +1070,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "pursues, with a reason (priority, constraint, scope, premise, other) and a note. The "
         "row stays served and findable with a set-aside label; it is not deleted and not "
         "refuted. restore: true takes it back."
+    ),
+    "experiment.record": (
+        "Record an experiment: what was tried, under which conditions, and its result. tests "
+        "links it to each hypothesis it tests with supports, refutes or inconclusive; a "
+        "supports or refutes outcome sets the hypothesis's status, naming this experiment."
+    ),
+    "memory.chain": (
+        "Read the typed path behind a memory (why: what it rests on and the evidence "
+        "for and against it) or in front of it (impact: what rests on it), up to 4 "
+        "edges, with each row's kind, status and label. Suggestions come apart and "
+        "are never reasons."
     ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "

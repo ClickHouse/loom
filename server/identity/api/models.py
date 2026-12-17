@@ -171,7 +171,8 @@ class NamespaceRegisterInput(BaseModel):
     conflict_threshold: float | None = None
     # Days rows are kept, except memory, document and chunk rows under the Postgres
     # authority; 0 inherits the global retention, a positive value overrides it per
-    # (org, namespace).
+    # (org, namespace). Under the Postgres authority a thread's title, metadata and run_id
+    # are deleted too, once unchanged for this long with no turn of the thread left.
     retention_days: int | None = Field(default=None, ge=0, le=36500)
     # Rows older than this many days move to the warm storage tier; 0 inherits the global
     # tiering setting.
@@ -246,7 +247,7 @@ class NamespaceRegisterInput(BaseModel):
     # The owner's rule for proposals (facts written with memory.set
     # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
     # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
-    # one. A human administrator who is not its proposer accepts a proposal with
+    # one. A human administrator accepts a proposal with
     # `memory.proposal_decide`. None keeps the stored policy; the default
     # ({"mode": "manual"}) clears it.
     proposal_policy: ProposalPolicy | None = None
@@ -286,7 +287,11 @@ class NamespaceRegisterInput(BaseModel):
             "and a write that keeps the served content are stored either way. Only a "
             "signed-in person who administers the namespace changes it, and it turns on "
             "only on a server that requires sign-in, once every replica enforces it (503 "
-            "`OVERLOADED` until then). None keeps the stored rule."
+            "`OVERLOADED` until then). It also decides who accepts a proposal and "
+            "publishes a skill draft: with `off` an administrator accepts their own and "
+            "publishes their own on their own call, recorded as self-accepted or "
+            "self-published; `independent` takes an administrator other than the author. "
+            "None keeps the stored rule."
         ),
     )
 
@@ -637,7 +642,12 @@ class NamespaceListMineInput(BaseModel):
 
 class _MineEntry(BaseModel):
     namespace: str
-    role: str  # 'viewer' | 'writer' | 'admin' | 'jwt'
+    # 'viewer' | 'writer' | 'admin', or 'jwt' on a namespace the token names with no grant
+    # row behind it.
+    role: str
+    # On a `jwt` row, the highest of 'viewer', 'writer' and 'admin' the token holds there;
+    # None on every other row, and on a `jwt` row the gate admits at none or could not read.
+    token_role: str | None = None
     # 'pending' here = a no-base-access request (role IS the request); an
     # elevation request on an existing grant stays 'active' + sets pending_role.
     status: str = "active"

@@ -232,14 +232,21 @@ stored and found (`server/memory/domain/memory_types.py`):
   `memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.stack`,
   `context.pack` and `namespace.worklist`: its kind, its status (a hypothesis `open`,
   `supported` or `refuted`, an experiment `planned` or `done`) and, while it is set aside,
-  the reason. A decision's stage stays in `stage`. `requirement.record` and
-  `hypothesis.record` write such rows with a record of their fields
-  ([recorded requirements and hypotheses](../features/tasks-and-decisions.md#recorded-requirements-and-hypotheses)).
-  A hypothesis's status is the latest of its writer's stated status and the `supports`,
-  `validates` or `refutes` links into it from experiment rows. A link written later is
-  read the next time a record at the key recomputes the status (any writer's first record
-  of the key, a record over a row nothing assessed, or a record with `status`), and each
-  recompute sets every hypothesis row at the key.
+  the reason. A decision's stage stays in `stage`. `requirement.record`,
+  `hypothesis.record` and `experiment.record` write such rows with a record of their
+  fields
+  ([recorded requirements, hypotheses and experiments](../features/tasks-and-decisions.md#recorded-requirements-hypotheses-and-experiments)).
+- **A hypothesis's status follows its evidence.** It is the latest of its writer's stated
+  status and the `supports`, `validates` or `refutes` links into it from experiment rows
+  that are done; `status_by` names the experiment, or `writer`. A planned experiment
+  assesses nothing until it is recorded done. Every write that changes that evidence sets
+  the status again, on every hypothesis row at the key: an `experiment.record`, an
+  evidence `memory.link` written or removed, an experiment row deleted, cleared, retired,
+  restored, retyped, moved or copied in, a hypothesis row written where its writer held no
+  live one, copied in, restored or rolled back, and the erasure of an experiment's writer.
+  An experiment assesses a hypothesis row only when every reader of that row can read the
+  experiment: a user's experiment sets a team hypothesis, and a team experiment never sets
+  a user's or a session's.
 - **Refuted and set-aside rows** stay findable, and every printed line that serves one
   carries its label:
   `(refuted by exp:latency-run, 14 Dec)`,

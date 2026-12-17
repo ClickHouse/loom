@@ -8,6 +8,13 @@ next. The [telemetry](../features/observability/telemetry.md) page lists the met
 read. [What to alert on](monitoring.md#what-to-alert-on) gives each rule's signal, and its
 [Watch](monitoring.md#watch) table the signals no rule reads, each with the reason.
 
+A step that reads a worker's last error or outcome from `/v1/admin/workers.status` or
+from `loom workers status` reads the error's text and the outcome's strings as a caller
+that every org admits, and with auth off. Any other caller reads the error's class and
+the outcome's numbers there: the error's text is in the server log, and the outcome's
+strings and the namespace are in `loom.worker_status` for an operator with database
+access ([worker status](monitoring.md#worker-status)).
+
 ## How the rules read Loom's metrics
 
 - **Series names.** The rules use the names Prometheus's OTLP receiver gives by default
@@ -211,7 +218,9 @@ new holder's passes decide.
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, the process that ran it and its error
 ([worker status](monitoring.md#worker-status),
-[troubleshooting](troubleshooting.md#a-worker-fails-every-pass)).
+[troubleshooting](troubleshooting.md#a-worker-fails-every-pass)). For `erasure_reclaim`,
+the steps are those under [LoomErasureCompactionBehind](#loomerasurecompactionbehind),
+including the grants to check when a remote replica answers code 497.
 
 ## LoomWorkerFailingOften
 
@@ -467,7 +476,8 @@ No compaction pass without a failed mask has run for more than two hours past
 among them, may still be in a table's parts and in every backup taken of them, and the
 receipts of the erasures whose saga deletes from that table wait for `storage_clear_at`. The
 gauge reads the interval each time the worker looks, so a changed interval needs no change
-to the alert.
+to the alert. Until a pass has gone through its tables, such as on a fresh install whose
+listing fails, it counts from the worker's first look.
 
 The `erasure_reclaim` worker runs the compaction pass on the process that holds the workers'
 lease, which alone reports the gauge ([the compaction
@@ -660,8 +670,9 @@ Reads that found earlier writes not yet in ClickHouse waited past
 `LOOM_PG_PROJECTION_WAIT_MS` and answered 503 `PROJECTION_BEHIND`, for 5 minutes running
 ([pipeline SLOs](monitoring.md#pipeline-slos)).
 
-First step: ClickHouse reachability, then `loom.pg.backlog` and the `pg_delivery` worker's
-passes. The ops that waited, with the alert's job:
+First step: ClickHouse reachability, then `loom.pg.backlog` and the publication lanes:
+LoomPublishLaneUnheld, the lane slot rows in `loom.leases` and the `slots not checked`
+warning. The ops that waited, with the alert's job:
 
 ```promql
 sum by (loom_operation) (increase(
@@ -674,9 +685,12 @@ The oldest pending memory delivery has been older than `deliveryOldestPendingSec
 for a minute: writes are not reaching ClickHouse. A publication lane sends a write within
 about one `LOOM_PG_PUBLISH_INTERVAL_MS` and its insert, and takes what a stopped writer held
 once its lease ends, so a backlog this old for a minute means ClickHouse refuses, hangs or
-does not answer the inserts, or no lane runs. Searches in namespaces that
-owe rows answer 503 `PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`; writes keep
-committing.
+does not answer the inserts, or no lane runs. Searches, and revisions (`memory.update`,
+`memory.update_by_id`) of searchable rows, in namespaces that owe rows answer 503
+`PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`, and so do `memory.set` and
+`memory.bulk_set` to a namespace that owes more than `LOOM_PG_ADMISSION_GAP_ROWS`
+revisions, or past `LOOM_PG_ADMISSION_DEADLINE_MS` when another writer's unpublished
+revision is within a write's reach; other writes keep committing.
 
 First step: ClickHouse's health and its errors for `loom.memory` inserts, then `GET
 /v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse
@@ -699,15 +713,21 @@ then ClickHouse reachability. In `GET /v1/health?include=postgres`,
 
 ## LoomDeliveryParked
 
-A delivery or a task event is parked for 5 minutes: ClickHouse kept refusing it, or a
-restore reconcile holds a delivery.
+A delivery or a task event is parked for 5 minutes: ClickHouse kept refusing it, a restore
+reconcile holds a knowledge delivery, or a delivery has nothing to send.
 
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
-`parked_deliveries` in `GET /v1/health?include=postgres`. With `source="task_outbox"` it
-is a task event, logged by the `task_event_send` worker with its org, inbox, task and seq;
-its row in `loom.task_outbox` carries the `last_error`, and a cursor of its scope may
-have passed it ([parked task events](postgres.md#parked-task-events)).
+`parked_deliveries`, `parked_audits` and `parked_knowledge_deliveries` in
+`GET /v1/health?include=postgres`. A knowledge delivery held with `held by loom reconcile`
+stays parked until a reconcile run completes: with none running, run it again whole
+([restoring one store](backup-and-recovery.md#restoring-one-store)). A delivery parked with
+`payload cleared, nothing to send` stays parked, and keeps this alert firing, until its row
+is deleted ([parked deliveries](postgres.md#what-the-boot-checks)). With
+`source="task_outbox"` it is a task event, logged by the `task_event_send` worker with its
+org, inbox, task and seq; its row in `loom.task_outbox` carries the `last_error`, and a
+cursor of its scope may have passed it
+([parked task events](postgres.md#parked-task-events)).
 
 ## LoomDeliveriesIsolated
 
@@ -763,8 +783,9 @@ again.
 The oldest unconfirmed marker the lanes' last sweeps read is older than 60 seconds: a
 replica of the replicated ClickHouse has not shown a published row for a minute ([confirmed
 publication](../architecture/storage-authority.md#confirmed-publication)). Searches in that
-namespace wait for the marker, then answer 503 `PROJECTION_BEHIND`, or read sequentially on
-SharedMergeTree.
+namespace score its marked writes from Postgres until they outnumber
+`LOOM_PG_SEARCH_OVERLAY_ROWS`, then wait for the markers and answer 503 `PROJECTION_BEHIND`,
+or read sequentially on SharedMergeTree.
 
 First step: the oldest markers' tables and namespaces, then the replicas that
 `LOOM_CH_CLUSTER` lists: `system.replication_queue` and `system.replicas` (`is_readonly`,

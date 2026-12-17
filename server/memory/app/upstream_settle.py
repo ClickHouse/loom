@@ -421,12 +421,12 @@ async def _upstream_state(
 
 @dataclass(frozen=True, slots=True)
 class DependsOnCheck:
-    """What a record op (`decision.record`, `requirement.record`, `hypothesis.record`) reads
-    before it writes: the notes its watched edges settle when written again (every row at
-    the record's key), the notes on the writer's own row that new text settles, whether the
-    text is new, the keys it rests on with no history or no live row, and the live watched
-    edges out of the record's key by `(to_key, relation)`, whose declaration an edge
-    written again keeps."""
+    """What a record op (`decision.record`, `requirement.record`, `hypothesis.record`,
+    `experiment.record`) reads before it writes: the notes its watched edges settle when
+    written again (every row at the record's key), the notes on the writer's own row that
+    new text settles, whether the text is new, the keys it rests on with no history or no
+    live row, and the live watched edges out of the record's key by `(to_key, relation)`,
+    whose declaration an edge written again keeps."""
 
     edge_notes: tuple[Note, ...] = ()
     row_notes: tuple[Note, ...] = ()

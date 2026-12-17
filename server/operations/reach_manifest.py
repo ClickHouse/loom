@@ -472,6 +472,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "experiment.record": ("sdk_method",),
     "extraction_policy.clear": (
         "sdk_method",
         "dashboard",
@@ -1009,6 +1010,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "memory.chain": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.changes": (
         "sdk_method",
         "sdk_example",
@@ -1468,6 +1473,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "ops.projection_failures.retry": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.admin.add": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.admin.remove": (
         "sdk_method",
         "dashboard",
     ),

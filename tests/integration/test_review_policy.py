@@ -2028,6 +2028,20 @@ async def _run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     _bot(space, "run.complete", {**done, "reflection": {"what_worked": [MARK]}})
 
 
+async def _question_answer(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    """The service account answers its own run's question in its words, which records
+    them as a decision."""
+    begun = _bot(space, "run.begin", {"agent": AGENT, "goal": "ship the release"})
+    assert begun.status_code == 200, begun.text[:400]
+    options = [{"id": "a", "label": "Friday"}, {"id": "b", "label": "Monday"}]
+    body = {"agent": AGENT, "run_id": begun.json()["run_id"], "question": "When do we ship?"}
+    asked = _bot(space, "question.ask", {**body, "options": options, "recommended": "a"})
+    assert asked.status_code == 200, asked.text[:400]
+    answer = {"question_id": asked.json()["question_id"], "choice": "other", "text": MARK}
+    answered = _bot(space, "question.answer", {"agent": AGENT, **answer})
+    assert answered.status_code == 200, answered.text[:400]
+
+
 # What the service account corrected in two sessions, by the `apply_to` it accepts the
 # offer with.
 CORRECTED = {"me": "build caches", "team": "deploy windows"}
@@ -2177,6 +2191,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
         }
     ],
     "decision.outcome": _decision_outcome,
+    "experiment.record": [{"agent": AGENT, "name": "deploy run", "tried": MARK}],
     "hypothesis.record": [{"agent": AGENT, "name": "deploy claim", "claim": MARK}],
     "requirement.record": [{"agent": AGENT, "name": "deploy rule", "statement": MARK}],
     "procedure.add": [{"name": "deploy", "situation": MARK, "steps": [MARK, "ship it"]}],
@@ -2187,6 +2202,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
     "profile.append": [{"agent": AGENT, "label": "persona", "addition": MARK}],
     "profile.replace": _replace_in_profile,
     "run.complete": _run,
+    "question.answer": _question_answer,
     "memory.user_corrections.accept": _accept_offers,
     # ---- through the bulk write
     "memory.bulk_set": [

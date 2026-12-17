@@ -327,9 +327,9 @@ async def _mark(org: str, ids: list[str]) -> list[int]:
 
 
 async def _pg_left(org: str, ids: list[str], marked: Sequence[int] = ()) -> dict[str, int]:
-    """Under the Postgres authority: heads, revisions and content keys of the ids, the
-    `marked` unconfirmed markers left (`_mark`), and how many of the ids the purge kept as
-    evidence."""
+    """Under the Postgres authority: heads, revisions (journal rows and an older build's
+    `loom.memory_revisions` rows) and content keys of the ids, the `marked` unconfirmed
+    markers left (`_mark`), and how many of the ids the purge kept as evidence."""
     async with pg.connection() as conn:
         out = {
             "heads": await conn.fetchval(
@@ -339,8 +339,9 @@ async def _pg_left(org: str, ids: list[str], marked: Sequence[int] = ()) -> dict
                 [UUID(i) for i in ids],
             ),
             "revisions": await conn.fetchval(
-                "SELECT count(*) FROM loom.memory_revisions WHERE org = $1"
-                " AND memory_id = ANY($2::uuid[])",
+                "SELECT count(*) FROM (SELECT org, memory_id FROM loom.memory_journal"
+                " UNION ALL SELECT org, memory_id FROM loom.memory_revisions) r"
+                " WHERE org = $1 AND memory_id = ANY($2::uuid[])",
                 org,
                 [UUID(i) for i in ids],
             ),

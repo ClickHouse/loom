@@ -27,10 +27,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, NamedTuple
 
 from server.core import election_fence, pg, unconfirmed
-from server.memory.store.pg_memory import JOURNAL_COLUMNS
+from server.memory.store import pg_memory
 
 log = logging.getLogger(__name__)
 
@@ -198,6 +199,18 @@ async def prepare() -> None:
         raise RuntimeError(f"journal partition {refused}: a lock was not taken")
 
 
+async def start(*, migrating: bool) -> None:
+    """Ready the journal for this process's commits and claims, each step needing the one
+    before: the partitions ahead (`prepare`), each delivery an older build wrote pointed at
+    a journal copy of its revision (`pg_memory.point_old_deliveries`) and, in a process
+    that migrates, a delivery's `committed_at` made NOT NULL (`require_commit_times`). A
+    server's boot, and `loom migrate`, after which a server may boot without migrating."""
+    await prepare()
+    await pg_memory.point_old_deliveries()
+    if migrating:
+        await require_commit_times()
+
+
 # The deliveries pointing into the hour $1 to $2: those a drop carries forward, and must
 # find none of once it has.
 _POINTING = "loom.memory_deliveries d WHERE d.committed_at >= $1 AND d.committed_at < $2"
@@ -222,7 +235,7 @@ def _lock_marked(name: str) -> str:
 
 # A copy's columns: a journal row's, its late stamp kept, committed at this statement's
 # time.
-_COPIED_COLUMNS = f"{JOURNAL_COLUMNS}, delivered_at"
+_COPIED_COLUMNS = f"{pg_memory.JOURNAL_COLUMNS}, delivered_at"
 _COPIED = ", ".join(
     "now()" if col == "committed_at" else f"j.{col}" for col in _COPIED_COLUMNS.split(", ")
 )
@@ -273,9 +286,10 @@ def _late(name: str) -> str:
 
 def _lock_late(name: str) -> str:
     """The late carry's lock: its rows (`_late`), shared, in key order. A late row may have
-    no delivery or marker left to lock, so a redaction or an erasure locks the stamped rows
-    it scrubs before it scrubs them (`pg_followers.lock_late_sql`): the copy waits for one
-    under way, and one that starts later waits for the copy and scrubs it too."""
+    no delivery or marker left to lock, so a session that scrubs or deletes stamped rows
+    locks them first, in the same order, as `pg_followers.lock_late_sql` and an org
+    deletion's journal batch (`org_scope.delete_pg_batch`) do: the copy waits for one under
+    way, and one that starts later waits for the copy and reaches it too."""
     return (
         f"SELECT 1 {_late(name)} ORDER BY j.org, j.namespace, j.seq, j.committed_at FOR SHARE OF j"
     )
@@ -292,18 +306,22 @@ def _carry_late(name: str) -> str:
 
 
 def _raise_floor(name: str) -> str:
-    """Raise each namespace's floor (`loom.memory_journal_floor`) to the highest seq of
-    partition `name`, and its latest commit time the journal may lack to the later of the
-    hour's end ($1) and the horizon's start ($2 ago), where the late carry stopped: run
-    before the rows leave, so a reader that no longer sees them sees the floor that says
-    the journal may lack them (`pg_memory._GAP`, `lacks_through`)."""
+    """Raise each namespace's floor (`loom.memory_journal_floor`) to the highest seq and the
+    newest commit time of partition `name`, and its latest time the journal may lack a
+    commit or a late delivery of to the later of the hour's end ($1) and the horizon's
+    start ($2 ago), where the late carry stopped: run before the rows leave, so a reader
+    that no longer sees them sees the floor that says the journal may lack them
+    (`pg_memory._GAP`, `lacks_through`), and `loom reconcile` the newest write it may lack
+    (`steps_pg.pg_written_after`)."""
     return (
-        "INSERT INTO loom.memory_journal_floor AS f (org, namespace, through_seq, through_at) "
-        "SELECT org, namespace, max(seq), GREATEST($1, now() - $2::interval) "
+        "INSERT INTO loom.memory_journal_floor AS f "
+        "(org, namespace, through_seq, through_at, through_committed_at) "
+        "SELECT org, namespace, max(seq), GREATEST($1, now() - $2::interval), max(committed_at) "
         f"FROM loom.{name} GROUP BY org, namespace "
         "ON CONFLICT (org, namespace) DO UPDATE "
         "SET through_seq = GREATEST(f.through_seq, EXCLUDED.through_seq), "
-        "through_at = GREATEST(f.through_at, EXCLUDED.through_at)"
+        "through_at = GREATEST(f.through_at, EXCLUDED.through_at), "
+        "through_committed_at = GREATEST(f.through_committed_at, EXCLUDED.through_committed_at)"
     )
 
 
@@ -375,6 +393,67 @@ async def _drop(conn: Any, name: str, keep: timedelta) -> bool:
             return False
         await conn.execute(_raise_floor(name), hour[1], keep)
         await conn.execute(f"DROP TABLE loom.{name}")
+    return True
+
+
+# `memory_deliveries.committed_at`'s CHECK while it becomes NOT NULL, and what is done:
+# whether the column is NOT NULL and whether the CHECK is there.
+_COMMIT_TIME_CHECK = "memory_deliveries_committed_at_set"
+_COMMIT_TIME_STATE = (
+    "SELECT a.attnotnull AS required, EXISTS (SELECT 1 FROM pg_constraint c "
+    "WHERE c.conrelid = a.attrelid AND c.conname = $1) AS checked FROM pg_attribute a "
+    "WHERE a.attrelid = 'loom.memory_deliveries'::regclass AND a.attname = 'committed_at'"
+)
+
+
+def commit_time_steps(required: bool, checked: bool) -> list[str]:
+    """What is left of making `memory_deliveries.committed_at` NOT NULL: a CHECK added NOT
+    VALID, validated (which blocks no write), then SET NOT NULL, which the validated CHECK
+    spares its scan, then the CHECK dropped."""
+    steps = []
+    if not required:
+        if not checked:
+            steps.append(
+                f"ADD CONSTRAINT {_COMMIT_TIME_CHECK} CHECK (committed_at IS NOT NULL) NOT VALID"
+            )
+        steps += [
+            f"VALIDATE CONSTRAINT {_COMMIT_TIME_CHECK}",
+            "ALTER COLUMN committed_at SET NOT NULL",
+        ]
+    if steps or checked:
+        steps.append(f"DROP CONSTRAINT {_COMMIT_TIME_CHECK}")
+    return [f"ALTER TABLE loom.memory_deliveries {step}" for step in steps]
+
+
+async def require_commit_times() -> bool:
+    """Make `memory_deliveries.committed_at` NOT NULL (`commit_time_steps`) once every
+    delivery an older build wrote points at the journal (`pg_memory.point_old_deliveries`):
+    a process that migrates (`start`), under the Postgres migrations' lock, so one does it
+    and the others find it done. Each step waits LOCK_TIMEOUT at most for its lock, so a
+    commit queued behind it waits no longer, and is tried five times; one still refused is
+    left to the next process that migrates, since every writer sets the column. Whether the
+    column is NOT NULL."""
+    import asyncpg
+
+    from server.core.schema import pg_migrate
+
+    async with pg.migration_session() as conn:
+        await pg_migrate.lock(conn, pg_migrate.LOCK_KEY)
+        try:
+            await conn.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
+            state = await conn.fetchrow(_COMMIT_TIME_STATE, _COMMIT_TIME_CHECK)
+            for step in commit_time_steps(state["required"], state["checked"]):
+                await pg.retry_lock_waits(
+                    "memory_deliveries.committed_at", partial(conn.execute, step)
+                )
+        except asyncpg.exceptions.LockNotAvailableError:
+            log.warning(
+                "memory_deliveries.committed_at: a lock was not taken; the next process "
+                "that migrates tries again"
+            )
+            return False
+        finally:
+            await pg_migrate.unlock(conn, pg_migrate.LOCK_KEY)
     return True
 
 

@@ -28,7 +28,6 @@ import {
   ownsToken,
   storedToken,
 } from "../api";
-import { hasAutoResolved } from "../api/audit";
 import { countSkillDrafts } from "../api/skillDrafts";
 import { readUpstreamProbe, type UpstreamProbe } from "../api/upstreamProbe";
 import { isRecord } from "./guards";
@@ -92,8 +91,9 @@ export function sharedHealth(): Promise<Record<string, unknown> | null> {
     const headers = ownsToken(storedToken()) ? authHeader() : {};
     const r = await fetch("/v1/health", { headers, signal: boundedSignal() });
     // `ok` is absent on some hand-rolled responses (tests); only an explicit
-    // failure status is a miss.
-    if (typeof r.ok === "boolean" && !r.ok) return null;
+    // failure status is a miss. A 503 says only that ClickHouse does not answer: its body
+    // carries every other field.
+    if (typeof r.ok === "boolean" && !r.ok && r.status !== 503) return null;
     const body: unknown = await r.json();
     return isRecord(body) ? body : null;
   });
@@ -108,20 +108,11 @@ export function sharedBudgetStatus(id: Pick<Identity, "org" | "namespace">): Pro
   );
 }
 
-/** Whether the namespace has auto-resolved memories, once per 25 s for every asker: the
- *  sidebar's Review queue entry and the Review queue page ask the same yes/no. A static
- *  import: an on-demand chunk that 404s after a redeploy would reload the page from this
- *  timer (staleChunk.ts), with nobody clicking. */
-export function sharedHasAutoResolved(id: Pick<Identity, "org" | "namespace">): Promise<boolean> {
-  return shared(`auto_resolved:${id.org}/${id.namespace}`, 25_000, () =>
-    hasAutoResolved({ org: id.org, namespace: id.namespace }),
-  );
-}
-
 /** How many skill drafts wait in the namespace (null when the server answers no count),
  *  once per 25 s for every asker: the sidebar's Review queue badge and the Review queue
  *  page's first tab ask for the same number. `fresh` drops the answer held, for the read
- *  after a decision. A static import, as `sharedHasAutoResolved`'s is. */
+ *  after a decision. A static import: an on-demand chunk that 404s after a redeploy
+ *  would reload the page from the sidebar's timer (staleChunk.ts), with nobody clicking. */
 export function sharedSkillDraftCount(id: Pick<Identity, "org" | "namespace">, fresh = false): Promise<number | null> {
   const key = `skill_drafts:${id.org}/${id.namespace}`;
   if (fresh) invalidateShared(key);
