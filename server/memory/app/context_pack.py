@@ -187,10 +187,12 @@ async def _advisory_health(
 ) -> None:
     """The store tells the agent when its namespace is being used as something other than a
     memory, at session start, without being asked. Cached per (org, namespace); nothing
-    rendered when healthy; a failed lookup is an empty section, never an error."""
+    rendered when healthy; a failed lookup is an empty section, never an error. Nothing for
+    a request narrowed to one user or session: the audit counts every user's rows and calls."""
+    from server.identity.app.request_scope import request_narrowed
     from server.memory.app import namespace_health as _nh
 
-    if not wanted("namespace_health"):
+    if not wanted("namespace_health") or request_narrowed():
         return
     health = await _nh.namespace_health(input.org, input.namespace)
     if health is None:

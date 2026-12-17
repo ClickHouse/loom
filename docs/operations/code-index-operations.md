@@ -975,8 +975,8 @@ holds a `pom.xml`, a Gradle settings or build script or a `build.sbt` with no su
 a directory above it, except under a directory named `src`. A Maven root builds unless its
 default reactor holds no Java or Scala source (_Maven builds_ below), a Gradle root unless
 one of the skips under _Gradle builds_ holds, and an sbt root unless it pins an sbt the
-tier does not run, holds no Scala source outside its `project/`, or sbt is not installed
-for the tier (_sbt builds_ below). A skipped root is named on a
+tier does not run, holds no Scala source outside its `project/` and resources, or sbt is
+not installed for the tier (_sbt builds_ below). A skipped root is named on a
 `>> jvm root skipped: <dir> (<tool>: <reason>)` line of the pass's output (`./` is the
 repository root). Nothing nested inside a root builds on its own: a `pom.xml` below a
 Maven root, outside a directory named `src`, is one of its modules, and every build below
@@ -1174,7 +1174,8 @@ runs on JDK 21` (a pre-release of 1.9.0, such as `1.9.0-RC1`, among them),
 `sbt 2 is not supported` or `unreadable sbt.version '<version>'`. A root that owns a
 source but no Scala source outside its `project/` and `src/<set>/resources/` (a Java
 project built with sbt, or Scala only in the meta-build) is skipped with the reason
-`no Scala source outside project/; Java under sbt is not indexed`, so the note names it.
+`no Scala source outside project/ and resources; Java under sbt is not indexed`, so the
+note names it.
 Scala 2 and Scala 3 builds are indexed: the SemanticDB compiler plugin (Scala 2) or the
 compiler itself (Scala 3) writes a document for each source under the `target/` of the sbt
 project that compiles it, and each converts into the pass index under the root's

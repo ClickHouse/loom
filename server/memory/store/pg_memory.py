@@ -765,10 +765,9 @@ async def parked_heads(
 
 @dataclass(frozen=True)
 class Barrier:
-    """What a search's barrier saw: each namespace holding a revision that still owes
-    ClickHouse a target, with its current generation, whether one holds a parked
-    delivery, and the newest unconfirmed marker one holds (`server.core.unconfirmed`), 0
-    for none."""
+    """What a barrier saw: each namespace holding a revision that still owes ClickHouse a
+    target, with its current generation, whether one holds a parked delivery, and the
+    newest unconfirmed marker one holds (`server.core.unconfirmed`), 0 for none."""
 
     behind: dict[str, int]
     parked: bool = False
@@ -2205,6 +2204,201 @@ def _staged(r: Mapping[str, Any], row: Mapping[str, Any]) -> Staged | None:
     )
 
 
+@dataclass(frozen=True)
+class GapRow:
+    """A revision ClickHouse may not hold yet: an unsettled delivery owing a searched
+    target, whether it is parked, the row a lane would send for it, the vectors its writer
+    staged, and its key's head: `row` itself while the revision is the head, the newer
+    head's row otherwise, None when the key has none."""
+
+    seq: int
+    targets: int
+    parked: bool
+    row: dict[str, Any]
+    staged: Staged | None
+    head: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class Gap:
+    """What a search's gap read saw (`gap`): each namespace's gap rows, oldest first; each
+    namespace whose gap is longer than the cap and holds an owed delivery, with its current
+    generation, which a search waits for as at the barrier; each one longer than the cap
+    whose deliveries are all parked, which nothing waits for; and the newest unconfirmed
+    marker the namespaces hold (`server.core.unconfirmed`), 0 for none."""
+
+    rows: dict[str, list[GapRow]]
+    over: dict[str, int]
+    parked: list[str]
+    marked: int
+
+
+def _gap_leg(which: str) -> str:
+    """The deliveries of namespace `g` through its generation owing a target of $3, oldest
+    first, at most $4, of one kind (`which`: `_OWED_DELIVERY` or `_PARKED_DELIVERY`), so the
+    planner reads them through that kind's partial index."""
+    return (
+        "SELECT d.seq, d.committed_at, d.targets, d.lease_until = 'infinity' AS parked "
+        "FROM loom.memory_deliveries d "
+        f"WHERE d.org = $1 AND d.namespace = g.scope AND d.seq <= g.generation AND {which} "
+        "AND d.targets & $3 <> 0 ORDER BY d.seq LIMIT $4"
+    )
+
+
+# Head `c`'s typed columns and row as one object, for `decode_head`.
+_HEAD_OBJECT = (
+    "jsonb_build_object("
+    + ", ".join(f"'{col}', c.{col}" for col in (*TYPED_HEAD_FIELDS, "row"))
+    + ")"
+)
+# Each namespace's gap: its deliveries not settled, the owed ones (memory_deliveries_owed)
+# and the parked ones (memory_deliveries_parked) merged by seq. `owing`, the barrier's test
+# of the namespace: whether the owed leg found a row, read before the merge's bound cuts it.
+# A namespace with none still gives one row, so the marker read (`{marked}`) always returns.
+# The journal is left to `_GAP_SENT`: a statement on it plans and locks every partition, so
+# it would cost every search, most of which find no gap.
+_SEARCH_GAP = f"""
+SELECT n.namespace, g.generation, due.seq, due.committed_at, due.targets, due.parked,
+    due.owing, {{marked}} AS marked
+FROM unnest($2::text[]) AS n(namespace)
+LEFT JOIN loom.scope_generations g ON g.org = $1 AND g.scope = n.namespace
+LEFT JOIN LATERAL (
+    SELECT u.seq, u.committed_at, u.targets, u.parked, bool_or(NOT u.parked) OVER () AS owing
+    FROM (({_gap_leg(_OWED_DELIVERY)}) UNION ALL ({_gap_leg(_PARKED_DELIVERY)})) u
+    ORDER BY u.seq LIMIT $4
+) due ON true
+ORDER BY n.namespace, due.seq
+"""
+# The gap's deliveries ($2..$4: namespace, seq, committed_at), each with where it points
+# now, the journal row a lane would send for it and its staged vectors, read as a claim
+# reads them (`_SENT`, `_STAGED`), and its key's head (one probe of the primary key), whole
+# and with its own content key only when it is another revision. Planned with the values
+# bound, the commit times prune the journal to their partitions.
+_GAP_SENT = f"""
+SELECT due.namespace, due.seq, d.committed_at, s.sent AS row, s.content_key,
+    h.seq AS head_seq,
+    CASE WHEN h.seq <> due.seq THEN h.head END AS head,
+    CASE WHEN h.seq <> due.seq THEN h.content_key END AS head_content_key,
+    st.agent AS staged_agent, st.user_id AS staged_user_id, st.session_id AS staged_session_id,
+    st.embedding_model, st.embedding, st.key_embedding, st.conflict_checked_at,
+    {{marked}} AS marked
+FROM (
+    SELECT $1::text AS org, k.namespace, k.seq, k.committed_at
+    FROM unnest($2::text[], $3::bigint[], $4::timestamptz[]) AS k(namespace, seq, committed_at)
+) due
+LEFT JOIN loom.memory_deliveries d
+    ON (d.org, d.namespace, d.seq) = (due.org, due.namespace, due.seq)
+LEFT JOIN LATERAL ({_SENT} AND j.committed_at = ANY($4::timestamptz[])) s ON true
+LEFT JOIN LATERAL (
+    SELECT c.seq, {_HEAD_OBJECT} AS head, {key_sql("c")} AS content_key
+    FROM loom.memory_current c
+    WHERE c.org = $1 AND c.namespace = due.namespace AND c.agent = s.sent->>'agent'
+    AND c.user_id = s.sent->>'user_id' AND c.session_id = s.sent->>'session_id'
+    AND c.memory_key = s.sent->>'memory_key'
+) h ON true
+LEFT JOIN LATERAL ({_STAGED}) st ON true
+ORDER BY due.namespace, due.seq
+"""
+# The newest unconfirmed marker of the namespaces $2, one probe of the primary key each, as
+# the barrier reads it. Uncorrelated, so it runs once for the whole statement.
+_NEWEST_MARKER = (
+    "(SELECT max(m.id) FROM (SELECT DISTINCT unnest($2::text[])) AS mn(namespace) "
+    f"CROSS JOIN LATERAL (SELECT u.id FROM {unconfirmed.TABLE} u WHERE u.org = $1 "
+    "AND u.namespace = mn.namespace ORDER BY u.id DESC LIMIT 1) m)"
+)
+
+
+async def gap(org: str, namespaces: Sequence[str], cap: int, *, marked: bool = False) -> Gap:
+    """The gap of each of `namespaces`: every revision committed so far that still owes
+    ClickHouse its memory row or search document, parked ones included, with what a lane
+    would send for it and its key's head; one that points at no journal row
+    (`PAYLOAD_CLEARED`) has nothing to send and is left out. A namespace with more than
+    `cap` deliveries owing those targets, the left-out ones counted, is in `over` instead
+    while one of them is owed and not parked (the barrier's test), and in `parked` when all
+    of them are parked. With `marked` (a replicated ClickHouse), also the id of the newest
+    unconfirmed marker the namespaces hold, which bounds the markers a wait confirms, as the
+    barrier's does.
+
+    One statement reads the deliveries and the marker, in one snapshot. The journal, every
+    partition of which a statement on it plans, is read by a second one, sent only when a
+    namespace within the cap has a gap (`_gap_journal`)."""
+    held = [n for n in namespaces if not pg.unstorable(n)]
+    if pg.unstorable(org) or not held:
+        return Gap({}, {}, [], 0)  # Postgres holds no such scope, so none of it is owed
+    newest = _NEWEST_MARKER if marked else "NULL::bigint"
+    records = await pg.fetch(_SEARCH_GAP.format(marked=newest), org, held, SEARCHED, cap + 1)
+    seen: dict[str, list[Mapping[str, Any]]] = {}
+    for r in records:
+        if r["seq"] is not None:
+            seen.setdefault(r["namespace"], []).append(r)
+    within: list[Mapping[str, Any]] = []
+    over: dict[str, int] = {}
+    parked: list[str] = []
+    for namespace, unsettled in seen.items():
+        if len(unsettled) <= cap:
+            within += unsettled
+        elif unsettled[0]["owing"]:
+            over[namespace] = int(unsettled[0]["generation"])
+        else:
+            parked.append(namespace)
+    found = max((int(r["marked"] or 0) for r in records), default=0)
+    if not within:
+        return Gap({}, over, parked, found)
+    rows, again = await _gap_journal(org, within, newest)
+    return Gap(rows, over, parked, max(found, again))
+
+
+async def _gap_journal(
+    org: str, due: Sequence[Mapping[str, Any]], newest: str
+) -> tuple[dict[str, list[GapRow]], int]:
+    """The gap rows of the deliveries `due`, each namespace's oldest first, and the newest
+    marker of their namespaces (`newest`: the marker read, or NULL), 0 for none.
+
+    It reads a later snapshot than `gap`'s first statement, which costs the search nothing
+    it must serve. A journal row changes only by a redaction and leaves only by an erasure
+    or the drop of its partition, and validation judges every hit by a head read later
+    still. A delivery cleared in between takes its staged vectors with it, so ClickHouse
+    serves its row, not the overlay: the marker its clear left in the same transaction is
+    read here too, and confirmed as the first statement's is. One the drop carried forward
+    in between points at a copy of its row in the current hour, which no drop reaches, and
+    is read once more there."""
+    rows: dict[str, list[GapRow]] = {}
+    marked = 0
+    for _ in range(2):  # the second pass only for deliveries carried forward
+        records = await pg.fetch(
+            _GAP_SENT.format(marked=newest),
+            org,
+            [d["namespace"] for d in due],
+            [d["seq"] for d in due],
+            [d["committed_at"] for d in due],
+        )
+        marked = max([marked, *(int(r["marked"] or 0) for r in records)])
+        by_seq = {(d["namespace"], d["seq"]): d for d in due}
+        moved: list[dict[str, Any]] = []
+        for r in records:
+            d = by_seq[r["namespace"], r["seq"]]
+            if r["row"] is not None:
+                rows.setdefault(r["namespace"], []).append(_gap_row(d, r))
+            elif r["committed_at"] not in (None, d["committed_at"]):
+                moved.append({**d, "committed_at": r["committed_at"]})
+        if not moved:
+            break
+        due = moved
+    for unsettled in rows.values():
+        unsettled.sort(key=lambda g: g.seq)
+    return rows, marked
+
+
+def _gap_row(due: Mapping[str, Any], sent: Mapping[str, Any]) -> GapRow:
+    """A gap row of delivery `due`, from what `_GAP_SENT` read for it."""
+    row = decode_head({**sent["row"], "content_key": sent["content_key"]})
+    head = row if sent["head_seq"] is not None else None
+    if sent["head"] is not None:
+        head = decode_head({**sent["head"], "content_key": sent["head_content_key"]})
+    staged = _staged(sent, row)
+    return GapRow(int(due["seq"]), int(due["targets"]), bool(due["parked"]), row, staged, head)
+
+
 async def defer_audits(claims: Sequence[Claimed], bound_s: float) -> None:
     """Move these claims' audit rows to the outbox, each due `bound_s` past the lease its
     claim replaced (until then the replaced holder's own insert of it may still land, which
@@ -2359,8 +2553,8 @@ async def renew(claims: Sequence[Claimed]) -> list[Claimed]:
 
 
 async def backlog(cap: int) -> pg_pipeline.Backlog:
-    """The memory deliveries owed, for the pipeline gauges: those a search waits for (a
-    memory row or a search document owed, not parked), counted up to `cap`; the parked
+    """The memory deliveries owed, for the pipeline gauges: those owing a searched target
+    (a memory row or a search document, not parked), counted up to `cap`; the parked
     ones; the age of the oldest of the first; and the owed ones sent alone (isolated), up
     to `cap`."""
     row = await pg.fetchrow(
