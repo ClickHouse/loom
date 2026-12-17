@@ -2,10 +2,10 @@
 
 A set-aside row stays served and findable with its label, and a restore takes the label
 off and keeps the status. A plain fact is refused as no kind. A re-record of a set-aside
-hypothesis, a stated status and a move each keep the set-aside, and a decision serves
-its kind state only while it is set aside, though a restore's answer still carries it. A
-namespace.rollback to before a decision's set-aside takes it back on a version that
-carries the op's prefix.
+hypothesis, a stated status and a move each keep the set-aside, a moved decision keeps
+the class its writer's trace implies, and a decision serves its kind state only while it
+is set aside, though a restore's answer still carries it. A namespace.rollback to before
+a decision's set-aside takes it back on a version that carries the op's prefix.
 A redaction drops the note from the versions it rewrites while the live head keeps
 its own. Each version the op writes keeps the head's class, names the caller as its
 actor and stores its trace with the op's prefix, which no answer serves: `memory.get`
@@ -164,17 +164,20 @@ async def test_a_set_aside_hypothesis_keeps_its_status(ns: KindsNamespace) -> No
 async def test_moving_a_set_aside_row_keeps_it_set_aside(
     ns: KindsNamespace, ch_client: Any
 ) -> None:
-    key, moved = "dec:cache-warmup", "dec:cache-warmup-moved"
-    await ns.set(key, "We warm the cache before each deploy", "decision", source_trace=TRACE)
+    key, moved, trace = "dec:cache-warmup", "dec:cache-warmup-moved", "conversation:cache-1"
+    await ns.set(key, "We warm the cache before each deploy", "decision", source_trace=trace)
     await set_aside(ns.agent, key, "priority")
     await ns.call("memory.move", from_key=key, to_key=moved)
 
     got = await _get(ns, moved)
     assert got["kind_state"]["set_aside"]["reason"] == "priority", got
-    assert got["source_trace"] == TRACE, got["source_trace"]
-    # The moved decision is stored with the prefix, so the ladder still reads its state.
+    assert got["source_trace"] == trace, got["source_trace"]
+    # The moved decision is stored with the prefix, so the ladder still reads its state,
+    # and keeps the class its writer's trace implies.
     stored = _stored(ch_client, ns.org, moved)
-    assert stored and stored[-1]["source_trace"].startswith(SET_ASIDE_TRACE), stored
+    assert [(r["source_trace"], r["source_class"]) for r in stored[-1:]] == [
+        (f"{SET_ASIDE_TRACE}{trace}", "extracted")
+    ], stored
 
 
 async def test_a_set_aside_decision_serves_kind_state_and_a_restored_one_does_not(
