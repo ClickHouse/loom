@@ -322,12 +322,12 @@ def test_the_journal_files() -> None:
         "259_code_pr_decision_reads.sql",
         "260_knowledge_source_rules.sql",
         "261_speaker_suppressions.sql",
-        "262_code_repo_store_member.sql",
-        "263_code_stores.sql",
-        "264_code_store_term_df.sql",
-        "265_code_registry_versions.sql",
-        "266_code_chunk_member_doc_lines.sql",
-        "267_control_state.sql",
+        "262_control_state.sql",
+        "263_code_repo_store_member.sql",
+        "264_code_stores.sql",
+        "265_code_store_term_df.sql",
+        "266_code_registry_versions.sql",
+        "267_code_chunk_member_doc_lines.sql",
     ]
 
 

@@ -7401,9 +7401,9 @@ full stop covers it.
      `tests/unit/test_restricted_access_row_by_id.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
-269. **Code stores** (migrations `262_code_repo_store_member.sql`, `263_code_stores.sql`,
-     `264_code_store_term_df.sql`, `265_code_registry_versions.sql` and
-     `266_code_chunk_member_doc_lines.sql`, on the contract's `267_control_state.sql`): N adds
+269. **Code stores** (migrations `263_code_repo_store_member.sql`, `264_code_stores.sql`,
+     `265_code_store_term_df.sql`, `266_code_registry_versions.sql` and
+     `267_code_chunk_member_doc_lines.sql`, on the contract's `262_control_state.sql`): N adds
      `loom.code_stores`, `loom.code_chunk_members`, `loom.code_store_intents`,
      `loom.code_store_term_df`, `loom.code_registry_versions` and `loom.control_state`, and
      `code_repos.store_member` (default 0), and `code_chunk_members.doc_lines` (default `[]`,
@@ -7421,7 +7421,7 @@ full stop covers it.
      empty namespace. So the calls that make a branch plain, creating a store
      (`code.repo.add_branch` on a source no store holds, `code.repo.add` of a branch, or with `branches`, of a repository
      already indexed, or the sweep's upgrade backfill, which waits for its next pass),
-     adding a plain member, unpinning one and pinning one (a toggle hands its entry lease on until every live process reports the switch's key revision, which N-1 never does), answer 503 `OVERLOADED` while any live process's schema version is below 266, or no heartbeat has
+     adding a plain member, unpinning one and pinning one (a toggle hands its entry lease on until every live process reports the switch's key revision, which N-1 never does), answer 503 `OVERLOADED` while any live process's schema version is below 267, or no heartbeat has
      been read: the gate counts the live rows of every deployment on the ClickHouse
      (`machines.fleet_at`, through `store_control/keeper/fleet.py`), so a branch or A/B server counts; a workers
      child runs the build of the server that started it, and a process that writes no
@@ -7449,12 +7449,12 @@ full stop covers it.
      N-1 finishes leaves store rows nobody names, which the sweep reclaims (rule 14).
 
      **Rollback procedure.** Run it after the first plain (shared-only) branch is published
-     and before any process moves to a build below 262. A plain branch holds no chunk row
+     and before any process moves to a build below 263. A plain branch holds no chunk row
      under its own name, and what a build answers for it depends on the build. A build below
-     262 has no `store_member` column and no reader refusal, so `code.search` and `code.grep`
+     263 has no `store_member` column and no reader refusal, so `code.search` and `code.grep`
      answer no match for a branch whose index state says it is indexed (`code.read` reads
      file rows and git, which a plain member keeps, and answers as before). A
-     build at 262 or later that cannot name the branch's store answers `INDEXING` (503,
+     build at 263 or later that cannot name the branch's store answers `INDEXING` (503,
      retryable). So before the rollback, freeze the creation of plain branches, then pin
      every plain branch, or remove the ones nobody needs:
      (0) stop what makes a new plain member: stop calling `code.repo.add_branch`,
@@ -7470,7 +7470,7 @@ full stop covers it.
      Postgres: `SELECT body->>'org' AS org, m.key AS namespace FROM loom.control_state, jsonb_each(body->'members') AS m WHERE key LIKE 'code_store/%' AND body <> '{"__tombstone__":true}'::jsonb AND (m.value->>'active')::boolean AND m.value->>'store' <> '' AND (m.value->>'pinned')::int = 0`),
      the membership registry and not the `store_member` flag: an operator-configured branch
      has no `code_repos` row to carry the flag, and a `set_access` write can reset it, while
-     either serves empty on a build below 262;
+     either serves empty on a build below 263;
      (2) `code.repo.pin` each with `pinned: true`, which copies the rows the branch names
      into its own namespace, writes the member row as pinned and clears the flag (the
      answer says `settled`; `settled: false` means the switch is written and the fleet is

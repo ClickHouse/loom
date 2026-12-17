@@ -305,12 +305,12 @@ version-bounded deletes (a retried delete never takes a row written after the ma
 A member's lexical statistics are its store's, recomputed from the rows an eligible
 member names into `loom.code_store_term_df` (`store/index/store_stats.py`).
 
-**Upgrades.** Migrations 262 to 266 add the tables and the `store_member` column (and,
+**Upgrades.** Migrations 263 to 267 add the tables and the `store_member` column (and,
 to the member rows, `doc_lines`); an older
 build ignores them and keeps serving every row it wrote. A store is created, a plain
 member added and a member unpinned only while every live process reads stores
-(`store_control/keeper/fleet.py`: `machines.fleet_at` at migration 266; the control-state
-table is the contract's `267_control_state.sql`); until then the call answers
+(`store_control/keeper/fleet.py`: `machines.fleet_at` at migration 267; the control-state
+table is the contract's `262_control_state.sql`); until then the call answers
 `OVERLOADED`. A pinned member is never held, since its rows are plain: an older build reads
 it correctly. The rollback past this build is
 [rule 269](rolling-upgrades.md).

@@ -21,17 +21,17 @@ from server.core.ch import sequential_reads
 from server.core.control_state import ControlStore, Versioned, control_state, mutate, write
 from server.core.datetimes import naive_utc_now
 
-# The keys of the stores in loom.control_state (migration 267; the store state lives in
+# The keys of the stores in loom.control_state (migration 262; the store state lives in
 # the control-state table, server/core/control_state.py).
 STORE_KEY_PREFIX = "code_store/"
 # The key revisions each live process has read: one document per process in loom.control_state.
 READS_PREFIX = "code_store_reads/"
-# The writers' pins on a store's paths (migration 263).
+# The writers' pins on a store's paths (migration 264).
 INTENTS_TABLE = "loom.code_store_intents"
-# The registry an earlier build kept (migration 263), read once to load the keys; its
-# loom.code_registry_versions (migration 265) is read by nobody.
+# The registry an earlier build kept (migration 264), read once to load the keys; its
+# loom.code_registry_versions (migration 266) is read by nobody.
 EARLIER_REGISTRY_TABLE = "loom.code_stores"
-# The registry versions an earlier build's processes reported (migration 265): read by nobody.
+# The registry versions an earlier build's processes reported (migration 266): read by nobody.
 EARLIER_VERSIONS_TABLE = "loom.code_registry_versions"
 
 # A store row on a path no intent younger than the grace pins, as a `WHERE` term (binds
@@ -82,7 +82,7 @@ class StoreControlStatements(CodeRepoBase):
         }
 
     async def earlier_registry_rows(self) -> list[dict[str, Any]]:
-        """Every row of loom.code_stores, the registry an earlier build kept (migration 263):
+        """Every row of loom.code_stores, the registry an earlier build kept (migration 264):
         the source of the one-time load into the keys (`keeper.legacy`)."""
         rows: list[dict[str, Any]] = await self._ch.query_all(
             f"""
