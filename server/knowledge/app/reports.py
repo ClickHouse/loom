@@ -8,8 +8,9 @@ name the search that found nothing usable, which is stored as its caller's accou
 never edits its target. The reporter is the person the token stands for (`token_person`),
 never a body field, so a user erasure finds their reports. Every get checks that the
 caller can read the target now; a report whose target the caller cannot read hides the
-words written about it. Rules live in `server.knowledge.domain.reports`, statements in
-`server.knowledge.store.reports` (docs/architecture/knowledge-reports.md).
+words written about it. A removal request (kind `remove`) is filed and finished in
+`server.knowledge.app.removal_requests`. Rules live in `server.knowledge.domain.reports`,
+statements in `server.knowledge.store.reports` (docs/architecture/knowledge-reports.md).
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateInput,
     KnowledgeReportsUpdateOutput,
     KnowledgeReportTarget,
+    ResolutionActionWire,
 )
 from server.knowledge.app import record_writes, report_refs
 from server.knowledge.domain import reports as rules
@@ -70,8 +72,15 @@ SEARCH_MIGRATION = 192  # tests/unit/test_knowledge_reports.py ties it to the fi
 
 # The most correction requests a dispute read lists on one claim.
 CLAIM_REPORTS = 20  # not a setting: the bound the claim's wire field states
-# The columns of a resolution: the revision, and for a report with no target the reference.
-_RESOLUTION = ("resolution_revision", "resolution_kind", "resolution_key", "resolution_agent")
+# The columns of a resolution: the revision, for a report with no target the reference,
+# and for a removal request what was done.
+_RESOLUTION = (
+    "resolution_revision",
+    "resolution_kind",
+    "resolution_key",
+    "resolution_agent",
+    "resolution_action",
+)
 
 
 async def every_replica_stores_reports() -> bool:
@@ -80,7 +89,7 @@ async def every_replica_stores_reports() -> bool:
     return await machines.fleet_at(ch.get_client(), REPORTS_MIGRATION)
 
 
-async def _require_fleet(migration: int) -> None:
+async def require_fleet(migration: int) -> None:
     """Refuse a write of columns that `migration` adds while a live replica of any
     deployment kind is below it: that replica replaces the whole row without them. An
     unread fleet refuses."""
@@ -256,7 +265,18 @@ def _summary(row: dict[str, Any], *, known: bool = True) -> KnowledgeReport:
         assignee=row["assignee"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        remove_what=row["remove_what"],
+        resolution_action=served_action(row["resolution_action"]),
     )
+
+
+def served_action(stored: str) -> ResolutionActionWire | None:
+    """A removal request's stored action as its reporter and admins read it: the kind,
+    the ref and the reason, never the server-set address. None for none."""
+    action = rules.parse_resolution_action(stored)
+    if action is None:
+        return None
+    return ResolutionActionWire.model_validate({k: action[k] for k in ("kind", "ref", "reason")})
 
 
 def _folded(row: dict[str, Any], *, known: bool = True) -> KnowledgeReportTarget:
@@ -355,20 +375,20 @@ async def _linked(
     return [*linked, *new]
 
 
-def _named(row: dict[str, Any]) -> set[str]:
+def people_named(row: dict[str, Any]) -> set[str]:
     """The people a stored version names, whose erasure a write carrying it forward must
     wait for: the reporter, the row's user, the assignee and the reason's author."""
     return {row["reporter"], row["user_id"], row["assignee"], row["reason_by"]}
 
 
-def _claim_name(org: str, namespace: str, report_id: str) -> str:
+def claim_name(org: str, namespace: str, report_id: str) -> str:
     """The claim one writer of a report holds at a time, across replicas."""
     return f"knowledge-report:{org}:{namespace}:{report_id}"
 
 
-async def _write(row: dict[str, Any], writer: str, started_s: int, people: set[str]) -> None:
+async def write_version(row: dict[str, Any], writer: str, started_s: int, people: set[str]) -> None:
     """Insert a report version stamped with its writer inside the write fence both report
-    erasers take. `people`: everyone the version names (`_named`) and its writer."""
+    erasers take. `people`: everyone the version names (`people_named`) and its writer."""
     await record_writes.fenced_insert(
         record_writes.stamped(row, writer),
         started_s,
@@ -378,31 +398,29 @@ async def _write(row: dict[str, Any], writer: str, started_s: int, people: set[s
     )
 
 
-def _first_version(
-    input: KnowledgeReportsSubmitInput, reporter: str, problem: str, evidence: list[str]
-) -> dict[str, Any]:
-    """Version 1 of a report under the body's identity tuple, before its id, its links
-    and the target it read are known."""
+def blank_version(org: str, namespace: str, reporter: str) -> dict[str, Any]:
+    """Version 1 of a report with every column at its empty value, under no identity and
+    with no id: what a filing fills in before it is written."""
     now = naive_utc_now()
     return {
-        "org": input.org,
-        "namespace": input.namespace,
-        "agent": input.agent,
-        "user_id": input.user_id,
-        "session_id": input.session_id,
+        "org": org,
+        "namespace": namespace,
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
         "report_id": "",
         "version": 1,
-        "kind": input.kind,
+        "kind": "",
         "state": "open",
-        "target_kind": input.target_kind,
-        "target_key": input.target_key,
-        "target_version": int(input.target_version),  # the validator made it an int
-        "target_sha256": input.target_sha256,
+        "target_kind": "",
+        "target_key": "",
+        "target_version": 0,
+        "target_sha256": "",
         "target_copy": "",
-        "problem": problem,
-        "suggested_correction": input.suggested_correction.strip(),
-        "run_id": input.run_id,
-        "evidence": evidence,
+        "problem": "",
+        "suggested_correction": "",
+        "run_id": "",
+        "evidence": [],
         "related": [],
         "reporter": reporter,
         "assignee": "",
@@ -413,9 +431,33 @@ def _first_version(
         "resolution_key": "",
         "resolution_agent": "",
         "search": "",
+        "resolution_action": "",
+        "remove_what": "",
         "written_by": "",
         "created_at": now,
         "updated_at": now,
+    }
+
+
+def _first_version(
+    input: KnowledgeReportsSubmitInput, reporter: str, problem: str, evidence: list[str]
+) -> dict[str, Any]:
+    """Version 1 of a report under the body's identity tuple, before its id, its links
+    and the target it read are known."""
+    return {
+        **blank_version(input.org, input.namespace, reporter),
+        "agent": input.agent,
+        "user_id": input.user_id,
+        "session_id": input.session_id,
+        "kind": input.kind,
+        "target_kind": input.target_kind,
+        "target_key": input.target_key,
+        "target_version": int(input.target_version),  # the validator made it an int
+        "target_sha256": input.target_sha256,
+        "problem": problem,
+        "suggested_correction": input.suggested_correction.strip(),
+        "run_id": input.run_id,
+        "evidence": evidence,
     }
 
 
@@ -435,7 +477,7 @@ def _check_read(input: KnowledgeReportsSubmitInput, target: _Target) -> None:
         )
 
 
-def _busy() -> OverloadedError:
+def busy() -> OverloadedError:
     return OverloadedError("another change to this report is running; retry", retry_after_s=1)
 
 
@@ -567,7 +609,7 @@ async def _resolve_columns(
     else:
         kind, key = input.resolution_kind, input.resolution_key
         agent = input.resolution_agent if kind == "memory" else ""
-        await _require_fleet(REFERENCE_MIGRATION)
+        await require_fleet(REFERENCE_MIGRATION)
         revision = str(await _reference_now(row, kind, key, agent))
     return {
         "resolution_revision": revision,
@@ -617,7 +659,7 @@ async def handle_knowledge_reports_submit(
             report_id=report_id, state=existing["state"], version=int(existing["version"])
         )
     if search is not None:
-        await _require_fleet(SEARCH_MIGRATION)
+        await require_fleet(SEARCH_MIGRATION)
     if target is None:
         raise NotFoundError(f"{input.target_kind} {input.target_key[:200]!r} was not found")
     _check_read(input, target)
@@ -627,16 +669,16 @@ async def handle_knowledge_reports_submit(
     row["target_sha256"] = input.target_sha256 or target.sha256
     await _check_cited(row, _cited(evidence, input.run_id))
     row["search"] = rules.search_text(search, await _recorded_hits(row, search))
-    async with record_writes.claim(_claim_name(input.org, input.namespace, report_id)) as held:
+    async with record_writes.claim(claim_name(input.org, input.namespace, report_id)) as held:
         if not held:
-            raise _busy()
+            raise busy()
         existing = await reports_store.latest(input.org, input.namespace, report_id)
         if existing is not None:
             return KnowledgeReportsSubmitOutput(
                 report_id=report_id, state=existing["state"], version=int(existing["version"])
             )
         people = {row["reporter"], row["user_id"]}
-        await _write(row, row["reporter"], started_s, people)
+        await write_version(row, row["reporter"], started_s, people)
     return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
 
 
@@ -745,7 +787,9 @@ async def handle_knowledge_reports_get(
 ) -> KnowledgeReportsGetOutput:
     """One report for its reporter or a maintainer; anyone else is answered not found. A
     maintainer who cannot read the target now sees the report without its words, and
-    reads only the hits of its search reference the namespace holds (`_served_search`)."""
+    reads only the hits of its search reference the namespace holds (`_served_search`).
+    A removal request also shows the namespace's admins the requester's email and a
+    decision's cited document."""
     read = await report_for_reader(input.org, input.namespace, input.report_id)
     if read is None:
         return KnowledgeReportsGetOutput(found=False)
@@ -764,6 +808,14 @@ async def handle_knowledge_reports_get(
     related = await _readable_reports(
         input.org, input.namespace, list(row["related"]), person, admin=admin
     )
+    requester_email, cited_document = "", ""
+    if row["kind"] == "remove":
+        from server.knowledge.app import removal_requests  # in-body: it imports this module
+
+        if admin is None:
+            admin = await record_writes.maintainer(input.org, input.namespace)
+        if admin:
+            requester_email, cited_document = await removal_requests.admin_fields(row)
     # Words about the target may quote it: the reporter reads their own, and anyone reads
     # the rest only while they read what was reported.
     detail = KnowledgeReportDetail(
@@ -785,6 +837,8 @@ async def handle_knowledge_reports_get(
         target_user_id=user_id,
         target_session_id=session_id,
         search=await _served_search(row, mine),
+        requester_email=requester_email,
+        cited_document=cited_document,
     )
     return KnowledgeReportsGetOutput(found=True, report=detail)
 
@@ -873,31 +927,37 @@ async def handle_knowledge_reports_update(
     input: KnowledgeReportsUpdateInput,
 ) -> KnowledgeReportsUpdateOutput:
     """A maintainer's action on a report, and links to related reports. A report about a
-    target that changed can still be resolved; one that is gone can be dismissed. The
-    rules that depend on the report (`check_reference`) run under its claim once it is
-    read, so a missing report is not found whatever the request names."""
+    target that changed can still be resolved; one that is gone can be dismissed. A
+    removal request is resolved or declined with `resolution_action` and no revision; one
+    whose action has not finished (a running erasure, a removal record not yet removed)
+    reads `taken` until it does. The rules that depend on the report (`check_reference`)
+    run under its claim once it is read, so a missing report is not found whatever the
+    request names."""
     await record_writes.require_rollout(every_replica_stores_reports, "knowledge reports")
     started_s = int(time.time())
     if input.action is None and not input.related:
         raise ValidationError("name an action or related reports to link")
+    ra = input.resolution_action
     try:
         if input.action is not None:
             rules.check_action(
                 input.action,
-                reason=input.reason,
+                reason=input.reason or (ra.reason if ra is not None else ""),
                 resolution_revision=input.resolution_revision,
             )
-        elif input.reason or input.resolution_revision:
-            raise rules.ReportRefused("reason and resolution_revision go with an action")
+        elif input.reason or input.resolution_revision or ra is not None:
+            raise rules.ReportRefused(
+                "reason, resolution_revision and resolution_action go with an action"
+            )
     except rules.ReportRefused as e:
         raise _refusal(e) from e
+    if ra is not None:
+        await require_fleet(rules.REMOVAL_REQUEST_MIGRATION)
     person = await record_writes.person(input.org)
     maintainer = person or "-"
-    async with record_writes.claim(
-        _claim_name(input.org, input.namespace, input.report_id)
-    ) as held:
+    async with record_writes.claim(claim_name(input.org, input.namespace, input.report_id)) as held:
         if not held:
-            raise _busy()
+            raise busy()
         row = await reports_store.latest(input.org, input.namespace, input.report_id)
         if row is None:
             raise NotFoundError(f"report {input.report_id!r} was not found")
@@ -906,36 +966,10 @@ async def handle_knowledge_reports_update(
                 f"report {input.report_id!r} is at version {row['version']},"
                 f" not {input.expected_version}"
             )
-        next_row = dict(row)
         try:
-            rules.check_reference(
-                input.action,
-                bool(row["target_kind"]),
-                input.resolution_kind,
-                input.resolution_key,
-                input.resolution_agent,
-                input.resolution_revision,
-            )
+            next_row = await _next_version(row, input, maintainer)
         except rules.ReportRefused as e:
             raise _refusal(e) from e
-        if input.action is not None:
-            try:
-                next_row["state"] = rules.next_state(row["state"], input.action)
-                if input.action == "resolve":
-                    next_row.update(await _resolve_columns(row, input))
-            except rules.ReportRefused as e:
-                raise _refusal(e) from e
-            if input.action == "take":
-                next_row["assignee"] = maintainer
-            elif input.action in ("release", "reopen"):
-                next_row["assignee"] = ""
-            reason = input.reason.strip()
-            if input.action == "reopen":  # reopen clears the resolution
-                next_row.update(dict.fromkeys(_RESOLUTION, ""))
-            # A reason is words `reason_by` wrote: an action with words replaces them, one
-            # without carries them forward. A resolution is a checked address, no one's words.
-            if reason:
-                next_row["reason"], next_row["reason_by"] = reason, maintainer
         if input.related:
             next_row["related"] = await _linked(
                 input.org,
@@ -947,10 +981,66 @@ async def handle_knowledge_reports_update(
             )
         next_row["version"] = int(row["version"]) + 1
         next_row["updated_at"] = naive_utc_now()
-        await _write(next_row, maintainer, started_s, {*_named(row), maintainer})
+        await write_version(next_row, maintainer, started_s, {*people_named(row), maintainer})
+    if ra is not None and next_row["state"] == "taken":
+        from server.knowledge.app import removal_requests  # in-body: it imports this module
+
+        settled = await removal_requests.settle_taken(
+            input.org, input.namespace, row["report_id"], ra.kind, ra.ref.strip()
+        )
+        next_row = settled or next_row
     return KnowledgeReportsUpdateOutput(
         report_id=row["report_id"], state=next_row["state"], version=next_row["version"]
     )
+
+
+async def _next_version(
+    row: dict[str, Any], input: KnowledgeReportsUpdateInput, maintainer: str
+) -> dict[str, Any]:
+    """The report's next version after a maintainer's action, before its links, version
+    and time: the rules that depend on the stored report checked, then the action's
+    columns. A removal request takes `resolution_action` and never a reference; releasing
+    one clears its action, so no finisher resolves a report back in the queue."""
+    from server.knowledge.app import removal_requests  # in-body: it imports this module
+
+    ra = input.resolution_action
+    removal = row["kind"] == "remove"
+    if removal:
+        removal_requests.check_update(input)
+    elif ra is not None:
+        raise rules.ReportRefused(
+            "resolution_action is for a removal request", reason="not_a_removal_request"
+        )
+    else:
+        rules.check_reference(
+            input.action,
+            bool(row["target_kind"]),
+            input.resolution_kind,
+            input.resolution_key,
+            input.resolution_agent,
+            input.resolution_revision,
+        )
+    next_row = dict(row)
+    if input.action is None:
+        return next_row
+    next_row["state"] = rules.next_state(row["state"], input.action)
+    if ra is not None:
+        next_row.update(await removal_requests.resolved_columns(row, ra, maintainer))
+    elif input.action == "resolve" and not removal:
+        next_row.update(await _resolve_columns(row, input))
+    if input.action == "take":
+        next_row["assignee"] = maintainer
+    elif input.action == "release":  # back in the queue: what was done is cleared too
+        next_row["assignee"] = next_row["resolution_action"] = ""
+    elif input.action == "reopen":  # reopen clears the resolution
+        next_row["assignee"] = ""
+        next_row.update(dict.fromkeys(_RESOLUTION, ""))
+    # A reason is words `reason_by` wrote: an action with words replaces them, one without
+    # carries them forward. A resolution is a checked address, no one's words.
+    reason = (input.reason or (ra.reason if ra is not None else "")).strip()
+    if reason:
+        next_row["reason"], next_row["reason_by"] = reason, maintainer
+    return next_row
 
 
 async def _own_report(input: KnowledgeReportsEvidenceInput, person: str) -> dict[str, Any]:
@@ -972,11 +1062,9 @@ async def handle_knowledge_reports_evidence(
     person = await record_writes.person(input.org)
     # Checked before the claim as well: a busy report answers another caller 404, not 503.
     await _own_report(input, person)
-    async with record_writes.claim(
-        _claim_name(input.org, input.namespace, input.report_id)
-    ) as held:
+    async with record_writes.claim(claim_name(input.org, input.namespace, input.report_id)) as held:
         if not held:
-            raise _busy()
+            raise busy()
         row = await _own_report(input, person)
         try:
             evidence = rules.check_evidence(list(row["evidence"]) + input.evidence)
@@ -991,7 +1079,7 @@ async def handle_knowledge_reports_evidence(
             "version": int(row["version"]) + 1,
             "updated_at": naive_utc_now(),
         }
-        await _write(next_row, row["reporter"], started_s, _named(row))
+        await write_version(next_row, row["reporter"], started_s, people_named(row))
     return KnowledgeReportsEvidenceOutput(
         report_id=row["report_id"], state=state, version=next_row["version"]
     )

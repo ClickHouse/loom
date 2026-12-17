@@ -44,6 +44,8 @@ COLUMNS: tuple[str, ...] = (
     "resolution_key",
     "resolution_agent",
     "search",
+    "resolution_action",
+    "remove_what",
     "actor",
     "written_by",
     "source_class",
@@ -79,6 +81,23 @@ async def latest(
         " WHERE org = {org:String} AND namespace = {ns:String} AND report_id = {id:String}"
         " LIMIT 1" + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "id": report_id},
+    )
+    return dict(row) if row else None
+
+
+async def latest_in(
+    org: str, namespaces: list[str], report_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The latest version of the report `report_id` in any of `namespaces`, or None, read
+    with sequential consistency: a report id hashes its namespace, so at most one holds
+    it."""
+    if not namespaces:
+        return None
+    row = await (ch or _default_client()).query_one(
+        f"SELECT {_SELECT} FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
+        " AND report_id = {id:String} LIMIT 1" + _SEQUENTIAL,
+        params={"org": org, "nss": namespaces, "id": report_id},
     )
     return dict(row) if row else None
 
@@ -309,14 +328,15 @@ async def copies_at(
 
 
 async def open_counts(org: str, namespace: str, *, ch: _CHClient | None = None) -> dict[str, Any]:
-    """The namespace's open reports counted by kind (`missing`, `incorrect`, `outdated`)
-    and when the oldest was filed (`oldest_at`, None when none is open). An aggregate with
-    no GROUP BY answers exactly one row, so an answer of any other size raises. Read with
-    sequential consistency."""
+    """The namespace's open reports counted by kind (`missing`, `incorrect`, `outdated`,
+    `remove`) and when the oldest was filed (`oldest_at`, None when none is open). An
+    aggregate with no GROUP BY answers exactly one row, so an answer of any other size
+    raises. Read with sequential consistency."""
     (row,) = await (ch or _default_client()).query_all(
         "SELECT countIf(kind = 'missing') AS missing,"
         " countIf(kind = 'incorrect') AS incorrect,"
         " countIf(kind = 'outdated') AS outdated,"
+        " countIf(kind = 'remove') AS remove,"
         " minOrNull(created_at) AS oldest_at"
         f" FROM {TABLE} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
@@ -423,3 +443,40 @@ async def open_on_memory_claims(
         params=params,
     )
     return [dict(r) for r in rows]
+
+
+async def taken_by_erasure(
+    org: str, erasure_id: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """The `(namespace, report_id)` of the org's removal requests held `taken` for the
+    speaker erasure `erasure_id`, at most 100. Read with sequential consistency: the
+    erasure's finish runs right after a version that took the report."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, report_id FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND kind = 'remove' AND state = 'taken'"
+        " AND JSONExtractString(resolution_action, 'kind') = 'speaker_erasure'"
+        " AND JSONExtractString(resolution_action, 'ref') = {eid:String}"
+        " LIMIT 100" + _SEQUENTIAL,
+        params={"org": org, "eid": erasure_id},
+    )
+    return [(str(r["namespace"]), str(r["report_id"])) for r in rows]
+
+
+async def taken_by_document(
+    org: str, namespace: str, addresses: list[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The ids of the namespace's removal requests held `taken` until the item at one of
+    `addresses` is removed (`rule_added`, `deleted_for_good`), at most 100. Read with
+    sequential consistency, as `taken_by_erasure` is."""
+    if not addresses:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT report_id FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND kind = 'remove' AND state = 'taken'"
+        " AND JSONExtractString(resolution_action, 'kind') IN ('rule_added', 'deleted_for_good')"
+        " AND JSONExtractString(resolution_action, 'address') IN {uris:Array(String)}"
+        " LIMIT 100" + _SEQUENTIAL,
+        params={"org": org, "ns": namespace, "uris": addresses},
+    )
+    return [str(r["report_id"]) for r in rows]

@@ -270,6 +270,9 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     case "erasure.suppressions_remove":
       // `removed: false`: the entry was already removed, and the call changed nothing.
       return subject["removed"] === false ? "Words-kept-out entry already removed" : "Words-kept-out entry removed";
+    case "knowledge.reports.request_removal":
+      // The subject names the request and what it asks, never the item's words.
+      return "Removal requested";
     case "erasure.speaker_preview": {
       // The subject holds the namespaces and counts, never an identifier.
       const n = Number(s("documents"));

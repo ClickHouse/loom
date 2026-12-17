@@ -487,6 +487,27 @@ def test_erase_sends_the_saved_preview_with_the_flags(
     assert not path.exists()
 
 
+def test_erase_sends_the_removal_request_it_answers(
+    erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = _saved(tmp_path, _answer(FULL))
+    spy = erase_spy({"erasure_id": "3f1c", "status": "in_progress"})
+    argv = ("--preview-file", str(path), "--requester", "r", "--report", "rep-9")
+    code, out, err = _erase(capsys, *argv, "--confirm", "erase", "--keep-preview")
+    assert (code, err) == (0, "")
+    [call] = spy.calls
+    assert call["report_id"] == "rep-9"
+    assert out.splitlines()[-1] == (
+        "Erasure 3f1c for removal request rep-9 started. Follow it with: loom erasure status 3f1c"
+    )
+    # Without --report, none is named.
+    erase_spy({"erasure_id": "3f1d"})
+    code, _, _ = _erase(
+        capsys, "--preview-file", str(path), "--requester", "r", "--confirm", "erase"
+    )
+    assert code == 0
+
+
 def test_erase_refuses_a_keep_title_the_preview_does_not_list(
     erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

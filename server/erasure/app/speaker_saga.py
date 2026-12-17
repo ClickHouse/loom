@@ -73,6 +73,7 @@ from server.erasure.store.speaker_items import (
 from server.knowledge.app import (
     document_state,
     legal_holds,
+    removal_requests,
     source_claims,
     source_rules,
     speaker_documents,
@@ -91,7 +92,7 @@ from server.knowledge.domain.discussion import (
 from server.knowledge.domain.legal_holds import HeldSet
 from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import MemoryKey
-from server.observability import audit
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -347,12 +348,16 @@ def _stored_requester(org: str, requester: str, scope: SpeakerScope) -> str:
 
 
 async def prepare(
-    input: ErasureRequestInput, *, decisions_reach: DecisionReach
+    input: ErasureRequestInput,
+    *,
+    decisions_reach: DecisionReach,
+    report: tuple[str, str] = ("", ""),
 ) -> ErasureRequestInput:
     """The request with its scope checked against the preview and stored hashed: the
     preview's hash must be this selection's and these turns', each selected document must
     still hold the person's turns the preview showed, and no namespace may already keep
-    MAX_ACTIVE_ENTRIES people out."""
+    MAX_ACTIVE_ENTRIES people out. `report`: the (namespace, report id) of the removal
+    request the erasure answers, kept in the stored scope."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
@@ -391,6 +396,7 @@ async def prepare(
                 preview_sha256=input.preview_sha256,
                 narrowed=narrowed,
                 decisions_reach=decisions_reach,
+                report=report,
             ),
             "requester": _stored_requester(input.org, input.requester, scope),
             "preview_sha256": "",
@@ -1662,4 +1668,33 @@ async def document_residue(
     return out
 
 
-hold_waits.RELEASE_RUNNERS["speaker"] = hold_waits.ReleaseRunner(run=erase_released)
+# ============================================================
+# Removal requests an erasure answers
+# ============================================================
+
+
+async def after_saga(org: str, erasure_id: str) -> None:
+    """A completed speaker saga resolves the removal requests taken for it, once no
+    document of it waits on a legal hold (`after_waits_done` finishes them then). The saga
+    stays completed whatever this does."""
+    try:
+        if not await hold_waits.erasures_waiting(org, [erasure_id]):
+            await removal_requests.finish_by_erasure(org, erasure_id)
+    except Exception as e:  # noqa: BLE001 — a completed erasure never fails on its request
+        log.warning("erasure %s: removal requests not finished: %s", erasure_id, type(e).__name__)
+        degradations.partial("erasure", "removal_request_unfinished", e)
+
+
+async def after_waits_done(org: str, erasure_ids: Sequence[str]) -> None:
+    """The release hook: each erasure of `erasure_ids` with no document left waiting
+    resolves the removal requests taken for it. Safe to call again: a resolved request is
+    no longer taken."""
+    waiting = await hold_waits.erasures_waiting(org, erasure_ids)
+    for erasure_id in erasure_ids:
+        if erasure_id not in waiting:
+            await removal_requests.finish_by_erasure(org, erasure_id)
+
+
+hold_waits.RELEASE_RUNNERS["speaker"] = hold_waits.ReleaseRunner(
+    run=erase_released, finished=after_waits_done
+)

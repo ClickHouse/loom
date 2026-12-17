@@ -126,6 +126,7 @@ import { DocumentAtTime, DocumentRevisions, PAST_READ_ONLY } from "./DocumentAtT
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
 import { CheckQuote } from "./CheckQuote";
 import { ReportProblemButton } from "../flows/ReportProblemButton";
+import { AskToRemoveButton } from "../flows/AskToRemoveButton";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
 import { PageContainer } from "../layout/PageContainer";
@@ -3213,6 +3214,15 @@ export function Documents() {
                       revision: previewDoc?.found ? (previewDoc.revision ?? 0) : 0,
                     },
                   }}
+                />
+              )}
+              {/* A meeting transcript or a Slack thread, as the server names one: a person
+                  in it asks the namespace's admins to remove it or their words. */}
+              {!repository && !then && previewDoc?.found && previewDoc.discussion?.kind && (
+                <AskToRemoveButton
+                  place={placeOf(previewEntry)}
+                  target={{ source_uri: previewEntry.source_uri }}
+                  noun={previewDoc.discussion.kind === "chat" ? "thread" : "meeting"}
                 />
               )}
               <Tip

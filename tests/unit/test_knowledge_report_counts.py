@@ -41,7 +41,7 @@ class _CH:
 
 
 def _count_statement() -> tuple[str, dict[str, Any]]:
-    ch = _CH([{"missing": 0, "incorrect": 0, "outdated": 0, "oldest_at": None}])
+    ch = _CH([{"missing": 0, "incorrect": 0, "outdated": 0, "remove": 0, "oldest_at": None}])
     asyncio.run(reports_store.open_counts("o", "ns", ch=ch))
     [call] = ch.calls
     return call
@@ -99,20 +99,21 @@ def test_the_counts_name_every_report_kind() -> None:
 
 
 def test_the_answer_maps_the_row_and_sums_the_total(monkeypatch: pytest.MonkeyPatch) -> None:
-    row = {"missing": 2, "incorrect": 0, "outdated": 1, "oldest_at": FILED}
+    row = {"missing": 2, "incorrect": 0, "outdated": 1, "remove": 4, "oldest_at": FILED}
     read = AsyncMock(return_value=row)
     monkeypatch.setattr(reports_store, "open_counts", read)
     got = asyncio.run(report_counts.open_report_counts("o", "ns"))
-    assert got == OpenReportCounts(missing=2, incorrect=0, outdated=1, oldest_at=FILED)
-    assert got.total == 3
+    assert got == OpenReportCounts(missing=2, incorrect=0, outdated=1, oldest_at=FILED, remove=4)
+    # A removal request waits on an admin as the other kinds do.
+    assert got.total == 7
     read.assert_awaited_once_with("o", "ns")
 
 
-def test_no_open_report_is_three_zeros_and_no_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    row = {"missing": 0, "incorrect": 0, "outdated": 0, "oldest_at": None}
+def test_no_open_report_is_zeros_and_no_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {"missing": 0, "incorrect": 0, "outdated": 0, "remove": 0, "oldest_at": None}
     monkeypatch.setattr(reports_store, "open_counts", AsyncMock(return_value=row))
     got = asyncio.run(report_counts.open_report_counts("o", "ns"))
-    assert (got.missing, got.incorrect, got.outdated, got.total) == (0, 0, 0, 0)
+    assert (got.missing, got.incorrect, got.outdated, got.remove, got.total) == (0, 0, 0, 0, 0)
     assert got.oldest_at is None
 
 

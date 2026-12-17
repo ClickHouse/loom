@@ -64,7 +64,7 @@ async def _release(world: World, *uris: str) -> list[str]:
 def test_the_runner_is_registered_and_hold_waits_does_not_import_the_saga() -> None:
     runner = hold_waits.RELEASE_RUNNERS["speaker"]
     assert runner.run is speaker_saga.erase_released
-    assert runner.finished is None
+    assert runner.finished is speaker_saga.after_waits_done
     assert "server.erasure.app.speaker_saga" in hold_waits.RUNNER_MODULES
     imports = re.findall(r"^\s*(?:from|import) .*$", inspect.getsource(hold_waits), re.M)
     assert not [line for line in imports if "speaker_saga" in line]

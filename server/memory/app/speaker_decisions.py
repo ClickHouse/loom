@@ -33,6 +33,7 @@ from server.memory.store import decision_purge as purge_store
 from server.memory.store import decision_sources as store
 
 _SERVED_EDGES = ("live", "kept")
+_EPOCH = datetime(1970, 1, 1)
 OUTCOME_CHARS = 200  # not a setting: wire contract of a listed outcome
 
 
@@ -177,6 +178,19 @@ async def citing_counts(
     return dict(counts)
 
 
+async def cited_documents(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, str]:
+    """key -> the address of the meeting or thread each decision cites in its own
+    namespace, read from its edges in any state (a removed document's edge still names
+    it), a served edge first, then the newest; a decision citing none is in no answer."""
+    out: dict[MemoryKey, str] = {}
+    for key, edges in (await store.edges_of_decisions(org, keys)).items():
+        own = [e for e in edges if e.doc_namespace == key[0] and e.origin in ("meeting", "chat")]
+        if own:
+            best = max(own, key=lambda e: (e.state in _SERVED_EDGES, e.changed_at or _EPOCH))
+            out[key] = best.source_uri
+    return out
+
+
 def _value_text(row: MemoryRow) -> str:
     value = row.value
     if isinstance(value, dict):
@@ -184,7 +198,7 @@ def _value_text(row: MemoryRow) -> str:
     return value if isinstance(value, str) else ""
 
 
-__all__ = ["OUTCOME_CHARS", "FoundDecision", "citing_counts", "find_decisions"]
+__all__ = ["OUTCOME_CHARS", "FoundDecision", "cited_documents", "citing_counts", "find_decisions"]
 
 
 # ---- What a speaker erasure does to the decisions it found ----
