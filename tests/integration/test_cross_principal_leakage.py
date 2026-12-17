@@ -12678,7 +12678,7 @@ def test_a_token_scoped_to_namespaces_reads_only_their_audit_rows(
         assert nonce not in r.text
 
 
-def test_only_the_namespace_s_admin_checks_one_of_its_documents(
+async def test_only_the_namespace_s_admin_checks_one_of_its_documents(
     control_plane_url: str, mint_test_token
 ) -> None:
     """`audit.list` with `document` answers a viewer of the namespace AUTH_INSUFFICIENT,
@@ -12688,7 +12688,8 @@ def test_only_the_namespace_s_admin_checks_one_of_its_documents(
     org, other, nonce = unique_org("leak-check-doc"), unique_org("leak-check-doc"), _canary()
     ns, uri = f"legal-{nonce}", f"docs://{nonce}.pdf"
     row = RemovedRow(org, ns, uri, "other_document", None, "retention", "")
-    _in_process.run(lambda: audit_removed([row], event_type=REMOVED, pass_id="p_1", actor="w:t"))
+    async with _in_process.stores():
+        await audit_removed([row], event_type=REMOVED, pass_id="p_1", actor="w:t")
     check = {"namespace": ns, "document": uri, "limit": 100}
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="ana")
     wait_until(
@@ -13386,7 +13387,7 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
     }, both
 
 
-def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
+async def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     """A person's words sit in a transcript of namespace A, a decision of namespace B
@@ -13435,7 +13436,8 @@ def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
         )
         return planning, key, memory_id, interview
 
-    planning, key, memory_id, interview = _in_process.run(seed)
+    async with _in_process.stores():
+        planning, key, memory_id, interview = await seed()
 
     def preview(tok: str, namespaces: list[str]) -> httpx.Response:
         return httpx.post(
@@ -13493,7 +13495,7 @@ def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
     assert [t["source_uri"] for t in vault_block["titles_naming"]] == [interview]
 
 
-def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
+async def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     """A speaker erasure over namespace A and restricted namespace R, requested by an
@@ -13529,7 +13531,8 @@ def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
             vault, f"Interview {tag}", [("Ana Ruiz", "I start in March.")], [ana]
         )
 
-    _in_process.run(seed)
+    async with _in_process.stores():
+        await seed()
 
     def token(subject: str, namespaces: list[str], roles: list[str]) -> str:
         return mint_test_token(
@@ -13580,7 +13583,7 @@ def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
     assert sees(vera) == (True, True)
 
 
-def test_words_kept_out_answer_only_the_admins_of_their_namespace(
+async def test_words_kept_out_answer_only_the_admins_of_their_namespace(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     """A words-kept-out entry names its erasure and reference to an admin of its namespace
@@ -13618,7 +13621,8 @@ def test_words_kept_out_answer_only_the_admins_of_their_namespace(
             counts={"emails": 1, "slack_user_ids": 0, "speaker_names": 0},
         )
 
-    _in_process.run(seed)
+    async with _in_process.stores():
+        await seed()
 
     def token(name: str, namespaces: list[str], roles: list[str]) -> str:
         subject = f"{name}-{nonce[-6:]}@example.com"

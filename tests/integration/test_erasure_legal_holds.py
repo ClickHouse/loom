@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._in_process import run
+from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -126,17 +126,18 @@ def _versions_left(ch_client: Any, org: str, ns: str, uri: str) -> int:
     )
 
 
-def _leg(org: str, ns: str) -> int:
+async def _leg(org: str, ns: str) -> int:
     """One release-leg call over this namespace's waiting erasures: the rows it finished,
     with none left for a later call."""
     from server.erasure.app import hold_waits
 
-    released = run(lambda: hold_waits.run_released(org, ns))
+    async with stores():
+        released = await hold_waits.run_released(org, ns)
     assert not released.left, released
     return released.finished
 
 
-def _census(org: str, scope_type: str, scope: str) -> dict[str, int]:
+async def _census(org: str, scope_type: str, scope: str) -> dict[str, int]:
     """The scope's census once more, less `loom.read_receipts`: the test's own reads since
     the erasure wrote receipts in the namespace."""
     from server.erasure.app import saga_steps
@@ -150,7 +151,8 @@ def _census(org: str, scope_type: str, scope: str) -> dict[str, int]:
         out.pop("loom.read_receipts", None)
         return out
 
-    return run(count)
+    async with stores():
+        return await count()
 
 
 def _left(census: dict[str, int]) -> dict[str, int]:
@@ -182,7 +184,7 @@ def _seed_unreadable(ch_client: Any, org: str, ns: str) -> None:
 
 
 @pytest.mark.slow
-def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_released(
+async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_released(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     org, tag = unique_org("eraseheld"), uuid.uuid4().hex[:6]
@@ -223,7 +225,7 @@ def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_released(
 
     released = _release(api, "H-1")
     assert released["released"] is True
-    assert _leg(org, ns) == 1
+    assert await _leg(org, ns) == 1
     for table in ("loom.documents", "loom.chunks"):
         assert _rows(ch_client, table, org, ns, held) == 0, table
     assert ch_client.query(
@@ -232,12 +234,12 @@ def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_released(
     ).result_rows == [(0,)]
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
     assert status["held_skipped"] == 1 and "waiting_on_holds" not in status
-    assert _left(_census(org, "namespace", ns)) == {}
-    assert _leg(org, ns) == 0
+    assert _left(await _census(org, "namespace", ns)) == {}
+    assert await _leg(org, ns) == 0
 
 
 @pytest.mark.slow
-def test_a_users_erasure_skips_their_held_upload_and_finishes_when_released(
+async def test_a_users_erasure_skips_their_held_upload_and_finishes_when_released(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     org, tag = unique_org("eraseheldu"), uuid.uuid4().hex[:6]
@@ -267,15 +269,15 @@ def test_a_users_erasure_skips_their_held_upload_and_finishes_when_released(
     assert _left(out["census"]) == {}
 
     _release(api, "H-1")
-    assert _leg(org, ns) == 1
+    assert await _leg(org, ns) == 1
     assert not api.live(held)
     assert _rows(ch_client, "loom.documents", org, ns, held) == 0
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
     assert "waiting_on_holds" not in status
-    assert _left(_census(org, "user_id", user)) == {}
+    assert _left(await _census(org, "user_id", user)) == {}
 
 
-def _protect(org: str, ns: str, user: str, uris: list[str], monkeypatch: Any) -> None:
+async def _protect(org: str, ns: str, user: str, uris: list[str], monkeypatch: Any) -> None:
     """`user` protects the documents at `uris`, in this process: protection is a person's
     act on a server that requires sign-in, which these parts' server does not."""
     from server.auth.context import current_auth, set_current_auth
@@ -317,10 +319,11 @@ def _protect(org: str, ns: str, user: str, uris: list[str], monkeypatch: Any) ->
         finally:
             set_current_auth(before)
 
-    run(protect)
+    async with stores():
+        await protect()
 
 
-def _protected_docs(
+async def _protected_docs(
     control_plane_url: str, mint_test_token: Any, monkeypatch: Any, prefix: str
 ) -> tuple[_Api, str, str, str, str]:
     """(admin, namespace, user, held, free): two documents the admin wrote and the user
@@ -331,7 +334,7 @@ def _protected_docs(
     api = _admin(control_plane_url, mint_test_token, org, ns)
     api.add(held)
     api.add(free)
-    _protect(org, ns, user, [held, free], monkeypatch)
+    await _protect(org, ns, user, [held, free], monkeypatch)
     assert _place(api, held) == "H-1"
     return api, ns, user, held, free
 
@@ -343,14 +346,14 @@ def _protector(api: _Api, uri: str) -> str:
 
 
 @pytest.mark.slow
-def test_a_users_name_on_a_held_document_stays_until_the_hold_is_released(
+async def test_a_users_name_on_a_held_document_stays_until_the_hold_is_released(
     control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A user's erasure blanks who protected the documents others wrote. A held one keeps
     the user's name and waits with the erasure, the unheld one beside it loses the name,
     and the census passes; the release leg then blanks the name on the held one, which
     stays."""
-    api, ns, user, held, free = _protected_docs(
+    api, ns, user, held, free = await _protected_docs(
         control_plane_url, mint_test_token, monkeypatch, "eraseheldp"
     )
 
@@ -365,14 +368,14 @@ def test_a_users_name_on_a_held_document_stays_until_the_hold_is_released(
     assert _left(out["census"]) == {}
 
     _release(api, "H-1")
-    assert _leg(api.org, ns) == 1
+    assert await _leg(api.org, ns) == 1
     assert _protector(api, held) == "<erased>"
     assert "waiting_on_holds" not in api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert _left(_census(api.org, "user_id", user)) == {}
+    assert _left(await _census(api.org, "user_id", user)) == {}
 
 
 @pytest.mark.slow
-def test_a_users_document_step_in_pages_blanks_the_name_on_unheld_documents_only(
+async def test_a_users_document_step_in_pages_blanks_the_name_on_unheld_documents_only(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Where the held documents do not fit one filter, a user's document step runs outside
@@ -387,7 +390,7 @@ def test_a_users_document_step_in_pages_blanks_the_name_on_unheld_documents_only
     from server.erasure.app import saga_steps
     from server.erasure.store import census, steps_held
 
-    api, _ns, user, held, free = _protected_docs(
+    api, _ns, user, held, free = await _protected_docs(
         control_plane_url, mint_test_token, monkeypatch, "eraseheldpg"
     )
     monkeypatch.setattr(steps_held, "exclusion", lambda _held: None)
@@ -401,10 +404,12 @@ def test_a_users_document_step_in_pages_blanks_the_name_on_unheld_documents_only
             user_id=user,
         )
 
-    run(step)
+    async with stores():
+        await step()
     assert _protector(api, held) == f"human:{user}"
     assert _protector(api, free) == "<erased>"
-    residue = run(lambda: census.table_residue(api.org, "user", user, spellings=[user]))
+    async with stores():
+        residue = await census.table_residue(api.org, "user", user, spellings=[user])
     assert residue["loom.documents"] == 0
     names = ch_client.query(
         "SELECT DISTINCT source_uri FROM loom.documents WHERE org = {o:String}"
@@ -414,7 +419,7 @@ def test_a_users_document_step_in_pages_blanks_the_name_on_unheld_documents_only
     assert names == [(held,)]
 
 
-def test_an_unreadable_hold_refuses_the_erasure_with_nothing_recorded(
+async def test_an_unreadable_hold_refuses_the_erasure_with_nothing_recorded(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     org, tag = unique_org("eraseunread"), uuid.uuid4().hex[:6]
@@ -436,7 +441,7 @@ def test_an_unreadable_hold_refuses_the_erasure_with_nothing_recorded(
     assert api.live(uri)
 
 
-def test_a_held_repository_namespace_refuses_its_removal_and_stays_listed(
+async def test_a_held_repository_namespace_refuses_its_removal_and_stays_listed(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     """`code.repo.remove` of a registry repository whose namespace is under legal hold
@@ -449,8 +454,8 @@ def test_a_held_repository_namespace_refuses_its_removal_and_stays_listed(
     api = _admin(control_plane_url, mint_test_token, org, ns)
     api.add(uri)
     assert _place(api, uri) == "H-1"
-    run(
-        lambda: repo_registry.insert_entry(
+    async with stores():
+        await repo_registry.insert_entry(
             org=org,
             namespace=ns,
             repo=f"it/{ns}",
@@ -462,7 +467,6 @@ def test_a_held_repository_namespace_refuses_its_removal_and_stays_listed(
             exclude=[],
             created_by="member",
         )
-    )
     try:
         refused = api.call("code.repo.remove", confirm=ns)
         assert refused.status_code == 423, refused.text[:400]

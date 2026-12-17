@@ -33,7 +33,7 @@ from server.knowledge.store import sources as sources_store
 from server.knowledge.workers import document_purge as worker
 from server.observability import audit
 from tests.integration._eventually import wait_until
-from tests.integration._in_process import run
+from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 
 TITLE = "Board prep, privileged"
@@ -75,18 +75,18 @@ def _found(base: str, token: str, org: str, ns: str, want: list[str], **check: s
     )
 
 
-def _removed(org: str, ns: str, uri: str, item_time: datetime | None, *, source: str = "") -> None:
+async def _removed(
+    org: str, ns: str, uri: str, item_time: datetime | None, *, source: str = ""
+) -> None:
     """The removal and purge rows of `uri`, as their writer emits them."""
     row = RemovedRow(org, ns, uri, "meeting_transcript", item_time, "retention", source)
 
-    async def write() -> None:
+    async with stores():
         await removal_audit.audit_removed([row], event_type=REMOVED, pass_id="p_r1", actor=ACTOR)
         await removal_audit.audit_removed([row], event_type=PURGED, pass_id="p_p1", actor=ACTOR)
 
-    run(write)
 
-
-def test_a_retention_removal_is_found_by_its_address(control_plane_url: str, mint_test_token):
+async def test_a_retention_removal_is_found_by_its_address(control_plane_url: str, mint_test_token):
     """AC-G43: the removal's rows name the document by its hash, item type, cause and pass
     id, never its title or address, and `document` finds them; a document never deleted
     has no row."""
@@ -112,7 +112,8 @@ def test_a_retention_removal_is_found_by_its_address(control_plane_url: str, min
         records = await document_removals.removals_where(org, ns, state="removed", limit=10)
         await worker._purge_batch(org, ns, records, "p_t2")
 
-    run(write_remove_purge)
+    async with stores():
+        await write_remove_purge()
     admin = _admin(mint_test_token, org, ns)
     rows = _found(
         control_plane_url,
@@ -137,12 +138,12 @@ def test_a_retention_removal_is_found_by_its_address(control_plane_url: str, min
     )
 
 
-def test_a_recording_source_s_transcripts_are_found_by_meeting_day(
+async def test_a_recording_source_s_transcripts_are_found_by_meeting_day(
     control_plane_url: str, mint_test_token
 ) -> None:
     org, ns = _scope()
     uri = f"https://api.zoom.us/v2/meetings/{uuid.uuid4().hex}==/recordings"
-    _removed(org, ns, uri, datetime(2026, 11, 4, 15), source="board-calls")
+    await _removed(org, ns, uri, datetime(2026, 11, 4, 15), source="board-calls")
     admin = _admin(mint_test_token, org, ns)
     day = {"document_source": "board-calls"}
     rows = _found(
@@ -164,7 +165,9 @@ def test_a_recording_source_s_transcripts_are_found_by_meeting_day(
     )
 
 
-def test_a_delete_an_exclusion_and_a_release_are_found(control_plane_url: str, mint_test_token):
+async def test_a_delete_an_exclusion_and_a_release_are_found(
+    control_plane_url: str, mint_test_token
+):
     org, ns = _scope()
     admin = _admin(mint_test_token, org, ns)
     deleted, excluded, released = (f"docs://{n}-{uuid.uuid4().hex[:6]}.md" for n in "abc")
@@ -205,7 +208,8 @@ def test_a_delete_an_exclusion_and_a_release_are_found(control_plane_url: str, m
         )
         await hold_release._audit_retired(org, ns, [record], "p_h2")
 
-    run(write)
+    async with stores():
+        await write()
     _found(control_plane_url, admin, org, ns, ["knowledge.delete"], document=deleted)
     _found(control_plane_url, admin, org, ns, ["knowledge.source.exclude"], document=excluded)
     (row,) = _found(control_plane_url, admin, org, ns, ["knowledge.delete"], document=released)
@@ -218,11 +222,14 @@ def _slack_source(org: str, ns: str, name: str, config: dict[str, Any]) -> Knowl
     )
 
 
-def test_a_slack_permalink_finds_a_thread_removal(control_plane_url: str, mint_test_token) -> None:
+async def test_a_slack_permalink_finds_a_thread_removal(
+    control_plane_url: str, mint_test_token
+) -> None:
     """The source's row names the team: the permalink's thread address is matched."""
     org, ns = _scope()
-    run(lambda: sources_store.insert_source(_slack_source(org, ns, "eng-chat", {"team_id": TEAM})))
-    _removed(org, ns, THREAD, datetime(2023, 11, 29, 4, 29), source="eng-chat")
+    async with stores():
+        await sources_store.insert_source(_slack_source(org, ns, "eng-chat", {"team_id": TEAM}))
+    await _removed(org, ns, THREAD, datetime(2023, 11, 29, 4, 29), source="eng-chat")
     admin = _admin(mint_test_token, org, ns)
     _found(
         control_plane_url,
@@ -234,7 +241,7 @@ def test_a_slack_permalink_finds_a_thread_removal(control_plane_url: str, mint_t
     )
 
 
-def test_the_team_id_is_read_from_the_sync_state_when_the_row_holds_none() -> None:
+async def test_the_team_id_is_read_from_the_sync_state_when_the_row_holds_none() -> None:
     """A row an older build rewrote holds no team id; the sync state's `slack_config` copy
     still names it. A Slack source with neither names no team."""
     org, ns = _scope()
@@ -255,13 +262,16 @@ def test_the_team_id_is_read_from_the_sync_state_when_the_row_holds_none() -> No
         )
         return before, await sources.slack_team_ids(org, ns)
 
-    before, after = run(seed_and_read)
+    async with stores():
+        before, after = await seed_and_read()
     assert (before, after) == ((), (TEAM,)), pg.enabled()
 
 
-def test_only_a_namespace_admin_checks_a_document(control_plane_url: str, mint_test_token) -> None:
+async def test_only_a_namespace_admin_checks_a_document(
+    control_plane_url: str, mint_test_token
+) -> None:
     org, ns = _scope()
-    _removed(org, ns, "docs://contract.pdf", None)
+    await _removed(org, ns, "docs://contract.pdf", None)
     viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="val@acme.com")
     for check in (
         {"document": "docs://contract.pdf"},
