@@ -234,8 +234,8 @@ _SERVED_HEAD = {
 async def test_the_head_read_answers_only_the_identities_it_is_given() -> None:
     """Three served heads under one (namespace, key), of one user in two sessions and of
     a second user, and a deleted head: asked for one identity the read answers that head
-    and no other, a deleted head is not answered, and under the `own_user` scope of the
-    other user it answers none."""
+    and no other, a deleted head is not answered, and under the `own_session` scope of
+    the user's other session and the `own_user` scope of the other user it answers none."""
     rows = (
         _memory("k", ID["a"], 1, user="u1", session="s1"),
         _memory("k", ID["b"], 1, user="u1", session="s2"),
@@ -254,6 +254,7 @@ async def test_the_head_read_answers_only_the_identities_it_is_given() -> None:
     assert await held(ReadFilters(scope="own_session", user_id="u1", session_id="s1")) == [
         ("u1", "s1", ID["a"])
     ]
+    assert await held(ReadFilters(scope="own_session", user_id="u1", session_id="s2")) == []
     assert await held(ReadFilters(scope="own_user", user_id="u2", session_id=None)) == []
 
 

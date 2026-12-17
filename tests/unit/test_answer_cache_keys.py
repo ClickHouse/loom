@@ -1,7 +1,8 @@
 """The keys of three answer caches: the counts of `memory.list`, the walks of
-`facts.traverse` and the triples of a search query. A key holds the org and the namespace
-as text and a digest of the other members, so its size does not follow the text a request
-sent, and two requests that differ in any member keep separate entries."""
+`facts.traverse` and the triples of a search query. A key holds the org as text (the count
+and walk keys the namespace too) and a digest of the other members, so its size does not
+follow the text a request sent, and two requests that differ in any member keep separate
+entries."""
 
 from __future__ import annotations
 
@@ -206,6 +207,7 @@ _WALK_CHANGES: list[dict[str, Any]] = [
     {"labeled": True},
     {"hub_degree": 7},
     {"hub_share": 0.25},
+    {"rank_by": "co_occur"},
 ]
 
 
