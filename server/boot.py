@@ -568,7 +568,8 @@ COPY_MODEL_CALLS = "table_copied:org_model_calls"
 
 
 def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
-    """Leaves out no saga's scope, and leaves out the orgs deleting or deleted."""
+    """None is left out: no erasure saga reaches the table (`model_calls.copy_step` says
+    which orgs the copy skips)."""
     from server.erasure.store import org_deletions
     from server.identity.store import model_calls
 
