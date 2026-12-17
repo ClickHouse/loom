@@ -1,12 +1,13 @@
 """The org model-call switch under the Postgres authority (`server.core.pg_model_calls`): a
-change upserts the org's row with a version Postgres sets, the reads are Postgres reads,
-the extraction queue's drop pass binds the orgs long switched off in place of its ClickHouse
-subquery, and the upgrade's copy takes ClickHouse's rows once, leaving out the orgs deleting
-or deleted. ClickHouse-only sends what it always sent, with no Postgres statement."""
+change upserts the org's row, the reads are Postgres reads, the extraction queue's drop pass
+binds the orgs long switched off in place of its ClickHouse subquery, and the upgrade's copy
+takes ClickHouse's rows once, leaving out the orgs deleting or deleted and those Postgres
+cannot store. ClickHouse-only sends what it always sent, with no Postgres statement."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -44,14 +45,11 @@ class _Postgres:
         self.rows: dict[str, dict[str, Any]] = {}
         self.org_states: dict[str, str] = {}
         self.log: list[Any] = []
-        self.clock = 10**18
 
     async def execute(self, sql: str, *args: Any) -> str:
         assert sql == pg_model_calls._UPSERT
         org, enabled, reason, by, at, locked, locked_by = args
         self.log.append(("upsert", org))
-        self.clock += 1
-        old = self.rows.get(org, {"version": 0})["version"]
         self.rows[org] = {
             "enabled": enabled,
             "reason": reason,
@@ -59,7 +57,6 @@ class _Postgres:
             "updated_at": at,
             "locked": locked,
             "locked_by": locked_by,
-            "version": max(old + 1, self.clock),
         }
         return "INSERT 0 1"
 
@@ -67,7 +64,7 @@ class _Postgres:
         if sql == pg_model_calls._ROW:
             self.log.append(("row", args[0]))
             found = self.rows.get(args[0])
-            return [] if found is None else [{k: found[k] for k in found if k != "version"}]
+            return [] if found is None else [found]
         if sql == pg_model_calls._OFF:
             self.log.append("off")
             return [{"org": o} for o, r in sorted(self.rows.items()) if not r["enabled"]]
@@ -76,6 +73,7 @@ class _Postgres:
             # Every org off is off long enough here.
             return [{"org": o} for o, r in sorted(self.rows.items()) if not r["enabled"]]
         assert _RETIRED_SQL in sql, sql
+        assert not pg.unstorable(args[0])  # Postgres refuses the statement
         self.log.append(("retired", args[0]))
         return [{"org": o} for o in args[0] if self.org_states.get(o) in args[1]]
 
@@ -94,7 +92,7 @@ class _Conn:
     async def execute(self, sql: str, *args: Any) -> str:
         assert sql == pg_model_calls._COPY
         added = 0
-        for org, enabled, reason, by, at, locked, locked_by, version in zip(*args, strict=True):
+        for org, enabled, reason, by, at, locked, locked_by in zip(*args, strict=True):
             self.sent.append(("copy", org))
             if org not in self.db.rows:
                 self.db.rows[org] = {
@@ -104,7 +102,6 @@ class _Conn:
                     "updated_at": at,
                     "locked": locked,
                     "locked_by": locked_by,
-                    "version": version,
                 }
                 added += 1
         return f"INSERT 0 {added}"
@@ -139,7 +136,7 @@ async def test_a_change_upserts_the_orgs_row_and_reads_it_back_from_postgres(
     stored = db.rows["acme"]
     assert stored["enabled"] is False and stored["locked"] is False
     assert (stored["reason"], stored["updated_by"], stored["locked_by"]) == ("AI off", "admin", "")
-    assert stored["updated_at"].tzinfo is UTC and stored["version"] > 10**18
+    assert stored["updated_at"].tzinfo is UTC
     read = await model_calls.handle_org_model_calls(OrgModelCallsInput(org="acme"))
     assert read == out
     assert (read.enabled, read.reason, read.updated_by, read.locked) == (
@@ -149,19 +146,18 @@ async def test_a_change_upserts_the_orgs_row_and_reads_it_back_from_postgres(
         False,
     )
 
-    # Still off: the time it was switched off stays, and the version climbs.
-    first = stored["version"]
+    # Still off: the time it was switched off stays.
     again = await model_calls.handle_org_set_model_calls(
         OrgSetModelCallsInput(org="acme", enabled=False, reason="still off", locked=True)
     )
     assert again.updated_at == out.updated_at and again.locked is True
-    assert db.rows["acme"]["version"] > first
+    assert db.rows["acme"]["reason"] == "still off"
 
     never = await model_calls.handle_org_model_calls(OrgModelCallsInput(org="beta"))
     assert never.enabled is True and never.updated_at is None
 
 
-async def test_text_postgres_cannot_store_is_refused_before_any_statement(db: _Postgres) -> None:
+async def test_text_postgres_cannot_store_is_refused_before_the_write(db: _Postgres) -> None:
     with pytest.raises(ValidationError) as e:
         await model_calls.handle_org_set_model_calls(
             OrgSetModelCallsInput(org="acme", enabled=False, reason="off\x00")
@@ -215,13 +211,12 @@ class _ClickHouse:
         self.reads: list[dict[str, Any]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        assert "FROM loom.org_model_calls FINAL" in sql and "ORDER BY org" in sql
+        assert "FROM loom.org_model_calls FINAL WHERE org > {after:String} ORDER BY org" in sql
         self.reads.append(params)
-        after = params.get("after", "")
-        return [r for r in self.rows if r["org"] > after][: params["n"]]
+        return [r for r in self.rows if r["org"] > params["after"]][: params["n"]]
 
 
-def _ch_row(org: str, enabled: int = 0, reason: str = "", version: int = 5) -> dict[str, Any]:
+def _ch_row(org: str, enabled: int = 0, reason: str = "") -> dict[str, Any]:
     return {
         "org": org,
         "enabled": enabled,
@@ -230,12 +225,12 @@ def _ch_row(org: str, enabled: int = 0, reason: str = "", version: int = 5) -> d
         "updated_at": datetime(2026, 1, 2, 3, 4, 5),
         "locked": 0,
         "locked_by": "",
-        "version": version,
     }
 
 
 async def _run(step: Any, db: _Postgres) -> int:
-    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction."""
+    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction that
+    stores its cursor in a jsonb column."""
     after, copied = None, 0
     while True:
         read = await step.page(after)
@@ -244,6 +239,7 @@ async def _run(step: Any, db: _Postgres) -> int:
                 copied += await read.insert(conn)
         if read.last is None:
             return copied
+        assert not pg.unstorable(read.last)  # jsonb refuses a NUL
         after = read.last
 
 
@@ -254,30 +250,45 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     ch = _ClickHouse(
         [
             _ch_row("acme", reason="AI off\x00"),
-            _ch_row("beta", enabled=1, version=6),
-            _ch_row("gone"),  # deleted, with no deletion record
-            _ch_row("leaving"),  # deleting, its deletion open
-            _ch_row("zeta", version=7),
+            _ch_row("beta", enabled=1),
+            _ch_row("gone"),  # deleted
+            _ch_row("leaving"),  # deleting
+            _ch_row("zeta"),
         ]
     )
     db.org_states = {"acme": "active", "gone": "deleted", "leaving": "deleting"}
     # A row an earlier pass copied, which the copy leaves as it is.
-    db.rows["zeta"] = {**_ch_row("zeta", enabled=1, version=20), "enabled": True}
+    db.rows["zeta"] = {**_ch_row("zeta"), "enabled": True}
     copied = await _run(boot.MODE_STEPS[boot.COPY_MODEL_CALLS](ch, Unfinished()), db)
     assert copied == 2
     assert sorted(db.rows) == ["acme", "beta", "zeta"]
     acme = db.rows["acme"]
-    assert acme["enabled"] is False and acme["reason"] == "AI off" and acme["version"] == 5
+    assert acme["enabled"] is False and acme["reason"] == "AI off"
     assert acme["updated_at"] == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
-    assert db.rows["beta"]["enabled"] is True and db.rows["zeta"]["version"] == 20
+    assert db.rows["beta"]["enabled"] is True and db.rows["zeta"]["enabled"] is True
     # A cursor past each full page, and the retired orgs asked of each page's orgs.
-    assert [r.get("after") for r in ch.reads] == [None, "beta", "leaving"]
+    assert [r["after"] for r in ch.reads] == ["", "beta", "leaving"]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
     assert retired == [
         ("retired", ["acme", "beta"]),
         ("retired", ["gone", "leaving"]),
         ("retired", ["zeta"]),
     ]
+
+
+async def test_the_copy_skips_an_org_postgres_cannot_store_and_pages_past_it(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(repo, "_COPY_PAGE", 2)
+    # A ClickHouse-authority switch whose org holds a NUL, last of the first full page.
+    ch = _ClickHouse([_ch_row("acme"), _ch_row("b\x00d"), _ch_row("zeta")])
+    with caplog.at_level(logging.WARNING, logger=repo.__name__):
+        copied = await _run(boot.MODE_STEPS[boot.COPY_MODEL_CALLS](ch, Unfinished()), db)
+    assert copied == 2 and sorted(db.rows) == ["acme", "zeta"]
+    assert [r["after"] for r in ch.reads] == ["", "b\x00d"]
+    retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
+    assert retired == [("retired", ["acme"]), ("retired", ["zeta"])]
+    assert "skips org b\\x00d: Postgres cannot store its name" in caplog.text
 
 
 async def test_a_copy_of_nothing_inserts_nothing(db: _Postgres) -> None:
@@ -356,7 +367,8 @@ def test_the_postgres_table_has_the_clickhouse_columns() -> None:
     migration = (ROOT / "schemas/pg_migrations/073_org_model_calls.sql").read_text()
     body = migration.split("CREATE TABLE IF NOT EXISTS loom.org_model_calls (", 1)[1]
     columns = [line.split()[0] for line in body.split("\n)", 1)[0].strip().splitlines()]
-    assert columns == names
+    # An upsert replaces the org's row, so nothing reads a version.
+    assert columns == [n for n in names if n != "version"]
     assert 'org text COLLATE "C" PRIMARY KEY' in migration
     assert "ON loom.org_model_calls (org) WHERE NOT enabled" in migration
     assert pg_model_calls._OFF.endswith("WHERE NOT enabled")  # the partial index's predicate
