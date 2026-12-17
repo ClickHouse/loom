@@ -6545,7 +6545,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names eight steps: `queue_carried:delete_version_checks`,
+     the start runs them first. N names nine steps: `queue_carried:delete_version_checks`,
      which carries the owed delete_version checks into Postgres jobs (rule 323),
      `run_claims_copied`, which copies the run id claims (rule 343),
      `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
@@ -6553,11 +6553,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
      383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
-     counts into Postgres `auth_attempts`, and `table_copied:oauth_signin_state`, which
-     copies the KeeperMap's unexpired sign-in keys into Postgres and drops every key from
-     Keeper. A step may be added only by a release whose upgrade is a full stop: a process
-     of the build before it would run sagas while the step copies. N is the first release
-     after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
+     counts into Postgres `auth_attempts`, `table_copied:oauth_signin_state`, which copies
+     the KeeperMap's unexpired sign-in keys into Postgres and drops every key from Keeper,
+     and `queue_carried:memory_extraction_queue`, which copies the deferred extraction
+     requests (rule 402). A step may be added only by a release whose upgrade is a full
+     stop: a process of the build before it would run sagas while the step copies. N is the
+     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside
+     N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7830,7 +7832,45 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_source_set_retention.py` check N's side; the mixed-version gate does
      not check this rule.
 
-402. **The agent, user and session a history rule's leaves over the event trace read**
+402. **Deferred extraction requests are jobs under the Postgres authority** (no
+     migration): N's `memory.set_from_messages` with `defer` inserts a job of kind
+     `extraction` in `loom.jobs`, its id the queue id it answers, in the transaction
+     that checks the request against the refusal policy; the extraction worker claims,
+     renews and ends jobs, `memory.extraction_status`, `memory.extraction_status_mine`,
+     `memory.extraction_retry_mine`, the pending count and `memory.ask`'s pending
+     evidence read and write them, and a session's erasure deletes its jobs (the step
+     `pg_cell_jobs.delete`, which a session saga now runs first). A held request is a
+     ready job due at the hold's end, and its hold defers its identity's other ready
+     jobs to then. N's first boot runs the step `queue_carried:memory_extraction_queue`,
+     which copies the requests not done from `loom.memory_extraction_queue` at their
+     ids, states, due times and enqueue times, and then deletes every row of the
+     ClickHouse table. N-1 enqueues and replays in ClickHouse alone, where N neither
+     reads nor claims: N is the first release after 1.4, whose upgrade is a full stop,
+     so no N-1 process runs beside N. Under the ClickHouse authority N queues in
+     ClickHouse with the statements N-1 runs. A rollback is the full stop's restore;
+     N-1 ignores the jobs, so a request queued on N is not replayed by N-1.
+     `tests/unit/test_extraction_jobs.py` and `tests/integration/test_extraction_jobs_pg.py`
+     check the paths; the mixed-version gate does not check this rule.
+
+403. **A repository file moved to a new id replaces its former document** (no
+     migration, no stored form): when an entry's id changes, N's ingest pass writes each
+     file that has a document of the pass under another id, under no legal hold, as a
+     write that retires one document, retires that document right after, and names the
+     revision it read in each retirement, so a document at another revision is kept. A
+     file whose former document is held, or that has none, is a new document and needs
+     room. An N-1 pass counts each moved file as a new document and retires the former
+     ones only once every file is written: under the Postgres authority, with a
+     documents limit and no room for the files under both ids, it is refused with
+     `QUOTA_EXCEEDED` and retires nothing, and the next pass of N for that entry
+     completes the move except for a file that needs room. Under the Postgres authority
+     a pass runs under its entry's lease, so N and N-1 never bring one entry over
+     together; under the ClickHouse authority, where no limit is checked, a
+     `code.refresh` pass can run beside the `code_ingest` worker's, and each file still
+     ends with one document. A rollback needs no step and leaves nothing behind.
+     `tests/unit/test_repo_documents.py` checks N's side, and the mixed-version gate
+     does not check this rule.
+
+404. **The agent, user and session a history rule's leaves over the event trace read**
      (no migration, no stored form, no statement): on N, for every call a rule applies
      to, judged before its handler or in it, the `formerly`, `count_within` and
      `not_since` leaves are bound to the agent, user and session the call's ledger row is
@@ -7845,7 +7885,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_policy_row_namespace.py` and `tests/unit/test_policy_breadth.py`
      check N's side; the mixed-version gate does not check this rule.
 
-403. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
+405. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
      stored form, no statement): on N `blacklist.sweep` with a namespace's pattern is
      judged in its handler by the rules of the pattern's namespace, once the handler has
      admitted the caller as a writer there and before a row is tombstoned, beside the
@@ -7859,7 +7899,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_policy_row_namespace.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-404. **History rules of an erasure's namespace judge its status read sent with no
+406. **History rules of an erasure's namespace judge its status read sent with no
      token** (no migration, no stored form, no statement): on N, on a server that
      verifies no token, `erasure.status` of the erasure of a namespace or of a session
      makes the row check a read with a token makes: the handler notes the erasure's

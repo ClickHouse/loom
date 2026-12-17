@@ -1501,6 +1501,7 @@ NOT_PICKS: dict[str, str] = {
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
     "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
     "server.knowledge.store.pg_uploads._EXPIRE": "deletes expired uploads",
+    "server.memory.store.pg_extraction_jobs._DROPPABLE": "fails requests waiting too long",
     "server.memory.store.pg_memory.clear_payloads": "drops payloads ClickHouse holds",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
@@ -1552,7 +1553,11 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
         "server.memory.store.pg_delete_checks",
         "server.workers.pg_publish_jobs",
     ),
-    "server.core.jobs.sweep_enqueued": ("server.memory.store.pg_delete_checks",),
+    "server.core.jobs.sweep_enqueued": (
+        "server.memory.store.pg_delete_checks",
+        "server.memory.app.extraction_queue",
+    ),
+    "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
     "server.memory.store.pg_delete_checks.sweep_finished": _MEMORY_RETENTION,
     "server.memory.store.pg_delete_checks.sweep_expired": _MEMORY_RETENTION,
     # Each publish kind's sweep of its finished jobs.
@@ -1615,6 +1620,10 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.core.jobs._ERASE_FINISHED_NAMESPACES": "(a) an erasure's step, a request's too",
     "server.core.jobs._ERASE_FINISHED_USER": "(a) an erasure's step, a request's too",
     "server.knowledge.store.pg_jobs._TAKE": "(b) a job's claim, by its lease",
+    "server.memory.store.pg_extraction_jobs._DROPPABLE": (
+        "(b) a SKIP LOCKED pick of waiting jobs, each failed with its token raised: an "
+        "overlapping pass finds it failed"
+    ),
     "server.cli.instance_jobs._run": "(b) a ledger transfer's run, under its lease",
     "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",
     "server.memory.store.pg_journal.drop_past": (
