@@ -208,12 +208,12 @@ Each is checked on what Slack lists, before a thread is read.
   needs the `users:read.email` scope, a name, which needs `users:read`, or a Slack member
   ID, which needs neither), or words in the first 200 characters of a thread's first
   message. The dashboard's **Match by** says which of the three a typed person is, preset
-  from what was typed. Saving a rule by email or name on a token without its scope is refused with
-  `RULE_UNCHECKABLE`, naming the scope. A rule leaves the matching messages out of a
-  channel-day, and removes the day once every message matches; a message the stored day
-  holds leaves it once the rule is an hour old and can no longer be cancelled. A rule's
-  preview counts the stored days it would remove whole (`matches`) and those it would
-  only shorten (`partial`).
+  from what was typed. Saving a rule by email or name on a token without its scope is
+  refused with `RULE_UNCHECKABLE`, naming the scope. A rule leaves the matching messages
+  out of a channel-day, and removes the day once every message matches; a message the
+  stored day holds leaves it once the rule is an hour old and can no longer be cancelled.
+  A rule's preview counts the stored days it would remove whole (`matches`) and those it
+  would only shorten (`partial`).
 - Legal holds and speaker erasure apply to Slack documents as to any other: a removal of
   a held thread waits for the hold's end, and speaker erasure finds a person by Slack
   member ID or email.
@@ -248,9 +248,9 @@ Without `--confirm`, the command asks for the name at a terminal and prints the 
 run anywhere else. Over HTTP, send `optout_reaction` (with `confirm`, the source's name)
 to `knowledge.source.update`; without `confirm` a new reaction is answered
 `CONFIRM_REQUIRED` with the source's `documents`. The answer's `optout_reaction` is the
-reaction the call stored (`""` when it cleared one), null when it was already set. Adding channels and Read again stay the
-server CLI's `loom knowledge source update`. An agent on MCP cannot set a reaction: MCP
-refuses `optout_reaction` with `OP_NOT_ON_MCP`.
+reaction the call stored (`""` when it cleared one), null when the call left it as it was.
+Adding channels and Read again stay the server CLI's `loom knowledge source update`. An
+agent on MCP cannot set a reaction: MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`.
 
 ## Refusals
 

@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.code.app.index.pass_budget import PassBudget
 from server.knowledge.app import source_gate, source_sync, source_sync_slack
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import ItemMeta
@@ -190,6 +191,28 @@ def test_no_retention_reads_no_removal_record(
     assert asked == []
 
 
+def test_a_spent_rotation_phase_reads_no_removal_record(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the retention-returns round sends its records statement after the
+    reply rounds spent the rotation's phase."""
+    src = _added(world, backfill_days=90)
+    world.set_controls(src, retention_days=30)
+    asked = _removed_days(monkeypatch, [(DESIGN, (world.now[0] - timedelta(days=40)).date())])
+    real_round = source_sync_slack._round
+
+    async def spending_round(
+        t: Any, queue: list[dict[str, str]], n: int, phase: PassBudget, key: str
+    ) -> int:
+        done = await real_round(t, queue, n, phase, key)
+        phase.stop_after = phase.started
+        return done
+
+    monkeypatch.setattr(source_sync_slack, "_round", spending_round)
+    _turn(world, src, monkeypatch)
+    assert asked == []
+
+
 # ---- the opt-out reaction ----------------------------------------------------------------
 
 
@@ -286,17 +309,21 @@ def test_a_thread_rule_keeps_the_thread_out_on_its_listing(
     assert list(world.gates[-1].kept_now["r_1"]) == [f"{DESIGN}/{out}"]
 
 
+@pytest.mark.parametrize("repliers", [1, 2], ids=["every_replier_listed", "one_left_out"])
 def test_a_participant_rule_on_a_listed_replier_reads_no_replies(
-    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+    repliers: int, world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a thread whose listing names a replier a rule matches has its replies
+    read, also when the listing leaves another replier out."""
     src = _added(world)
     day = world.now[0] - timedelta(hours=3)
     ts = _thread(world, DESIGN, day, [day + timedelta(minutes=5)])
     parent = world.slack.threads[(DESIGN, ts)][0]
-    parent.update(reply_users=[BEN], reply_users_count=1)
+    parent.update(reply_users=[BEN], reply_users_count=repliers)
     _rule(world, "r_1", "participant", {"slack_user_id": BEN}, age_s=10)
     _turn(world, src, monkeypatch)
     assert docs.items == [] and _replies_read(world) == []
+    assert list(world.gates[-1].kept_now["r_1"]) == [f"{DESIGN}/{ts}"]
 
 
 def test_a_listing_that_names_too_few_repliers_reads_the_replies_once(

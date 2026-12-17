@@ -2413,8 +2413,9 @@ that gets a new reply is read again within one 7-day round, for 120 days after i
 removal, and a thread Loom never held is not. A rule leaves the matching messages out of
 a channel-day: a message Loom has not stored at once, one the stored day holds once the
 rule is an hour old and can no longer be cancelled; the day is removed once every message
-matches. A removal of a held document waits for the hold's end. Speaker erasure finds a person by Slack member ID or email in each
-document's turn map, and replaces their messages at every write.
+matches. A removal of a held document waits for the hold's end. Speaker erasure finds a
+person by Slack member ID or email in each document's turn map, and replaces their
+messages at every write.
 
 **The opt-out reaction.** `optout_reaction` on `update` (an emoji name; `""` clears it)
 keeps out every thread whose first message carries that reaction, from anyone, and every
@@ -2425,12 +2426,12 @@ name: without it the update answers `CONFIRM_REQUIRED` with the source's `docume
 since Loom cannot count the threads that carry it before it reads Slack. The update
 answers `optout_reaction`, the reaction it stored (`""` when it cleared one), or null
 when the reaction was already that, and its audit row names the reaction only when it
-changed. A removal a legal hold defers is cancelled if the reaction is cleared before the hold ends, and still
-happens if the source was removed. Clearing it brings removed threads back at their
-channel's next read. The notice names the reaction once set, and `list` and `inspect`
-answer it to every reader as `optout_reaction`; Source details lists it as the last row of
-**Excluded**. MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`; a person sets it in the
-dashboard or with `loom sources optout-reaction` from the clickhouse-loom CLI.
+changed. A removal a legal hold defers is cancelled if the reaction is cleared before the
+hold ends, and still happens if the source was removed. Clearing it brings removed threads
+back at their channel's next read. The notice names the reaction once set, and `list` and
+`inspect` answer it to every reader as `optout_reaction`; Source details lists it as the
+last row of **Excluded**. MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`; a person sets
+it in the dashboard or with `loom sources optout-reaction` from the clickhouse-loom CLI.
 
 **Documents.** A thread with replies is one document, at
 `slack://<team>/<channel>/<thread ts>`, titled `#design · thread started 14:02 UTC · 3 Dec

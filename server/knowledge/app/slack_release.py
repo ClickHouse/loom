@@ -12,10 +12,11 @@ Registered at import for the release leg of `knowledge_source_governance`
   (its `read_from` later than the entry's `stopped_at`): the Read again probe answers
   only for a public, unshared channel whose members were told again, so the document is
   kept and the next walk rewrites it. Without that proof it is removed: consent first.
-- `optout`: a thread or channel-day kept because its first message (or one of its
-  messages) carried the opt-out reaction is removed, unless the source is still active
-  and has since cleared the reaction; a removed source removes it (removing a source is
-  no privacy removal, and an opted-out thread must not stay readable).
+- `optout`: a thread whose first message carried the opt-out reaction, or a channel-day
+  whose every message was dropped (the first for the reaction), whose removal a hold
+  deferred, is removed unless the source is still active and has since cleared the
+  reaction; a removed source removes it (removing a source is no privacy removal, and an
+  opted-out thread must not stay readable).
 """
 
 from __future__ import annotations

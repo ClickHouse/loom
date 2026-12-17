@@ -12,7 +12,7 @@ import pytest
 
 from server.knowledge.domain import slack
 from server.knowledge.domain.slack import Person
-from server.knowledge.domain.source_rules import Rule, parse_rule
+from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
 
 URL = "https://acme.slack.com/"
 TEAM, CID = "T0123ABCD", "C0123ABCD"
@@ -105,6 +105,20 @@ def test_a_listed_thread_is_judged_by_its_newest_reply_its_first_line_and_its_pe
     assert meta.participants_known and meta.reactions == ("eyes",)
     assert (meta.channel_id, meta.thread_ts, meta.topic) == (CID, parent["ts"], "#design")
     assert slack.listed_ids(parent) == {ANA, BEN, CAROL}
+
+
+def test_a_title_rule_reads_the_first_200_characters_of_the_first_message() -> None:
+    parent = _parent(reply_users_count=1)
+    head = "plan " + "x" * 195
+    parent["text"] = head + " salary"
+    meta = _listing(parent)
+    assert meta.first_line == head
+
+    def excluded(words: str) -> bool:
+        rules = RuleSet((_rule("title_contains", {"text": words}),), kind="slack")
+        return rules.excludes(meta) is not None
+
+    assert excluded("plan") and not excluded("salary")
 
 
 @pytest.mark.parametrize(
