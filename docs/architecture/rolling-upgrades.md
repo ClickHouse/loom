@@ -8295,7 +8295,9 @@ those tables in ClickHouse as before.
      N's dashboard lists its Policies page only while the mode is `shadow` or `enforce`.
      N-1 answers no such key, and N's dashboard reads a missing key as `off`: while both
      builds serve, a dashboard whose health read reaches N-1 leaves Policies out of the
-     admin drawer, and its address still opens it. Nothing is stored, so a rollback
+     admin drawer, and its address still opens it. The sidebar reads the mode again each
+     minute only on a memory namespace, where its badges poll: on a code or tracker
+     namespace the sign-in read stands until a reload. Nothing is stored, so a rollback
      needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
      gate does not check this rule.
 
