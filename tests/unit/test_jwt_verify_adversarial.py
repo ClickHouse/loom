@@ -3,9 +3,10 @@
 Algorithm confusion, a wrong or odd `kid`, tampering, the registered claims
 and malformed Loom claims all end in TokenError — never an uncaught PyJWT
 error (a 500) and never an AuthInfo built from a claim of the wrong shape.
-Two shapes are refused with them: a `sub` that is empty or blank or has
-whitespace around its name, and an `ns_roles` that is neither left out nor
-null and is not an object with an entry. `mint_token` signs neither.
+Two shapes are refused with them: a `sub` the subject rule refuses (empty or
+blank, with whitespace around its name, holding a NUL, spelled like a grant
+principal, or `-`), and an `ns_roles` that is neither left out nor null and is
+not an object with an entry. `mint_token` signs neither.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from server.auth import keyring, revocation
 from server.auth.jwt import TokenError, mint_token, verify_token
+from server.core import principals
 from server.settings import settings
 
 _SECRET = "s" * 40
@@ -282,6 +284,75 @@ def test_mint_signs_no_subject_verification_refuses(subject: str) -> None:
     around its name."""
     with pytest.raises(ValueError, match="nor start or end with whitespace"):
         mint_token(subject, "acme", ["shop"], ["viewer"])
+
+
+_NO_CALLER = "a token subject may not be '-', which stands for no caller"
+
+
+def test_a_token_whose_subject_is_the_sentinel_is_refused_and_the_refusal_names_the_claim() -> None:
+    """`-` is what a row and the run ledger hold where no caller is known: a token under
+    it would be read as no caller, so verification refuses it and names the claim."""
+    assert _refused(_hs(_claims(sub="-"))) == f"claim 'sub': {_NO_CALLER}"
+
+
+def test_mint_signs_no_sentinel_subject() -> None:
+    """Fails when `mint_token` signs the subject verification reads as no caller."""
+    with pytest.raises(ValueError) as refused:
+        mint_token("-", "acme", ["shop"], ["viewer"])
+    assert str(refused.value) == f"{_NO_CALLER}: '-'"
+
+
+@pytest.mark.parametrize(
+    ("subject", "refused"),
+    [
+        ("", True),
+        ("  ", True),
+        (" alice ", True),
+        ("a\x00b", True),
+        ("user:u-1", True),
+        ("acme/user:u-1", True),
+        ("everyone", True),
+        ("-", True),
+        ("Alice Smith", False),
+        ("a-b", False),
+        ("--", False),
+        ("sa:--c84b56", False),
+        ('sa:it\'s a "test"-c84b56', False),
+    ],
+    ids=[
+        "empty",
+        "blank",
+        "padded",
+        "nul",
+        "user",
+        "end-user-key",
+        "everyone",
+        "sentinel",
+        "space-inside",
+        "hyphen-inside",
+        "two-hyphens",
+        "token-named-hyphen",
+        "both-quote-marks",
+    ],
+)
+def test_one_rule_reads_a_subject_at_the_mint_and_at_verification(
+    subject: str, refused: bool
+) -> None:
+    """Fails when the mint signs a subject verification refuses, when verification serves
+    one the mint refuses, or when either reads a subject another way than the rule: the
+    rule answers a reason exactly where both refuse, and each says that reason."""
+    if not refused:
+        assert verify_token(mint_token(subject, "acme", ["shop"], ["viewer"])).subject == subject
+        assert verify_token(_hs(_claims(sub=subject))).subject == subject
+        assert principals.subject_refusal(subject) is None
+        return
+    with pytest.raises(ValueError) as unsigned:
+        mint_token(subject, "acme", ["shop"], ["viewer"])
+    unverified = _refused(_hs(_claims(sub=subject)))
+    reason = principals.subject_refusal(subject)
+    assert reason is not None
+    assert str(unsigned.value) == f"{reason}: {subject!r}"
+    assert unverified == f"claim 'sub': {reason}"
 
 
 def test_mint_signs_no_role_map_without_an_entry() -> None:

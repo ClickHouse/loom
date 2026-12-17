@@ -37,7 +37,7 @@ refuses to start with it (except the `make dev` stack).
 
 | Flag                       | Default      | Meaning                                                                                                                                                                         |
 | -------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row.                                                                                                                            |
+| `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row. `-`, an empty or padded name and a grant principal's spelling (`user:`, `group:`, `agent:`, `everyone`) are refused.       |
 | `--org`                    | _(required)_ | The org. `*` is a cross-org wildcard.                                                                                                                                           |
 | `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. Exclusive with `--namespace-role`.                                                        |
 | `--roles`                  | `writer`     | `viewer`, `writer` and/or `admin`, applied to every namespace the token names.                                                                                                  |
@@ -128,7 +128,7 @@ loom mint-token --service-account --subject sa:ci --org acme \
 
 | Claim                                                  | Meaning                                                                                                                                                                                                                                       |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sub`                                                  | The principal. Service-account subjects created from the dashboard start with `sa:`.                                                                                                                                                          |
+| `sub`                                                  | The principal. Service-account subjects created from the dashboard start with `sa:`. A token whose `sub` is `-`, is empty or has whitespace around it, or is spelled like a grant principal is refused (401 `AUTH_INVALID`).                  |
 | `org`                                                  | The org; `*` reaches every org.                                                                                                                                                                                                               |
 | `namespaces`                                           | The readable set, in order; `["*"]` reads every namespace of the org.                                                                                                                                                                         |
 | `roles`                                                | The flat role list, applied to every readable namespace.                                                                                                                                                                                      |
@@ -848,7 +848,9 @@ person sign up again, under a new subject.
 `X-Loom-On-Behalf-Of: <subject>`: the call runs as that subject and every ledger row records
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
-signed in by their own issuer. A subject revoked outright (`loom revoke-token --subject`) or
+signed in by their own issuer. `-` is refused too (403): it stands for no caller, and a
+call that names it is not run as the trusted caller itself. A subject revoked outright
+(`loom revoke-token --subject`) or
 deprovisioned through SCIM is not acted for (403), nor is a bot that `loom bot disable` has
 disabled, or one of its agents (`sa:<bot>`, `sa:<bot>:<agent>`): a disable leaves the
 agents' grants and ends the bot's tokens with a cutoff. Revoking a bot outright refuses

@@ -81,8 +81,9 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   one quoted name, `'<org>/<namespace>'`: between single quotes, with each quote mark,
   backslash, line break, control character, separator and character that renders as
   nothing written as an escape (an apostrophe is `\x27`). A refusal with no org names the
-  namespace alone the same way. A name that is not valid UTF-8, that is more than 2,046
-  bytes as an answer lists it (the bound of
+  namespace alone the same way, and the role gate's and the collection gate's refusals
+  write the token's subject by the same rule. A name that is not valid UTF-8, that is more
+  than 2,046 bytes as an answer lists it (the bound of
   [unknown fields](./http-api.md#unknown-and-removed-fields)), or whose quoted form is
   more than 2,046 bytes, is written `(name not shown)` and is never cut.
   `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH` and the refusal of branches that

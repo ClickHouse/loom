@@ -5,6 +5,7 @@ An invalid supplied credential is refused before anything is minted or saved."""
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime, timedelta
 from typing import Any
@@ -544,6 +545,32 @@ def test_the_callers_own_mint_routes_refuse_a_role_in_another_spelling(
     assert r.json()["detail"] == {"code": "VALIDATION_FAILED", "message": message}
     store = client.app.state.token_store
     assert store.writes == [] and store.rows == {}
+
+
+@pytest.mark.parametrize(
+    "route", ["token.mint-auth-off", "service_accounts-auth-off", "personal_tokens-auth-on"]
+)
+def test_a_mint_route_signs_a_named_subject_for_a_token_named_with_a_hyphen(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """Fails when a mint route signs the subject `-`, which stands for no caller, or
+    refuses the name `-`: a token's subject is `sa:<name>-<hash>`, which verifies."""
+    from server.auth.jwt import verify_token
+
+    path, headers = "/v1/me/service_accounts.create", {}
+    body: dict[str, Any] = {"name": "-", "namespaces": ["home"]}
+    if route.startswith("token.mint"):
+        path, body = "/v1/admin/token.mint", {**body, "org": "acme", "roles": ["viewer"]}
+    if route.startswith("personal_tokens"):
+        monkeypatch.setattr(settings, "auth_required", True)
+        monkeypatch.setattr(settings, "identity_provider", "")
+        assert settings.auth_actually_required()
+        path, headers = "/v1/me/personal_tokens.create", _alice_session()
+    r = client.post(path, json=body, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "-"
+    subject = verify_token(r.json()["token"]).subject
+    assert re.fullmatch(r"sa:--[0-9a-f]{6}", subject), subject
 
 
 def _identities(monkeypatch: pytest.MonkeyPatch) -> list[str]:

@@ -137,6 +137,31 @@ async def test_extract_auth_trusted_caller_without_obo_header_is_noop() -> None:
     assert out.impersonated_by == ""
 
 
+@pytest.mark.parametrize("header", ["-", " - ", "user:u-1"])
+async def test_extract_auth_refuses_a_header_that_names_no_loom_subject(header: str) -> None:
+    """Fails when a trusted caller that names `-` or a grant principal is acted for, or
+    served as itself: the request answers 403 AUTH_INSUFFICIENT with the subject rule's
+    reason."""
+    from fastapi import HTTPException
+
+    from server.core import principals
+    from server.transport import http as http_mod
+
+    req = _FakeRequest({"Authorization": "Bearer fake-token", "X-Loom-On-Behalf-Of": header})
+    with (
+        patch.object(bearer_mod, "authenticate_token", return_value=_auth("sa:gateway")),
+        patch.object(http_mod.settings, "trusted_callers", "sa:gateway"),
+        pytest.raises(HTTPException) as refused,
+    ):
+        await http_mod._extract_auth(req)  # type: ignore[arg-type]
+    assert refused.value.status_code == 403
+    reason = principals.subject_refusal(header.strip())
+    assert refused.value.detail == {
+        "code": "AUTH_INSUFFICIENT",
+        "message": f"a trusted caller acts for a Loom subject: {reason}",
+    }
+
+
 def test_agent_event_carries_impersonated_by() -> None:
     """The audit row serializes the field for the agent_events column."""
     from datetime import UTC, datetime

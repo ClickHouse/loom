@@ -5512,12 +5512,14 @@ writes those tables in ClickHouse as before.
      which N-1 serves as above.
 
 283. **Token subjects and role maps that N refuses** (no migration): N answers 401
-     `AUTH_INVALID` to a token whose `sub` is empty or blank or starts or ends with
-     whitespace, and to one whose `ns_roles` is present, is not null and holds no entry
-     (an empty object, or an empty, zero or false value of another type); N-1 admits
-     both. No product path mints such a token unless an operator types such a subject,
-     which `loom mint-token --subject` signs as typed on N-1, so no gate holds the
-     rollout. The refusal holds once no N-1 replica serves, and a rollback lifts it.
+     `AUTH_INVALID` to a token whose `sub` is empty or blank, starts or ends with
+     whitespace or is `-`, and to one whose `ns_roles` is present, is not null and holds
+     no entry (an empty object, or an empty, zero or false value of another type); N-1
+     admits each. N answers 403 `AUTH_INSUFFICIENT` to a trusted caller whose
+     `X-Loom-On-Behalf-Of` is `-`; N-1 acts for it. No product path mints such a token
+     unless an operator types such a subject, which `loom mint-token --subject` signs as
+     typed on N-1, so no gate holds the rollout. The refusal holds once no N-1 replica
+     serves, and a rollback lifts it.
 
 284. **A Slack source** (`237_slack_source_gate.sql`, no statement). N-1 knows no
      `slack` kind: its `knowledge.source.add` refuses the kind (`BAD_KIND`), and a
@@ -7881,8 +7883,11 @@ writes those tables in ClickHouse as before.
      sent as `'<org>/<namespace>'`, between single quotes with each quote mark,
      backslash, control character, separator and character that renders as nothing
      written as an escape, and as `(name not shown)` when the pair cannot be listed or
-     its quoted form is past the same bound; N-1 names it bare and always. N words the
-     refusal of a claim capped at its subject's grant `the reach of this token on …`.
+     its quoted form is past the same bound; N-1 names it bare and always. N's role gate
+     and collection gate write the token's subject by the same rule; N-1 writes it as
+     Python's `repr` does, so a subject that holds a quote mark, or one that cannot be
+     listed, reads differently on the two builds. N words the refusal of a claim capped
+     at its subject's grant `the reach of this token on …`.
      `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
      that could not be checked and the transports' own errors that quote a name the
      caller sent read the same on both builds for a name that can be listed, holds no
