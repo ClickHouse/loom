@@ -467,7 +467,7 @@ async def test_upsert_access_copies_an_existing_registry_row_and_builds_one_for_
         and row["classification"] == "standard"
         and row["join_policy"] == "open"
     )
-    assert row["created_by"] == "alice" and row["version"] > 1 and row["exclude_generated"] is True
+    assert row["created_by"] == "bob" and row["version"] > 1 and row["exclude_generated"] is True
     assert (
         row["scip_producer"] == "go"
         and row["github_token_enc"] == "enc"
@@ -944,3 +944,90 @@ async def test_a_scoped_token_gets_the_default_namespace_refusal(monkeypatch) ->
     # Another org's token learns nothing of this org's namespaces.
     with pytest.raises(PermissionError):
         await call(ORG, scoped("other-org"))
+
+
+@pytest.mark.asyncio
+async def test_upsert_access_keeps_the_store_member_flag_written_since_the_row_was_read() -> None:
+    """A pin, an unpin or a move writes `store_member` under the member's entry lease, not
+    under the account claim the access row is read and written under: the access row
+    carries the flag as it stands when it is written, not as it was read."""
+    registry = {
+        "org": ORG,
+        "namespace": "code-x",
+        "repo": "ClickHouse/x",
+        "git_remote": "r",
+        "git_branch": "main",
+        "path_prefixes": ["a/"],
+        "exclude": [],
+        "classification": "standard",
+        "join_policy": "open",
+        "github_token_enc": "",
+        "created_by": "bob",
+        "active": True,
+        "created_at": "2026-09-01 00:00:00",
+        "updated_at": "2026-09-01 00:00:00",
+        "version": 1,
+        "store_member": 1,
+        "row_kind": "page",
+    }
+    ch = _CH(None, registry=dict(registry))
+    page = _cfg("code-x", source="registry")
+    current = await reg.live_row(page, ch)  # read under the claim: an unpinned member
+    assert current is not None and current["store_member"] == 1
+    ch.registry = {**registry, "store_member": 0, "version": 2}  # a pin lands
+    await reg.upsert_access(
+        page,
+        classification="restricted",
+        join_policy="approval",
+        created_by="alice",
+        current=current,
+        ch=ch,
+    )
+    row = ch.inserts[0][1][0]
+    assert row["classification"] == "restricted" and row["created_by"] == "bob"
+    assert row["store_member"] == 0, "the pin's flag was not written back"
+
+
+async def test_a_second_administrators_set_access_leaves_the_recorded_creator() -> None:
+    """`created_by` is the registration's: the org rule reads it as the creator, so an
+    access change by another administrator keeps it, whoever calls."""
+    registry = {
+        "org": ORG,
+        "namespace": "code-x",
+        "repo": "ClickHouse/x",
+        "git_remote": "r",
+        "git_branch": "main",
+        "path_prefixes": [],
+        "exclude": [],
+        "classification": "standard",
+        "join_policy": "open",
+        "github_token_enc": "",
+        "created_by": "alice",
+        "active": True,
+        "created_at": "2026-09-01 00:00:00",
+        "updated_at": "2026-09-01 00:00:00",
+        "version": 1,
+        "row_kind": "page",
+    }
+    ch = _CH(None, registry=dict(registry))
+    page = _cfg("code-x", source="registry")
+    for admin in ("bob", "carol"):
+        await reg.upsert_access(
+            page,
+            classification="restricted",
+            join_policy="approval",
+            created_by=admin,
+            current=await reg.live_row(page, ch),
+            ch=ch,
+        )
+    assert [rows[0]["created_by"] for _, rows in ch.inserts] == ["alice", "alice"]
+    entry = _cfg("code-y", source="config")
+    await reg.upsert_access(
+        entry,
+        classification="restricted",
+        join_policy="approval",
+        created_by="bob",
+        current=None,
+        ch=ch,
+    )
+    assert ch.inserts[-1][1][0]["created_by"] == "bob"  # an entry's first access row

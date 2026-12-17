@@ -32,6 +32,7 @@ from server.code.domain import deadline as code_deadline
 from server.code.domain.anchor import local_name
 from server.code.domain.index.repos import derived_once
 from server.code.domain.lesson import code_lessons
+from server.code.domain.repo_groups import named_group
 from server.core.ch import caller_shaped
 from server.identity.app import request_scope
 from server.memory.app import code_plane_reads, path_lessons
@@ -307,7 +308,7 @@ def search_paths(input: Any, out: Any) -> list[str]:
     # An abstained search's results are not stood behind, and a search over several
     # repositories, or over a repository group of any size, has no one team namespace:
     # no lessons on any of them.
-    if out.abstain or len(input.namespaces) > 1 or input.repo_group.strip():
+    if out.abstain or len(input.namespaces) > 1 or named_group(input.repo_group):
         return []
     return [u.path for u in out.results]
 

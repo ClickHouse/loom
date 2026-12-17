@@ -40,6 +40,12 @@ take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
 
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
+
+The lease alone also fences a store member against the pin toggle: an ingest pass holds
+the lease of every member entry it serves for its whole run, and a pin, an unpin or a
+withdrawal holds it from before its copy until the fleet has read its switch
+(`store_control.keeper.fence`). A task that holds an entry's lease that way is
+let through `entry_lock` for the same entry, which a seed copy inside the pass takes.
 """
 
 from __future__ import annotations
@@ -98,15 +104,21 @@ class EntryLockLost(Exception):
 
 
 def lease_lost() -> bool:
-    """The enclosing fenced block's lease was lost (False outside one)."""
-    lease = _current.get()
-    return lease is not None and not lease.held
+    """A lease of the enclosing fenced blocks was lost (False outside one). A copy holds
+    two, the branch's and the base's; checking only the inner one would write under a
+    lease the pass had already lost."""
+    return any(not lease.held for lease in _held())
 
 
 def current_holder() -> str:
-    """The holder of the enclosing fenced block's lease ('' outside one)."""
-    lease = _current.get()
-    return lease.holder if lease is not None else ""
+    """The holder of the innermost enclosing fenced block's lease ('' outside one)."""
+    stack = _held()
+    return stack[-1].holder if stack else ""
+
+
+def _held() -> tuple[leases.Lease, ...]:
+    """The leases of the fenced blocks this task is in, outermost first."""
+    return _current.get()
 
 
 def check_held() -> None:
@@ -151,10 +163,64 @@ async def _acquire(path: Path, *, wait: bool) -> int | None:
         raise
 
 
-# The lease of the fenced block the current task is in (`fenced`).
-_current: contextvars.ContextVar[leases.Lease | None] = contextvars.ContextVar(
-    "loom_entry_lease", default=None
+# The leases of the fenced blocks the current task is in, outermost first: a copy takes
+# the branch's and the base's.
+_current: contextvars.ContextVar[tuple[leases.Lease, ...]] = contextvars.ContextVar(
+    "loom_entry_leases", default=()
 )
+
+
+# The entries whose lease the enclosing task holds on behalf of an ingest pass or a pin
+# toggle (`entry_fence`): `entry_lock` on one of them takes no second lease.
+_FENCED: contextvars.ContextVar[frozenset[tuple[str, str]]] = contextvars.ContextVar(
+    "loom_entry_fenced", default=frozenset()
+)
+
+
+def fenced_here(org: str, namespace: str) -> bool:
+    """The task already holds the entry's lease for a pass or a toggle."""
+    return (org, namespace) in _FENCED.get()
+
+
+def set_fenced(
+    entries: frozenset[tuple[str, str]],
+) -> contextvars.Token[frozenset[tuple[str, str]]]:
+    return _FENCED.set(entries)
+
+
+def reset_fenced(token: contextvars.Token[frozenset[tuple[str, str]]]) -> None:
+    _FENCED.reset(token)
+
+
+def fenced_entries() -> frozenset[tuple[str, str]]:
+    return _FENCED.get()
+
+
+async def take_lease(
+    org: str,
+    namespace: str,
+    *,
+    wait_s: float,
+    poll_s: float = 2.0,
+    poll_max_s: float = 30.0,
+) -> leases.Lease:
+    """The entry's deployment-wide lease, waiting up to `wait_s`, not yet renewed.
+    `EntryLockHeld` when another process holds it, `EntryLockUnavailable` when it could
+    not be taken."""
+    name = entry_lease_name(org, namespace)
+    try:
+        lease = await leases.take(
+            name,
+            ttl_s=entry_lease_ttl_s(),
+            wait_s=wait_s,
+            poll_s=poll_s,
+            poll_max_s=poll_max_s,
+        )
+    except leases.LeaseUnavailable as e:
+        raise EntryLockUnavailable(f"entry lease {name}: {e.__cause__ or e}") from e
+    if lease is None:
+        raise EntryLockHeld(org, namespace, name)
+    return lease
 
 
 async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -> leases.Lease:
@@ -184,7 +250,7 @@ def fenced(lease: leases.Lease | None) -> Iterator[None]:
     if lease is None:
         yield
         return
-    token = _current.set(lease)
+    token = _current.set((*_current.get(), lease))
     fence = write_fence.set(check_held)
     try:
         yield
@@ -196,7 +262,7 @@ def fenced(lease: leases.Lease | None) -> Iterator[None]:
 
 
 # The entry leases the running pass holds, by (org, namespace) (`fencing`).
-_held: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | None] = (
+_held_leases: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | None] = (
     contextvars.ContextVar("loom_held_entry_leases", default=None)
 )
 
@@ -205,16 +271,16 @@ _held: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | None] = (
 def fencing(held: Mapping[tuple[str, str], leases.Lease]) -> Iterator[None]:
     """Run the block with `entry_fenced` fencing each entry `held` names by its lease: for
     a pass that holds the leases of many entries and runs their units in turn."""
-    token = _held.set(held)
+    token = _held_leases.set(held)
     try:
         yield
     finally:
-        _held.reset(token)
+        _held_leases.reset(token)
 
 
 def entry_fenced(org: str, namespace: str) -> contextlib.AbstractContextManager[None]:
     """`fenced` by the entry's lease the enclosing `fencing` holds; nothing without one."""
-    held = _held.get()
+    held = _held_leases.get()
     return fenced(held.get((org, namespace)) if held else None)
 
 
@@ -253,6 +319,9 @@ async def entry_lock(org: str, namespace: str, *, wait: bool) -> AsyncIterator[P
     if fd is None:
         raise EntryLockHeld(org, namespace, path)
     try:
+        if fenced_here(org, namespace):
+            yield path  # the lease is held by this task's pass or toggle
+            return
         lease = await _take_lease(org, namespace, wait=wait)
         async with _holding(lease):
             yield path

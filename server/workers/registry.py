@@ -930,6 +930,13 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="code_embed_recovery_idle_interval_seconds",
     ),
     _Worker(
+        "code_store_sweep",
+        "server.code.workers.store_sweep",
+        "code_store_sweep_enabled",
+        "code_store_sweep_interval_seconds",
+        first_pass_due="first_pass_due",  # A move under way or a stale line → now
+    ),
+    _Worker(
         "entity_communities",
         "server.memory.workers.entity_communities",
         "entity_communities_enabled",
@@ -1289,6 +1296,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.embedding.run_pass",
     ),
     "code_calibration": _picks("server.code.workers.calibration._run"),
+    "code_store_sweep": _picks("server.code.app.index.store_sweep.sweep_all"),
     "knowledge_ingest": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
         "server.knowledge.workers.ingest.run_pass",
@@ -1416,7 +1424,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.app.extraction_queue.claim_batch",
         "server.memory.workers.extraction_queue.run_pass",
     ),
-    "code_ingest": _picks("server.code.app.index.ingest_pass._run"),
+    "code_ingest": _picks("server.code.app.index.ingest_pass._run_held"),
     "code_scip_apply": _picks("server.code.workers.scip_apply._run"),
     "code_scip_delta": _CODE_TIER,
     "code_scip_ts_delta": _CODE_TIER,
@@ -1446,7 +1454,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.code.workers.embed_recovery._run",
         (
             "server.code.workers.embed_recovery._run",
-            "server.code.workers.embed_recovery._embed_rows",
+            "server.code.workers.embed_recovery._embed_held",
             "server.code.workers.embed_recovery._republish",
         ),
     ),
@@ -1573,6 +1581,8 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     # These two write only on the `conn` of the batch's fenced transaction.
     "server.erasure.store.org_deletions.raise_quiet": _ORG_DELETE,
     "server.erasure.store.org_scope.delete_pg_batch": _ORG_DELETE,
+    # The sweep's fenced tombstone update; the feature delete (term=None) stays unfenced.
+    "server.core.pg_control_state.PgControlState.delete_if": ("server.core.control_state",),
     "server.memory.store.pg_journal.trim_redactions": (
         "server.memory.workers.pg_journal_partitions",
     ),

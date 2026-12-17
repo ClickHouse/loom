@@ -661,3 +661,153 @@ def test_stale_publish_config_read_does_not_clobber_newer_live_rows(
         assert [r["instance_id"] for r in instances.live_rows()] == ["fresh"]
 
     asyncio.run(_run())
+
+
+def test_the_leader_runs_the_dead_sweep_off_its_heartbeat_without_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[Any] = []
+
+    async def slow(_ch: Any, *, term: Any = None) -> int:
+        calls.append(term)
+        started.set()
+        await release.wait()
+        return 0
+
+    monkeypatch.setattr(instances.control_state, "sweep_dead", slow)
+    monkeypatch.setattr(instances.control_state, "dead_prefixes", lambda: True)
+
+    async def run() -> None:
+        ch = _Ch()
+        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1.0)
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1.0)
+        assert calls == [election_fence.Term(7)], (
+            "a second tick does not start an overlapping sweep; the sweep carries the beat's term"
+        )
+        release.set()
+        assert instances._dead_sweep is not None
+        await asyncio.wait_for(instances._dead_sweep, timeout=1.0)
+        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1.0)
+        assert len(calls) == 1, "the sweep runs on the prune clock, not every heartbeat"
+        assert any("ALTER TABLE loom.instances DELETE" in sql for sql in ch.executed)
+
+    asyncio.run(run())
+
+
+def test_the_prune_threads_its_term_and_starts_the_dead_sweep_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The merge contract: one `_prune` does both sides' leader work — the cell-row
+    sweep stays fenced by the leader's `term` (main's shape) and the dead-key sweep
+    starts on the same clock (the contract's sweep); a non-leading beat starts neither,
+    and `_reset_for_tests` clears both new globals."""
+    postgres = _Postgres(monkeypatch)
+    ran: list[Any] = []
+
+    async def sweep_dead(_ch: Any, *, term: Any = None) -> int:
+        ran.append(term)
+        return 0
+
+    monkeypatch.setattr(instances.control_state, "sweep_dead", sweep_dead)
+    monkeypatch.setattr(instances.control_state, "dead_prefixes", lambda: True)
+    ch = _Ch()
+    _beat(ch, election_fence.Term(9))
+    # main's side: the cell-row sweep ran pooled, fenced by the beat's term.
+    assert postgres.pooled == [(instances._SWEEP_CELL_ROWS, instances.PRUNE_AFTER_S, False, 9)]
+    # the contract's side: the dead sweep started off the same prune clock, in the beat's term.
+    assert ran == [election_fence.Term(9)]
+    assert instances._dead_sweep is not None
+    # a beat outside any term is not the leader: neither sweep runs again.
+    _beat(ch)
+    assert ran == [election_fence.Term(9)]
+    assert [sql for sql, *_ in postgres.pooled] == [instances._SWEEP_CELL_ROWS]
+    # both globals are test-reset state, so a fresh module cannot inherit a live task.
+    instances._reset_for_tests()
+    assert instances._dead_sweep is None and instances._cell_beating is None
+
+
+def test_stop_cancels_and_awaits_the_dead_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow(_ch: Any, *, term: Any = None) -> int:
+        started.set()
+        try:
+            await asyncio.sleep(100)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return 0
+
+    monkeypatch.setattr(instances.control_state, "sweep_dead", slow)
+    monkeypatch.setattr(instances.control_state, "dead_prefixes", lambda: True)
+
+    async def run() -> None:
+        ch = _Ch()
+        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1.0)
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        task = instances._dead_sweep
+        assert task is not None and not task.done()
+        assert task.get_name() == "loom-control-state-sweep"
+        await asyncio.wait_for(instances.stop(ch), timeout=1.0)
+        assert task.cancelled() and cancelled.is_set()
+        assert instances._dead_sweep is None
+
+    asyncio.run(run())
+
+
+def test_stop_goes_on_when_the_sweep_ignores_cancellation(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A cancelled sweep stuck in its read (the `read_prefix` fetch shielded from
+    cancellation, as a driver await can be) cannot hold the stop write: the drain gets
+    `SWEEP_DRAIN_S`, then the row is marked stopped and the stall is logged."""
+    started = asyncio.Event()
+    cancels: list[bool] = []
+    give_up = False
+
+    async def stuck(_ch: Any, *, term: Any = None) -> int:
+        nonlocal give_up
+        started.set()
+        # the fetch under the shield ignores the cancellation: every cancel lands on the
+        # shield, never on the read, so the sweep task never ends and the drain never returns.
+        fetch = asyncio.ensure_future(asyncio.sleep(100))
+        while not give_up:
+            try:
+                await asyncio.shield(fetch)
+            except asyncio.CancelledError:
+                cancels.append(True)
+        fetch.cancel()
+        return 0
+
+    monkeypatch.setattr(instances.control_state, "sweep_dead", stuck)
+    monkeypatch.setattr(instances.control_state, "dead_prefixes", lambda: True)
+    monkeypatch.setattr(instances, "SWEEP_DRAIN_S", 0.05)
+
+    async def run() -> None:
+        ch = _Ch()
+        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1.0)
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        task = instances._dead_sweep
+        assert task is not None and not task.done()
+        try:
+            stop_task = asyncio.create_task(instances.stop(ch))
+            with caplog.at_level("WARNING"):
+                done, _ = await asyncio.wait({stop_task}, timeout=1.0)
+            assert done == {stop_task}, "stop waited on a sweep that ignores cancellation"
+            stop_task.result()
+            assert cancels, "the drain did not even cancel the sweep"
+            assert ch.rows[instances.instance_id()]["stopped"] == 1, "the stop write was skipped"
+            assert any("not drained" in r.getMessage() for r in caplog.records)
+        finally:
+            # release the stuck sweep so teardown is clean even when the asserts fail
+            nonlocal give_up
+            give_up = True
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    asyncio.run(run())

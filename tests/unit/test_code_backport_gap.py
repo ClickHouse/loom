@@ -172,6 +172,7 @@ def test_rank_summary_and_overall() -> None:
 class _Cfg:
     def __init__(self, ns: str, branch: str, repo: str = "ClickHouse/ClickHouse") -> None:
         self.org, self.namespace, self.git_branch, self.repo = ORG, ns, branch, repo
+        self.store_member = False
 
 
 @pytest.fixture
@@ -329,6 +330,33 @@ def _bp(n: int, branch: str, state: str) -> dict[str, Any]:
     }
 
 
+class _StateRepo:
+    """The `code_index_state` reads of the gate: a seeding namespace holds no `git_head`."""
+
+    def __init__(self, seeding: set[str]) -> None:
+        self.seeding = seeding
+
+    def _of(self, ns: str) -> dict[str, Any]:
+        return {}
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        state = self._of(ns)
+        return {k: str(state[k].get("value") or "") for k in keys if k in state}
+
+    async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, dict[str, Any]]:
+        return {(o, n): self._of(n) for o, n in pairs}
+
+    async def state_versions(
+        self, pairs: list[tuple[str, str]], keys: list[str]
+    ) -> dict[Any, dict[str, tuple[str, int]]]:
+        return {
+            (o, n): {
+                k: (str(self._of(n)[k].get("value") or ""), 0) for k in keys if k in self._of(n)
+            }
+            for o, n in pairs
+        }
+
+
 @pytest.fixture
 def wired(monkeypatch: pytest.MonkeyPatch, configured) -> Any:
     monkeypatch.setattr(h, "require_code_intel", lambda: None)
@@ -359,6 +387,23 @@ def wired(monkeypatch: pytest.MonkeyPatch, configured) -> Any:
 
     monkeypatch.setattr(qs, "TrackerSource", lambda org, ns: holder["src"])
     monkeypatch.setattr(h, "CodeRepo", lambda: holder["repo"])
+    import server.code.store.index as store
+
+    seeding: set[str] = set()
+    monkeypatch.setattr(store, "CodeRepo", lambda: _StateRepo(seeding))
+    from server.code.app.index import seed_state
+    from server.core.control_state import Versioned
+
+    async def read_many(pairs: list[tuple[str, str]]) -> list[Any]:
+        return [
+            Versioned(seed_state.key_for(o, n), 1, "g", "", {"phase": "copy"})
+            if n in seeding
+            else None
+            for o, n in pairs
+        ]
+
+    monkeypatch.setattr(seed_state, "read_many", read_many)
+    _use.seeding = seeding  # type: ignore[attr-defined]
     return _use
 
 
@@ -689,3 +734,21 @@ async def test_missing_subject_is_refused_in_the_handler_after_the_gate(wired) -
 
     with pytest.raises(ValidationError):
         await h.handle_code_backport_gap(CodeBackportGapInput(org=ORG, namespace=NS))
+
+
+@pytest.mark.asyncio
+@pytest.mark.seeding_read
+async def test_a_branch_mid_seed_is_left_out_of_the_fan_out(wired) -> None:
+    """The gate saw only `code-clickhouse`: the release branches Loom expands to are
+    checked where it reaches them, and one still holding a base's copied rows is skipped
+    like one the caller cannot read, never read."""
+    present = {ns: {SYMS[1], SYMS[2], SYMS[3]} for ns in BRANCHES}
+    repo = _Repo(present=present, fix=LEDGER_FIX)
+    wired(_Source(change=CHANGE), repo)
+    wired.seeding.add("code-clickhouse-26-4")
+    out = await h.handle_code_backport_gap(
+        CodeBackportGapInput(org=ORG, namespace=NS, pr_number=115670, consumer="t")
+    )
+    assert "26.4" not in {b["branch"] for b in out.branches} and len(out.branches) == 7
+    assert out.skipped_branches == [{"namespace": "code-clickhouse-26-4", "reason": "not_readable"}]
+    assert not any(ns == "code-clickhouse-26-4" for _, ns in repo.calls)

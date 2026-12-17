@@ -18,7 +18,11 @@ statement's text shows, so the census holds what text and imports do show:
 5. every reference to a listed function under server/, scripts/, bench/ and dev/ is in its
    own module or a module LEADER_WRITES names for it;
 6. every NOT_PICKS entry (a SKIP LOCKED holder) is a listed function, a statement one
-   sends, or a key of UNFENCED_LEADER_WRITES.
+   sends, or a key of UNFENCED_LEADER_WRITES;
+7. a module-level string constant whose text holds an `election_fence.fence(k, n)` call is
+   a fence site in the function that passes it as the statement argument of a pooled
+   `pg.execute`, `pg.fetch`, `pg.fetchrow` or `pg.fetchval` call, so rules (2) and (3)
+   apply to that function as to a `fence_args()` site.
 
 A new leader-only write outside NOT_PICKS is not seen by its text: the rule in the registry
 and the two maps are what a reviewer checks it against."""
@@ -168,6 +172,22 @@ def _calls(module: Module, target: str) -> Iterator[ast.Call]:
             yield node
 
 
+def _fence_constants(module: Module) -> set[str]:
+    """Module-level assignment names whose value holds an `election_fence.fence(` call."""
+    names = set()
+    for stmt in module.tree.body:
+        if not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or stmt.value is None:
+            continue
+        if not any(
+            isinstance(node, ast.Call) and module.resolve(node.func) == f"{FENCE}.fence"
+            for node in ast.walk(stmt.value)
+        ):
+            continue
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+        names.update(t.id for t in targets if isinstance(t, ast.Name))
+    return names
+
+
 def _helpers(module: Module, qual: str) -> set[str]:
     """`qual` and the functions of its module it reaches, by name or attribute name."""
     seen, todo = {qual}, [qual]
@@ -215,6 +235,18 @@ def _references(modules: Mapping[str, Module], dotted: str) -> Iterator[str]:
             yield module.name
 
 
+def _method_references(modules: Mapping[str, Module], dotted: str) -> Iterator[str]:
+    """The modules other than its own that reference `dotted`: a plain function by name or
+    module attribute, a method through its owning class, since a caller reaches a method by
+    importing the class or reading the attribute off it."""
+    found = list(_references(modules, dotted))
+    module_, qual = _listed_function(modules, dotted)
+    cls, _, method = qual.partition(".")
+    if module_ is not None and method:
+        found.extend(_references(modules, f"{module_.name}.{cls}"))
+    yield from dict.fromkeys(found)
+
+
 def _conn_param(fn: Def) -> int | None:
     params = [a.arg for a in [*fn.args.posonlyargs, *fn.args.args]]
     return params.index("conn") if "conn" in params else None
@@ -239,15 +271,26 @@ def _fenced_conn(module: Module, call: ast.Call, arg: ast.expr) -> bool:
     return False
 
 
+def _listed_function(modules: Mapping[str, Module], dotted: str) -> tuple[Module | None, str]:
+    """`module` and qualified name of a listed dotted path (`module.f` or
+    `module.Class.method`), matching the longest parsed module prefix."""
+    for name in sorted(modules, key=len, reverse=True):
+        if dotted.startswith(f"{name}."):
+            return modules[name], dotted[len(name) + 1 :]
+    owner, _, qual = dotted.rpartition(".")
+    return modules.get(owner), qual
+
+
 def census(
     modules: Mapping[str, Module],
     leader_writes: Mapping[str, tuple[str, ...]],
     not_picks: Mapping[str, str],
     unfenced: Mapping[str, str],
 ) -> list[str]:
-    """What breaks rules (1)-(6) in `modules`, one line each."""
+    """What breaks rules (1)-(7) in `modules`, one line each."""
     problems = []
     listed = set(leader_writes)
+    pooled_targets = {f"{PG}.{p}" for p in POOLED}
     sites: dict[str, set[str]] = {}  # module -> functions holding a fence site
     for module in modules.values():
         if module.name == FENCE or not module.imports(FENCE):
@@ -258,32 +301,45 @@ def census(
             if not (
                 isinstance(pooled, ast.Call)
                 and parent in pooled.args
-                and module.resolve(pooled.func) in {f"{PG}.{p}" for p in POOLED}
+                and module.resolve(pooled.func) in pooled_targets
             ):
                 problems.append(f"(1) {module.name}:{call.lineno}: fence_args() not pooled")
+        found: list[tuple[str | None, int, str]] = []
         for target in ("fence_args", "transaction"):
             for call in _calls(module, f"{FENCE}.{target}"):
-                qual = module.enclosing(call)
-                if qual is None:
-                    problems.append(f"(2) {module.name}:{call.lineno}: {target} in no function")
-                    continue
-                sites.setdefault(module.name, set()).add(qual)
-                if f"{module.name}.{qual}" in listed:
-                    continue
-                on_the_way = _unlisted_on_the_way(module, qual, listed)
-                if on_the_way is None:
-                    problems.append(f"(2) {module.name}.{qual}: no listed function reaches it")
-                    continue
-                for f in sorted(on_the_way):
-                    # A module that references a method's class can call the method.
-                    if any(_references(modules, f"{module.name}.{f.partition('.')[0]}")):
-                        problems.append(f"(2) {module.name}.{f}: another module references it")
+                found.append((module.enclosing(call), call.lineno, target))
+        fence_constants = _fence_constants(module)
+        if fence_constants:
+            for node in ast.walk(module.tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and module.resolve(node.func) in pooled_targets
+                    and node.args
+                    and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id in fence_constants
+                ):
+                    found.append((module.enclosing(node), node.lineno, "fence constant"))
+        for qual, lineno, what in found:
+            if qual is None:
+                problems.append(f"(2) {module.name}:{lineno}: {what} in no function")
+                continue
+            sites.setdefault(module.name, set()).add(qual)
+            if f"{module.name}.{qual}" in listed:
+                continue
+            on_the_way = _unlisted_on_the_way(module, qual, listed)
+            if on_the_way is None:
+                problems.append(f"(2) {module.name}.{qual}: no listed function reaches it")
+                continue
+            for f in sorted(on_the_way):
+                # A module that references a method's class can call the method.
+                if any(_references(modules, f"{module.name}.{f.partition('.')[0]}")):
+                    problems.append(f"(2) {module.name}.{f}: another module references it")
     for dotted in sorted(listed):
-        owner, _, qual = dotted.rpartition(".")
-        module = modules.get(owner)
+        module, qual = _listed_function(modules, dotted)
         if module is None or qual not in module.functions:
             problems.append(f"{dotted}: no such function")
             continue
+        owner = module.name
         fn, reach = module.functions[qual], _helpers(module, qual)
         reaches_fence = bool(reach & sites.get(owner, set()))
         reaches_listed = any(
@@ -304,7 +360,7 @@ def census(
                 if (f := module.enclosing(call)) in reach:
                     problems.append(f"(4) {dotted}: {owner}.{f} opens pg.{opener}(")
         callers = {owner, *leader_writes[dotted]}
-        for other in _references(modules, dotted):
+        for other in _method_references(modules, dotted):
             if other not in callers:
                 problems.append(f"(5) {dotted}: referenced from {other}")
     owners = {dotted.rpartition(".")[0] for dotted in listed}
@@ -538,7 +594,60 @@ def test_a_reference_from_an_unlisted_module_is_refused() -> None:
     assert "(5) fake.store.sweep: referenced from fake.cli" in _problems(extra={"fake.cli": cli})
 
 
+def test_a_class_method_reference_through_the_class_from_an_unlisted_module_is_refused() -> None:
+    store = _STORE + (
+        "\n\nclass PgControlState:\n"
+        "    async def delete_if(self, conn, key, rev, gen, *, term=None) -> None:\n"
+        "        await conn.execute('UPDATE')\n"
+    )
+    listed = {**_LISTED, "fake.store.PgControlState.delete_if": ("fake.worker",)}
+    assert _problems(store, listed=listed) == []
+    caller = (
+        "from fake.store import PgControlState\n"
+        "\n\nasync def main(store, key, rev, gen, term) -> None:\n"
+        "    await PgControlState.delete_if(store, key, rev, gen, term=term)\n"
+    )
+    assert _problems(store, listed=listed, extra={"fake.cli": caller}) == [
+        "(5) fake.store.PgControlState.delete_if: referenced from fake.cli"
+    ]
+
+
 def test_a_skip_locked_holder_neither_listed_nor_named_is_refused() -> None:
     not_picks = {"fake.store.STATEMENT": "x", "fake.store.OTHER": "y"}
     problems = _problems(not_picks=not_picks)
     assert problems == ["(6) fake.store.OTHER: neither listed nor in UNFENCED_LEADER_WRITES"]
+
+
+_FENCED_STORE = """
+from server.core import election_fence, pg
+
+STATEMENT = "DELETE ... SKIP LOCKED"
+FENCED = f"UPDATE ... AND {election_fence.fence(1, 2)}"
+
+
+async def sweep() -> None:
+    await pg.execute(STATEMENT)
+    await pg.fetchrow(FENCED, "key")
+"""
+_FENCED_LISTED = {"fake.worker.run": (), "fake.store.sweep": ("fake.worker",)}
+
+
+def test_a_fence_constant_passed_to_a_pooled_call_counts_as_a_site() -> None:
+    assert _problems(_FENCED_STORE, listed=_FENCED_LISTED) == []
+
+
+def test_a_fence_constant_an_orphan_passes_is_refused() -> None:
+    store = (
+        _FENCED_STORE + "\n\nasync def _orphan() -> None:\n    await pg.fetchrow(FENCED, 'key')\n"
+    )
+    assert "(2) fake.store._orphan: no listed function reaches it" in _problems(
+        store, listed=_FENCED_LISTED
+    )
+
+
+def test_a_fence_constant_no_pooled_call_passes_is_no_site() -> None:
+    store = _FENCED_STORE + (
+        "\n\nasync def bare(db) -> None:\n    await db.fetchrow(FENCED, 'key')\n"
+    )
+    listed = {**_FENCED_LISTED, "fake.store.bare": ()}
+    assert "(3) fake.store.bare: reaches no fence" in _problems(store, listed=listed)

@@ -370,3 +370,8 @@ def test_real_fanout_preserves_missing_vector_from_each_pipeline(
     assert data["partial_reason"] == (
         "one: retrieval unavailable: vector; two: retrieval unavailable: vector"
     )
+
+
+@pytest.fixture(autouse=True)
+def _first_index_published(no_first_index_in_flight: None) -> None:
+    """The fan-out asks whether a namespace is on its first index (`common.seeding`)."""

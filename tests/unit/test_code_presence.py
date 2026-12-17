@@ -429,3 +429,8 @@ def test_the_span_says_presence(_authorized: None, as_of: dict[str, dict[str, An
     kw = span.call_args.kwargs
     assert kw["route"] == "presence" and kw["fanout"] == 2 and kw["results"] == 1
     assert kw["fanout_dropped"] == 0 and kw["retrieval_risk"] == "low"
+
+
+@pytest.fixture(autouse=True)
+def _first_index_published(no_first_index_in_flight: None) -> None:
+    """The fan-out asks whether a namespace is on its first index (`common.seeding`)."""

@@ -252,6 +252,18 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
     ) = before
 
 
+@pytest.fixture
+def no_first_index_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No namespace is on its first index: `common.seeding_each` reads index state from
+    ClickHouse, which the fan-out and `readable_subset` ask of every namespace they read
+    (`common.require_published`). A test of the first-index refusal sets its own answer."""
+
+    async def _published(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr("server.code.app.common.seeding_each", _published)
+
+
 @pytest.fixture(autouse=True)
 def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
     """A `knowledge.search` page reads its hits' documents for their title, link and
@@ -1054,17 +1066,78 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
 def _code_registry_read() -> Iterator[None]:
     """Every reader of the configured repositories refuses until the self-service
     registry has been read; unit tests fake that read. A test of an unread registry
-    sets `repos._registry_loaded` itself. A gate's refusal of the default namespace
+    sets `repos._registry_loaded` itself; likewise `stores._loaded`. A gate's refusal of the default namespace
     is one request's; no test inherits another's."""
     from server.code.app import common
-    from server.code.domain.index import repos
+    from server.code.domain.index import repos, stores
 
     before = repos._registry_loaded
+    stores_before = stores._loaded
     repos._registry_loaded = True
+    stores._loaded = True  # the multi-branch registry too: a namespace no store holds reads plain
     token = common._GATE_DEFAULT_REFUSED.set(None)
     yield
     common._GATE_DEFAULT_REFUSED.reset(token)
     repos._registry_loaded = before
+    stores._loaded = stores_before
+
+
+@pytest.fixture(autouse=True)
+def _seed_rows_loaded() -> Iterator[None]:
+    """The ingest pass holds an entry back while no read of the seed rows has ever
+    succeeded in the process (`id_seed.unknown`). A test's pass reads them from a store
+    that is not connected: it starts with them loaded, and a test that pins the cold
+    process calls `id_seed.reset()`."""
+    from server.code.app.index import id_seed
+
+    id_seed.reset(loaded=True)
+    yield
+    id_seed.reset()
+
+
+@pytest.fixture(autouse=True)
+def seed_control(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The control state a build from a base keeps its documents in, in memory: the real
+    contract (`mutate`, compare-and-set on `rev`) over a store that is not connected. A test
+    holds a namespace's document with `seed_control.seed(org, ns, phase=...)`."""
+    from server.code.app.index import seed_state
+    from server.core import control_state as cs
+    from tests.unit.ctl_fake import FakeControlState
+
+    fake = FakeControlState()
+    monkeypatch.setattr("server.core.control_state.control_state", lambda ch=None: fake)
+    seed_state.reset()
+    # The fake store changes between tests; the leader's sweep cursor belongs to it: a
+    # test that left the sweep at a key would make the next test's first sweep resume at
+    # that key in a store that never held it, passing the keys before it as live. Reset
+    # the cursor and its registry pin for the test, and restore what the test found —
+    # the same shape as the `id_seed.reset()` fixture beside it.
+    cursor, registry = cs._sweep_cursor, cs._sweep_registry
+    cs._sweep_cursor, cs._sweep_registry = (0, None), None
+    try:
+        yield fake
+    finally:
+        cs._sweep_cursor, cs._sweep_registry = cursor, registry
+
+
+@pytest.fixture(autouse=True)
+def _seeding_read_stubbed(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every gated code read asks the store which of its namespaces a build from a base is
+    still seeding (`common.seeding_each`); unit tests have no store, and a fake repository
+    has no `get_states`. The read answers "nothing is seeding" unless a test is marked
+    `seeding_read`, which runs the real read over its own fake store."""
+    if request.node.get_closest_marker("seeding_read"):
+        yield
+        return
+    from server.code.app import common
+
+    async def _none(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return []
+
+    real = common.seeding_each
+    common.seeding_each = _none
+    yield
+    common.seeding_each = real
 
 
 @pytest.fixture(autouse=True)

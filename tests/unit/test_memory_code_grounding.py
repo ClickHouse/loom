@@ -43,6 +43,17 @@ def _mem(key: str, excerpt: str = "x") -> SimpleNamespace:
     return SimpleNamespace(memory_key=key, memory_type="semantic", content_excerpt=excerpt)
 
 
+@pytest.fixture(autouse=True)
+def published(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No build from a base is in flight on the code target (the grounding's
+    publication check reads the store, which these tests do not have)."""
+
+    async def seeding_among(pairs: Any) -> None:
+        return None
+
+    monkeypatch.setattr("server.code.app.common.seeding_among", seeding_among)
+
+
 @pytest.fixture
 def code_plane(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     import server.code.app.search.handler as hs

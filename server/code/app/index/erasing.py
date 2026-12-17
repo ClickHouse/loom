@@ -4,6 +4,7 @@ recorded may still write it. `verify.residue` finds what this misses."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Sequence
@@ -136,6 +137,24 @@ async def _pass_begun_before(recorded: datetime) -> str:
     return ""
 
 
+_ENTRY_POLL_S = 2.0  # not a setting: the pace of one lease read inside the bounded wait
+
+
+async def _entry_held(name: str) -> bool:
+    """Whether the entry lease `name` is still held after waiting for it, up to
+    `code_store_lease_wait_seconds`: an ingest pass lets go of an erased member between two
+    units of its work (`entry_fence.release_erased`), so the purge waits for the unit in
+    flight and not for the pass."""
+    from server.settings import settings
+
+    deadline = time.monotonic() + float(settings.code_store_lease_wait_seconds)
+    while await leases.has_live_holder(name):
+        if time.monotonic() >= deadline:
+            return True
+        await asyncio.sleep(_ENTRY_POLL_S)
+    return False
+
+
 async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> str:
     """What may still write an indexed one of `namespaces`, '' when nothing is known to."""
     from server.code.app.index.entry_lock import entry_lease_name
@@ -148,8 +167,8 @@ async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> st
         params={"org": org, "ns": list(namespaces)},
     )
     for ns in sorted(str(r["namespace"]) for r in rows):
-        if await leases.has_live_holder(entry_lease_name(org, ns)):
-            return f"a compiler-tier pass holds the entry lock of {ns!r}"
+        if await _entry_held(entry_lease_name(org, ns)):
+            return f"an ingest pass, a compiler-tier pass or a pin toggle holds {ns!r}'s entry lock"
         if await leases.has_live_holder(refresh_lease_name(org, ns)):
             return f"a code.refresh pass is indexing {ns!r}"
     if rows and (worker := await _pass_begun_before(recorded)):

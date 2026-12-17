@@ -89,6 +89,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(registry, "enabled_workers", enabled_workers)
     monkeypatch.setattr(registry, "enabled_worker_names", lambda: list(world.enabled))
     monkeypatch.setattr(memory_steps, "purge_code_index_by_namespace", purge)
+
+    async def no_succession(org: str, namespace: str) -> int:
+        return 0  # a trunk's handover reads the store registry: its own tests
+
+    monkeypatch.setattr(
+        saga_steps,
+        "code_store_control",
+        lambda *a, **k: SimpleNamespace(succeed_trunk=no_succession),
+    )
     return world
 
 
@@ -292,7 +301,13 @@ async def test_embed_recovery_skips_a_namespace_being_erased(
         return 0
 
     monkeypatch.setattr(w, "_recover_table", fake_recover)
-    await w._run(w.CodeEmbedRecoveryResult())
+    from server.code.domain.index import stores
+
+    stores.set_store_rows([])  # the store registry is read, and holds no store
+    try:
+        await w._run(w.CodeEmbedRecoveryResult())
+    finally:
+        stores.reset_for_tests()
     assert seen and all(r == [("o", "code-b")] for r in seen)
 
 

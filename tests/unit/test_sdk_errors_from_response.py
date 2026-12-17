@@ -181,6 +181,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "READS_LLM_FREE": PreconditionFailed,
     "SESSION_PROTECTION_REQUIRED": PreconditionFailed,
     "OVERLOADED": Overloaded,
+    "INDEXING": BackendUnavailable,  # a code read of a namespace whose chunks this build cannot read
     "RATE_LIMITED": RateLimited,
     "BACKEND_UNAVAILABLE": BackendUnavailable,
     "BACKEND_TIMEOUT": BackendTimeout,

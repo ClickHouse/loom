@@ -22,6 +22,12 @@ class _Repo:
     async def registry_rows(self) -> list[dict[str, Any]]:
         return [dict(r, active=True) for r in self.rows]
 
+    async def store_keys(self) -> list[Any]:
+        return []
+
+    async def store_key(self, key: str) -> Any:
+        return None
+
 
 def _row(classification: str) -> dict[str, Any]:
     return {

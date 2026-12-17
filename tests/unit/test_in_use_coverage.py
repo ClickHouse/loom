@@ -35,6 +35,7 @@ EXEMPT: dict[str, str] = {
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
     "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
+    "loom.code_stores": "an earlier build's registry, loaded once into the keys of loom.control_state, which the in-use check reads",
     "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
     "loom.document_removals": (
         "removal records: an address, its hash and a cause, no content; a record acts only "

@@ -12,6 +12,7 @@ from server.code.domain.index import query_trim
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index import CodeRepo
 from server.core import bm25
+from server.core.errors import IndexingError
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,13 @@ async def _lexical_leg(
                 # the response instead of a trace (int: retrieval_work's type).
                 work["lexical_leg_ms"] = int((time.perf_counter() - t0) * 1000)
                 span_attrs(sp, results=len(rows))
+    except IndexingError:
+        # A member whose shared store this process cannot read is not a degraded leg:
+        # the namespace's chunks are not answerable now, so the answer is INDEXING,
+        # as `code.grep` gives for the same namespace (`server/code/app/store_members`
+        # and `content_store`: "never an empty result", `server/core/errors.py`).
+        # Degrading here would answer "no match" for a namespace that has matches.
+        raise
     except Exception as e:  # noqa: BLE001 — vector-only degrade
         logger.warning("code.search lexical leg failed: %s", e)
         degradations.partial("code_index", "lexical_leg_dropped", e)

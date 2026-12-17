@@ -51,6 +51,7 @@ from typing import Any
 from server.core import (
     cell,
     cell_router,
+    control_state,
     deployment_config,
     election_fence,
     org_registry,
@@ -110,6 +111,9 @@ async def _no_read(_ch: Any) -> None:
 _workers_lease: Callable[[], str] = _no_lease
 _on_beat: Callable[[Any], Awaitable[None]] = _no_read
 _pruned_at = -math.inf  # monotonic counts from boot: a fresh host prunes at once
+# The leader's dead-key sweep runs in its own task, at most one at a time, so it never
+# extends a heartbeat tick.
+_dead_sweep: asyncio.Task[None] | None = None
 # (monotonic read time, the live rows of this deployment); None = never read.
 _live: tuple[float, list[dict[str, Any]]] | None = None
 _live_seq = 0
@@ -423,7 +427,8 @@ async def _prune(ch: Any, term: Term) -> None:
     """Drop the KeeperMap keys of processes gone an hour, but the newest of each schema
     version: `read_below` tells from it when an older build last ran, however long ago
     that was; and under the Postgres authority the cell rows an hour old, fenced by the
-    leader's `term`. Leader only."""
+    leader's `term`. Leader only. Also starts the dead-key sweep on the same ten-minute
+    clock: its own task, at most one at a time."""
     global _pruned_at
     if time.monotonic() - _pruned_at < _PRUNE_EVERY_S:
         return
@@ -442,6 +447,7 @@ async def _prune(ch: Any, term: Term) -> None:
     if pg.enabled():
         # In a task of its own, as the reader sweep: a pool wait holds no beat.
         create_deferred_task(_sweep_cell_rows(term), name="cell-heartbeat-sweep")
+    _start_dead_sweep(ch, term)  # the same clock, its own task, bounded per pass
 
 
 async def _sweep_cell_rows(term: Term) -> None:
@@ -450,6 +456,28 @@ async def _sweep_cell_rows(term: Term) -> None:
             await pg.execute(_SWEEP_CELL_ROWS, PRUNE_AFTER_S, *election_fence.fence_args())
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("cell heartbeat sweep failed: %s", e)
+
+
+async def _sweep_dead_keys(ch: Any, term: Term) -> None:
+    with query_tag(QUERY_TAG):
+        try:
+            # The beat's captured term travels into the sweep: its Postgres deletes are
+            # fenced by it in their own statement, so a sweep that outlives its term —
+            # this process lost the election while its detached pass ran — writes nothing.
+            await control_state.sweep_dead(ch, term=term)
+        except Exception as e:  # noqa: BLE001 — a later sweep retries
+            log.warning("control state sweep failed: %s", e)
+
+
+def _start_dead_sweep(ch: Any, term: Term) -> None:
+    """Bound the dead-key sweep off the heartbeat: its own task, no overlap, started on
+    the leader's ten-minute prune clock (`_prune`), in the beat's captured `term`."""
+    global _dead_sweep
+    if not control_state.dead_prefixes():
+        return
+    if _dead_sweep is not None and not _dead_sweep.done():
+        return
+    _dead_sweep = detached_task(_sweep_dead_keys(ch, term), name="loom-control-state-sweep")
 
 
 async def tick(ch: Any, *, term: Term | None) -> None:
@@ -481,7 +509,8 @@ async def tick(ch: Any, *, term: Term | None) -> None:
         return
     if live is not None:
         await deployment_config.publish(ch, live=live, published_by=_label)
-        await _prune(ch, term)  # each table's sweep catches its own failure
+        # Each table's sweep catches its own failure; starts the dead sweep.
+        await _prune(ch, term)
     org_registry.sweep_readers(term)  # Postgres, in a task of its own
 
 
@@ -530,6 +559,9 @@ async def start(
 
 # A shutdown's stop write gets this long: past it the row ages out instead.
 STOP_S = 5.0
+# Shutdown's drain window for the sweep task: past it `stop` writes the stop row
+# whatever the sweep is still doing (a cancelled sweep stuck in its read).
+SWEEP_DRAIN_S = 5.0
 # The lifespan's shutdown drains (supervisor, write drains, judge, scores,
 # emitter, HTTP pool) together get at most this, counted from before the stop
 # write; participant retirement and the client close run after it whatever
@@ -538,11 +570,37 @@ STOP_S = 5.0
 SHUTDOWN_DRAIN_BUDGET_S = 40.0
 
 
+async def _drain_dead_sweep() -> None:
+    """Cancel and await the sweep task this process started, so shutdown does not run it
+    into a closed pool — and drain the deletes it abandoned alive at a page bound: they
+    are separate tasks, so cancelling the sweep task alone would leave them running."""
+    global _dead_sweep
+    task, _dead_sweep = _dead_sweep, None
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:  # noqa: BLE001 — shutdown goes on
+            log.warning("control state sweep not drained: %s: %s", type(e).__name__, e)
+    await control_state.drain_dead_deletes()
+
+
 async def stop(ch: Any) -> None:
     """Mark this process's row stopped, so it stops counting at once; best effort,
-    within `STOP_S`."""
+    within `STOP_S`. The sweep task gets `SWEEP_DRAIN_S` to drain: past that the stop
+    write goes on whatever the sweep is still awaiting."""
     from server.core.ch import statement_timeout
 
+    # `wait` bounds the drain without cancelling it: a sweep stuck in an
+    # uninterruptible read swallows a cancel, so a cancel would never land and the
+    # bound would never fire. A drain still pending at the deadline is left to
+    # finish on its own; the stop write goes on.
+    drain = asyncio.create_task(_drain_dead_sweep(), name="loom-sweep-drain")
+    done, _ = await asyncio.wait({drain}, timeout=SWEEP_DRAIN_S)
+    if not done:  # shutdown goes on: the stop write is not held by the sweep
+        log.warning("control state sweep not drained in %ss: the stop write goes on", SWEEP_DRAIN_S)
     try:
         async with asyncio.timeout(STOP_S):
             with query_tag(QUERY_TAG), statement_timeout(STOP_S), heartbeat_slot():
@@ -552,13 +610,14 @@ async def stop(ch: Any) -> None:
 
 
 def _reset_for_tests() -> None:
-    global _live, _live_seq, _live_cached_seq, _pruned_at, _on_beat, _cell_beating
+    global _live, _live_seq, _live_cached_seq, _pruned_at, _on_beat, _cell_beating, _dead_sweep
     _live = None
     _cell_beating = None
     _live_seq = 0
     _live_cached_seq = 0
     _pruned_at = -math.inf
     _on_beat = _no_read
+    _dead_sweep = None
 
 
 __all__ = [

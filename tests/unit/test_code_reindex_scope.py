@@ -55,6 +55,39 @@ def test_a_namespace_no_entry_indexes_is_refused_and_nothing_is_written(
     assert store.written == []
 
 
+@pytest.mark.seeding_read
+def test_a_watermark_move_during_a_seed_is_refused(
+    store: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review round's manual watermark: the branch sat in HEAL with no watermark and code.reindex
+    moved the head — `seeding` flipped true→false while the phase still held copied
+    rows. The move is a publication: it waits for the seed like every other read, and
+    it writes nothing."""
+    from server.code.app.index import seed_state
+    from server.code.store import index as store_mod
+    from server.core.control_state import Versioned
+    from server.core.errors import BackendUnavailableError
+
+    async def read_many(pairs: list[tuple[str, str]]) -> list[Versioned]:
+        return [
+            Versioned(seed_state.key_for(o, n), 3, "e1", "", {"phase": "heal"}) for o, n in pairs
+        ]
+
+    class _State:
+        async def state_versions(
+            self, pairs: list[tuple[str, str]], keys: list[str]
+        ) -> dict[tuple[str, str], dict[str, tuple[str, int]]]:
+            return {(o, n): {} for o, n in pairs}  # no watermark: the HEAL holds rows back
+
+    monkeypatch.setattr(seed_state, "read_many", read_many)
+    monkeypatch.setattr(store_mod, "CodeRepo", lambda: _State())
+    with pytest.raises(BackendUnavailableError, match="code-a"):
+        asyncio.run(
+            admin.handle_code_reindex(CodeReindexInput(org="o", namespace="code-a", git_head=HEAD))
+        )
+    assert store.written == [], "the watermark of a seeding branch is not the operator's to move"
+
+
 def test_the_entrys_namespace_moves_its_watermark(store: _Repo) -> None:
     out = asyncio.run(
         admin.handle_code_reindex(CodeReindexInput(org="o", namespace="code-a", git_head=HEAD))

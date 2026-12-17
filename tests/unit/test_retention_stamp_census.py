@@ -35,12 +35,45 @@ STAMPED_SITES = {
 COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_staging"): "a Postgres staging table",
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
+    ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
     ("server/code/store/index/prefix_twin.py", "fill_sql"): "a code index table",
+    ("server/code/store/index/seed_copy.py", "seed_copy_table"): (
+        "a code index table's rows copied to another namespace: every column, the stamps "
+        "included, comes from the source row"
+    ),
+    ("server/code/store/index/seed_copy.py", "seed_discard"): (
+        "a code index table's own rows rewritten as tombstones: every column, the stamps "
+        "included, comes from the source row"
+    ),
+    ("server/code/store/index/seed_copy.py", "seed_retire_chunks"): (
+        "a chunk table's own rows rewritten as tombstones: every column, the stamps "
+        "included, comes from the source row"
+    ),
+    ("server/code/store/index/store_reclaim.py", "copy_member_out"): (
+        "a code index table's rows copied from the store into the member's own namespace: "
+        "every column, the stamps included, comes from the source row"
+    ),
+    ("server/code/store/index/store_reclaim.py", "recompute_store_stats"): (
+        "the store's lexical statistics: counts of terms, no row of a stamped table"
+    ),
+    ("server/code/store/index/store_publish.py", "publish_store_rows"): (
+        "a code index table's rows copied into the repository's store: every column, the "
+        "stamps included, comes from the source row"
+    ),
+    ("server/code/store/index/store_publish.py", "publish_member_rows"): (
+        "the member rows of a code store: names and lines of rows the member holds, no "
+        "content and no stamp column"
+    ),
+    ("server/code/store/index/store_publish.py", "publish_member_tombstones"): (
+        "the member rows of a code store rewritten as tombstones: every column comes from "
+        "the source row"
+    ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_command_with"): "the embedded client under ch.insert",
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",
     ("server/core/instances.py", "<module>"): "Postgres cell heartbeats",
     ("server/core/leases.py", "<module>"): "the lease table",
+    ("server/core/instances.py", "<module>"): "the Postgres cell heartbeat upsert",
     ("server/core/namespace_write_marks.py", "<module>"): "the write-mark keys",
     ("server/core/schema/pg_migrate.py", "_record_online"): "the Postgres migration ledger",
     ("server/core/schema/pg_migrate.py", "_apply"): "the Postgres migration ledger",
@@ -65,6 +98,10 @@ COMPUTED_TARGETS = {
     ("server/insights/store/provider_target.py", "_insert_patches"): "provider tables",
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
+    ("server/knowledge/store/discussion_turns.py", "<module>"): (
+        "a transcript turn map's own rows relinked in place in the same (org, namespace): "
+        "every column, the stamps included, comes from the source row"
+    ),
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
     ("server/knowledge/store/discussion_turns.py", "<module>"): (
         "a recording link change copies the turn map in the same namespace"

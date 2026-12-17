@@ -141,10 +141,11 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     assert set(out) == set(erasure_census.census_tables("namespace"))
     # every namespace-scoped substrate, entity, identity, cache, chunk-link and code table,
     # the spelling counts, the org's instance transfers, the lineage edges of mined
-    # decisions, their review records, the turn maps of meeting and chat documents, the
-    # close marks of workstream briefs, the suggestion jobs, suggestions and rejections,
-    # the sources' exclusion rules, and the speaker suppression entries
-    assert len(out) == 148 and sum(out.values()) == 0
+    # decisions, their review records, the turn maps of meeting and chat documents, the seed
+    # documents, the close marks of workstream briefs, the suggestion jobs, suggestions and
+    # rejections, the source exclusion rules, the speaker suppression entries, and the
+    # multi-branch store's chunk-member and term-statistics tables
+    assert len(out) == 151 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql

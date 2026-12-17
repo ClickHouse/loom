@@ -383,6 +383,7 @@ def test_refine_touches_only_what_presence_floored() -> None:
 class _Cfg:
     def __init__(self, ns: str, branch: str, repo: str = "ClickHouse/ClickHouse") -> None:
         self.namespace, self.git_branch, self.repo, self.org = ns, branch, repo, ORG
+        self.store_member = False
 
 
 class _Repo:
@@ -730,3 +731,14 @@ def test_a_read_at_its_cap_is_no_verdict() -> None:
     ]
     d = pp.decide(many, [_chunk("src/f0.cpp", SYM, "void f() {}")])
     assert (d.verdict, d.reason) == ("", "read_truncated")
+
+
+@pytest.fixture(autouse=True)
+def _nothing_is_seeding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The seed state is the store's: no namespace here is being built from a base."""
+    from server.code.app import common
+
+    async def none(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(common, "seeding_each", none)

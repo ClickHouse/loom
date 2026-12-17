@@ -89,7 +89,12 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
     read is refused (403): the refusal names each member `code.repos` lists to the caller
     as request-only and counts the ones it hides. Members no longer indexed are skipped.
     A gate that cannot decide lists its member request-only or hides it, so the group is
-    refused: this path fails closed."""
+    refused: this path fails closed. Once the caller reads every member, each must be
+    published (`common.require_published`): the transport gate checks only the namespace
+    the request names, and a member a build from a base is still seeding holds rows copied
+    for the copier. A chunk read of a member whose code store this process cannot name
+    answers INDEXING, as one naming the namespaces does. An unreadable member is refused
+    first, so a caller is never told the state of one it may not read."""
     from server.code.app.repos import listing_gates
 
     rec = await resolve(org, group)
@@ -110,6 +115,11 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
         err = await scope_refusal(text, Role.VIEWER, org, *refused)
         err.extra.update(repo_group=rec.repo_group, request_access=named, hidden_members=hidden)
         raise err
+    from server.code.app.common import require_published
+    from server.code.app.store_members import refuse_store_member_reads
+
+    refuse_store_member_reads(op, org, configured)
+    await require_published(org, configured)
     return configured
 
 

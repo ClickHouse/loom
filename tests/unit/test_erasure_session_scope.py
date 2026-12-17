@@ -40,6 +40,15 @@ from server.memory.store import code_links, conflict_resolver, refusals
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 from tests.unit.erasure_saga_stub import saga_runner
 
+
+def _ddl(table: str) -> str:
+    """The table as schema.sql has it; a KeeperMap table as a plain MergeTree for local."""
+    return ddl(table).replace(
+        "ENGINE = KeeperMap('/loom/control_state')\nPRIMARY KEY key",
+        "ENGINE = MergeTree\nORDER BY key",
+    )
+
+
 ORG = "o"
 NS = "team"
 # The steps a ClickHouse-only session saga runs.
@@ -226,7 +235,7 @@ async def test_teammate_intake_not_fenced(tmp_path: Path) -> None:
     """While a session saga runs, a write of another session of the namespace, or of
     another namespace, passes; a late write of the session itself (a replay of its turns)
     waits, so the saga leaves no evidence behind."""
-    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    ch = KeptCH(tmp_path, _ddl("memory_refusals"), _ddl("erasure_requests"))
     await _open_session_saga(ch, _scope())
     await refusals.check_clickhouse(ch, [_policy_row("s2")])
     await refusals.check_clickhouse(ch, [_policy_row("s1", namespace="other")])
@@ -239,7 +248,7 @@ async def test_teammate_intake_not_fenced(tmp_path: Path) -> None:
 async def test_other_namespace_sagas_never_fill_the_page(tmp_path: Path) -> None:
     """The ClickHouse ledger read leaves out other namespaces' session sagas, so any number
     of them lets a write through."""
-    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    ch = KeptCH(tmp_path, _ddl("memory_refusals"), _ddl("erasure_requests"))
     await ch.execute(
         "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status)"
         " SELECT generateUUIDv4(number), 'o', 'session',"
@@ -254,7 +263,7 @@ async def test_other_namespace_sagas_never_fill_the_page(tmp_path: Path) -> None
 async def test_a_finished_session_saga_stops_fencing(tmp_path: Path) -> None:
     """The ledger read filters scope before FINAL and status after it: a saga whose newest
     checkpoint is `completed` holds back nothing, though an older one was `in_progress`."""
-    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    ch = KeptCH(tmp_path, _ddl("memory_refusals"), _ddl("erasure_requests"))
     await ch.execute(
         "INSERT INTO loom.erasure_requests"
         " (id, org, scope_type, scope_value, requester, status, version)"
@@ -312,7 +321,7 @@ async def test_unfinished_reaching_skips_session_rows() -> None:
 async def test_session_saga_does_not_pause_conflict_resolver(tmp_path: Path) -> None:
     """Nor the projection repair, which reads the same orgs, nor the code-link and
     instruction sweeps: a session saga removes no memory row."""
-    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    ch = KeptCH(tmp_path, _ddl("erasure_requests"))
     await _open_session_saga(ch, _scope())
     assert not await conflict_resolver.under_erasure(ORG, ch=ch)  # type: ignore[arg-type]
     assert await code_links.erasing_orgs(ch, [ORG]) == set()  # type: ignore[arg-type]
@@ -328,7 +337,7 @@ async def test_session_saga_does_not_pause_conflict_resolver(tmp_path: Path) -> 
 async def test_the_answer_cache_and_originals_never_wait_for_a_session_saga(
     tmp_path: Path,
 ) -> None:
-    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    ch = KeptCH(tmp_path, _ddl("erasure_requests"))
     await _open_session_saga(ch, _scope())
     assert await erasure_ledger.unfinished_since(ORG, since_s=0, margin_s=0, ch=ch) == []  # type: ignore[arg-type]
 
@@ -346,7 +355,7 @@ async def test_a_session_saga_never_holds_back_a_collection_write() -> None:
 async def test_an_export_skips_a_straggler_session_checkpoint(tmp_path: Path) -> None:
     """An export refuses an unfinished session delete only for the 6 days its row is read:
     an older `in_progress` checkpoint is one its TTL left behind the terminal row."""
-    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    ch = KeptCH(tmp_path, _ddl("erasure_requests"))
     await _open_session_saga(ch, _scope(), days_ago=6 + 1 / 24)
     assert await instance_export._erasures(ch, [ORG]) == []
     await _open_session_saga(ch, _scope(session_id="s2"), days_ago=1)
@@ -379,7 +388,7 @@ async def test_the_session_census_counts_the_session_s_rows_only(tmp_path: Path)
     ch = KeptCH(
         tmp_path,
         "SET enable_quantized_codec = 1",
-        *[ddl(t.removeprefix("loom.")) for t in tables],
+        *[_ddl(t.removeprefix("loom.")) for t in tables],
     )
     # An embedding row needs a vector of the codec's width; a job row needs an enqueue
     # time, as an insert drops a row already past its TTL.
@@ -600,7 +609,7 @@ async def test_open_session_saga_keeps_name_in_use(tmp_path: Path) -> None:
     async def in_use(status: str, *, days_ago: float, namespace: str = NS) -> bool:
         ch = KeptCH(
             tmp_path / f"{status}-{days_ago}-{namespace}",
-            *[ddl(t.removeprefix("loom.")) for t in namespace_census.STATE_TABLES],
+            *[_ddl(t.removeprefix("loom.")) for t in namespace_census.STATE_TABLES],
         )
         await ch.execute(
             "INSERT INTO loom.erasure_requests"

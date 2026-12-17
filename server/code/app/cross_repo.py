@@ -47,17 +47,20 @@ from server.code.domain.index.epistemic import (
     CAUSE_CROSS_REPO_NOT_SEARCHED,
     CAUSE_DEADLINE,
     CAUSE_DEPLOYMENT_UNKNOWN,
+    CAUSE_LINES_UNAVAILABLE,
+    CAUSE_ROUTES_UNAVAILABLE,
     CAUSE_TRUNCATED,
     Envelope,
 )
 from server.code.domain.index.grep_plan import MIN_LITERAL_BYTES
 from server.code.domain.index.remote import repo_key
+from server.code.domain.repo_groups import named_group
 from server.code.domain.spread import round_robin_by_file
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.store.index import CodeRepo
 from server.code.store.index.contracts import FACET_ROWS_LIMIT
 from server.core.ch import shared_work, statement_timeout, stops_when_cut
-from server.core.errors import BackendTimeoutError, ValidationError
+from server.core.errors import BackendTimeoutError, IndexingError, ValidationError
 from server.core.ttl_cache import TtlCache
 from server.embedding.embedder import served_model_label
 from server.observability import degradations
@@ -111,6 +114,7 @@ _NO_KEYS = (
     "target; the index does not see a route it skipped, such as one in a file it could "
     "not fully parse"
 )
+_NO_ROUTES = "; the registration lines of the target's namespace are not readable yet"
 _NO_KEYS_CUT = (
     "the index holds no HTTP route, IDL type or method, or published package for the "
     f"first {MAX_TARGETS} targets, and the rest were not keyed; the index does not see a "
@@ -203,7 +207,7 @@ async def side_for(
     runs first, so a caller never learns the members of a group it cannot use. Without
     it, a side that runs the not-searched check, unless `op` is code.callees or
     `check_unsearched` is False (a reader that cannot act on its cause)."""
-    group = repo_group.strip()
+    group = named_group(repo_group)
     if not group:
         return Side(active=check_unsearched and op != "code.callees")
     if op == "code.callees":
@@ -375,6 +379,7 @@ async def target_keys(
     targets: list[dict[str, Any]],
     *,
     registration: bool,
+    unavailable: set[str] | None = None,
 ) -> tuple[dict[str, contracts.Match], bool]:
     """The consumer keys, each with its match, of at most `MAX_TARGETS` targets
     (definition rows) in `ns`: the routes served inside their spans, the IDL names
@@ -384,7 +389,9 @@ async def target_keys(
     With `registration`, a handler whose route is registered elsewhere (an Express
     `router.get(path, handler)`, a Django `path(...)`, a Laravel `Route::get(path,
     [Controller::class, 'method'])`) also takes that route's keys when no route is served
-    inside a span."""
+    inside a span. That lookup reads source lines of `ns`; when they answer INDEXING the
+    handler's route is not keyed, `ns` is added to `unavailable` and the other keys are
+    returned (without the set the error stands)."""
     cut = len(targets) > MAX_TARGETS
     targets = targets[:MAX_TARGETS]
     paths = sorted({str(t.get("path") or "") for t in targets} - {""})
@@ -396,7 +403,12 @@ async def target_keys(
     )
     routes, idl, packages = contracts.target_keys_at(targets, facets, exports)
     if registration and not routes and any(t.get("kind") in _HANDLER_KINDS for t in targets):
-        routes = await _registered_routes(repo, org, ns, targets)
+        try:
+            routes = await _registered_routes(repo, org, ns, targets)
+        except IndexingError:
+            if unavailable is None:
+                raise
+            unavailable.add(ns)
     keys, capped = contracts.capped_keys(routes, idl, packages)
     return keys, cut or capped
 
@@ -754,7 +766,10 @@ async def callers_leg(
     """The sites in the group's other members that call `targets` (in `ns`) through a
     contract, with each site's line, the rows shown per member and the causes of a lookup
     that ran: `deployment_unknown`, `contract_match` with rows, `truncated` when a cap cut
-    something, and `calls_not_extracted:<member>` for a member holding no consumer row.
+    something, `calls_not_extracted:<member>` for a member holding no consumer row, and
+    `lines_unavailable:<member>` for one whose sites are shown without their line (its
+    chunks answer INDEXING), and `routes_unavailable:<namespace>` when `ns`'s registration
+    lines answer INDEXING, so a handler registered away from its definition is not keyed.
     The caps are the rows' (`_pick`), the targets' and the keys' (`target_keys`), and the
     changed IDL files' (`idl_targets`, which the caller passes as `cut`). With no other
     repository there is no lookup and no cause; with no key, no lookup, and `truncated`
@@ -762,15 +777,19 @@ async def callers_leg(
     others = _others(ns, members, _repositories(org, members))
     if not others:
         return CrossRepoBlock(rows=[], per_member={}, truncated=False, causes=[], note=_NO_OTHER)
-    keys, capped = await target_keys(repo, org, ns, targets, registration=True)
+    no_routes: set[str] = set()
+    keys, capped = await target_keys(
+        repo, org, ns, targets, registration=True, unavailable=no_routes
+    )
     cut = cut or capped
+    unread = [f"{CAUSE_ROUTES_UNAVAILABLE}:{m}" for m in sorted(no_routes)]
     if not keys:
         return CrossRepoBlock(
             rows=[],
             per_member={},
             truncated=cut,
-            causes=[CAUSE_TRUNCATED] if cut else [],
-            note=_NO_KEYS_CUT if cut else _NO_KEYS,
+            causes=[*([CAUSE_TRUNCATED] if cut else []), *unread],
+            note=(_NO_KEYS_CUT if cut else _NO_KEYS) + (_NO_ROUTES if unread else ""),
         )
     matched, covered = await asyncio.gather(
         repo.match_contract_keys(org, list(others), sorted(keys)),
@@ -785,7 +804,13 @@ async def callers_leg(
     truncated = truncated or cut
     model = served_model_label(settings.embedding_model)
     sites = [(str(r["namespace"]), str(r["path"]), int(r["line"])) for r in picked]
-    files = _by_file(await repo.site_lines(org, model, sites) if sites else [], "namespace", "path")
+    # A member whose chunks cannot be read yet keeps its sites, without the line.
+    unavailable: set[str] = set()
+    files = _by_file(
+        await repo.site_lines(org, model, sites, unavailable=unavailable) if sites else [],
+        "namespace",
+        "path",
+    )
     rows = [
         CrossRepoRow(
             namespace=m,
@@ -810,6 +835,8 @@ async def callers_leg(
         CAUSE_DEPLOYMENT_UNKNOWN,
         *([CAUSE_TRUNCATED] if truncated else []),
         *(f"{CAUSE_CALLS_NOT_EXTRACTED}:{m}" for m in missing),
+        *(f"{CAUSE_LINES_UNAVAILABLE}:{m}" for m in sorted(unavailable)),
+        *unread,
     ]
     return CrossRepoBlock(
         rows=rows,

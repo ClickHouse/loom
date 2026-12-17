@@ -1620,6 +1620,39 @@ async def _rollback(conn: Any, tx: Any) -> None:
 _ADDS_ROWS = re.compile(r"\b(?:INSERT|MERGE)\b")
 
 
+# A check the control-state contract sets around its writes: run once the connection is
+# out of the pool and immediately before the statement is sent, so a fenced write is
+# refused at dispatch whatever a pool checkout or a tombstone read awaited. A nested
+# block COMPOSES (the outer check runs first), so a deadline fence set inside a lease
+# fence consults both — the same contract `ch.checked_attempts` holds.
+_send_check: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar(
+    "pg_send_check", default=None
+)
+
+
+@contextmanager
+def send_check(check: Callable[[], None]) -> Iterator[None]:
+    outer = _send_check.get()
+    if outer is not None:
+
+        def composed() -> None:
+            outer()
+            check()
+
+    else:
+        composed = check
+    token = _send_check.set(composed)
+    try:
+        yield
+    finally:
+        _send_check.reset(token)
+
+
+def _check_send() -> None:
+    if (check := _send_check.get()) is not None:
+        check()
+
+
 def _check_write(sql: str) -> None:
     # The clock first: the text is searched only once the deadline has passed.
     if write_deadline.passed() and _ADDS_ROWS.search(sql):
@@ -1630,6 +1663,7 @@ async def fetch(sql: str, *args: Any) -> list[Any]:
     _check_write(sql)
     async with connection() as conn:
         try:
+            _check_send()  # past a pool checkout: the fence decides at dispatch
             return list(await conn.fetch(sql, *args))
         except Exception as e:
             _raise_if_unavailable(e)
@@ -1734,6 +1768,7 @@ async def execute(sql: str, *args: Any) -> str:
     _check_write(sql)
     async with connection() as conn:
         try:
+            _check_send()  # past a pool checkout: the fence decides at dispatch
             return str(await conn.execute(sql, *args))
         except Exception as e:
             _raise_if_unavailable(e)

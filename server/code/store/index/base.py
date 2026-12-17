@@ -16,6 +16,7 @@ from server.code.domain.index.state import (
     IndexState,
     StateEntry,
 )
+from server.code.store.index import content_store
 from server.code.store.index.repair_evidence import capture_written_rows
 from server.code.store.index.rows import (
     _TABLE_COLS,
@@ -71,6 +72,22 @@ class CodeRepoBase:
         with _fenced():
             await self._ch.insert(table, rows)
 
+    async def chunk_query_all(
+        self, org: str, ns: str, sql: str, params: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """`sql`, a read of `ns`'s chunk rows, as `ns` reads them: unchanged for a
+        namespace with its own content; through its view of the store for a member of
+        a multi-branch repository (`content_store`)."""
+        src = await content_store.chunk_source(org, ns)
+        return await self._ch.query_all(*src.bind(sql, params))
+
+    async def chunk_query_one(
+        self, org: str, ns: str, sql: str, params: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """`chunk_query_all` for a statement that returns at most one row."""
+        src = await content_store.chunk_source(org, ns)
+        return await self._ch.query_one(*src.bind(sql, params))
+
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         if not rows:
             return
@@ -120,6 +137,24 @@ class CodeRepoBase:
             {"org": org, "ns": ns, "key": key},
         )
         return str(row["state_value"] or "") if row else None
+
+    async def get_state_row(self, org: str, ns: str, key: str) -> tuple[str, int]:
+        """The `key` row's value AND its version, `("", 0)` when the namespace has no
+        such row. A conditional write pins on this version when the caller must tell a
+        row it read from a row that was rewritten with the same value since: a resumed
+        build from the same base legitimately carries identical values, and a value
+        match alone would clear what it just wrote."""
+        row = await self._ch.query_one(
+            """
+            SELECT state_value, version FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key = {key:String}
+            """,
+            {"org": org, "ns": ns, "key": key},
+        )
+        if not row:
+            return ("", 0)
+        return (str(row["state_value"] or ""), int(row["version"]))
 
     async def state_generation(self, org: str, ns: str) -> int:
         """The sum of the versions of the namespace's live state rows, one per key, 0
@@ -171,6 +206,59 @@ class CodeRepoBase:
             {"org": org, "ns": ns, "keys": keys},
         )
         return {str(r["state_key"]): str(r["state_value"] or "") for r in rows}
+
+    async def state_details(
+        self, pairs: list[tuple[str, str]], keys: list[str]
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        """For each (org, namespace) of `pairs`, the `keys` rows' details, one statement;
+        a key with no row is left out. The detail names who wrote the row — a build's
+        publication (`seeded`/`bootstrap`) or an operator's `code.reindex` — so a reader
+        can tell a published head from a manual watermark moved mid-seed."""
+        if not pairs:
+            return {}
+        rows = await self._ch.query_all(
+            """
+            SELECT org, namespace, state_key, detail
+            FROM loom.code_index_state FINAL
+            WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
+              AND state_key IN {keys:Array(String)}
+            """,
+            {"pairs": [(str(o), str(n)) for o, n in pairs], "keys": keys},
+        )
+        out: dict[tuple[str, str], dict[str, str]] = {(str(o), str(n)): {} for o, n in pairs}
+        for r in rows:
+            out.setdefault((str(r["org"]), str(r["namespace"])), {})[str(r["state_key"])] = str(
+                r["detail"] or ""
+            )
+        return out
+
+    async def state_versions(
+        self, pairs: list[tuple[str, str]], keys: list[str]
+    ) -> dict[tuple[str, str], dict[str, tuple[str, int]]]:
+        """For each (org, namespace) of `pairs`, the `keys` rows as (value, version), one
+        statement; a key with no row is left out and a namespace with none maps to {}. The
+        version is the row's own: it moves with every write to that key, so a reader that
+        keeps it can tell a key written again since from one that never moved."""
+        if not pairs:
+            return {}
+        rows = await self._ch.query_all(
+            """
+            SELECT org, namespace, state_key, state_value, version
+            FROM loom.code_index_state FINAL
+            WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
+              AND state_key IN {keys:Array(String)}
+            """,
+            {"pairs": [(str(o), str(n)) for o, n in pairs], "keys": keys},
+        )
+        out: dict[tuple[str, str], dict[str, tuple[str, int]]] = {
+            (str(o), str(n)): {} for o, n in pairs
+        }
+        for r in rows:
+            out.setdefault((str(r["org"]), str(r["namespace"])), {})[str(r["state_key"])] = (
+                str(r["state_value"] or ""),
+                int(r["version"] or 0),
+            )
+        return out
 
     async def tier_records(self, prefix: str) -> list[dict[str, Any]]:
         """Every `prefix` record (the tier-health family) as (org, namespace, tier) and,
@@ -438,6 +526,136 @@ class CodeRepoBase:
                     " SETTINGS lightweight_deletes_sync = 2",
                     params={"org": org, "ns": ns, "keys": part},
                 )
+
+    async def set_state_if(
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        expect: str,
+        value: str,
+        detail: str = "",
+        expect_version: int | None = None,
+        expect_detail: str | None = None,
+        at_version: int | None = None,
+    ) -> bool:
+        """Write the `key` row only while it still reads `expect`, at a version past its
+        newest row; True when this write's row landed. The filter is the INSERT's own
+        WHERE — the check of the current value and the insert are one conditional
+        single-statement write, so a value written after the caller's read is never
+        overwritten, and the publication's watermark write is a compare-and-set like the
+        clears, not a read followed by a separate write. A missing row reads as the empty
+        value: writing over a cleared or never-written watermark expects the empty
+        string. With `expect_version` (from `get_state_row`) the filter also pins the
+        row's version: a row rewritten with the same value since the read no longer
+        matches, so a same-value write by a resumed pass cannot clear what another pass
+        legitimately wrote. With `expect_detail` the filter also pins the row's detail:
+        a same-value row of another detail — a full build republishing the same head
+        under its own detail — is not the caller's row either. The read-back only
+        reports whether this write's row landed (its own version, its own value, its
+        own detail: a lagging same-value row — of another detail, or of this one
+        written by the pass this filter refused — is not read as ours); the write's
+        own filter never reads. With `at_version` the caller names the version the
+        write must land at — a publication that must hand its version to a later undo
+        — and the filter refuses the insert once a newer row has landed above it."""
+        version = (
+            at_version
+            if at_version is not None
+            else await next_version(
+                self._ch,
+                "loom.code_index_state",
+                {"org": org, "namespace": ns, "state_key": key},
+            )
+        )
+        key_where = "org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}"
+        with _fenced():
+            await self._ch.execute(
+                f"INSERT INTO loom.code_index_state "
+                f"(org, namespace, state_key, state_value, detail, updated_at, version) "
+                f"SELECT {{org:String}}, {{ns:String}}, {{key:String}}, {{value:String}}, "
+                f"{{detail:String}}, now64(9), {{v:UInt64}} "
+                f"WHERE ifNull((SELECT state_value FROM loom.code_index_state FINAL "
+                f"WHERE {key_where} LIMIT 1), '') = {{expect:String}}"
+                + (
+                    f" AND ifNull((SELECT version FROM loom.code_index_state FINAL "
+                    f"WHERE {key_where} LIMIT 1), 0) = {{expect_version:UInt64}}"
+                    if expect_version is not None
+                    else ""
+                )
+                + (
+                    f" AND ifNull((SELECT detail FROM loom.code_index_state FINAL "
+                    f"WHERE {key_where} LIMIT 1), '') = {{expect_detail:String}}"
+                    if expect_detail is not None
+                    else ""
+                )
+                + (
+                    f" AND ifNull((SELECT max(version) FROM loom.code_index_state FINAL "
+                    f"WHERE {key_where}), 0) < {{v:UInt64}}"
+                    if at_version is not None
+                    else ""
+                ),
+                params={
+                    "org": org,
+                    "ns": ns,
+                    "key": key,
+                    "value": value,
+                    "detail": detail,
+                    "v": version,
+                    "expect": expect,
+                    **({"expect_version": expect_version} if expect_version is not None else {}),
+                    **({"expect_detail": expect_detail} if expect_detail is not None else {}),
+                },
+            )
+            row = await self._ch.query_one(
+                f"SELECT max(version) AS v FROM loom.code_index_state FINAL WHERE {key_where} "
+                f"AND state_value = {{value:String}} AND detail = {{detail:String}} "
+                f"AND version = {{v:UInt64}}",
+                params={
+                    "org": org,
+                    "ns": ns,
+                    "key": key,
+                    "value": value,
+                    "detail": detail,
+                    "v": version,
+                },
+            )
+        return row is not None and int(row["v"]) >= version
+
+    async def next_state_version(self, org: str, ns: str, key: str) -> int:
+        """The version a conditional write of the `key` row would take now: a caller
+        that must name its own version to a later undo reads it before the write."""
+        return await next_version(
+            self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
+        )
+
+    async def clear_state_if(
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        expect: str,
+        expect_version: int | None = None,
+        expect_detail: str | None = None,
+    ) -> None:
+        """Clear the `key` row while it still reads `expect`: the conditional clear a
+        delayed pass uses to return a watermark it read. The clear writes the empty
+        value through `set_state_if` — the same conditional single-statement write, one
+        newest row per key, no lightweight delete whose merge the reader would have to
+        wait for. A value written after that read is another pass's watermark, and its
+        newest row no longer matches the write's filter, so it stands. With
+        `expect_version` (the version the caller's own write landed at) even a
+        republished SAME value is refused: the later row carries a newer version; with
+        `expect_detail` (the detail the caller's own write landed at) a republished
+        same value under another detail is refused even at a matching version."""
+        await self.set_state_if(
+            org,
+            ns,
+            key,
+            expect,
+            "",
+            expect_version=expect_version,
+            expect_detail=expect_detail,
+        )
 
     async def rewrite_state(
         self, org: str, ns: str, key: str, value: str, detail: str = ""

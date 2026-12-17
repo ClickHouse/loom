@@ -12,6 +12,7 @@ from server.code.app.search.state import _POOL, _model_name
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index import CodeRepo
+from server.core.errors import IndexingError
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
@@ -161,6 +162,10 @@ async def _vector_leg_rows(
                     # served model's rows (track_path reads those)
                     qvec = None
         except customer.HOLDS:
+            raise
+        except IndexingError:
+            # Same answer the lexical leg gives and `code.grep` gives this namespace:
+            # the shared store needs time, not another leg (`errors.IndexingError`).
             raise
         except Exception as e:  # noqa: BLE001 — lexical-only degrade
             logger.warning("code.search vector leg failed: %s", e)

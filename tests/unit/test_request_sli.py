@@ -1451,6 +1451,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),
+        # A base whose grant cannot be read answers 503 (BACKEND_UNAVAILABLE), which the
+        # request's row already counts as the server's.
+        ("server/code/app/branch_base.py", "_readable", never),
+        # The pairs the publication gate checks are the ones the caller reads; one it cannot
+        # read, or whose grant could not be verified, is left to its handler, which refuses it.
+        ("server/transport/gates.py", "_readable", never),
         # A document is served either way; this picks what a writer reads of its drafts:
         # the other authors' drafts, the marks an open draft clears and what publishing
         # the named draft does. An unread writer check marks where it alone withholds the

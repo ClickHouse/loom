@@ -17,6 +17,7 @@ from server.code.app.index.pass_budget import (
     git_text_source,
 )
 from server.code.app.index.pass_commit import _ingest_commit
+from server.code.store.index import content_store
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -282,11 +283,22 @@ async def ingest_round_robin(
     pace = _Pace(budget)
     deferred: list[tuple[int, int, CommitStream]] = []
 
+    busy: set[tuple[str, str]] = set()
+
     async def lane() -> None:
+        from server.code.app.index.store_control import code_store_control
+
         # A stream is off the heap while a lane steps it, so no two lanes
         # ever run one entry's commits: each entry stays oldest first.
         while heap and not budget.exhausted():
             _, order, stream = heapq.heappop(heap)
+            cfg = stream.cfg
+            # A member whose erasure has begun, and which no lane is stepping, gives
+            # up its entry lease between two commits of the others.
+            await code_store_control().release_erased(busy)
+            if code_store_control().departed(cfg.org, cfg.namespace):
+                continue
+            busy.add((cfg.org, cfg.namespace))
             try:
                 await lane_step(order, stream)
             except Exception as e:  # one entry never ends the phase for the rest
@@ -297,6 +309,8 @@ async def ingest_round_robin(
                 logger.exception("code_ingest: commit phase of %s failed", stream.cfg.label)
                 pass_context.note_failure(e, stream.cfg.namespace)
                 result.tier_failed(stream.cfg, "ingest", f"commits: {caller_text(e)}")
+            finally:
+                busy.discard((cfg.org, cfg.namespace))
 
     async def lane_step(order: int, stream: CommitStream) -> None:
         files = await stream.next_files()
@@ -319,6 +333,7 @@ async def ingest_round_robin(
             customer.for_org(
                 stream.cfg.org, namespace=stream.cfg.namespace, subject=current_caller()[0]
             ),
+            content_store.own_build(stream.cfg.org, stream.cfg.namespace),
         ):
             landed = await stream.step(clock=clock)
         if landed is None:

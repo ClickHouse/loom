@@ -37,7 +37,12 @@ from server.code.store import repo_groups as group_store
 from server.code.store.index import CodeRepo
 from server.code.store.index.contracts import FACET_ROWS_LIMIT
 from server.core import ch as ch_mod
-from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    IndexingError,
+    NotFoundError,
+    ValidationError,
+)
 from server.core.ttl_cache import clear_all
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape
@@ -142,6 +147,8 @@ class _Repo:
         present: set[str] | None = None,
         site_chunks: list[dict[str, Any]] | None = None,
         types: list[dict[str, Any]] | None = None,
+        unreadable: frozenset[str] = frozenset(),
+        naming_unreadable: bool = False,
         slow: str = "",
         fail: str = "",
     ) -> None:
@@ -153,6 +160,8 @@ class _Repo:
         self.present = present
         self.site_chunks = site_chunks or []
         self.types = types or []
+        self.unreadable = unreadable
+        self.naming_unreadable = naming_unreadable
         self.slow, self.fail = slow, fail
         self.definitions: list[dict[str, Any]] = []
         self.calls: list[tuple[Any, ...]] = []
@@ -180,6 +189,8 @@ class _Repo:
         self, org: str, ns: str, model: str, sites: list[tuple[str, int]], name: str
     ) -> list[dict[str, Any]]:
         await self._read("lines_naming", name, tuple(sites))
+        if self.naming_unreadable:
+            raise IndexingError(f"{ns} shares its chunks through a store")
         return list(self.chunks)
 
     async def name_candidates(
@@ -210,10 +221,22 @@ class _Repo:
         return set(members) if self.present is None else self.present & set(members)
 
     async def site_lines(
-        self, org: str, model: str, sites: list[tuple[str, str, int]]
+        self,
+        org: str,
+        model: str,
+        sites: list[tuple[str, str, int]],
+        *,
+        unavailable: set[str] | None = None,
     ) -> list[dict[str, Any]]:
+        """As the store's: a namespace whose chunks cannot be read yet raises INDEXING
+        unless the caller passes the set to note it in."""
         await self._read("site_lines", tuple(sites))
-        return list(self.site_chunks)
+        held = [r for r in self.site_chunks if r.get("namespace") not in self.unreadable]
+        for ns in sorted({n for n, _, _ in sites} & self.unreadable):
+            if unavailable is None:
+                raise IndexingError(f"{ns} shares its chunks through a store")
+            unavailable.add(ns)
+        return held
 
     async def functions_for_paths(
         self, org: str, ns: str, paths: list[str], *, kinds: tuple[str, ...], limit: int = 400
@@ -1516,6 +1539,31 @@ async def test_the_leg_lists_each_site_with_its_line_and_counts_every_member() -
     assert members == ("web", "mobile", "docs-site")
 
 
+async def test_a_member_whose_lines_cannot_be_read_yet_keeps_its_sites_and_the_others_lines() -> (
+    None
+):
+    """One member's source lines answer INDEXING (its store is still being read): its
+    sites stay in the block without a line and the cause names it; the healthy member's
+    rows keep theirs, and the leg is not reported failed."""
+    repo = _orders_repo(
+        matched=[_site("web", "src/orders.ts", 12), _site("mobile", "src/api.ts", 3)],
+        present={"web", "mobile"},
+        site_chunks=[
+            _chunk("src/orders.ts", 12, ["fetch(`/v1/orders/1`)"], "web"),
+            _chunk("src/api.ts", 3, ["get('/v1/orders/1')"], "mobile"),
+        ],
+        unreadable=frozenset({"mobile"}),
+    )
+    block, env = await _merged(repo, [API, "web", "mobile"], [GET_ORDER])
+    assert block is not None
+    assert [(r.namespace, r.site, r.line_text) for r in block.rows] == [
+        ("web", "src/orders.ts:12", "fetch(`/v1/orders/1`)"),
+        ("mobile", "src/api.ts:3", ""),
+    ]
+    assert block.causes == ["contract_match", "deployment_unknown", "lines_unavailable:mobile"]
+    assert env.causes == ["contract_match"]
+
+
 async def test_the_causes_come_in_order_with_truncated_after_deployment_unknown() -> None:
     repo = _orders_repo(matched=[_site("web", "src/a.ts", line) for line in range(1, 13)])
     block, _ = await _merged(repo, [API, "web"], [GET_ORDER])
@@ -2010,3 +2058,38 @@ def test_the_leg_caches_are_listed() -> None:
     from server.core.ttl_cache import CACHE_NAMES
 
     assert {"code.pkg_exports", "code.route_sites", "code.contract_coverage"} <= CACHE_NAMES
+
+
+async def test_a_registration_lookup_that_cannot_read_yet_keeps_the_other_keys_matches() -> None:
+    """The provider's registration lookup reads source lines of its own namespace; while
+    they answer INDEXING the handler's registered route is not keyed, and the keys the
+    facets and exports gave still match: the block keeps the matched sites and names the
+    namespace, and the leg is not reported failed."""
+    proto = ORDER_REQUEST["path"]
+    key = "proto:acme.orders.v1.OrderRequest"
+    repo = _Repo(
+        facets=[_idl(proto, 4, key)],
+        route_sites=[{"path": "app/urls.py", "line": 3, "name": "GET /v1/orders"}],
+        naming_unreadable=True,
+        matched=[_site("web", "src/client.ts", 5, key)],
+        present={"web", "mobile"},
+        site_chunks=[_chunk("src/client.ts", 5, ["new OrderRequest()"], "web")],
+    )
+    block, env = await _merged(repo, [API, "web", "mobile"], [ORDER_REQUEST, LIST_ORDERS])
+    assert block is not None
+    assert [(r.namespace, r.site, r.key) for r in block.rows] == [("web", "src/client.ts:5", key)]
+    assert block.causes == ["contract_match", "deployment_unknown", f"routes_unavailable:{API}"]
+    assert env.causes == ["contract_match"] and repo.called("lines_naming")
+
+
+async def test_a_registration_lookup_that_cannot_read_yet_and_no_other_key_names_the_namespace() -> (
+    None
+):
+    repo = _Repo(
+        route_sites=[{"path": "app/urls.py", "line": 3, "name": "GET /v1/orders"}],
+        naming_unreadable=True,
+    )
+    block, _ = await _merged(repo, [API, "web"], [LIST_ORDERS])
+    assert block is not None and block.rows == []
+    assert block.causes == [f"routes_unavailable:{API}"]
+    assert block.note.endswith("registration lines of the target's namespace are not readable yet")

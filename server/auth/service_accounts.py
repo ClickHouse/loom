@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
+from server.core import grant_cache
 from server.core.datetimes import as_aware_utc
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
@@ -444,6 +445,9 @@ async def _revoke_all(
             )
             with identity_write(org):
                 await ch.insert("loom.service_accounts", [revoked_copy])
+            # A grant to this account no longer names a principal of the org
+            # (`grants.org_principals`): what the share rule kept of it is stale.
+            grant_cache.invalidate(org, [str(row["sa_subject"])])
             return str(row["sa_subject"])
 
     try:

@@ -1,0 +1,196 @@
+"""The seed a namespace's chunk ids are computed with (`chunker.Chunk.chunk_id`).
+
+A namespace's seed is its own name, unless it was built from a base: it then keeps
+the base's seed (`chunk_id_seed` in the namespace's seed document, `seed_state`), so the
+chunk rows it copied keep their ids and an unchanged chunk of a file it ingests later keeps
+its id and its vector. The seed is fixed when the build from a base starts and never moves.
+
+A member of a multi-branch repository's store, pinned or not, computes its ids with the
+store's seed (the seed the namespace that created the store had).
+
+The ingest pass loads every namespace's seed once per run (`refresh`); a read that fails
+logs a warning and keeps the seeds already loaded, and a namespace with no document uses its
+name. A process that has never read the seeds does not know which namespaces have one:
+after a failed first read `unknown()` says so, and the pass writes no entry until a read
+succeeds.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from typing import Any
+
+logger = logging.getLogger("loom.code_index.id_seed")
+
+# (org, namespace) -> seed, for the namespaces whose seed is not their own name.
+_SEEDS: dict[tuple[str, str], str] = {}
+
+# Whether a read of the seed documents has ever succeeded in this process, and whether the last
+# read failed before any had: then which namespaces hold a seed is not known.
+_loaded = False
+_unknown = False
+
+# A `remember` call made while a refresh is awaiting: its sequence number, key and seed,
+# applied after the refresh swaps its snapshot in so a build's seed is never lost.
+_SEQ = 0
+_REMEMBERED: list[tuple[int, tuple[str, str], str]] = []
+# Snapshots of the refreshes in flight, so a remember made while one awaits survives every
+# refresh that started before it; a per-loop lock serializes the reads and installs.
+_REFRESH_ACTIVE: list[int] = []
+_REFRESH_LOCK: asyncio.Lock | None = None
+_REFRESH_LOCK_LOOP: asyncio.AbstractEventLoop | None = None
+
+
+def _refresh_lock() -> asyncio.Lock:
+    """The per-loop lock serializing refreshes, so one install cannot overtake another."""
+    global _REFRESH_LOCK, _REFRESH_LOCK_LOOP
+    loop = asyncio.get_running_loop()
+    if _REFRESH_LOCK is None or _REFRESH_LOCK_LOOP is not loop:
+        _REFRESH_LOCK = asyncio.Lock()
+        _REFRESH_LOCK_LOOP = loop
+    return _REFRESH_LOCK
+
+
+def unknown() -> bool:
+    """True while this process has never read the seed documents and its last read failed: an
+    entry written now would take its chunk ids from its own name, and lose a copied
+    chunk's inherited id."""
+    return _unknown
+
+
+def seed_for(org: str, ns: str) -> str:
+    """The seed `ns` computes its chunk ids with: its store's, fixed when the store was
+    created, for a member of a multi-branch repository's store, pinned or not (equal
+    content gives equal ids on every member, so adoption and publishing are a key match);
+    otherwise its own."""
+    return _store_seed(org, ns) or _SEEDS.get((org, ns)) or ns
+
+
+def _store_seed(org: str, ns: str) -> str:
+    """The id seed of the store `ns` is a member of; '' for a namespace no store holds,
+    and before the registry is read (a member's chunk statements refuse until then, so
+    nothing is written under the wrong seed)."""
+    from server.code.domain.index import stores
+
+    if stores.stores_unread():
+        return ""
+    name = stores.membership(org, ns)
+    s = stores.store(org, name) if name else None
+    return s.id_seed if s is not None else ""
+
+
+def remember(org: str, ns: str, seed: str) -> None:
+    """Use `seed` for `ns` in this process from now on (the build that wrote it)."""
+    global _SEQ
+    _SEQ += 1
+    _REMEMBERED.append((_SEQ, (org, ns), seed))
+    if len(_REMEMBERED) > 4096:
+        del _REMEMBERED[:-2048]
+    if seed and seed != ns:
+        _SEEDS[(org, ns)] = seed
+    else:
+        _SEEDS.pop((org, ns), None)
+
+
+async def refresh(repo: Any) -> None:
+    """Load every namespace's seed in one read of the seed documents, with the heads that
+    say whether the seed is still the build's. A namespace whose document is gone (its
+    erasure deleted it) goes back to its own name.
+
+    A `finish` document whose head was written is a publication the seed's finish did not
+    complete: the call died between `git_head` and the document's completion. The refresh
+    completes it (`seed_state.complete`) only when the document is still the one it read
+    (`(epoch, rev)`), carries a head and that head is the namespace's `git_head`: a document
+    another writer moved, or a publication the document did not record, is left alone. A
+    document left in another running phase while the namespace already has a head was
+    finished by a build that is not the seed's (an N-1 replica's full build): the refresh
+    settles its copied residue and inherited seed (`seed_state.settle`), at the generation
+    it read. A `heal` document whose recorded head differs from the namespace's `git_head`
+    is a live rewind (the document advanced to `heal` at the moved head before the
+    watermark is cleared): it stays unpublished and is not settled.
+
+    The map is built aside and swapped in, with the loaded flag, as the last step, after
+    every awaited write has finished. A read or a write that fails logs a warning and
+    leaves the in-memory state as it was: the seeds already loaded stand, and a process
+    that has loaded none is still unknown."""
+    from server.code.app.index import seed_state
+
+    global _loaded, _unknown
+    snapshot = _SEQ
+    _REFRESH_ACTIVE.append(snapshot)
+    try:
+        async with _refresh_lock():
+            try:
+                docs = await seed_state.read_all_versioned()
+                heads = (await repo.state_values_for_keys(["git_head"]))["git_head"]
+                fresh = {
+                    key: str(doc.body["chunk_id_seed"])
+                    for key, doc in docs.items()
+                    if doc.body.get("chunk_id_seed") and doc.body["chunk_id_seed"] != key[1]
+                }
+                settled: set[tuple[str, str]] = set()
+                for (org, ns), doc in docs.items():
+                    body = doc.body
+                    phase = body.get("phase")
+                    head = str(heads.get((org, ns)) or "")
+                    if phase == seed_state.FINISH:
+                        if not head or head != str(body.get("head") or ""):
+                            continue
+                        with contextlib.suppress(seed_state.SeedMoved):
+                            await seed_state.complete(
+                                org,
+                                ns,
+                                expect_generation=seed_state.generation(doc),
+                                built_from=str(body.get("base") or ""),
+                            )
+                    elif phase in seed_state.RUNNING and phase != seed_state.FINISH and head:
+                        moved_head = str(body.get("head") or "")
+                        rewinding = (
+                            phase == seed_state.HEAL and bool(moved_head) and moved_head != head
+                        )
+                        # A seed document left in a running phase while the namespace has a
+                        # head was finished by a build that is not the seed's (an N-1
+                        # replica's full build): its copy residue and inherited seed go. A
+                        # live rewind is not that: its heal document names the moved head
+                        # while the old watermark is still there until the rewind clears it,
+                        # and settling it would drop the seed and publish copied rows.
+                        if not rewinding and await seed_state.settle(
+                            org, ns, expect_generation=seed_state.generation(doc)
+                        ):
+                            settled.add((org, ns))
+                for key in settled:
+                    fresh.pop(key, None)
+            except Exception as e:  # noqa: BLE001 — the seeds already loaded stand until next run
+                logger.warning("chunk id seeds not read: %s", e)
+                _unknown = not _loaded
+                return
+            overlay: dict[tuple[str, str], str] = {}
+            for seq, key, seed in _REMEMBERED:
+                if seq > snapshot:
+                    overlay[key] = seed
+            _SEEDS.clear()
+            _SEEDS.update(fresh)
+            for (org, ns), seed in overlay.items():
+                if seed and seed != ns:
+                    _SEEDS[(org, ns)] = seed
+                else:
+                    _SEEDS.pop((org, ns), None)
+            _loaded, _unknown = True, False
+    finally:
+        _REFRESH_ACTIVE.remove(snapshot)
+        oldest = min(_REFRESH_ACTIVE) if _REFRESH_ACTIVE else _SEQ
+        _REMEMBERED[:] = [entry for entry in _REMEMBERED if entry[0] > oldest]
+
+
+def reset(*, loaded: bool = False) -> None:
+    """Test hook: forget every loaded seed; `loaded` says a read has succeeded."""
+    global _loaded, _unknown, _SEQ, _REFRESH_LOCK, _REFRESH_LOCK_LOOP
+    _SEEDS.clear()
+    _REMEMBERED.clear()
+    _REFRESH_ACTIVE.clear()
+    _REFRESH_LOCK = None
+    _REFRESH_LOCK_LOOP = None
+    _SEQ = 0
+    _loaded, _unknown = loaded, False

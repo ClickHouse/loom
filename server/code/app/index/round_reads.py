@@ -54,6 +54,8 @@ logger = logging.getLogger("loom.code_index.round_reads")
 # The order the caller hands `ingest_file` (headers first) is kept; the round is a
 # contiguous slice of it.
 TIER = "treesitter"
+# A store member's writes: the store rows, and the member rows that name them.
+CHUNK_TABLE, MEMBER_TABLE = "code_chunks", "code_chunk_members"
 
 
 def round_size() -> int:
@@ -102,6 +104,24 @@ class _BufferedKeys:
                 self.callees.add(
                     (str(r.get("edge_kind") or ""), str(r.get("from_symbol_id") or ""))
                 )
+
+
+def _chunks_before_their_members(
+    pending: dict[str, list[dict[str, Any]]],
+) -> dict[str, list[dict[str, Any]]]:
+    """`pending` with the member rows right behind the chunk rows, the other tables in the
+    order they were first written: a file that only adopts buffers its member rows before
+    the next file's fresh chunks, and a reader must never find a member row whose chunk is
+    not written."""
+    if MEMBER_TABLE not in pending or CHUNK_TABLE not in pending:
+        return pending
+    out: dict[str, list[dict[str, Any]]] = {}
+    for table, rows in pending.items():
+        if table != MEMBER_TABLE:
+            out[table] = rows
+        if table == CHUNK_TABLE:
+            out[MEMBER_TABLE] = pending[MEMBER_TABLE]
+    return out
 
 
 class RoundReads:
@@ -219,11 +239,13 @@ class RoundReads:
         await self.flush()
 
     async def flush(self) -> None:
-        """Write the buffered rows, one INSERT per table in first-write order;
-        returns once every earlier flush is durable too. An INSERT that raises ends the
-        flush: its rows and the tables behind it are dropped and counted in `unwritten`."""
+        """Write the buffered rows, one INSERT per table in first-write order, a store
+        member's rows (`code_chunk_members`) after the store rows they name
+        (`code_chunks`); returns once every earlier flush is durable too. An INSERT that
+        raises ends the flush: its rows and the tables behind it are dropped and counted in
+        `unwritten`."""
         async with self._flush_lock:
-            pending, self._pending = self._pending, {}
+            pending, self._pending = _chunks_before_their_members(self._pending), {}
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
             self._inflight_keys, self._pending_keys = self._pending_keys, _BufferedKeys()
             self._pending_rows = 0
@@ -613,6 +635,12 @@ class RoundReads:
             self.hits += 1
         return {p for p in wanted if self._present.get(p)}
 
+    async def store_mark(self, org: str, store: str) -> Any:
+        """A store's mark: store state no row of this round's buffer carries, read as it
+        stands (a flush for it would write the round's rows once per file, and inside
+        the store lease)."""
+        return await self._repo.store_mark(org, store)
+
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         cache = {
             "code_symbols": self._symbols,
@@ -631,14 +659,13 @@ class RoundReads:
                 self._names.pop(name, None)
                 self._read_names.pop(name, None)
                 self._return_types.pop(str(r.get("qualified_name") or ""), None)
-        if table == "code_chunks":
+        if table in (CHUNK_TABLE, MEMBER_TABLE):
             touched = {str(r.get("path") or "") for r in rows}
             for key in [k for k in self._chunks_of if k[0] in touched]:
                 del self._chunks_of[key]
-            for r in rows:
-                self._chunk_index.pop(
-                    (str(r.get("path") or ""), str(r.get("embedding_model") or "")), None
-                )
+            # A member row names no embedding model: every model's index of the path goes.
+            for index_key in [k for k in self._chunk_index if k[0] in touched]:
+                del self._chunk_index[index_key]
         elif table == "code_files":
             for r in rows:
                 self._present.pop(str(r.get("path") or ""), None)

@@ -283,6 +283,7 @@ adding its row.
 | `code_scip_jvm_delta` | JVM compiler-tier deltas per merge. | `LOOM_CODE_SCIP_JVM_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | 900 |
 | `code_scip_py_delta` | Python compiler-tier deltas per merge. | `LOOM_CODE_SCIP_PY_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_PY_DELTA_INTERVAL_SECONDS` | 600 |
 | `code_scip_ts_delta` | Per-merge compiler-tier freshness for TypeScript. | `LOOM_CODE_SCIP_TS_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_TS_DELTA_INTERVAL_SECONDS` | 600 |
+| `code_store_sweep` | The store sweep: one pass per multi-branch repository's store, hourly (`server/code/app/index/store_sweep.py`). | `LOOM_CODE_STORE_SWEEP_ENABLED` | True | `LOOM_CODE_STORE_SWEEP_INTERVAL_SECONDS` | 3600 |
 | `code_summary` | Weekly LLM file/module summary cards for code.map orientation. | `LOOM_CODE_SUMMARY_ENABLED` | False | `LOOM_CODE_SUMMARY_INTERVAL_SECONDS` | 604800 |
 | `conflict_resolver` | Judge the writes the conflict check marked, one LLM call per row, up to `memory_conflict_resolver_concurrency` at once, and act on the verdicts (`memory.app.conflict_resolver`). | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` | True | `LOOM_MEMORY_CONFLICT_RESOLVER_INTERVAL_SECONDS` | 10.0 |
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED` | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |

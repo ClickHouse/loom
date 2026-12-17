@@ -190,7 +190,9 @@ class IndexedView:
         if await history_bound.contains(self._git_dir, await self.head(), sha):
             return True
         if self._other_heads is None:
-            readable, _skipped = await fanout.readable_subset(self._org, self._others)
+            readable, _skipped = await fanout.readable_subset(
+                self._org, self._others, skip_members=True
+            )
             heads = await asyncio.gather(
                 *(_namespace_head(self._repo, self._org, n) for n in readable)
             )
@@ -221,7 +223,7 @@ async def _resolve_ref(
     if kind == "minor":
         branch_ns = next((c.namespace for c in siblings if c.git_branch == value), "")
         if branch_ns:
-            readable, _skipped = await fanout.readable_subset(org, [branch_ns])
+            readable, _skipped = await fanout.readable_subset(org, [branch_ns], skip_members=True)
             head = await _namespace_head(repo, org, branch_ns) if readable else ""
             if head:
                 return head, "namespace_head"
@@ -459,7 +461,7 @@ async def _ledger_leg(
     mine = next((c for c in siblings if c.namespace == ns), None)
     trunk = trunk_entry(mine, siblings) if mine is not None else None
     if trunk is not None:
-        readable, skipped = await fanout.readable_subset(org, [trunk.namespace])
+        readable, skipped = await fanout.readable_subset(org, [trunk.namespace], skip_members=True)
         namespaces.extend(readable)
     since = datetime.fromtimestamp(w.from_time, tz=UTC).replace(tzinfo=None)
     until = datetime.fromtimestamp(w.to_time, tz=UTC).replace(tzinfo=None)

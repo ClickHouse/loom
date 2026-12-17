@@ -16507,6 +16507,21 @@ fn code_index_status() {
         "code.index_status:org_readable"
     );
     assert_eq!(
+        encoded["pinned"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.index_status:pinned"
+    );
+    assert_eq!(
+        encoded["store_shared"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.index_status:store_shared"
+    );
+    assert_eq!(
+        encoded["store_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.index_status:store_reason"
+    );
+    assert_eq!(
         encoded["path_prefixes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.index_status:path_prefixes"
@@ -16692,6 +16707,11 @@ fn code_repo_add() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.repo.add:skipped"
     );
+    assert_eq!(
+        encoded["store"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.repo.add:store"
+    );
 }
 #[test]
 fn code_repo_remote_branches() {
@@ -16809,6 +16829,24 @@ fn code_repo_add_branch() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.repo.add_branch:skipped"
     );
+    assert_eq!(
+        encoded["store"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.repo.add_branch:store"
+    );
+}
+#[test]
+fn code_repo_pin() {
+    let value: clickhouse_loom::CodeRepoPinInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"pinned\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoPinOutput =
+        serde_json::from_str("{\"namespace\":\"sample\",\"pinned\":false,\"settled\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn code_repo_remove() {

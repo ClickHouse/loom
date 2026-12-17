@@ -13,6 +13,16 @@ from server.code.app import backport as code_backport
 from server.code.app import search_fanout as fanout
 
 
+@pytest.fixture(autouse=True)
+def _published(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No first index in flight: `common.seeding` reads index state."""
+
+    async def seeding(org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr("server.code.app.common.seeding", seeding)
+
+
 def _patch_readable(monkeypatch: pytest.MonkeyPatch, readable: set[str]) -> None:
     async def row_reach(org: str, ns: str, role: object) -> bool:
         return ns in readable
@@ -103,3 +113,14 @@ async def test_init_registers_the_namespace(monkeypatch: pytest.MonkeyPatch) -> 
     await code_maintenance._register_after_init(
         SimpleNamespace(org="clickhouse", namespace="x")
     )  # fail-quiet
+
+
+@pytest.fixture(autouse=True)
+def _nothing_is_seeding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The seed state is the store's: no namespace here is being built from a base."""
+    from server.code.app import common
+
+    async def none(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(common, "seeding_each", none)

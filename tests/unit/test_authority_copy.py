@@ -315,7 +315,7 @@ async def test_the_saga_steps_reach_the_copy_while_it_exists(
 
 def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
     """Only the user saga's last step, or the namespace saga's steps over source
-    listings, group members, mirrors and copy rules (no memory content), follow it."""
+    listings, group members, the code store's registry rows, mirrors and copy rules (no memory content), follow it."""
     after = {
         "user": [n for n, _ in saga_steps.USER_STEPS],
         "namespace": [n for n, _ in saga_steps.NAMESPACE_STEPS],
@@ -328,6 +328,7 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
             else [
                 "knowledge_source_listings.delete",
                 "knowledge_group_members.delete",
+                "code_store.forget",
                 "knowledge_mirrors.forget",
                 "copy_rules.delete",
             ]

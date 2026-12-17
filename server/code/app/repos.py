@@ -22,7 +22,7 @@ from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
-from server.code.domain.index import repo_documents
+from server.code.domain.index import repo_documents, stores
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
@@ -153,6 +153,13 @@ async def _resolve_candidates(
     return next((m for m in (_rows_for(rows, s) for s in slugs) if m), [])
 
 
+def _store_fields(cfg: Any, join_policy: str) -> dict[str, Any]:
+    shared, reason = stores.store_share(
+        cfg.org, cfg.namespace, org_readable=bool(cfg.store_eligible), join_policy=join_policy
+    )
+    return {"store_shared": shared, "store_reason": reason}
+
+
 async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> list[Any]:
     """The listing's rows, gated per entry; `wanted` (owner/name slugs)
     restricts it to those repositories, None = every configured entry."""
@@ -240,6 +247,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 join_policy=state.policies.get(key, "approval"),
                 classification="restricted" if restricted else "standard",
                 my_status=_my_status(auth, state, key),
+                pinned=stores.pinned_branch(cfg.org, cfg.namespace),
+                **_store_fields(cfg, state.policies.get(key, "approval")),
                 my_role=my_role,
                 source=cfg.source,
                 indexer=cfg.indexer,

@@ -182,6 +182,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.coverage.watch",
             "code.hook_events",
             "code.outcome",
+            "code.repo.pin",
             "code.scip_ingest",
             "code.scip_status",
             # a person undoes their own `loom ingest-transcript` run from the CLI

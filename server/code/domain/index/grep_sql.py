@@ -47,9 +47,13 @@ def newest_live(columns: str, where: str) -> str:
             WHERE tombstoned_at IS NULL"""
 
 
-def _where(cond: str, prefix_clause: str, path_sql: str) -> str:
+# The namespace predicate of a namespace that holds its own chunk rows.
+OWN_NAMESPACE = "namespace = {ns:String}"
+
+
+def _where(cond: str, prefix_clause: str, path_sql: str, namespace_sql: str = OWN_NAMESPACE) -> str:
     return (
-        "org = {org:String} AND namespace = {ns:String}\n"
+        f"org = {{org:String}} AND {namespace_sql}\n"
         f"                  AND {cond} {prefix_clause} {path_sql}"
     )
 
@@ -78,22 +82,28 @@ def grep_chunks_sql(
     *,
     with_endings: bool = False,
     endings_only: bool = False,
+    namespace_sql: str = OWN_NAMESPACE,
+    chunk_id: bool = False,
 ) -> str:
     """mode=matches: whole chunk rows in (path, start_line) order, chunk_id
-    breaking ties so the page edge is deterministic."""
+    breaking ties so the page edge is deterministic. `namespace_sql` is the
+    scan's namespace predicate (a store member's reads the store's partition
+    filtered to its chunk ids); `chunk_id` adds the column, for a caller that
+    takes the lines of its rows from elsewhere."""
     inner = newest_live(
         "path, scope, symbol_ids, kind, start_line, end_line, content, chunk_id, embedding_model, "
         "indexed_commit",
-        _where(cond, prefix_clause, path_sql),
+        _where(cond, prefix_clause, path_sql, namespace_sql),
     )
     loc_col = ""
     if with_endings:
         inner = _with_source_loc(inner, prefix_clause, path_sql)
         loc_col = ", source_loc"
     valid_positions = "WHERE start_line < ifNull(source_loc, 0)" if endings_only else ""
+    id_col = ", chunk_id" if chunk_id else ""
     return f"""
             SELECT path, scope, symbol_ids, kind, start_line, end_line, content,
-                   embedding_model, toString(indexed_commit) AS indexed_commit{loc_col}
+                   embedding_model, toString(indexed_commit) AS indexed_commit{id_col}{loc_col}
             FROM {inner}
             {valid_positions}
             ORDER BY path, start_line, chunk_id

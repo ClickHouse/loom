@@ -96,6 +96,26 @@ def _platform_seams_wired() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _store_seams_left_as_found() -> Iterator[None]:
+    """A test that borrows a process-wide seam of the multi-branch store (the eligibility
+    answer `wire()` installs, the registry version this process last reported) puts it
+    back as it found it, so the next test, in any order, meets the wiring of a server
+    process and not a seam the last one cleared."""
+    from server.code.store.index import content_store
+
+    wired = content_store.use_eligibility(None)
+    content_store.use_eligibility(wired)
+    name = "server.code.app.index.store_control.keeper.snapshot"
+    reported = getattr(sys.modules.get(name), "_REPORTED", None)
+    yield
+    content_store.use_eligibility(wired)
+    # Read again: a test that imports the module first leaves its report behind.
+    registry = sys.modules.get(name)
+    if registry is not None and hasattr(registry, "_REPORTED"):
+        registry._REPORTED = reported
+
+
+@pytest.fixture(autouse=True)
 def _heap_unfrozen() -> Iterator[None]:
     """The server's startup freezes the heap (`boot.freeze_startup_heap`), and a test that
     runs it in this process would leave every later test on a frozen heap: each test ends

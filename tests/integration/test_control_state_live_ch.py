@@ -1,0 +1,418 @@
+"""The control-state contract (`server.core.control_state.ControlStore`) on every backend: a key
+changes only by compare-and-set on its revision and incarnation, and two writers racing on one
+key resolve by it.
+
+One suite, two worlds: the KeeperMap backend on the ClickHouse the run points at (a server with
+Keeper, or, under `tests/integration/_lite_server.py` with `LOOM_IT_LITE=1`, Loom Lite's embedded
+chDB through its HTTP shim: the same test, no chDB code here) and the Postgres backend on a
+database of its own (`LOOM_PG_DSN`: skipped without one). A write that read an older value than
+the key holds changes nothing; of two writers that read one value one lands and the other decides
+again, with no lost update. A delete is a tombstone: the key reads as gone, its revision keeps
+climbing when create revives it, the revived key is another incarnation, and a write or delete
+that read the first one is refused.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from server.core import election_fence
+from server.core.control_state import (
+    TOMBSTONE_BODY,
+    Change,
+    ControlStore,
+    KeeperControlState,
+    Versioned,
+    keep,
+    mutate,
+    register_dead,
+    sweep_dead,
+    write,
+)
+from server.settings import settings
+from tests.integration._pg_database import own_database
+from tests.integration._resources import unique_org
+
+pytestmark = pytest.mark.asyncio
+
+
+@contextlib.asynccontextmanager
+async def _keeper() -> AsyncIterator[ControlStore]:
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    yield KeeperControlState()
+
+
+@contextlib.asynccontextmanager
+async def _postgres(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ControlStore]:
+    from server.core import pg
+    from server.core.pg_control_state import PgControlState
+
+    async with own_database() as dsn:
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        try:
+            yield PgControlState()
+        finally:
+            await pg.close_pool()
+
+
+@pytest.fixture(params=["keeper", "postgres"])
+async def store(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[ControlStore]:
+    if request.param == "keeper":
+        request.getfixturevalue("ch_client")
+        world = _keeper()
+    else:
+        world = _postgres(monkeypatch)
+    async with world as backend:
+        yield backend
+
+
+def _key() -> str:
+    return f"live-test:{unique_org('cs')}:{os.urandom(8).hex()}"
+
+
+async def test_a_key_is_created_once_and_a_write_that_read_an_older_value_changes_nothing(
+    store: ControlStore,
+) -> None:
+    key = _key()
+    assert await store.read(key) is None
+    assert await store.create(key, {"n": 0}) == 1
+    created = await store.read(key)
+    assert created is not None and created.rev == 1 and created.gen
+    assert await store.create(key, {"n": 99}) is False, "a second create loses"
+    assert await store.cas(key, 1, created.gen, {"n": 1}) is True
+    assert await store.cas(key, 1, created.gen, {"n": 2}) is False, "read at rev 1, key at rev 2"
+    assert await store.cas(_key(), 1, created.gen, {"n": 3}) is False, "no such key"
+    got = await store.read(key)
+    assert got is not None and (got.rev, got.gen, got.body["n"]) == (2, created.gen, 1)
+    assert [v.key for v in await store.read_prefix(key)] == [key]
+    assert await store.read_prefix(key + "-no") == []
+    assert await store.delete_if(key, 1, created.gen) is False, "gone only at the revision read"
+    assert await store.delete_if(key, 2, created.gen) is True and await store.read(key) is None
+
+
+async def test_a_recreated_key_is_another_incarnation_and_stale_writes_are_refused(
+    store: ControlStore,
+) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0})
+    first = await store.read(key)
+    assert first is not None and first.rev == 1 and first.gen
+    assert await store.delete_if(key, first.rev, first.gen) is True
+    assert await store.read(key) is None, "a tombstone reads as gone"
+    tomb_rev = first.rev + 1
+    assert await store.create(key, {"n": 5}) == tomb_rev + 1
+    second = await store.read(key)
+    assert second is not None and second.gen != first.gen, "revive is another incarnation"
+    assert second.rev == tomb_rev + 1, "the revision keeps climbing across delete and revive"
+    assert await store.cas(key, first.rev, first.gen, {"n": 9}) is False
+    assert await store.cas(key, tomb_rev, first.gen, {"n": 9}) is False
+    assert await store.delete_if(key, first.rev, first.gen) is False
+    assert await store.delete_if(key, tomb_rev, first.gen) is False
+    now = await store.read(key)
+    assert now is not None and now.gen == second.gen and now.body["n"] == 5
+    assert await store.cas(key, second.rev, second.gen, {"n": 6}) is True
+    final = await store.read(key)
+    assert final is not None and final.rev == second.rev + 1 and final.body["n"] == 6
+
+
+async def test_two_writers_that_read_one_value_one_lands_and_the_other_decides_again(
+    store: ControlStore,
+) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0, "ids": [], "results": {}})
+    both_read = asyncio.Barrier(2)
+    decided = {"a": 0, "b": 0}
+
+    def increment(who: str) -> Any:
+        async def decide(cur: Versioned | None) -> Change[int]:
+            assert cur is not None
+            decided[who] += 1
+            if decided[who] == 1:
+                await both_read.wait()  # both have read rev 1 before either writes
+            ids = list(cur.body["ids"])
+            if who in ids:
+                return keep(cur.body["results"][who])  # this writer's write already landed
+            n = cur.body["n"]
+            return write(
+                {
+                    **cur.body,
+                    "n": n + 1,
+                    "ids": [*ids, who],
+                    "results": {**cur.body["results"], who: n},
+                },
+                n,
+            )
+
+        return decide
+
+    a, b = await asyncio.gather(
+        mutate(store, key, increment("a")), mutate(store, key, increment("b"))
+    )
+    got = await store.read(key)
+    assert got is not None and got.body["n"] == 2, "no update was lost"
+    assert got.rev == 3, "two distinct writes landed, one revision each"
+    assert sorted(got.body["ids"]) == ["a", "b"], "each writer recorded its ID in the body"
+    assert sorted(got.body["results"].values()) == [0, 1], "each writer recorded its own result"
+    assert min(decided.values()) >= 1, "each writer decided at least once (a retry may re-decide)"
+    assert {a.result, b.result} == {0, 1}, "the loser decided from the winner's value"
+
+
+async def test_many_writers_on_one_key_lose_no_update(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"ids": []})
+    lost = 0
+    real = type(store).cas
+
+    async def counting(self: Any, k: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
+        nonlocal lost
+        landed = await real(self, k, rev, gen, body)
+        lost += 0 if landed else 1
+        return landed
+
+    type(store).cas = counting  # type: ignore[method-assign]
+    try:
+
+        def decide_for(uid: str) -> Any:
+            async def decide(cur: Versioned | None) -> Change[None]:
+                assert cur is not None
+                ids = list(cur.body["ids"])
+                if uid in ids:
+                    return keep(None)
+                return write({"ids": [*ids, uid]}, None)
+
+            return decide
+
+        async def writer(who: int) -> None:
+            for i in range(10):
+                await mutate(store, key, decide_for(f"{who}-{i}"))
+
+        await asyncio.gather(*(writer(w) for w in range(8)))
+    finally:
+        type(store).cas = real  # type: ignore[method-assign]
+    got = await store.read(key)
+    assert got is not None and got.rev == 81
+    assert sorted(got.body["ids"]) == sorted(f"{w}-{i}" for w in range(8) for i in range(10))
+    assert lost > 0, "eight writers on one key raced and the losers decided again"
+
+
+async def test_a_decision_that_writes_nothing_leaves_the_revision(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0})
+
+    async def decide(cur: Versioned | None) -> Change[str]:
+        return keep("already so")
+
+    done = await mutate(store, key, decide)
+    assert (done.result, done.rev) == ("already so", 1)
+
+
+async def test_two_creations_of_one_key_meet_and_one_lands(store: ControlStore) -> None:
+    key = _key()
+    both = asyncio.Barrier(2)
+
+    def creator(who: str) -> Any:
+        calls = 0
+
+        async def decide(cur: Versioned | None) -> Change[str]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await both.wait()  # both read no key before either creates
+            return write({"who": who}, "created") if cur is None else keep("found")
+
+        return decide
+
+    one, other = await asyncio.gather(
+        mutate(store, key, creator("a")), mutate(store, key, creator("b"))
+    )
+    assert sorted([one.result, other.result]) == ["created", "found"]
+
+
+async def test_a_feature_sweeps_the_keys_it_lets_die(store: ControlStore) -> None:
+    prefix = f"sweep-test:{os.urandom(4).hex()}:"
+    a, b = prefix + "a", prefix + "b"
+    assert await store.create(a, {"dead": True}) and await store.create(b, {"dead": False})
+
+    async def is_dead(doc: Versioned) -> bool:
+        return bool(doc.body["dead"])
+
+    register_dead(prefix, is_dead)
+    try:
+        from server.core import control_state as cs
+
+        original = cs.control_state
+        cs.control_state = lambda _ch=None: store  # type: ignore[assignment]
+        try:
+            # the sweep is leader-only code: the Postgres backend fences its deletes
+            # by the term, so this test elects the unfenced shape explicitly (the
+            # production default stays the fail-closed NO_TERM).
+            assert await sweep_dead(term=election_fence.UNFENCED) >= 1
+        finally:
+            cs.control_state = original
+    finally:
+        from server.core.control_state import _DEAD
+
+        _DEAD.pop(prefix, None)
+    assert await store.read(a) is None and await store.read(b) is not None
+
+
+async def test_read_prefix_skips_tombstones_and_pages_in_key_order(store: ControlStore) -> None:
+    prefix = f"live-prefix:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    a, b, c = prefix + "a", prefix + "b", prefix + "c"
+    for key in (c, a, b):
+        assert await store.create(key, {"n": key[-1]})
+    middle = await store.read(b)
+    assert middle is not None
+    assert await store.delete_if(b, middle.rev, middle.gen) is True
+    assert [v.key for v in await store.read_prefix(prefix)] == [a, c]
+    assert [v.key for v in await store.read_prefix(prefix, limit=1)] == [a]
+    assert [v.key for v in await store.read_prefix(prefix, limit=10, after_key=a)] == [c]
+    assert await store.read(b) is None
+
+
+async def test_a_sweep_continues_past_a_live_page_into_the_next_prefix(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    base = f"sweep-page:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    prefix1, prefix2 = base + "a:", base + "b:"
+    live = [prefix1 + f"{i:02d}" for i in range(4)]
+    dead1, dead2 = prefix1 + "zz", prefix2 + "a"
+    for key in live:
+        assert await store.create(key, {"dead": False})
+    assert await store.create(dead1, {"dead": True})
+    assert await store.create(dead2, {"dead": True})
+
+    async def is_dead(doc: Versioned) -> bool:
+        return bool(doc.body["dead"])
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(prefix1, is_dead)
+    cs.register_dead(prefix2, is_dead)
+    for _ in range(6):
+        await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED)
+    assert await store.read(dead1) is None and await store.read(dead2) is None
+    for key in live:
+        assert await store.read(key) is not None
+
+
+async def test_a_deleted_key_keeps_its_keeper_row_as_a_tombstone(ch_client: Any) -> None:
+    from server.core.ch import get_client
+    from server.core.control_state import TOMBSTONE_JSON, KeeperControlState
+
+    await get_client().connect()
+    store = KeeperControlState(get_client())
+    key = _key()
+    assert await store.create(key, {"n": 0})
+    doc = await store.read(key)
+    assert doc is not None
+    assert await store.delete_if(key, doc.rev, doc.gen) is True
+    row = await get_client().query_one(
+        "SELECT rev, gen, body FROM loom.control_state WHERE key = {key:String}", {"key": key}
+    )
+    assert row is not None, "the physical KeeperMap key is kept"
+    assert (int(row["rev"]), str(row["gen"]), str(row["body"])) == (
+        doc.rev + 1,
+        doc.gen,
+        TOMBSTONE_JSON,
+    )
+
+
+async def test_a_decision_returning_the_same_body_leaves_the_revision(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0})
+
+    async def same(cur: Versioned | None) -> Change[str]:
+        assert cur is not None
+        return write({**cur.body}, "same")
+
+    done = await mutate(store, key, same)
+    assert (done.result, done.rev) == ("same", 1)
+    got = await store.read(key)
+    assert got is not None and got.rev == 1
+
+
+async def test_a_tombstone_body_is_refused_as_a_feature_body(store: ControlStore) -> None:
+    key = _key()
+    with pytest.raises(ValueError):
+        await store.create(key, dict(TOMBSTONE_BODY))
+    assert await store.read(key) is None
+    assert await store.create(key, {"n": 0}) == 1
+    doc = await store.read(key)
+    assert doc is not None
+
+    with pytest.raises(ValueError):
+        await store.cas(key, doc.rev, doc.gen, dict(TOMBSTONE_BODY))
+
+    async def tombstone(cur: Versioned | None) -> Change[str]:
+        return write(dict(TOMBSTONE_BODY), "x")
+
+    with pytest.raises(ValueError):
+        await mutate(store, key, tombstone)
+    now = await store.read(key)
+    assert now is not None and now.rev == doc.rev and now.body == {"n": 0}
+
+
+async def test_a_crafted_non_boolean_tombstone_flag_remains_live(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"__tombstone__": 1}) == 1
+    got = await store.read(key)
+    assert got is not None and got.body == {"__tombstone__": 1}
+    assert [v.key for v in await store.read_prefix(key)] == [key]
+
+
+async def test_a_json_type_change_is_a_real_write(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"flag": 1})
+    for new, expected_rev in ((True, 2), (1.0, 3)):
+
+        async def retype(cur: Versioned | None, new: Any = new) -> Change[str]:
+            assert cur is not None
+            return write({"flag": new}, "changed")
+
+        done = await mutate(store, key, retype)
+        assert (done.result, done.rev) == ("changed", expected_rev)
+    got = await store.read(key)
+    assert got is not None and got.rev == 3 and got.body == {"flag": 1.0}
+    assert isinstance(got.body["flag"], float)
+
+
+async def test_mutate_reports_the_revive_revision(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0})
+    first = await store.read(key)
+    assert first is not None
+    assert await store.delete_if(key, first.rev, first.gen) is True
+    tomb_rev = first.rev + 1
+
+    async def revive(cur: Versioned | None) -> Change[str]:
+        assert cur is None
+        return write({"n": 1}, "revived")
+
+    done = await mutate(store, key, revive)
+    assert (done.result, done.rev) == ("revived", tomb_rev + 1)
+    got = await store.read(key)
+    assert got is not None and got.rev == tomb_rev + 1 and got.body == {"n": 1}
+
+
+async def test_create_returns_the_revision_it_wrote(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0}) == 1
+    assert await store.create(key, {"n": 0}) is False
+    first = await store.read(key)
+    assert first is not None and first.rev == 1
+    assert await store.delete_if(key, first.rev, first.gen) is True
+    assert await store.create(key, {"n": 1}) == first.rev + 2

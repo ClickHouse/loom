@@ -2049,6 +2049,10 @@ export interface CodeIndexStatusOutput {
   last_refresh_at?: string;
   last_refresh_detail?: string;
   org_readable?: boolean;
+  /** The branch reads chunk rows of its own, no join: a branch no store holds, a pinned member, and a member whose access keeps it out of the shared store (a branch  */
+  pinned?: boolean;
+  store_shared?: boolean;
+  store_reason?: string;
   path_prefixes?: string[];
   counts?: Record<string, number>;
   state?: Record<string, Record<string, string>>;
@@ -2428,6 +2432,11 @@ export interface CodeRepoAddInput {
   branches?: string[];
 }
 
+export interface CodeStoreShare {
+  shared: boolean;
+  reason?: string;
+}
+
 export interface CodeRepoAddOutput {
   org: string;
   namespace: string;
@@ -2442,12 +2451,31 @@ export interface CodeRepoAddOutput {
   remote_head?: string;
   also?: Array<Record<string, string>>;
   skipped?: Array<Record<string, string>>;
+  store?: CodeStoreShare | null;
 }
 
 export interface CodeRepoAddBranchInput {
   org: string;
   namespace: string;
   branch: string;
+  /** An index of the same repository to build the branch from: its rows are copied and only the files that differ are indexed. Default '': the readable index whose f */
+  base?: string;
+  /** Keep the branch's chunk rows in its own namespace and read them plain, no join through the repository's store. The branch is published into the store beside the */
+  pinned?: boolean;
+}
+
+export interface CodeRepoPinInput {
+  org: string;
+  namespace: string;
+  /** True keeps the branch's chunk rows in its own namespace; false reads the store. */
+  pinned: boolean;
+}
+
+export interface CodeRepoPinOutput {
+  namespace: string;
+  pinned: boolean;
+  /** False while a process has not yet read the switch the call wrote: after a pin, one still reads the branch through the store and the entry stays held for them; a */
+  settled: boolean;
 }
 
 export interface CodeRepoRemoteBranchesInput {
@@ -2696,6 +2724,10 @@ export interface CodeRepoSummary {
   join_policy?: string;
   classification?: string;
   my_status?: string;
+  /** The branch reads chunk rows of its own, no join: a branch no store holds, a pinned member, and a member whose access keeps it out of the shared store (a branch  */
+  pinned?: boolean;
+  store_shared?: boolean;
+  store_reason?: string;
   my_role?: string;
   groups?: string[];
   source?: string;
@@ -20492,6 +20524,7 @@ export type OpName =
   | "code.rename_plan"
   | "code.repo.add"
   | "code.repo.add_branch"
+  | "code.repo.pin"
   | "code.repo.remote_branches"
   | "code.repo.remove"
   | "code.repo.remove_all"
@@ -21039,6 +21072,7 @@ export interface OpMap {
   "code.rename_plan": { input: CodeRenamePlanInput; output: CodeRenamePlanOutput };
   "code.repo.add": { input: CodeRepoAddInput; output: CodeRepoAddOutput };
   "code.repo.add_branch": { input: CodeRepoAddBranchInput; output: CodeRepoAddOutput };
+  "code.repo.pin": { input: CodeRepoPinInput; output: CodeRepoPinOutput };
   "code.repo.remote_branches": { input: CodeRepoRemoteBranchesInput; output: CodeRepoRemoteBranchesOutput };
   "code.repo.remove": { input: CodeRepoRemoveInput; output: CodeRepoRemoveOutput };
   "code.repo.remove_all": { input: CodeRepoRemoveAllInput; output: CodeRepoRemoveAllOutput };
@@ -21586,6 +21620,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.rename_plan", group: "code", method: "renamePlan", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: true },
   { name: "code.repo.add", group: "code", method: "repoAdd", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.add_branch", group: "code", method: "repoAddBranch", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "code.repo.pin", group: "code", method: "repoPin", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.remote_branches", group: "code", method: "repoRemoteBranches", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: true },
   { name: "code.repo.remove", group: "code", method: "repoRemove", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.remove_all", group: "code", method: "repoRemoveAll", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 120000, audit: true, readOnly: false, clientTimeoutMs: 300000 },

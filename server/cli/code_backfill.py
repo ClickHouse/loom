@@ -24,12 +24,31 @@ from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
 from server.code.store.index.repair_evidence import capture_repair
 from server.core.background import gather_or_cancel
+from server.core.errors import IndexingError
 from server.llm import customer
 
 if TYPE_CHECKING:
     from server.code.app.index.ingest_stats import FileIngestStats
 
 log = logging.getLogger("loom.cli.code")
+
+
+class SeedUnknown(Exception):
+    """The chunk-id seed documents were never read: a write could replace inherited
+    chunk ids with the branch's own."""
+
+
+def unknown_seed_refusal(action: str) -> str:
+    """Why `action` refuses while the chunk-id seed documents were never read, else ""."""
+    from server.code.app.index import id_seed
+
+    if not id_seed.unknown():
+        return ""
+    return (
+        f"the chunk-id seed documents were not read: refusing to {action} until a read "
+        "succeeds (rows written now could take chunk ids from the branch name and lose "
+        "inherited ones)"
+    )
 
 
 def _count_record(counters: dict[str, int], recorded: FileIngestStats | Literal[False]) -> None:
@@ -162,10 +181,13 @@ class _Run:
         ns: str,
         embedder: Any,
     ) -> _Run:
-        from server.code.app.index import gitrepo
+        from server.code.app.index import gitrepo, id_seed
         from server.code.app.index.denylist import load_denylist
         from server.embedding.embedder import get_embedder
 
+        await id_seed.refresh(repo)
+        if refused := unknown_seed_refusal("write the backfill"):
+            raise SeedUnknown(refused)
         return cls(
             repo=repo,
             cfg=cfg,
@@ -438,6 +460,27 @@ async def _backfill(args: argparse.Namespace) -> int:
         return await _backfill_run(args, stack)
 
 
+async def _hold_member(stack: contextlib.AsyncExitStack, org: str, ns: str) -> bool:
+    """Hold the entry lease of a store member for the whole run, as an ingest pass does:
+    the run writes its chunk rows and vectors, which a pin or an unpin moves or drops under
+    that lease. False (the run is refused) when a pass, a pin or an unpin keeps it."""
+    from server.code.app.index import repo_registry
+    from server.code.app.index.entry_lock import EntryLockHeld, EntryLockUnavailable
+    from server.code.app.index.store_control import code_store_control
+
+    await repo_registry.read_stores()
+    try:
+        await stack.enter_async_context(code_store_control().member_write(org, ns))
+    except (EntryLockHeld, EntryLockUnavailable) as e:
+        print(
+            f"{org}/{ns} is a branch of a code store and its entry lease is not free "
+            f"({e}): an ingest pass, a pin or an unpin holds it; run again when it ends",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client, set_query_tag
@@ -451,14 +494,22 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         if (args.workers or 1) > 1:
             print("--workers applies to --phase index", file=sys.stderr)
             return 2
+        if not await _hold_member(stack, *_identity(args)):
+            return 3
         return await _backfill_embed(CodeRepo(), *_identity(args), args)
     if (worker := getattr(args, "backfill_worker", None)) is not None:
-        run = await worker_run(args, worker.head, worker.started)
+        try:
+            run = await worker_run(args, worker.head, worker.started)
+        except SeedUnknown as e:
+            print(e, file=sys.stderr)
+            return 2
         return await code_backfill_workers.serve(run, worker)
     # Before declaring the org: an unconfigured entry records nothing.
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
+    if not await _hold_member(stack, org, ns):
+        return 3
     repo = CodeRepo()
 
     git_dir = cfg.git_dir
@@ -520,7 +571,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         reused=bool(indexed) or cfg.embed_reuse_from not in ("", ns),  # as the ingest reads it
     )
     size = _batch_files(len(paths), args.workers)
-    run = await _Run.open(repo, cfg, args, head, org=org, ns=ns, embedder=embedder)
+    try:
+        run = await _Run.open(repo, cfg, args, head, org=org, ns=ns, embedder=embedder)
+    except SeedUnknown as e:
+        print(e, file=sys.stderr)
+        return 2
     model_name = run.model_name
     if suffix:
         print(f"twin label: rows written under embedding_model={model_name!r}")
@@ -1381,8 +1436,52 @@ async def _record_manual_pass(
         log.debug("worker_status manual row not written: %s", e)
 
 
+async def _embed_scan(org: str, ns: str) -> tuple[str, list[str]]:
+    """What the embed phase scans for `ns`, and the namespaces whose published counts its
+    vectors complete. A member of a multi-branch repository's store holds no chunk rows of
+    its own, so its store is scanned in its place, as the embed worker does
+    (`embed_recovery._chunk_namespaces`), and every member of that store republishes. Any
+    other namespace scans itself."""
+    from server.code.app.index.repo_registry import read_stores
+    from server.code.domain.index import stores
+    from server.code.domain.index.repos import RegistryUnread
+
+    await read_stores()
+    try:
+        scan = stores.store_of(org, ns) or ns
+    except RegistryUnread as e:
+        raise SystemExit(f"{org}/{ns}: {e}") from None
+    members = stores.members_of(org, scan) if scan.startswith(stores.STORE_PREFIX) else []
+    return scan, members or [ns]
+
+
 def _chunk_key(row: dict[str, Any]) -> tuple[str, str]:
     return str(row["path"]), str(row["chunk_id"])
+
+
+def _embed_stop_reason(result: Any, org: str, calls: Any, n: int, held_before: int) -> str | None:
+    """The message a page of the embed backfill stops on, or None to keep going.
+
+    Each says the next page would be the same: model calls switched off, the provider
+    refused the credentials, the provider left the org's calls unanswered, a page that
+    embedded nothing on failures, or one whose rows a store member's entry lease keeps."""
+    if result.switched_off:
+        return f"  {org}'s model calls are switched off — stopping"
+    if result.credentials_refused:
+        return (
+            f"  the embedding provider refused the credentials "
+            f"({result.key_refused.get(org, '')}) — "
+            "stopping; fix the key and re-run"
+        )
+    if calls.aside:
+        # Loom's own text: the provider, the model and the last failure's status, never
+        # its answer.
+        return f"  {calls.outage.error} — stopping; re-run once it answers"
+    if n == 0 and result.failed:
+        return "  stalling on failures — stopping; re-run to retry"
+    if n == 0 and result.held > held_before:
+        return "  an entry lease of these rows is held — stopping; re-run later"
+    return None
 
 
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
@@ -1391,6 +1490,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     from server.embedding.embedder import get_embedder
     from server.settings import settings
 
+    scan, published = await _embed_scan(org, ns)
     embedder = get_embedder()
     total = 0
     started = time.monotonic()
@@ -1411,7 +1511,8 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         )
         await _compact_after_bulk(total, embedder.model_name)
         if declared:
-            await _republish_counts(repo, org, ns)
+            for name in published:
+                await _republish_counts(repo, org, name)
         await _record_manual_pass(
             "code_embed_recovery",
             org,
@@ -1437,7 +1538,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         # pass (inputs are bounded now).
         rows: list[Any] = await repo.pending_embed_chunks(
             org,
-            ns,
+            scan,
             embedder.model_name,
             settings.code_embed_max_attempts,
             500,
@@ -1453,7 +1554,12 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     # The stubs the provider did not answer after a probe it answered: left as they are,
     # they would lead every later page, each page sending its batch per text.
     unanswered: set[tuple[str, str]] = set()
-    declared = bool(rows) or await repo.published_chunks_behind(org, ns)
+    declared = bool(rows)
+    for name in published:
+        try:
+            declared = declared or await repo.published_chunks_behind(org, name)
+        except IndexingError:  # a sibling waiting for its move: its counts wait with it
+            continue
     if declared:
         from server.core.ch import get_client
 
@@ -1464,6 +1570,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         if refused is None or not org_registry.takes_work(org, refused):
             print(f"  {org} is not active on this cell — stopping", file=sys.stderr)
             return await _finish(1)
+        held_before = result.held
         n, left = await _embed_rows(
             repo,
             "code_chunks",
@@ -1480,26 +1587,9 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             f"  embedded {total} (+{n}); reused={result.reused} "
             f"failed={result.failed} poisoned={result.poisoned}"
         )
-        if result.switched_off:
-            # Its rows stay as they are, so the next page would be the same one.
-            print(f"  {org}'s model calls are switched off — stopping", file=sys.stderr)
-            return await _finish(1)
-        if result.credentials_refused:
-            # Its rows stay as they are, so the next page would be the same one.
-            print(
-                f"  the embedding provider refused the credentials "
-                f"({result.key_refused.get(org, '')}) — "
-                "stopping; fix the key and re-run",
-                file=sys.stderr,
-            )
-            return await _finish(1)
-        if calls.aside:
-            # Its rows stay as they are, so the next page would be the same one. Loom's own
-            # text: the provider, the model and the last failure's status, never its answer.
-            print(f"  {calls.outage.error} — stopping; re-run once it answers", file=sys.stderr)
-            return await _finish(1)
-        if n == 0 and result.failed:
-            print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)
+        stop = _embed_stop_reason(result, org, calls, n, held_before)
+        if stop is not None:
+            print(stop, file=sys.stderr)
             return await _finish(1)
         unanswered.update(_chunk_key(r) for r in left)
         page = await _pending()

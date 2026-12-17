@@ -376,13 +376,17 @@ async def _store_state_on_the_shared_loop(
 def _code_registry_read() -> Iterator[None]:
     """In-process code ops answer only once the self-service registry has been read
     (`repos.configured_repos`); the server under test reads it at boot, these tests
-    stand in for that read (`test_code_repo_row_kind` covers the unread state)."""
-    from server.code.domain.index import repos
+    stand in for that read (`test_code_repo_row_kind` covers the unread state). The
+    multi-branch registry is read as well: a namespace no store holds reads plain."""
+    from server.code.domain.index import repos, stores
 
     before = repos._registry_loaded
+    stores_before = stores._loaded
     repos._registry_loaded = True
+    stores._loaded = True
     yield
     repos._registry_loaded = before
+    stores._loaded = stores_before
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -433,6 +437,29 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
     if report.failed and _requests:
         report.sections.append(("loom requests (newest last)", "\n".join(_requests)))
     return report
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _drop_store_control_documents() -> AsyncIterator[None]:
+    """The control documents of the orgs a test minted go with the test.
+
+    A store's control state is a document of the control-state backend (a KeeperMap key, a
+    Postgres row), not a row of a table the session purge reaches, and the store sweep reads
+    every document of the deployment: the documents of the tests that ran before would make a
+    later test's sweep, in a process of its own, walk all of them. Only orgs this process
+    minted during the test are touched, so tests of other workers are not."""
+    before = minted_orgs()
+    yield
+    new = minted_orgs() - before
+    if not new or not ch_target_configured():
+        return
+    from tests.integration._store_registry import drop_org
+
+    for org in sorted(new):
+        try:
+            await drop_org(org)
+        except Exception as e:  # noqa: BLE001 — best effort: a test with no store has nothing to drop
+            warnings.warn(f"control documents of {org} not dropped: {e!r}", stacklevel=1)
 
 
 @pytest.fixture(scope="session", autouse=True)

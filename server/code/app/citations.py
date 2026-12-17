@@ -257,7 +257,7 @@ async def _readable_namespaces(org: str, ns: str, base: str) -> list[str]:
     if base and base != ns:
         await fanout.authorize(org, extra, op="code.verify_citations")
         return namespaces
-    readable, _skipped = await fanout.readable_subset(org, extra)
+    readable, _skipped = await fanout.readable_subset(org, extra, op="code.verify_citations")
     return [ns, *readable]
 
 

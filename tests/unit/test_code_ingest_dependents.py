@@ -502,6 +502,10 @@ class _IngestRepo:
         self.reads.append("misses")
         return []
 
+    async def live_facets_for_path(self, *_):
+        self.reads.append("facets")
+        return []
+
     async def name_candidates(self, org, ns, names):
         return {n: self.table[n] for n in names if n in self.table}
 
@@ -836,6 +840,43 @@ async def test_full_ingest_reports_added_and_removed_names() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_transient_failure_does_not_retire_a_deleted_caller() -> None:
+    """A failed read or tombstone of the copied call rows is swallowed by the ingest's
+    own delete, but a seed retirement requires the cleanup: if it is swallowed, the
+    manifest still retires, the next heal cannot find the path, and `code.callers`
+    counts a copied row from a deleted file. The seed's delete fails before the file
+    row goes, so the next pass deletes again."""
+
+    class _R(_IngestRepo):
+        async def live_chunks_for_path(self, *_, **__):
+            return []
+
+        async def live_call_guards_for_path(self, *_):
+            return []
+
+        async def live_call_misses_for_path(self, *_):
+            self.reads.append("misses")
+            raise RuntimeError("transient store failure")
+
+        async def live_contracts_for_path(self, *_):
+            return []
+
+        async def live_files_for_path(self, *_):
+            return [{"path": "src/a.cpp"}]
+
+    r = _R()
+    with pytest.raises(RuntimeError, match="transient store failure"):
+        await ingest.tombstone_file(
+            r, "o", "n", path="src/a.cpp", embedding_model="m", strict_disclosure=True
+        )
+    assert "code_files" not in [t for t, _ in r.inserts], "the manifest row stands: delete again"
+
+    # the ingest's own delete still swallows it: a disclosure table must never fail a delete
+    r2 = _R()
+    await ingest.tombstone_file(r2, "o", "n", path="src/a.cpp", embedding_model="m")
+    assert "code_files" in [t for t, _ in r2.inserts], "the ingest's delete still retires the row"
+
+
 async def test_tombstone_file_returns_what_it_retired() -> None:
     class _R(_IngestRepo):
         async def live_chunks_for_path(self, *a, **k):
@@ -1479,3 +1520,25 @@ def test_a_writer_whose_clock_is_behind_keeps_the_paths_it_owes(tmp_path: Path) 
     both, after = asyncio.run(run())
     assert both == {"src/a.cpp": [["a", "id-a"]], "src/b.cpp": [["b", "id-b"]]}
     assert after == {"src/b.cpp": [["b", "id-b"]]}
+
+
+def test_a_failed_path_is_marked_failed_and_still_retried() -> None:
+    """The edges step resumes at what the budget never reached, so a path that failed is
+    told apart from one that was never tried; both are still owed."""
+    repo = _Repo()
+    _seen, show_file, ingest_file = _fakes(missing={"src/gone.cpp"})
+    res = asyncio.run(
+        d.reextract_paths(
+            repo,
+            "o",
+            "n",
+            ["src/a.cpp", "src/gone.cpp", "src/boom.cpp"],
+            commit_sha=SHA,
+            git_dir="/g",
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model="m",
+        )
+    )
+    assert res.failed_paths == ["src/boom.cpp"]
+    assert sorted(res.retry_paths) == ["src/boom.cpp"]

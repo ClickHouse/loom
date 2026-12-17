@@ -10,8 +10,10 @@ from typing import Any
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app.common import (
+    after_publication,
     answer_args,
     embedding_coverage_note,
+    generation_for,
     index_as_of,
     new_trace_run_id,
     require_code_intel,
@@ -36,6 +38,7 @@ from server.code.app.spans import (
     with_stage_ms,
 )
 from server.code.domain import deadline as code_deadline
+from server.code.domain.repo_groups import named_group
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import remaining_token_budget
 from server.code.store.index import CodeRepo
@@ -63,11 +66,22 @@ async def handle_code_search(input: CodeSearchInput) -> CodeSearchOutput:
             return await _code_search(input)
 
 
+async def _source_before_memo(org: str, ns: str) -> None:
+    """The memo replays a stored answer about chunk content, and a branch that reads its
+    repository's store cannot answer for that content while the store is unreadable. Ask the
+    source first, so a moving member answers INDEXING here as `code.grep` answers it, instead
+    of replaying a stored "no match" (`server/core/errors.py`: retry later, never an empty
+    result)."""
+    from server.code.store.index import content_store
+
+    await content_store.chunk_source(org, ns)
+
+
 async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     require_code_intel()
     # A repository group: its members, every one readable, searched as `namespaces` is; a
     # group with one indexed member left is the single-namespace search on it.
-    if group := input.repo_group.strip():
+    if group := named_group(input.repo_group):
         from server.code.app import groups
         from server.code.app import search_fanout as fanout
 
@@ -124,7 +138,6 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
 
     embedder, embedding_model = _search_embedder(input)
-
     recent_dirs: list[str] = []
     # The transport's read-scope gate pins user_id to a narrowed token's user.
     if input.user_id and input.user_id != "-":
@@ -177,10 +190,12 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         token_budget=token_budget,
         recent_dirs=recent_dirs,
         thresholds=(abstain_threshold, noise_floor, confident_similarity),
+        generation=generation_for(org, ns),
     )
     # a seen-set shapes the result but is not in the memo key: skip the memo
     memo_on = memo.enabled(input) and not input.exclude_unit_ids
     if memo_on:
+        await _source_before_memo(org, ns)
         with code_span("search.memo_probe"):
             hit = await memo.get(org, ns, memo_key)
         if hit is not None:
@@ -431,7 +446,8 @@ async def _finish_search(
     ):
         from server.code.app import search_memo as memo
 
-        memo.put(org, ns, memo_key, out, indexed_commit=str(as_of.get("commit") or ""))
+        key, commit = memo_key, str(as_of.get("commit") or "")
+        after_publication(lambda: memo.put(org, ns, key, out, indexed_commit=commit))
     return out
 
 

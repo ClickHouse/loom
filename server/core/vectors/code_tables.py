@@ -4,7 +4,7 @@
 the codec fixes the row width, so a second embedding model of another width cannot write
 into the same column. Its rows go to a table created with its own codec width, and
 `LOOM_CODE_VECTOR_TABLES` says which: JSON `{"<embedding_model label>": {"table":
-"loom.x", "dim": 256}}`. Every label not named there lives in `loom.code_chunks`. The
+"loom.code_chunks_x", "dim": 256}}`. Every label not named there lives in `loom.code_chunks`. The
 insert path routes rows by this map, the vector leg reads by it, and the placeholder
 rule pads an empty vector to the label's width.
 

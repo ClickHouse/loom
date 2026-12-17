@@ -14,6 +14,7 @@ taken, an org past its quota.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
@@ -45,16 +46,21 @@ from server.code.api.models_repos import (
     CodeRepoSetPrDecisionsInput,
     CodeRepoSetPrDecisionsOutput,
     CodeRepoSetSourceOutput,
+    CodeStoreShare,
 )
 from server.code.app import pr_decisions_state
+from server.code.app.branch_base import seed_bases
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
+from server.code.app.index import seed
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
+from server.code.app.index.store_control import code_store_control
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
+from server.code.domain.index import stores
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
 from server.core import leases, org_quota, write_deadline
@@ -172,6 +178,48 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
 
 
+async def _shares_store(org: str, namespace: str, classification: str, join_policy: str) -> bool:
+    """Whether a branch registered now with these access settings is eligible to share
+    its store: the sweep's rule (`org_rule_readers.admits_only_org_rule`) over the
+    settings and the grants the name already holds. The creator's own admin grant, which
+    registration writes next, is the creator's and the rule never counts it
+    (`outside_grant`), so a self-service add shares unless an earlier index of the name
+    left a grant, or the access settings keep the name out of the org rule.
+
+    A rule that answers no is a decision and the branch keeps content of its own. A rule
+    that cannot be *read* is not an answer: an unread rule is not a decision, so this
+    raises and the add fails; it is retried for free, nothing of it is registered yet. The
+    member's `store` is written once and nothing rewrites it (the join sweep may rewrite a
+    waiting member's store, not this decision), so degrading here would create a repository
+    that can never share content (every row of its own, an empty `crs-` store, no member
+    row) and no log would say which read failed."""
+    from server.core.errors import BackendUnavailableError
+    from server.identity.app import org_rule_readers
+
+    try:
+        return await org_rule_readers.admits_only_org_rule(
+            org,
+            namespace,
+            org_readable=reg.access_org_readable(classification, join_policy),
+            restricted=classification == "restricted",
+        )
+    except Exception as e:  # logged, then the add fails with its own error
+        logger.warning(
+            "code store %s/%s: the share rule could not read (%s: %s); the add fails "
+            "rather than writing a member that never shares content",
+            org,
+            namespace,
+            type(e).__name__,
+            e,
+            exc_info=True,
+        )
+        raise BackendUnavailableError(
+            f"the grants read that decides whether {namespace} may share its store "
+            "failed; retry the add",
+            retry_after_s=30,
+        ) from e
+
+
 async def _namespace_taken(org: str, namespace: str) -> bool:
     from server.code.domain.index.repos import repo_for_namespace
     from server.identity.app.registration import namespace_claimable
@@ -208,15 +256,22 @@ async def _register(
     scip_producer: str = "",
     git_proxy_identity: str = "",
     base_namespace: str = "",
+    bases: list[str] | None = None,
     columns: Mapping[str, Any] | None = None,
+    join: StoreJoin | None = None,
 ) -> CodeRepoAddOutput:
+    """Register a branch: its name's claim, then everything that names it. A `join` makes
+    it a member of its repository's store; the membership and the seed offer are written
+    inside the claim, after the last check that the name is free, so a registration that
+    fails leaves no member row and no offer (`_undo_registration`)."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index.bootstrap import set_stage
-    from server.code.app.index.registry import ensure_registered, sync_maintainers
+    from server.code.app.index.registry import sync_maintainers
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
     subject = current_caller()[0] or auth_off_subject()
+    store: str | None = None
     # Checked again under the account claim sign-up and register hold: the probe took time.
     async with account_change(org, namespace):
         if await _namespace_taken(org, namespace):
@@ -231,14 +286,6 @@ async def _register(
         if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
             classification = "restricted"
             join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
-        # Rows a removed namespace of this name left (N-1 clears none; the purge is
-        # detached), emptied only once the name is this caller's.
-        await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
-        # The grant first: a replica that has not loaded the entry yet sees the name in use.
-        if subject:
-            from server.identity.app.registration import grant_self_admin
-
-            await grant_self_admin(org, namespace, subject)
         stored = False
 
         async def _store() -> None:
@@ -270,25 +317,48 @@ async def _register(
                 scip_producer=scip_producer,
                 git_proxy_identity=git_proxy_identity,
                 base_namespace=base_namespace,
+                store_member=bool(store),
                 columns=columns,
             )
             stored = True
 
-        # To its end within the claims: a put-back is sent only once the take-back ended,
-        # and an add cut short once its entry landed keeps the name.
         try:
-            await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
-        except BaseException:
-            if not stored:  # deleted again, so the add can be retried
-                await put_back([row])
+            # Past the last existence check and before the row is visible: the membership,
+            # then the offer. Two adds of one name would otherwise both write them, and the
+            # loser would move the winner's rows before failing. The worker reads the row,
+            # the membership and the cursor in one pass, so they are written first.
+            if join is not None:
+                store = await _join_store(
+                    org,
+                    join.source,
+                    namespace,
+                    # judged on the source's access; the name's own may be narrower now
+                    org_readable=join.org_readable
+                    and reg.access_org_readable(classification, join_policy),
+                    pinned=join.pinned,
+                )
+            await seed.offer(org, namespace, bases or [])
+            # Rows a removed namespace of this name left (N-1 clears none; the purge is
+            # detached), emptied only once the name is this caller's.
+            await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
+            # The grant first: a replica that has not loaded the entry yet sees the name in use.
+            if subject:
+                from server.identity.app.registration import grant_self_admin
+
+                await grant_self_admin(org, namespace, subject)
+            # To its end within the claims: a put-back is sent only once the take-back
+            # ended, and an add cut short once its entry landed keeps the name.
+            try:
+                await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
+            except BaseException:
+                if not stored:  # deleted again, so the add can be retried
+                    await put_back([row])
+                raise
+        except BaseException:  # cancellation too: the registration is undone, then re-raised
+            if not stored:
+                await asyncio.shield(_undo_registration(org, namespace, joined=store is not None))
             raise
-        await reg.refresh_db_repos(force=True)
-        cfg = next(
-            (c for c in registry_repos() if c.org == org and c.namespace == namespace),
-            None,
-        )
-        if cfg is not None:
-            await ensure_registered(cfg, sync=False, account_held=True)  # synced after the claim
+        cfg = await _publish_entry(org, namespace)
     if cfg is not None:  # outside the account claim, as the fan-out's own claims wait
         await sync_maintainers(cfg, get_client())
     code_repo = CodeRepo()
@@ -305,7 +375,120 @@ async def _register(
         index_stage="queued",
         my_role="admin" if subject else "",
         remote_head=remote_head,
+        store=(
+            None
+            if join is None
+            else _store_answer(org, namespace, classification, join_policy, join.org_readable)
+        ),
     )
+
+
+async def _publish_entry(org: str, namespace: str) -> code_repos.RepoConfig | None:
+    """The registered entry as the registry now reads it, registered with the account claim
+    held; its maintainers are synced after the claim."""
+    from server.code.app.index.registry import ensure_registered
+
+    await reg.refresh_db_repos(force=True)
+    cfg = next(
+        (c for c in registry_repos() if c.org == org and c.namespace == namespace),
+        None,
+    )
+    if cfg is not None:
+        await ensure_registered(cfg, sync=False, account_held=True)  # synced after the claim
+    return cfg
+
+
+@dataclasses.dataclass(frozen=True)
+class StoreJoin:
+    """The membership a branch's registration writes: of `source`'s repository, pinned or
+    not, and whether the branch is eligible to share (`_shares_store`)."""
+
+    source: str
+    org_readable: bool
+    pinned: bool = False
+
+
+async def _undo_registration(org: str, namespace: str, *, joined: bool) -> None:
+    """What a registration that failed before its registry row was written leaves behind:
+    the member row (made inactive) and the seed offer. Best effort, each on its own: the
+    failure that stopped the add is the one reported."""
+    try:
+        if joined:
+            await code_store_control().leave_member(org, namespace)
+        await seed.clear(org, namespace)
+    except Exception:  # noqa: BLE001 — the failure that stopped the add is the one reported
+        logger.warning("registration of %s/%s left rows behind after it failed", org, namespace)
+
+
+def _store_answer(
+    org: str, namespace: str, classification: str, join_policy: str, eligible: bool
+) -> CodeStoreShare:
+    """What the add says about the branch's store: shared, or why it keeps content of its
+    own. The registration is read back, so the answer is the member row's."""
+    shared, reason = stores.store_share(
+        org,
+        namespace,
+        org_readable=reg.access_org_readable(classification, join_policy),
+        join_policy=join_policy,
+    )
+    if shared and not eligible:
+        shared, reason = False, f"a grant outside the org rule reaches it: {stores.SHARE_RULE}"
+    return CodeStoreShare(shared=shared, reason=reason)
+
+
+async def _create_store(**row: Any) -> str:
+    """`CodeStoreControl.create_store` with the sharing rule of this registration bound:
+    whether the first branch may share is read before the first write (`_shares_store`)."""
+
+    async def shares() -> bool:
+        return await _shares_store(
+            row["org"], row["namespace"], row["classification"], row["join_policy"]
+        )
+
+    return await code_store_control().create_store(shares=shares, **row)
+
+
+async def _join_store(
+    org: str, source: str, namespace: str, *, org_readable: bool, pinned: bool = False
+) -> str | None:
+    """`CodeStoreControl.join_member` with the store's admission rule bound
+    (`_store_admits`): the member's row names the store it shares, '' for content of
+    its own, None when `source` is a member of no store."""
+    return await code_store_control().join_member(
+        org, source, namespace, org_readable=org_readable, pinned=pinned, admits=_store_admits
+    )
+
+
+async def _store_admits(org: str, head: stores.Store) -> bool:
+    """A member joins a store while the store's scan factor, as the sweep last recorded
+    it, is at or below the admission mark (no record yet: admitted)."""
+    import json
+
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.store_reclaim import RHO_KEY
+
+    raw = await CodeRepo().get_state(org, head.store, RHO_KEY)
+    try:
+        rho = float(json.loads(raw).get("rho") or 0) if raw else 0.0
+    except (ValueError, TypeError, AttributeError):
+        return False
+    admit = head.rho_admit or float(settings.code_store_rho_admit)
+    return 0 <= rho <= admit
+
+
+async def _ensure_store(org: str, src: Any, *, join_policy: str) -> None:
+    """The store the new branch joins. A source that holds none is given one first, once
+    every check of the add has passed (`CodeStoreControl.convert_to_store`); the add returns
+    without waiting for the source's publication, which its ingest pass does, and the new
+    branch's first index starts when it is done. A source in a store has the indexes of its
+    repository
+    that serve plain brought in (`CodeStoreControl.backfill_members`)."""
+    await reg.read_stores()
+    m = stores.member(org, src.namespace)
+    if m is None:
+        await code_store_control().convert_to_store(org, src, join_policy=join_policy)
+    else:
+        await code_store_control().backfill_members(org, src, m.repository)
 
 
 async def _indexed_branches(org: str, repo: str, git_remote: str) -> list[dict[str, str]]:
@@ -409,6 +592,42 @@ async def _onboarding_warnings(provider: str) -> list[str]:
     return warnings
 
 
+async def _store_source(org: str, repo: str, git_remote: str) -> Any | None:
+    """The entry a new branch of `repo` joins the store of: a sibling that is a store member
+    first, else one that has its first index (`_ensure_store` gives it a store). None when
+    the repository has no other entry, or only ones that cannot be a store's source yet: the
+    branch is then a plain index of its own, as before."""
+    from server.code.store.index import CodeRepo
+
+    await reg.read_stores()
+    want = repo_key(repo, git_remote)
+    siblings = [
+        c
+        for c in code_repos.configured_repos()
+        if c.org == org
+        and c.row_kind != "access"
+        and repo_key(c.repo, c.git_remote) == want
+        and not code_repos.externally_indexed(c)
+    ]
+    for c in siblings:
+        if stores.member(org, c.namespace) is not None:
+            return c
+    for c in siblings:
+        if not await awaits_first_index(c, CodeRepo()):
+            return c
+    return None
+
+
+async def _join_for(
+    org: str, namespace: str, src: Any, *, classification: str, join_policy: str
+) -> StoreJoin:
+    """The membership a branch added next to `src` is registered with: the source gets its
+    store first (`_ensure_store`), as for `code.repo.add_branch`."""
+    await _ensure_store(org, src, join_policy=join_policy)
+    eligible = await _shares_store(org, namespace, classification, join_policy)
+    return StoreJoin(source=src.namespace, org_readable=eligible)
+
+
 async def _add_extra_branches(
     input: CodeRepoAddInput,
     *,
@@ -455,6 +674,7 @@ async def _add_extra_branches(
             skipped.append({"branch": branch, "reason": f"the namespace {namespace} is taken"})
             continue
         try:
+            src = await _store_source(input.org, repo, git_remote)
             out = await _register(
                 org=input.org,
                 namespace=namespace,
@@ -471,6 +691,16 @@ async def _add_extra_branches(
                 exclude_generated=bool(input.exclude_generated),
                 scip_producer=str(input.scip_producer or ""),
                 git_proxy_identity=input.git_proxy_identity,
+                base_namespace=src.namespace if src is not None else "",
+                join=None
+                if src is None
+                else await _join_for(
+                    input.org,
+                    namespace,
+                    src,
+                    classification=classification,
+                    join_policy=join_policy,
+                ),
             )
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
@@ -555,6 +785,9 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     # Again after the remote calls, the last step before the register: another add of
     # the org may have taken the room meanwhile.
     await _require_repo_room(input.org)
+    # A repository the org already indexes shares one store: the new branch joins it, as
+    # `code.repo.add_branch` makes it, and not a second full copy beside the members.
+    src = await _store_source(input.org, repo, git_remote)
     out = await _register(
         org=input.org,
         namespace=namespace,
@@ -571,6 +804,12 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         exclude_generated=bool(input.exclude_generated),
         scip_producer=str(input.scip_producer or ""),
         git_proxy_identity=proxy_identity,
+        base_namespace=src.namespace if src is not None else "",
+        join=None
+        if src is None
+        else await _join_for(
+            input.org, namespace, src, classification=classification, join_policy=join_policy
+        ),
     )
     if input.branches:
         out.also, out.skipped = await _add_extra_branches(
@@ -904,6 +1143,21 @@ async def _finish_retirement(
     )
 
 
+async def _offered_bases(
+    input: CodeRepoAddBranchInput, src: Any, namespace: str, branch: str, *, restricted: bool
+) -> tuple[str, list[str]]:
+    """The named `base` of an add, and the bases the new branch may be built from
+    (`branch_base.seed_bases`): the entry it is added from, under its own namespace and
+    branch, no stricter than the branch will be."""
+    base = input.base.strip()
+    bases = await seed_bases(
+        dataclasses.replace(src, namespace=namespace, git_branch=branch),
+        base,
+        restricted=restricted or src.classification == "restricted",
+    )
+    return base, bases
+
+
 async def _remove_mirror(cfg: Any) -> bool:
     """Remove a retired entry's mirror when no listed entry uses it, after its erasure is
     registered."""
@@ -928,6 +1182,32 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
         "scip_producer": src.scip_producer,
         "columns": reg.indexing_columns(src),
     }
+
+
+async def _branch_access(org: str, namespace: str, src: Any) -> tuple[bool, str]:
+    """(restricted, join policy) a branch added from `src` starts with. The entry may be
+    restricted or closed by its directory row alone; the branch is too. Read before any
+    remote call, so an outage refuses with no traffic."""
+    from server.auth.directory import ClassificationUnavailable
+    from server.core.ch import get_client
+    from server.identity.app.namespace_classification import is_restricted
+    from server.identity.domain.join_policy import effective_join_policy
+
+    try:
+        restricted = await is_restricted(org, namespace)
+    except ClassificationUnavailable:
+        raise BackendUnavailableError(
+            f"the classification of {namespace} cannot be read; retry"
+        ) from None
+    # A failed read raises the client's own backend error: nothing is registered.
+    row = await _directory_row(get_client(), org, namespace)
+    # The row read here may be newer than the classification snapshot.
+    restricted = restricted or (row is not None and row.get("classification") == "restricted")
+    if row is not None and effective_join_policy(row) == "closed":
+        return restricted, "closed"
+    if src.public and not restricted:
+        return restricted, "open"
+    return restricted, "approval"
 
 
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
@@ -968,29 +1248,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             "`loom code backfill`",
             code="REPO_NOT_INDEXED",
         )
-    from server.auth.directory import ClassificationUnavailable
-    from server.core.ch import get_client
-    from server.identity.app.namespace_classification import is_restricted
-    from server.identity.domain.join_policy import effective_join_policy
-
-    # The entry may be restricted or closed by its directory row alone; the branch
-    # is too. Read before any remote call, so an outage refuses with no traffic.
-    try:
-        restricted = await is_restricted(input.org, input.namespace)
-    except ClassificationUnavailable:
-        raise BackendUnavailableError(
-            f"the classification of {input.namespace} cannot be read; retry"
-        ) from None
-    # A failed read raises the client's own backend error: nothing is registered.
-    row = await _directory_row(get_client(), input.org, input.namespace)
-    # The row read here may be newer than the classification snapshot.
-    restricted = restricted or (row is not None and row.get("classification") == "restricted")
-    if row is not None and effective_join_policy(row) == "closed":
-        join_policy = "closed"
-    elif src.public and not restricted:
-        join_policy = "open"
-    else:
-        join_policy = "approval"
+    restricted, join_policy = await _branch_access(input.org, input.namespace, src)
     namespace = reg.namespace_for(src.repo, branch)
     if _indexed(input.org, src.repo, src.git_remote, branch):
         raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
@@ -1000,6 +1258,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             code="REPO_EXISTS",
         )
     await _require_repo_room(input.org)
+    base, bases = await _offered_bases(input, src, namespace, branch, restricted=restricted)
     try:
         head = await reg.remote_has_branch(
             src.repo,
@@ -1011,6 +1270,14 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
     await _require_repo_room(input.org)  # again, after the remote call
+    # The source gets its store here (every check above has passed); the branch's own
+    # membership is written by its registration, inside its claim.
+    await _ensure_store(input.org, src, join_policy=join_policy)
+    eligible = await _shares_store(
+        input.org, namespace, "restricted" if restricted else src.classification, join_policy
+    )
+    # Before the row is visible: the worker may read the registry and the branch's seed
+    # cursor in one pass, and an entry with no offer starts its first index in full.
     out = await _register(
         org=input.org,
         namespace=namespace,
@@ -1024,7 +1291,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         **inherited_rules(src),
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
-        base_namespace=src.namespace,
+        base_namespace=base or src.namespace,
+        bases=bases,
+        join=StoreJoin(source=src.namespace, org_readable=eligible, pinned=input.pinned),
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

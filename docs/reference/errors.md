@@ -463,6 +463,22 @@ Raised in `server/code/app/bisect.py`.
 
 Raised in `server/code/app/bisect.py`, `server/code/app/symbol_history.py`, `server/code/domain/time_window.py`.
 
+#### `BASE_NOT_READY`
+
+Raised in `server/code/app/branch_base.py`.
+
+#### `BASE_OTHER_REPOSITORY`
+
+Raised in `server/code/app/branch_base.py`.
+
+#### `BASE_STRICTER`
+
+Raised in `server/code/app/branch_base.py`.
+
+#### `BASE_UNKNOWN`
+
+Raised in `server/code/app/branch_base.py`.
+
 #### `BLACKLISTED`
 
 Raised in `server/memory/app/blacklist_guard.py`. What to do: [common errors](#common-errors-and-what-to-do).
@@ -755,6 +771,10 @@ Raised in `server/router/identity.py`.
 
 Raised in `server/code/app/admin.py`, `server/code/app/ingest.py`, `server/code/app/repo_admin.py`.
 
+#### `INDEXING`
+
+HTTP 503, raised as `server.core.errors.IndexingError`. 503 — a code read names a namespace whose chunks, shared with other branches of its repository through a code store, cannot be read now. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+
 #### `INTEGRATION_NOT_CONFIGURED`
 
 Raised in `server/insights/app/admin_routes.py`. Category `configuration`, retryable: no.
@@ -806,6 +826,14 @@ Raised in `server/identity/app/org_signup.py`.
 #### `MAPPING_FAILED`
 
 Raised in `server/tracker/app/sources.py`.
+
+#### `MEMBER_NOT_ELIGIBLE`
+
+Raised in `server/code/app/index/store_control/keeper/pin.py`.
+
+#### `MEMBER_ROWS_STALE`
+
+Raised in `server/code/app/index/store_control/keeper/pin.py`.
 
 #### `MIRROR_BEHIND`
 
@@ -882,6 +910,10 @@ Raised in `server/tracker/app/sources.py`.
 #### `NOTHING_TO_SET`
 
 Raised in `server/code/app/repo_admin.py`.
+
+#### `NOT_A_MEMBER`
+
+Raised in `server/code/app/index/store_control/keeper/pin.py`.
 
 #### `NOT_A_QUESTION_INBOX`
 
@@ -1121,7 +1153,7 @@ Raised in `server/code/app/repo_admin.py`.
 
 #### `REPO_EXISTS`
 
-Raised in `server/code/app/repo_admin.py`.
+Raised in `server/code/app/index/store_control/keeper/lifecycle.py`, `server/code/app/repo_admin.py`.
 
 #### `REPO_FROM_CONFIG`
 

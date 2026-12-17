@@ -62,6 +62,7 @@ from server.code.domain.index.branch_diff import (
 from server.code.domain.index.state import IndexState
 from server.code.store.index import CodeRepo
 from server.core.ch import sequential_reads
+from server.core.errors import IndexingError
 from server.observability import degradations
 from server.settings import settings
 
@@ -715,7 +716,9 @@ async def _overlaps(
 
     # Readability first: an unreadable sibling takes no slot under the cap and is
     # named only as not readable.
-    readable, skipped = await readable_subset(org, _siblings(org, ns, against))
+    readable, skipped = await readable_subset(
+        org, _siblings(org, ns, against), op="code.branch.diff", skip_members=True
+    )
     if len(readable) > settings.code_branch_diff_max_overlap_namespaces:
         skipped.extend(
             {"namespace": n, "reason": "over_cap"}
@@ -725,11 +728,19 @@ async def _overlaps(
     if not here or not readable:
         return [], skipped, True
     results = await asyncio.gather(
-        *(_overlap_with(repo, org, n, here, base, files.paths) for n in readable)
+        *(_overlap_with(repo, org, n, here, base, files.paths) for n in readable),
+        return_exceptions=True,
     )
     overlaps: list[BranchDiffOverlap] = []
     stable = True
     for n, found in zip(readable, results, strict=True):
+        if isinstance(found, IndexingError):
+            # A sibling that is not serving now (waiting to be moved to rows of its own)
+            # is no part of a comparison of two branches that are: named, never raised.
+            skipped.append({"namespace": n, "reason": "indexing"})
+            continue
+        if isinstance(found, BaseException):
+            raise found
         if found is None:
             skipped.append({"namespace": n, "reason": "not_indexed"})
             continue

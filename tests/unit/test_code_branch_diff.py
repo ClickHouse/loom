@@ -22,7 +22,12 @@ from server.code.domain.index.branch_diff import (
     shared_changes,
 )
 from server.code.domain.index.repos import RepoConfig
-from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    IndexingError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.observability import degradations
 from server.settings import settings
 
@@ -2137,3 +2142,45 @@ def test_the_index_must_hold_the_head_tree() -> None:
     assert branch_diff._holds_tree({}, tree, None, {"a.py": ("", "")})
     # `paths` limits the deleted ones too
     assert branch_diff._holds_tree({}, tree, {"d/b.py"}, {"a.py": ("b" * 40, "x")})
+
+
+@pytest.fixture(autouse=True)
+def _first_index_published(no_first_index_in_flight: None) -> None:
+    """The fan-out asks whether a namespace is on its first index (`common.seeding`)."""
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_waiting_for_isolation_is_disclosed_and_the_pair_still_answers(
+    world, monkeypatch
+) -> None:
+    """An implicit sibling that answers INDEXING (a plain member an outside grant has
+    just reached) takes no part in the comparison of two healthy branches: it is named in
+    `overlaps_skipped`, and the pair's own result stands."""
+    fake, _ = world
+    real = fake.definition_capture
+
+    async def capture(org, ns, paths, model="", tier="treesitter"):
+        if ns == OTHER:
+            raise IndexingError("moving to its own rows", retry_after_s=60)
+        return await real(org, ns, paths, model, tier)
+
+    monkeypatch.setattr(fake, "definition_capture", capture)
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert {"namespace": OTHER, "reason": "indexing"} in out.overlaps_skipped
+    assert out.definitions, "the requested pair's result is kept"
+    assert all(o.namespace != OTHER for o in out.overlaps)
+
+
+@pytest.mark.asyncio
+async def test_a_requested_side_that_answers_indexing_still_refuses(world, monkeypatch) -> None:
+    fake, _ = world
+    real = fake.definition_capture
+
+    async def capture(org, ns, paths, model="", tier="treesitter"):
+        if ns != OTHER:
+            raise IndexingError("moving to its own rows", retry_after_s=60)
+        return await real(org, ns, paths, model, tier)
+
+    monkeypatch.setattr(fake, "definition_capture", capture)
+    with pytest.raises(IndexingError):
+        await branch_diff.handle_code_branch_diff(call(overlaps=True))

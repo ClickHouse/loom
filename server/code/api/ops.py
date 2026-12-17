@@ -75,6 +75,8 @@ from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
     CodeRepoAddInput,
     CodeRepoAddOutput,
+    CodeRepoPinInput,
+    CodeRepoPinOutput,
     CodeRepoRemoteBranchesInput,
     CodeRepoRemoteBranchesOutput,
     CodeRepoRemoveAllInput,
@@ -194,6 +196,7 @@ from server.code.app.repo_admin import (
     repo_add_audit_subject,
     repo_remove_all_audit_subject,
 )
+from server.code.app.repo_pin import handle_code_repo_pin
 from server.code.app.repos import handle_code_repos
 from server.code.app.review_brief import handle_code_review_brief
 from server.code.app.search.handler import handle_code_search
@@ -634,6 +637,15 @@ OPERATIONS: list[Operation] = [
         output_model=CodeRepoAddOutput,
         handler=handle_code_repo_add_branch,
         idempotent=False,
+        required_role=Role.ADMIN,
+        audit=True,
+    ),
+    Operation(
+        name="code.repo.pin",
+        input_model=CodeRepoPinInput,
+        output_model=CodeRepoPinOutput,
+        handler=handle_code_repo_pin,
+        idempotent=True,
         required_role=Role.ADMIN,
         audit=True,
     ),

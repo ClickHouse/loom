@@ -146,7 +146,11 @@ class CrossRepoBlock(BaseModel):
     truncated: bool
     epistemic: Literal["lower_bound"] = "lower_bound"
     # contract_match (rows matched), deployment_unknown (gateways and rewrites are not
-    # seen), truncated, calls_not_extracted:<namespace> (a member with no contract fact:
+    # seen), truncated, lines_unavailable:<namespace> (the member's sites are listed
+    # without their line, its chunks not being readable yet), routes_unavailable:<namespace>
+    # (the target's registration lines are not readable yet, so a handler registered away from
+    # its definition is not keyed), calls_not_extracted:<namespace>
+    # (a member with no contract fact:
     # `loom code backfill --contract-facets` repairs one indexed before contract facts
     # were extracted; one with no code in a contract language, or that calls no route,
     # IDL type or package, stays named), deadline (the leg ran past its 1.5 s),

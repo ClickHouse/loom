@@ -304,6 +304,13 @@ _PATH_PARAM_REVIEWED = {
     "prs_merged_after": "PR tables, never written by the ingest",
     "prs_overlapping_paths": "PR tables, never written by the ingest",
     "prs_touching_in_window": "PR tables, never written by the ingest",
+    "pin_store_paths": "writes a code store's intents, which the round buffer never holds",
+    "publish_store_rows": "a pinned member's publish, run at the pass's end on flushed rows",
+    "publish_member_rows": "a pinned member's publish, run at the pass's end on flushed rows",
+    "publish_member_tombstones": "a pinned member's publish, run at the pass's end on flushed rows",
+    "publish_gaps": "a pinned member's publish, run at the pass's end on flushed rows",
+    "own_chunk_identities": "a pinned member's publish, run at the pass's end on flushed rows",
+    "scip_stale_marks": "index state rows, which a round never buffers",
 }
 
 

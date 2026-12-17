@@ -147,6 +147,21 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "loom.code_coverage_watches",
         frozenset(),
     ),
+    # A member's own rows over its store: every writer builds them with `member_row`.
+    (
+        "server.code.app.index.store_write",
+        "MEMBER_COLUMNS",
+        "loom.code_chunk_members",
+        frozenset(),
+    ),
+    # A registry version row mirrors every column; `_version_row` stamps `version`, the
+    # DDL `updated_at`.
+    (
+        "server.code.app.index.store_control.rows",
+        "REGISTRY_COLUMNS",
+        "loom.code_stores",
+        frozenset({"updated_at", "version"}),
+    ),
     # `created_at` is the DDL's `now()`, the ReplacingMergeTree version.
     (
         "server.code.store.index.commit_cache",

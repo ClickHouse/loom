@@ -16,8 +16,13 @@ MODEL = "code-embed"
 
 
 def _repo(ch: RecordingCH) -> Any:
+    from server.code.domain.index import stores
     from server.code.store.index import CodeRepo
 
+    # A chunk read asks the multi-branch registry which store a namespace reads through
+    # and raises RegistryUnread until a snapshot is read. The corpus namespace is a plain
+    # one (no store holds it), so an empty snapshot is the registry as it answers for it.
+    stores.set_store_rows([])
     return CodeRepo(ch)  # type: ignore[arg-type]
 
 

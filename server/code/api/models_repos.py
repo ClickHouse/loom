@@ -182,6 +182,23 @@ class CodeRepoSummary(ProjectedRow):
     # repository is a member, and must still see "restricted".
     classification: str = ""
     my_status: str = "none"
+    # Whether the branch reads chunk rows of its own, no join: true for a branch that has
+    # no store yet (a pinned branch from day one), for a pinned member of its repository's
+    # store, and for a member whose access keeps it out of the shared store (content of its
+    # own, whatever `pinned` was asked); false for a member that reads through the store.
+    pinned: bool = Field(
+        default=False,
+        description=(
+            "The branch reads chunk rows of its own, no join: a branch no store holds, a "
+            "pinned member, and a member whose access keeps it out of the shared store (a "
+            "branch with its own content reads as pinned whatever was asked). `store_shared` "
+            "and `store_reason` say whether it shares and why not."
+        ),
+    )
+    # Whether the branch shares content through its repository's store, and when not, why
+    # and what to change (`store_reason`).
+    store_shared: bool = False
+    store_reason: str = ""
     # The caller's role on the entry (`admin` = maintainer): its own grant's, else, for a
     # service account that inherits its creator's grants, the creator's on an entry that
     # is not restricted; a delegated token's, its creator's within the token's own claim,
@@ -374,6 +391,52 @@ class CodeRepoAddBranchInput(BaseModel):
     namespace: str
     # The branch to index as a new namespace; it must exist on the remote.
     branch: str
+    base: str = Field(
+        "",
+        description=(
+            "An index of the same repository to build the branch from: its rows are copied "
+            "and only the files that differ are indexed. Default '': the readable index "
+            "whose files differ least, or a full build when none is ready."
+        ),
+    )
+    pinned: bool = Field(
+        False,
+        description=(
+            "Keep the branch's chunk rows in its own namespace and read them plain, no "
+            "join through the repository's store. The branch is published into the store "
+            "beside the others. Default false: the branch reads through the store."
+        ),
+    )
+
+
+class CodeRepoPinInput(BaseModel):
+    """Pin or unpin a branch of a repository that has a store. Pinning copies the rows
+    the branch names into its own namespace and reads them plain, no join; unpinning
+    reads the store again and drops the own rows once every process has read the switch.
+    Reads answer the same before and after. `namespace` must be a member of a store."""
+
+    org: str
+    namespace: str
+    pinned: bool = Field(
+        description=(
+            "True keeps the branch's chunk rows in its own namespace; false reads the store."
+        )
+    )
+
+
+class CodeRepoPinOutput(BaseModel):
+    namespace: str
+    pinned: bool
+    settled: bool = Field(
+        description=(
+            "False while a process has not yet read the switch the call wrote: after a pin, "
+            "one still reads the branch through the store and the entry stays held for them; "
+            "after an unpin, one still reads it as pinned and its own rows are dropped once "
+            "they all have read the switch, which the store sweep also completes. Repeat an "
+            "unpin to complete it sooner; a repeated pin answers true at once, because the "
+            "branch is already pinned, so it does not tell whether the fleet has read the pin."
+        )
+    )
 
 
 class CodeRepoRemoveInput(BaseModel):
@@ -642,6 +705,14 @@ class CodeRepoRemoveAllOutput(BaseModel):
     refused: list[CodeRepoRemoveRefused] = Field(default_factory=list)
 
 
+class CodeStoreShare(BaseModel):
+    """Whether a branch reads through its repository's shared store."""
+
+    shared: bool
+    # When not shared: why, and what to change.
+    reason: str = ""
+
+
 class CodeRepoAddOutput(BaseModel):
     org: str
     namespace: str
@@ -667,3 +738,7 @@ class CodeRepoAddOutput(BaseModel):
     also: list[dict[str, str]] = Field(default_factory=list)
     # The extra branches refused, per branch {branch, reason}; the others stay registered.
     skipped: list[dict[str, str]] = Field(default_factory=list)
+    # `add_branch`, and `add` of a branch of an indexed repository: whether the new branch
+    # shares content through the repository's store
+    # and, when it does not, why (a store is shared only among org-readable indexes).
+    store: CodeStoreShare | None = None

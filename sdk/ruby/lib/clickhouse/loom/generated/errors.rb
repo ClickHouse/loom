@@ -185,6 +185,26 @@ module ClickHouse
       CODE = "BAD_TIME"
     end
 
+    # `BASE_NOT_READY`: Server code
+    class BaseNotReady < Error
+      CODE = "BASE_NOT_READY"
+    end
+
+    # `BASE_OTHER_REPOSITORY`: Server code
+    class BaseOtherRepository < Error
+      CODE = "BASE_OTHER_REPOSITORY"
+    end
+
+    # `BASE_STRICTER`: Server code
+    class BaseStricter < Error
+      CODE = "BASE_STRICTER"
+    end
+
+    # `BASE_UNKNOWN`: Server code
+    class BaseUnknown < Error
+      CODE = "BASE_UNKNOWN"
+    end
+
     # `BLACKLISTED`: Server code
     class Blacklisted < Error
       CODE = "BLACKLISTED"
@@ -550,6 +570,11 @@ module ClickHouse
       CODE = "INDEXED_ELSEWHERE"
     end
 
+    # `INDEXING`: HTTP 503. 503 — a code read names a namespace whose chunks, shared with other branches of its repository through a code store, cannot be read now.
+    class Indexing < Error
+      CODE = "INDEXING"
+    end
+
     # `INTEGRATION_NOT_CONFIGURED`: Server code
     class IntegrationNotConfigured < Error
       CODE = "INTEGRATION_NOT_CONFIGURED"
@@ -613,6 +638,16 @@ module ClickHouse
     # `MAPPING_FAILED`: Server code
     class MappingFailed < Error
       CODE = "MAPPING_FAILED"
+    end
+
+    # `MEMBER_NOT_ELIGIBLE`: Server code
+    class MemberNotEligible < Error
+      CODE = "MEMBER_NOT_ELIGIBLE"
+    end
+
+    # `MEMBER_ROWS_STALE`: Server code
+    class MemberRowsStale < Error
+      CODE = "MEMBER_ROWS_STALE"
     end
 
     # `MIRROR_BEHIND`: HTTP 503. 503 — a security mirror in ClickHouse does not yet hold every change its Postgres head committed for an org the read covers, so the read could admit what the change took away.
@@ -708,6 +743,11 @@ module ClickHouse
     # `NOTHING_TO_SET`: Server code
     class NothingToSet < Error
       CODE = "NOTHING_TO_SET"
+    end
+
+    # `NOT_A_MEMBER`: Server code
+    class NotAMember < Error
+      CODE = "NOT_A_MEMBER"
     end
 
     # `NOT_A_QUESTION_INBOX`: HTTP 422. 422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with `questions-`.
@@ -1398,6 +1438,10 @@ module ClickHouse
       "BAD_REQUEST" => BadRequest,
       "BAD_SHA" => BadSha,
       "BAD_TIME" => BadTime,
+      "BASE_NOT_READY" => BaseNotReady,
+      "BASE_OTHER_REPOSITORY" => BaseOtherRepository,
+      "BASE_STRICTER" => BaseStricter,
+      "BASE_UNKNOWN" => BaseUnknown,
       "BLACKLISTED" => Blacklisted,
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
       "BLOB_GONE" => BlobGone,
@@ -1471,6 +1515,7 @@ module ClickHouse
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
       "IDENTITY_INDEX_OFF" => IdentityIndexOff,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
+      "INDEXING" => Indexing,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
       "INVALID_AGG" => InvalidAgg,
@@ -1484,6 +1529,8 @@ module ClickHouse
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,
+      "MEMBER_NOT_ELIGIBLE" => MemberNotEligible,
+      "MEMBER_ROWS_STALE" => MemberRowsStale,
       "MIRROR_BEHIND" => MirrorBehind,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,
       "MISSING_IDENTITY_FIELD" => MissingIdentityField,
@@ -1503,6 +1550,7 @@ module ClickHouse
       "NAMESPACE_NOT_FOUND" => NamespaceNotFound,
       "NAMESPACE_TAKEN" => NamespaceTaken,
       "NOTHING_TO_SET" => NothingToSet,
+      "NOT_A_MEMBER" => NotAMember,
       "NOT_A_QUESTION_INBOX" => NotAQuestionInbox,
       "NOT_A_REPO" => NotARepo,
       "NOT_A_SOURCE" => NotASource,

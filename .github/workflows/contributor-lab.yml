@@ -23,6 +23,7 @@ on:
       - tests/unit/mirror_latch_fake.py
       - tests/unit/claims_fake.py
       - tests/unit/clock_fake.py
+      - tests/unit/ctl_fake.py
       - tests/unit/switch_state.py
       - tests/unit/test_provenance.py
       - tests/unit/test_authz_target_validated.py
@@ -44,6 +45,7 @@ on:
       - tests/unit/mirror_latch_fake.py
       - tests/unit/claims_fake.py
       - tests/unit/clock_fake.py
+      - tests/unit/ctl_fake.py
       - tests/unit/switch_state.py
       - tests/unit/test_provenance.py
       - tests/unit/test_authz_target_validated.py
@@ -99,6 +101,7 @@ jobs:
             /tests/unit/mirror_latch_fake.py
             /tests/unit/claims_fake.py
             /tests/unit/clock_fake.py
+            /tests/unit/ctl_fake.py
             /tests/unit/switch_state.py
             /tests/unit/test_provenance.py
             /tests/unit/test_authz_target_validated.py
