@@ -485,9 +485,9 @@ async def _capture_history(
 ) -> None:
     """Keep payload fingerprints and dependent keys before native history is removed.
 
-    Delivered revisions may retain only typed metadata. Their plaintext is captured
-    from `loom.memory_versions` by `memory.refusals.delivered`, after this step's wait;
-    their keys still find raw dependents.
+    A revision whose payload an older build cleared keeps only typed metadata. Its
+    plaintext is captured from `loom.memory_versions` by `memory.refusals.delivered`,
+    after this step's wait; its keys still find raw dependents.
     Each batch's refusals also go to the refusal twin before the page commits.
     """
     from server.erasure.store.refusals import capture_native_chunks, record_with_twin

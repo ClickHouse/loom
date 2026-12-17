@@ -5221,9 +5221,9 @@ WHERE (d.org, d.namespace, d.seq) = (due.org, due.namespace, due.seq)
 async def point_old_deliveries(*, batch: int = 1000) -> int:
     """Point every delivery an older build wrote at a journal copy of its revision
     (`_POINT_AT_JOURNAL`), `batch` at a time, each batch its own transaction, so a large
-    backlog stays within the statement timeout: a server's boot, once the current hour's
-    partition exists (`pg_journal.prepare`), and before its workers claim one. How many
-    it pointed."""
+    backlog stays within the statement timeout: `pg_journal.start`, at a server's boot and
+    in `loom migrate`, once the current hour's partition exists (`pg_journal.prepare`),
+    and before a server's workers claim one. How many it pointed."""
     pointed = 0
     last: tuple[str, str, int] = ("", "", -1)
     while True:
