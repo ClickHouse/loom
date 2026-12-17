@@ -1,5 +1,6 @@
 // What a hook hands its host: every character that is not drawn as its escape.
 import "./temp-home.mjs";
+import { bestOfThree } from "./best-of-three.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -64,18 +65,6 @@ test("a hook's answer is escaped in every text it holds and not in the tool inpu
   assert.deepEqual(hostAnswer(hostAnswer(answer)), hostAnswer(answer));
   for (const none of [null, undefined, 0, false]) assert.equal(hostAnswer(none), none);
 });
-
-/** The best time of up to three runs of `read`, in milliseconds, so one pause
- *  of the host fails nothing. */
-function bestOfThree(read) {
-  let best = Infinity;
-  for (let run = 0; run < 3 && best >= 500; run++) {
-    const start = performance.now();
-    read();
-    best = Math.min(best, performance.now() - start);
-  }
-  return best;
-}
 
 test("200,000 characters are read once", () => {
   for (const unit of ["\u200b", "\u{e0049}", "\u001b", "a\u202e", "\\u202e", "a"]) {

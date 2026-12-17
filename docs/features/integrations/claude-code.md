@@ -3325,7 +3325,8 @@ and "To run the original anyway, repeat the identical call once." The identical 
 within ten minutes runs (`repeat_allowed`), and so does a whole read of a file, or a grep
 for a symbol, that another call was just answered for. Every call the answer names
 carries `namespace="<ns>"` with each value quoted as in JSON, and the text stays under
-9,000 characters: a long declaration list ends with the `code.outline` call for the rest.
+9,000 characters, counted before the escapes of characters that are not drawn: a long
+declaration list ends with the `code.outline` call for the rest.
 
 ### A rename plan's changed files
 

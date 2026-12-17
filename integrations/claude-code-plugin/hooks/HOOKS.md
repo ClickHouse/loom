@@ -45,11 +45,13 @@ is JSON on stdin.
   selector inside an emoji and the non-joiner between letters, which the
   collections line keeps in a description, are escaped like any other. A
   tool input a hook replaces (`updatedInput`) is written as given, and
-  nothing a hook sends, stores or writes to stderr changes. Nothing is cut,
-  and a length a hook holds its text to counts the escapes: the primer's
-  bundle gives way, and a prompt's answer drops scripts' contexts beside a
-  workstream brief, by the text as printed. The code hook's refusal is the
-  exception: its 9,000 characters are counted before the escapes.
+  nothing a hook sends, stores or writes to stderr changes. Nothing is cut.
+  The two lengths that keep a text within what the host shows whole count
+  the text as printed: the primer's bundle gives way, and a prompt's answer
+  drops scripts' contexts beside a workstream brief, by the escaped text.
+  Every other length a hook holds a text to is counted before the escapes:
+  the 9,000 characters of the code hook's refusal, a prompt's recall
+  (`LOOM_PROMPT_RECALL_MAX_CHARS`) and the primer's token budget.
 - **A recording script does not hold the session.** The scripts that only
   send data print nothing the host reads. Claude Code's wiring starts them
   through `loom-record`. At a prompt, after a tool call, at Stop and at
@@ -1313,7 +1315,8 @@ in.
   original anyway, repeat the identical call once."; the identical call
   within 10 minutes runs (repeat_allowed), as does a whole read or a symbol
   grep that works around an answer just given. A refusal stays under 9,000
-  characters, and every call it names carries namespace="<ns>".
+  characters, counted before the escapes of characters that are not drawn,
+  and every call it names carries namespace="<ns>".
   Fail-open; targeted reads (offset/limit, single file) and changed files
   pass. With LOOM_SHUNT_READ_CAP=<lines> (default 0 = off) a ranged Read
   whose span is longer than the cap on an indexed file unchanged since the

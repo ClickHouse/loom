@@ -1022,8 +1022,9 @@ then gives the answer, and ends with "To run the original anyway, repeat the
 identical call once." The identical call within ten minutes runs
 (`repeat_allowed`), and so does a whole read of a file, or a grep for a
 symbol, that another call was just answered for. Every call a refusal names
-carries `namespace="<ns>"`, and a refusal stays under 9,000 characters: a long
-declaration list ends with the `code.outline` call for the rest.
+carries `namespace="<ns>"`, and a refusal stays under 9,000 characters, counted
+before the escapes of characters that are not drawn: a long declaration list
+ends with the `code.outline` call for the rest.
 
 **A rename plan runs with the checkout's changed files.** Under Claude Code
 and Codex a `loom_code_rename_plan` call starts the hook too, which adds the
