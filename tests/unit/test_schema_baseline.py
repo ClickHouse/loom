@@ -323,6 +323,7 @@ def test_the_journal_files() -> None:
         "260_knowledge_source_rules.sql",
         "261_speaker_suppressions.sql",
         "262_report_resolution_action.sql",
+        "263_idempotency_row_namespace.sql",
     ]
 
 

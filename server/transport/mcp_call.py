@@ -401,7 +401,7 @@ async def _call_tool(
     org's slot for a call whose token names no org → admission (traffic class,
     namespace rate tier, audit row and registration, read scope, policy) → the session
     run begins → a decision takes the caller's claimed run in its place → stamp
-    admitted trace identity → idempotency replay (only for an admitted caller) →
+    admitted trace identity → idempotency replay (as `gates.idempotency_check` admits) →
     capture consent (so a replay skips its lookup) → the handler → success telemetry →
     the response. The early rate charge and an org token's in-flight slot come before
     all of these (`mcp._charged_call`). Every phase that can end the call returns its
@@ -520,7 +520,7 @@ async def _call_tool(
             span_identity = None
             genai.set_identity(operation=op.name, capture_level="off")
 
-        # The replay cache is read only for an admitted caller.
+        # Read only for an admitted caller; an answer by a row's id needs its namespace's role.
         replay, idem_scope, idem_body_hash = await _idempotency_gate(call, name, client_idem_key)
         if replay is not None:
             return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
@@ -1078,6 +1078,7 @@ async def _idempotency_gate(
         call.target,
         client_key,
         call.input_obj,
+        transport="mcp",
         unset=("run_id",) if call.stamped_run else (),
     )
     if replay.conflict:
