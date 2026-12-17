@@ -430,14 +430,23 @@ table. Requirements, as the module meets them:
     they are that user's.
   - _Namespace erasure._ Deletes the namespace's own jobs and scrubs its memories from the
     jobs of other namespaces.
-  - _Session erasure._ Deletes the session's extraction jobs whatever their state, found
+  - _Session erasure._ Its two Postgres steps run first, under the Postgres authority alone.
+    `pg_cell_jobs.delete` deletes the session's extraction jobs whatever their state, found
     by `jobs_by_session`: fenced in id order, the leases of the replays under way waited
     out, then deleted, and the step marked, in one transaction
     (`delete_pg_cell_jobs_by_session`). A job whose turn came records its run's token
-    (`turn`), so a claimed job still waiting its turn in its pass, which its turn would
-    find fenced, is waited for only as long as its last failed run may still send
-    (`fenced_until`): `conversation.delete` runs the saga inline. A session saga runs the
-    step first, under the Postgres authority alone, and its census counts the jobs.
+    (`turn`), so a claimed job still waiting its turn in its pass, which its turn would find
+    fenced, is waited for only as long as its last failed run may still send
+    (`fenced_until`): `conversation.delete` runs the saga inline. `pg_threads.delete` then
+    fences the conversation thread's publish jobs (`conversation_threads.publish`, whose
+    payload names the thread under `thread_id`) in the transaction that deletes the thread's
+    head (`jobs.fence_thread`): it cancels the thread's ready and running jobs, waits out
+    their leases and those of the thread's jobs that ended with a send in flight (cancelled
+    by another erasure, or failed) plus the insert bound, then deletes the jobs it
+    cancelled. Only that read uses the partial index `jobs_by_thread` on
+    `(org, kind, namespace, payload->>'thread_id')`, one probe however many jobs a kind
+    holds. `conversations.tombstone` runs next and finds every projection row those jobs
+    could land. The saga's census counts the thread head and the extraction jobs.
   - _Finished jobs first._ Before its fence, the step deletes the scope's finished jobs it
     drops whole and no run can still send under, a thousand a transaction, skipping a row
     another transaction holds (`erase_finished`). The fence then locks what is left: open
@@ -454,14 +463,6 @@ table. Requirements, as the module meets them:
     A run after a crash between them fences and waits again. A scrubbed job stays claimable
     during the wait, so a run may save the scope's content again: its index row stays, the
     residue census counts it, and the saga runs the step again.
-  - _Session erasure._ The session step `pg_threads.delete` fences a conversation thread's
-    publish jobs (`conversation_threads.publish`, whose payload names the thread under
-    `thread_id`) in the transaction that deletes the thread's head (`jobs.fence_thread`): it
-    cancels the thread's ready and running jobs, waits out their leases and those of the
-    thread's jobs that ended with a send in flight (cancelled by another erasure, or failed)
-    plus the insert bound, then deletes the jobs it cancelled. Only that read uses the
-    partial index `jobs_by_thread` on `(org, kind, namespace, payload->>'thread_id')`, one
-    probe however many jobs a kind holds.
   - _Redaction._ Scrubs the redacted text from the jobs that name the memory, matched by
     namespace and id, since a memory id is not unique within an org, in `pg_memory.redact`'s
     transaction. It waits with its deliveries' leases and keeps the index rows, so a retry
