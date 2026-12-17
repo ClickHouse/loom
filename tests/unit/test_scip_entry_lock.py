@@ -1009,6 +1009,66 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     assert repo.writes == (cleared if expired else [])
 
 
+class _Restamping(_Applying):
+    """The watermark at the target, stamped before the pass's stamp, a file row of the
+    target newer than it, and no batch a read of the pending ones finds. With `upload`, a
+    batch of the tier takes the rows while the restamp reads them, names itself under the
+    `applying_key` before its first row, and is held before its move."""
+
+    def __init__(self, *, upload: bool) -> None:
+        super().__init__("scip_commit_ts_applying", "", "pending", 2, total=2)
+        self.upload = upload
+
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any]:
+        from datetime import datetime
+
+        stamped = datetime(2026, 1, 1)
+        return {"value": "b" * 40, "version": 5, "detail": "", "updated_at": stamped}
+
+    async def paths_written_after(self, *a: Any, limit: int, other_than: str = "") -> list[str]:
+        from server.code.app.index import entry_lock as el
+
+        if self.upload and not self.batch:
+            async with el.batch_held("typescript", "o", "n"):
+                self.batch = "b1"
+        return [] if other_than else ["a.ts"]
+
+    async def pending_scip_producers(self, org: str, ns: str) -> set[str]:
+        return set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upload", [False, True], ids=["quiet", "upload-while-it-reads"])
+async def test_a_restamp_claims_its_tiers_rows_before_it_writes(upload: bool) -> None:
+    """A current pass restamps its watermark under its tier's claim: an upload whose apply
+    began while the restamp read the rows, and whose move waits, holds the restamp, which
+    would read the batch's older edges current. Without one the restamp writes, one
+    version past the row it read, and a batch waits for the run's end."""
+    from datetime import datetime
+
+    from server.code.app.index import entry_lock as el
+
+    repo = _Restamping(upload=upload)
+    cfg = repo_config(org="o", namespace="n")
+    stamp, target = datetime(2026, 1, 2), "b" * 40
+    async with el.tier_rows("scip_commit_ts", "o", "n"):
+        await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")  # type: ignore[arg-type]
+        restamp = compiler_tier.restamp_current(
+            repo,  # type: ignore[arg-type]
+            cfg,
+            "typescript",
+            "scip_commit_ts",
+            target,
+            stamp,
+        )
+        with pytest.raises(el.BatchPending) if upload else contextlib.nullcontext():
+            await restamp
+        with pytest.raises(EntryLockHeld):
+            async with el.batch_held("typescript", "o", "n"):
+                pass
+    assert repo.writes == ([] if upload else [("scip_commit_ts", target, 5)])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("moved", [False, True], ids=["unmoved", "moved"])
 async def test_a_native_move_that_applied_nothing_claims_the_tier_first(
