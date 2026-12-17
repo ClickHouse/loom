@@ -15,7 +15,8 @@ from tests.unit._pg_tables import migrated_sql
 
 ROOT = Path(__file__).resolve().parents[2]
 _CREATE = re.compile(r"CREATE\s+(?:\w+\s+)*TABLE\s+(?:IF NOT EXISTS\s+)?([\w.]+)\s*\(", re.I)
-_ADD_COLUMN = re.compile(r"ALTER\s+TABLE[^;]*ADD\s+COLUMN\s+(?:IF NOT EXISTS\s+)?`?(\w+)", re.I)
+_ALTER = re.compile(r"ALTER\s+TABLE\s+(?:IF EXISTS\s+)?([\w.]+)([^;]*);", re.I)
+_ADD_COLUMN = re.compile(r"ADD\s+COLUMN\s+(?:IF NOT EXISTS\s+)?`?(\w+)", re.I)
 
 _DERIVED = "derived from rows the check reads, or rebuilt from them"
 _REQUEST = "records an admitted request (telemetry, audit, usage), not the name's content"
@@ -23,6 +24,12 @@ _CODE = "derived from the code index, whose content tables the census reads (cod
 _TRACKER = "a public tracker record or its rollup; no private content"
 _CONFIG = "shapes or refuses writes; holds no content and names no outside target"
 _TRANSIENT = "a short-lived claim or projection in Keeper"
+_STORED_ANSWER = (
+    "a stored answer of a keyed call, served only to the subject, operation and key it "
+    "was stored for, so a later owner of the name reads none; row_namespace names the "
+    "namespace that held the row its call addressed, and the namespace erasure deletes "
+    "the org's stored answers"
+)
 _SOURCE_CONTROLS = (
     "a source's retention controls, changes or kept items: settings, ids and counts, no "
     "content; a row counts only for the source id it was written for, which a later "
@@ -63,6 +70,7 @@ EXEMPT: dict[str, str] = {
         "content; read only by the saga of the erasure id they were written for, which a "
         "later owner of the name does not carry, and aged out by their TTL"
     ),
+    "loom.idempotency": _STORED_ANSWER,
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.chunk_vector_state": (
@@ -209,6 +217,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",
     "loom.task_counts": "counts of loom.tasks rows, which the in-use check reads; no content",
     "loom.task_outbox": "task events not yet sent, each beside its task in loom.tasks",
+    "loom.idempotency": _STORED_ANSWER,
 }
 
 
@@ -223,8 +232,10 @@ def _keyed_by_name(sql: str) -> set[str]:
         body = sql[m.end() :].split("\n)", 1)[0]
         if any(_names_a_namespace(c) for c in re.findall(r"^\s*`?(\w+)`?\s", body, re.M)):
             out.add(m.group(1))
-    added = [c for c in _ADD_COLUMN.findall(sql) if _names_a_namespace(c)]
-    assert not added, f"a namespace column added by ALTER TABLE; list its table here: {added}"
+    # A column a later migration adds keys its table as one of its CREATE does.
+    for m in _ALTER.finditer(sql):
+        if any(_names_a_namespace(c) for c in _ADD_COLUMN.findall(m.group(2))):
+            out.add(m.group(1))
     return out
 
 
