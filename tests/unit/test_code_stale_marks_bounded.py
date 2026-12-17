@@ -20,8 +20,10 @@ _MARKED_WHOLE = 5000
 
 
 class _CH:
-    """Answers the marks read as ClickHouse would: every mark of a namespace a full pass
-    marked, cut at the query's own LIMIT when it has one."""
+    """Answers the marks read as ClickHouse would: `marked` marks, as many as a full pass
+    marks in a namespace by default, cut at the query's own LIMIT when it has one; and
+    the read of the tiers' watermarks and keys, with a row naming an apply under every
+    tier's `applying_key` when `applying` is set."""
 
     def __init__(
         self, *, fail: bool = False, marked: int = _MARKED_WHOLE, applying: bool = False
@@ -78,19 +80,22 @@ async def test_a_namespace_marked_whole_is_read_with_a_limit() -> None:
 @pytest.mark.asyncio
 async def test_an_apply_its_move_did_not_follow_counts_as_one_entry_without_a_row_scan() -> None:
     """A tier's key names an apply: the sample counts it as one entry, which the callers
-    note names apart from the files, after the marks read and one point read of the keys,
-    and reads no compiler row. Marks that fill the sample leave the keys unread."""
+    note names apart from the files, from one point read of the keys before the marks
+    read, which takes what room is left, and reads no compiler row. A sample of one is the
+    entry alone."""
     ch = _CH(marked=1, applying=True)
     marked = await _marked_stale(CodeRepo(ch), "o", "n")  # type: ignore[arg-type]
     assert marked == {"src/f00000.cpp", UNMOVED_APPLY}
-    assert [("keys" in params) for _sql, params in ch.reads] == [False, True]
+    assert [("keys" in params) for _sql, params in ch.reads] == [True, False]
+    assert ch.reads[1][1]["limit"] == STALE_SAMPLE - 1
     _assert_bounded(ch)
     note = _stale_note(marked)
     assert "src/f00000.cpp" in note and UNMOVED_APPLY not in note
     assert "has not moved its watermark" in note
-    full = _CH(applying=True)
-    assert UNMOVED_APPLY not in await _marked_stale(CodeRepo(full), "o", "n")  # type: ignore[arg-type]
-    assert not any("keys" in params for _sql, params in full.reads)
+    one = _CH(applying=True)
+    repo = CodeRepo(one)  # type: ignore[arg-type]
+    assert await repo.scip_stale_sample("o", "n", limit=1) == {UNMOVED_APPLY}
+    assert [("keys" in params) for _sql, params in one.reads] == [True]
 
 
 @pytest.mark.asyncio

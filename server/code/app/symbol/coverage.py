@@ -241,19 +241,20 @@ _CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
     """(compiler tier, parser tier): does each carry constructor calls through factories?
     The compiler tier says so while a full index converted with its source claims it
-    (`scip_ctor_calls`, which a later C++ full run without the claim withdraws) and no
-    C++ file is marked stale (the `clang` tier's marks: the constructor scan is the C++
+    (`scip_ctor_calls`, which a later C++ full run without the claim withdraws), no C++
+    file is marked stale (the `clang` tier's marks: the constructor scan is the C++
     converter's), since a file whose document a run skipped may hold the only factory
-    call and has no edge to show it.
-    When the cached probe saw the claim, the claim's row and then the marks are read on
-    every call, outside the cache: a full run may withdraw the claim and a delta may mark
-    a file at any time, and a cached yes would outlive either. A cached no only lowers an
-    answer, so it is kept the hour. Both reads are every request's, so they run outside a
-    best-effort block, as `_ctor_state` does: a full lane would otherwise refuse them and
-    report incomplete coverage for a namespace that claims it. A failed read of either
-    says no, for that call only, and is named in `degraded`; a failed state read in
-    `_ctor_state` says no to both and is named in `degraded` on every answer that serves
-    it."""
+    call and has no edge to show it, and no C++ apply its move did not follow is under
+    way (`UNMOVED_APPLY`), whose rows no watermark vouches for.
+    When the cached probe saw the claim, the claim's row and then the C++ tier's key and
+    marks are read on every call, outside the cache: a full run may withdraw the claim
+    and a delta may mark a file at any time, and a cached yes would outlive either. A
+    cached no only lowers an answer, so it is kept the hour. The reads are every
+    request's, so they run outside a best-effort block, as `_ctor_state` does: a full
+    lane would otherwise refuse them and report incomplete coverage for a namespace that
+    claims it. A failed read of any says no, for that call only, and is named in
+    `degraded`; a failed state read in `_ctor_state` says no to both and is named in
+    `degraded` on every answer that serves it."""
     from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
 
     cached_claim, ts_ok = await _ctor_state(repo, org, ns)

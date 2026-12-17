@@ -23,6 +23,7 @@ from server.code.store.index import CodeRepo
 from server.code.store.index import base as store_base
 from server.code.store.index import rows as rows_module
 from server.code.store.index.rows import build_row
+from server.code.store.index.symbols import UNMOVED_APPLY
 from server.code.workers import scip_apply
 from server.code.workers import scip_go_delta as go_worker
 from server.core.ch import get_client
@@ -1751,8 +1752,6 @@ async def test_a_pass_past_an_apply_its_move_did_not_follow_leaves_its_files_sta
     await repo.set_state(org, ns, "git_head", c["a"])
     assert await repo.scip_stale_paths(org, ns, [PY]) == {PY}
     # and an incoming answer, which reads the namespace's marks, counts the apply
-    from server.code.store.index.symbols import UNMOVED_APPLY
-
     assert await repo.scip_stale_sample(org, ns) == {UNMOVED_APPLY}
     assert await repo.scip_stale_sample(org, ns, "python", limit=1) == {UNMOVED_APPLY}
     assert await repo.scip_stale_sample(org, ns, "clang") == set()
@@ -1764,6 +1763,7 @@ async def test_a_pass_past_an_apply_its_move_did_not_follow_leaves_its_files_sta
     stale = set() if next_head == "b" else {PY}
     assert await repo.scip_stale_marks(org, ns, "python", value=c["b"]) == stale
     assert await repo.scip_stale_paths(org, ns, [PY]) == stale
+    assert await repo.scip_stale_sample(org, ns) == stale
 
 
 @pytest.mark.asyncio

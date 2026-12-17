@@ -1047,19 +1047,20 @@ class SymbolsMixin(CodeRepoBase):
         store stops at `limit`: the answer to "is any file marked stale" (a non-empty set)
         and the files a note can name, without fetching every mark of a namespace a full
         pass marked whole. An emptied mark is no row here either (`_marks_in_force`).
-        While that leaves room, a point read of the asked tiers' watermarks and keys
-        follows (`_unmoved_applies`): an apply one of those keys names, its move not
-        followed, counts as one more entry, `UNMOVED_APPLY`, as its files read stale."""
-        prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
-        rows = await self._ch.query_all(
-            _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",
-            {"org": org, "ns": ns, "mark": prefix, "limit": limit},
-        )
-        sample = {str(r["path"]) for r in rows}
-        if len(sample) < limit:
-            tiers = {t.watermark_key for t in TIERS if tier in (None, t.producer)}
-            if await self._unmoved_applies(org, ns, tiers):
-                sample.add(UNMOVED_APPLY)
+        A point read of the asked tiers' watermarks and keys comes first
+        (`_unmoved_applies`): an apply one of those keys names, its move not followed,
+        counts as one entry, `UNMOVED_APPLY`, as its files read stale. A claim marks such
+        an apply's files before it gives the key up, so the two reads in this order see
+        one or the other; the marks are read while the entry leaves room."""
+        tiers = {t.watermark_key for t in TIERS if tier in (None, t.producer)}
+        sample = {UNMOVED_APPLY} if await self._unmoved_applies(org, ns, tiers) else set()
+        if (left := limit - len(sample)) > 0:
+            prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
+            rows = await self._ch.query_all(
+                _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",
+                {"org": org, "ns": ns, "mark": prefix, "limit": left},
+            )
+            sample |= {str(r["path"]) for r in rows}
         return sample
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
