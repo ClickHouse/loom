@@ -112,6 +112,10 @@ OUTCOME_RELATION: Final[Mapping[str, str]] = {
     "refutes": "refutes",
     "inconclusive": "tests",
 }
+# Why `experiment.record` and `memory.link` refuse an outcome from a planned experiment.
+PLANNED_HAS_OUTCOME: Final = (
+    "a planned experiment cannot support or refute a hypothesis; record it as done with its result"
+)
 # A hypothesis record's stated status, when and by whom: only `hypothesis.record` writes
 # them, at the server's time and as the caller's actor from its token (`writer_actor`).
 STATED_FIELDS: Final = ("stated_status", "stated_at", "stated_by")

@@ -7257,6 +7257,7 @@ those tables in ClickHouse as before.
      resumes on the other. Nothing is stored, so a rollback needs no step.
      `tests/unit/test_namespace_list_restricted.py` checks N's side, and the
      mixed-version gate does not check this rule.
+
 374. **The startup slot of a pack stays inside the read scope** (no migration, no stored
      form): on N the `out_of_date` slot of a session-start `context.pack` lists, for a
      request narrowed to one user or session, only memories inside its read scope, counts
@@ -8139,22 +8140,23 @@ those tables in ClickHouse as before.
      writes or removes a `supports`, `validates`, `refutes` or `tests` edge, a version over
      a head that makes an experiment row start or stop counting (a delete, retirement,
      restore, retype or move) or a hypothesis row live over no live head or rolled back, a
-     `memory.set` or bulk set that writes either, and the user erasure's `kinds.recompute`
-     step. While the gate is closed the link writes its edge and answers
-     `status_deferred: true`, and the others write their rows and set no status. N-1 sets
-     no status on any of those writes, and its move of an experiment leaves the evidence
-     edges at the old key, where they stop counting: the next N write that changes the
-     hypothesis's evidence sets it, and until then the head keeps the status it holds,
-     which an N-1 delete or erasure of an experiment leaves naming that experiment's key in
-     `kind-status-by:`. N refuses a `supports`, `validates` or `refutes` link from an
-     experiment whose readable rows are all `planned` (422 `planned_has_outcome`), which
-     N-1 writes; N reads an outcome edge from a planned experiment as assessing nothing
-     until it is recorded done, so the edge N-1 wrote sets no status early. `memory.link`'s
-     answer gains `status_set` and `status_deferred`, each left out when empty or false, so
-     a link that writes no evidence edge answers N-1's JSON. **Rollback**: the status tags
-     and the edges stay, and N-1 serves the status the tags hold until N runs again. The
-     erasure step erases no table; the hypothesis versions it writes hold an experiment key
-     in a tag and no text. The mixed-version gate does not check this rule.
+     `memory.set`, bulk set, `memory.clear`, copy into the namespace or `namespace.restore`
+     that writes either, and the user erasure's `kinds.recompute` step. While the gate is
+     closed the link writes its edge and answers `status_deferred: true`, and the others
+     write their rows and set no status. N-1 sets no status on any of those writes, and its
+     move of an experiment leaves the evidence edges at the old key, where they stop
+     counting: the next N write that changes the hypothesis's evidence sets it, and until
+     then the head keeps the status it holds, which an N-1 delete or erasure of an
+     experiment leaves naming that experiment's key in `kind-status-by:`. N refuses a
+     `supports`, `validates` or `refutes` link from an experiment whose readable rows are
+     all `planned` (422 `planned_has_outcome`), which N-1 writes; N reads an outcome edge
+     from a planned experiment as assessing nothing until it is recorded done, so the edge
+     N-1 wrote sets no status early. `memory.link`'s answer gains `status_set` and
+     `status_deferred`, each left out when empty or false, so a link that writes no evidence
+     edge answers N-1's JSON. **Rollback**: the status tags and the edges stay, and N-1
+     serves the status the tags hold until N runs again. The erasure step erases no table;
+     the hypothesis versions it writes hold an experiment key in a tag and no text. The
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

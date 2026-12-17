@@ -716,6 +716,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
     from server.memory.domain.record_kinds import (
         EVIDENCE_RELATIONS,
         OUTCOME_RELATIONS,
+        PLANNED_HAS_OUTCOME,
         planned_experiment,
     )
     from server.memory.domain.upstream import watches_upstream
@@ -744,10 +745,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         ]
         if rows and all(planned_experiment(h.memory_type, h.tags) for h in rows):
             raise ValidationError(
-                "a planned experiment cannot support or refute a hypothesis; record it as done "
-                "with its result",
-                reason="planned_has_outcome",
-                field="relation",
+                PLANNED_HAS_OUTCOME, reason="planned_has_outcome", field="relation"
             )
     row = edge_row(input, from_key, to_key, relation, edge_author())
     out = MemoryLinkOutput(

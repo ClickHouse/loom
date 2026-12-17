@@ -903,19 +903,20 @@ status, or the experiment's key. An experiment assesses a hypothesis row only wh
 reader of that row can read the experiment, so a team experiment never sets a user's or a
 session's hypothesis. Every write that changes the evidence sets the status again: an
 `experiment.record`, a `memory.link` that writes or removes a `supports`, `validates`,
-`refutes` or `tests` link, a delete, retirement, restore, retype or move of an experiment
-row, a hypothesis row written where its writer held no live one, restored or rolled back,
-and the erasure of an experiment's writer. A link's answer names what it set in
-`status_set`; while not every replica keeps hypothesis status yet, the link is written and
-answers `status_deferred: true`, and the next evidence write sets it. Each recompute sets
-every hypothesis row at the key, so another writer's record or experiment can change this
-writer's status. It reads at most 100 rows a key, by agent, user and session: the
-recording writer's own row is always among them, and a row past them keeps the status it
-holds. A record's `status_set` names each status its recompute wrote; a concurrent write at
-the key can set another before the record answers, and `kind_state` reads the writer's row
-as it is then. A record without `status` over an assessed row recomputes nothing, and the
-record keeps the writer's stated status through it and through a `memory.record.write`
-under the `hypothesis` schema, which refuses `stated_status`, `stated_at` and `stated_by`.
+`refutes` or `tests` link, a delete, clear, retirement, restore, retype, move or copy of
+an experiment row, a hypothesis row written where its writer held no live one, copied,
+restored or rolled back, and the erasure of an experiment's writer. A link's answer names
+what it set in `status_set`; while not every replica keeps hypothesis status yet, the link
+is written and answers `status_deferred: true`, and the next evidence write sets it. Each
+recompute sets every hypothesis row at the key, so another writer's record or experiment
+can change this writer's status. It reads at most 100 rows a key, by agent, user and
+session: the recording writer's own row is always among them, and a row past them keeps the
+status it holds. A record's `status_set` names each status its recompute wrote; a
+concurrent write at the key can set another before the record answers, and `kind_state`
+reads the writer's row as it is then. A record without `status` over an assessed row
+recomputes nothing, and the record keeps the writer's stated status through it and through
+a `memory.record.write` under the `hypothesis` schema, which refuses `stated_status`,
+`stated_at` and `stated_by`.
 
 An experiment's `tests` names each hypothesis once with its outcome: `supports` and
 `refutes` write that link, and `inconclusive` writes a `tests` link, which assesses

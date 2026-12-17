@@ -1,11 +1,13 @@
 """The writes that change a hypothesis's evidence, heard once each: a version over a head
 (`lifecycle.insert_versions_over_heads`) calls the registered hook for an experiment row
 that starts or stops counting as evidence and for a hypothesis row made live over no live
-head or reinstated by a rollback; `memory.set` and bulk set (`kind_status.after_set`) add a
-hypothesis row over a row of another type and leave it to a caller that sets its status
-itself. A status write, a set-aside or a retype that changes no evidence calls nothing, a
-failing hook leaves the write, an experiment's delete is priced with its recompute, and
-the erasure step recomputes the erased user's experiments, namespace by namespace."""
+head or reinstated by a rollback, also when a follow-up fails once the rows are in;
+`memory.set` and bulk set (`kind_status.after_set`) add a hypothesis row over a row of
+another type and leave it to a caller that sets its status itself. memory.clear hears each
+page it tombstones, and a copy or a snapshot restore hears its rows as new. A status write,
+a set-aside or a retype that changes no evidence calls nothing, a failing hook leaves the
+write, an experiment's delete is priced with its recompute, and the erasure step
+recomputes the erased user's experiments, namespace by namespace."""
 
 from __future__ import annotations
 
@@ -13,15 +15,19 @@ import asyncio
 import subprocess
 import sys
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import pg_lease
 from server.core.paths import REPO_ROOT
 from server.memory import store as memory_repo
 from server.memory.app import kind_status
-from server.memory.store import lifecycle, refusals
-from tests.unit.memory_rows import memory_head
+from server.memory.domain.record_kinds import STATUS_BY as BY
+from server.memory.store import lifecycle, pg_memory, refusals
+from server.memory.store.rows import identity_key
+from tests.unit.memory_rows import memory_head, projection_row
 
 NOW = datetime(2026, 12, 16, 9, 0, tzinfo=UTC).replace(tzinfo=None)
 EXP, HYP = "exp:latency-run", "hyp:ledger-latency"
@@ -31,11 +37,13 @@ class _Heard:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, list[str], list[str]]] = []
         self.fails = False
+        self.refuses = False  # the ClickHouse insert refuses, landing nothing
+        self.inserted: list[dict[str, Any]] = []
 
 
 @pytest.fixture
 def heard(monkeypatch: pytest.MonkeyPatch) -> _Heard:
-    """The hook, recording; every version insert lands at once."""
+    """The hook, recording; every ClickHouse version insert lands at once."""
     w = _Heard()
 
     async def hook(
@@ -46,11 +54,15 @@ def heard(monkeypatch: pytest.MonkeyPatch) -> _Heard:
             raise RuntimeError("ClickHouse is down")
         return 0
 
-    async def inserted(rows: list[dict[str, Any]], read: Any, **_k: Any) -> int:
-        return len(rows)
+    async def inserted(rows: list[dict[str, Any]], *, on_inserted: Any = None, **_k: Any) -> None:
+        if w.refuses:
+            raise pg_memory.AdmissionContendedError("the memory changed while it was read")
+        w.inserted += rows
+        if on_inserted is not None:
+            on_inserted()
 
     monkeypatch.setattr(lifecycle, "_experiment_hook", hook)
-    monkeypatch.setattr(lifecycle, "_insert_clickhouse_copies", inserted)
+    monkeypatch.setattr(lifecycle, "insert_memory_versions", inserted)
     monkeypatch.setattr(lifecycle.pg, "enabled", lambda: False)
     return w
 
@@ -81,7 +93,9 @@ def _set(rows: list[dict[str, Any]], heads: list[Any]) -> None:
 
 def test_a_tombstone_of_an_experiment_calls_the_hook_once(heard: _Heard) -> None:
     live = _head("experiment", tags=["kind-status:done"])
-    assert _insert([_over(live, tombstoned_at=NOW)], [live]) == 1
+    tombstone = _over(live, tombstoned_at=NOW)
+    _insert([tombstone], [live])
+    assert heard.inserted == [tombstone]
     assert heard.calls == [("n", "agent:a", [EXP], [])]
 
 
@@ -143,9 +157,50 @@ def test_setting_an_experiment_aside_calls_no_hook(heard: _Heard) -> None:
 def test_a_failing_hook_leaves_the_write(heard: _Heard, caplog: pytest.LogCaptureFixture) -> None:
     heard.fails = True
     live = _head("experiment")
-    assert _insert([_over(live, tombstoned_at=NOW)], [live]) == 1
+    tombstone = _over(live, tombstoned_at=NOW)
+    _insert([tombstone], [live])
+    assert heard.inserted == [tombstone]
     assert len(heard.calls) == 1
     assert "hypothesis status after a write in o/n failed" in caplog.text
+
+
+def test_a_follow_up_that_fails_once_the_rows_are_in_still_hears_them(heard: _Heard) -> None:
+    live = _head("experiment", tags=["kind-status:done"])
+    tombstone = _over(live, tombstoned_at=NOW)
+
+    async def then() -> int:
+        raise RuntimeError("the vector copy failed")
+
+    with pytest.raises(RuntimeError):
+        _insert([tombstone], [live], then=then)
+    assert heard.calls == [("n", "agent:a", [EXP], [])]
+    # A refused insert lands nothing, so nothing is heard.
+    heard.calls.clear()
+    heard.refuses = True
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        _insert([tombstone], [live], then=then)
+    assert heard.calls == []
+
+
+def test_under_postgres_a_failing_landed_still_hears_the_rows(
+    heard: _Heard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def commit(rows: list[dict[str, Any]], **_k: Any) -> Any:
+        return SimpleNamespace(rows=rows)
+
+    async def publish(_committed: Any) -> None:
+        return None
+
+    async def landed() -> None:
+        raise RuntimeError("the outbox write failed")
+
+    monkeypatch.setattr(lifecycle.pg, "enabled", lambda: True)
+    monkeypatch.setattr(lifecycle.pg_publish, "commit", commit)
+    monkeypatch.setattr(lifecycle.pg_publish, "publish", publish)
+    live = _head("experiment", tags=["kind-status:done"])
+    with pytest.raises(RuntimeError):
+        _insert([_over(live, tombstoned_at=NOW)], [live], landed=landed)
+    assert heard.calls == [("n", "agent:a", [EXP], [])]
 
 
 def test_importing_the_registry_registers_the_hook() -> None:
@@ -200,6 +255,17 @@ def test_retyping_a_fact_to_hypothesis_recomputes(heard: _Heard) -> None:
     assert len(heard.calls) == 2
 
 
+def test_an_experiment_retyped_to_a_hypothesis_recomputes_both(heard: _Heard) -> None:
+    # It stops counting, so its targets are set again, and the new hypothesis row holds the
+    # experiment's status tags, so it is set too.
+    live = _head("experiment", tags=["kind-status:done"])
+    _set([_over(live, memory_type="hypothesis")], [live])
+    assert heard.calls == [("n", "agent:a", [EXP], [EXP])]
+    # A rollback that reinstates a hypothesis version over the experiment.
+    _insert([_over(live, memory_type="hypothesis")], [live], reinstates=True)
+    assert heard.calls[-1] == ("n", "agent:a", [EXP], [EXP])
+
+
 @pytest.mark.parametrize("status", ["superseded", "proposed", "duplicate"])
 def test_memory_set_over_a_retired_hypothesis_recomputes(heard: _Heard, status: str) -> None:
     retired = _head("hypothesis", HYP, status=status, tags=["kind-status:supported"])
@@ -241,6 +307,161 @@ def test_bulk_set_passes_new_hypothesis_rows_once_per_batch(heard: _Heard) -> No
     heard.calls.clear()
     _set([_over(_head("semantic", "k"))], [None])
     assert heard.calls == []
+
+
+def _page() -> list[dict[str, Any]]:
+    """A clear's page: a live, done experiment and a fact, as the FINAL projection reads."""
+    cols = {"org": "o", "namespace": "n", "agent": "a", "actor": "agent:a", "version": 3}
+    return [
+        projection_row(memory_key=EXP, memory_type="experiment", tags=["kind-status:done"], **cols),
+        projection_row(memory_key="fact:sla", memory_type="semantic", **cols),
+    ]
+
+
+def test_a_clear_hears_the_experiments_of_each_page_once(
+    heard: _Heard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """memory.clear on ClickHouse: each tombstone that won is heard, once a page."""
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_k: Any) -> Any:
+            return [] if params["after"] else _page()
+
+    async def heads(keys: list[Any], **_k: Any) -> dict[Any, Any]:
+        landed = {identity_key(r): r for r in heard.inserted}
+        return {
+            k: SimpleNamespace(version=r["version"], tombstoned_at=r["tombstoned_at"])
+            for k, r in landed.items()
+            if k in keys
+        }
+
+    async def reemitted(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(lifecycle, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(lifecycle, "reemit_embedding_rows_for_keys", reemitted)
+    total, _ = asyncio.run(
+        lifecycle._tombstone_ch_heads(
+            "agent = 'a'", {"at": NOW, "clear_version": 10}, None, ch=_CH()
+        )
+    )
+    assert total == 2
+    assert heard.calls == [("n", "agent:a", [EXP], [])]
+
+
+def test_a_clear_under_postgres_hears_each_committed_page(
+    heard: _Heard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def live_heads_in(*_a: Any, after: Any = None, **_k: Any) -> list[dict[str, Any]]:
+        return [] if after else _page()
+
+    async def commit(rows: list[dict[str, Any]], **_k: Any) -> Any:
+        return SimpleNamespace(rows=rows)
+
+    async def pending(_committed: Any) -> None:
+        raise pg_lease.PublicationPending()
+
+    async def retired(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(pg_memory, "live_heads_in", live_heads_in)
+    monkeypatch.setattr(lifecycle.pg_publish, "commit", commit)
+    monkeypatch.setattr(lifecycle.pg_publish, "publish", pending)
+    monkeypatch.setattr(lifecycle, "retire_vectors_for_keys", retired)
+    total, _, _ = asyncio.run(lifecycle._tombstone_heads("o", "n", None, "a", NOW, None, ch=None))
+    assert total == 2
+    assert heard.calls == [("n", "agent:a", [EXP], [])]
+
+
+@pytest.mark.parametrize("op", ["memory.copy_to", "memory.cross_promote"])
+def test_a_copy_is_heard_as_a_new_row(
+    heard: _Heard, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A copied hypothesis holds the source namespace's status tags, and a copied
+    experiment may meet evidence edges at its key: each is heard at its destination."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
+    from server.memory.app import copy_ops
+    from server.operations.base import Role
+
+    sources = {
+        HYP: _head("hypothesis", HYP, namespace="A", tags=["kind-status:refuted", f"{BY}x"]),
+        EXP: _head("experiment", namespace="A", tags=["kind-status:done"]),
+        "fact:sla": _head("semantic", "fact:sla", namespace="A"),
+    }
+    by_id = {str(h.memory_id): h for h in sources.values()}
+
+    async def get_by_id(memory_id: str, **_k: Any) -> Any:
+        return by_id.get(memory_id)
+
+    async def get_by_key(identity: Any, key: str, **_k: Any) -> Any:
+        return sources.get(key)
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def plain(org: str, namespace: str) -> bool:
+        return False
+
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "insert_memory_versions", nothing)
+    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", nothing)
+    monkeypatch.setattr("server.memory.app.embed_queue.queue_written", nothing)
+    monkeypatch.setattr("server.observability.audit.emit", nothing)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    monkeypatch.setattr("server.auth.authz.may_be_restricted", plain)
+    auth = AuthInfo(
+        subject="alice",
+        org="o",
+        namespaces=("A", "B"),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+    set_current_auth(auth)
+    try:
+        for key, h in sources.items():
+            if op == "memory.copy_to":
+                body = {"from_org": "o", "from_namespace": "A", "to_namespace": "B"}
+                copy = copy_ops.handle_memory_copy_to(MemoryCopyToInput(**body, memory_key=key))
+            else:
+                copy = copy_ops.handle_memory_cross_promote(
+                    MemoryCrossPromoteInput(
+                        from_org="o",
+                        from_namespace="A",
+                        from_memory_id=str(h.memory_id),
+                        to_namespace="B",
+                    )
+                )
+            asyncio.run(copy)
+    finally:
+        set_current_auth(None)
+    assert [(ns, keys, hyps) for ns, _, keys, hyps in heard.calls] == [
+        ("B", [], [HYP]),
+        ("B", [EXP], []),
+    ]
+
+
+def test_a_snapshot_restore_hears_each_batch(
+    heard: _Heard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import snapshot_rows
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(snapshot_rows.settings, "ch_restore_batch_rows", 2)
+    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_rows", nothing)
+    monkeypatch.setattr(snapshot_rows.store, "insert_memory_versions", nothing)
+    monkeypatch.setattr("server.memory.app.embed_queue.queue_written", nothing)
+    rows = [
+        _over(_head("hypothesis", HYP, tags=["kind-status:supported", f"{BY}writer"])),
+        _over(_head("semantic", "fact:sla")),
+        _over(_head("experiment", tags=["kind-status:done"])),
+    ]
+    asyncio.run(snapshot_rows.insert_version_rows(rows, ch=None))
+    assert heard.calls == [("n", "agent:a", [], [HYP]), ("n", "agent:a", [EXP], [])]
 
 
 class _BulkCH:

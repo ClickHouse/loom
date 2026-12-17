@@ -2445,10 +2445,9 @@ def test_a_kind_is_recorded_only_by_a_writer_of_its_whole_namespace(
     """hypothesis.record, requirement.record and experiment.record write only in a
     namespace the caller may write, and never for a token pinned to one user, as
     decision.record: a hypothesis's status is written on every writer's row at its key and
-    named in `status_set`. A
-    writer of another namespace, a viewer, a caller of another org and the pinned token,
-    naming its own user or another, are refused; none of those calls writes a row or
-    names the text."""
+    named in `status_set`. A writer of another namespace, a viewer, a caller of another org
+    and the pinned token, naming its own user or another, are refused; none of those calls
+    writes a row or names the text."""
     from server.auth.jwt import mint_token
 
     org, tag = unique_org("leak-kinds"), uuid.uuid4().hex[:6]

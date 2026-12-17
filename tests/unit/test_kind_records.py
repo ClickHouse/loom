@@ -4,8 +4,9 @@ that states no status names no stated field, which the record write keeps; reser
 tags dropped; the gate and a key of another type refused before any write; and a
 hypothesis's status recomputed when it was stated, or when the writer's row was not live
 and assessed before. An experiment's evidence edges: one insert for every change, a
-planned experiment refused an outcome, and a tested key the caller cannot read reported
-missing. The memory.set stub stores the tags `carry_state` gives over the head, so the
+planned experiment refused an outcome, a tested key the caller cannot read reported
+missing, and a restated edge a hypothesis does not read (a recompute failed) set again.
+The memory.set stub stores the tags `carry_state` gives over the head, so the
 state a write carries is what is checked."""
 
 from __future__ import annotations
@@ -55,6 +56,8 @@ class _World:
         self.prior_fields: dict[str, Any] | None = None  # the record the write superseded
         self.held: list[dict[str, Any]] = []  # stored evidence edges out of the experiment
         self.unreadable: set[str] = set()  # tested keys the caller cannot read
+        self.hypothesis_tags: dict[str, list[str]] = {}  # each tested key's row, by key
+        self.edge_reads = 0
         self.link_calls: list[list[dict[str, Any]]] = []
         self.link_fails = False
 
@@ -121,10 +124,21 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def edge_rows_out(
         org: str, ns: str, keys: list[str], *, relations: Any, ch: Any = None
     ) -> list[dict[str, Any]]:
+        w.edge_reads += 1
         return [r for r in w.held if r["from_key"] in keys and r["relation"] in relations]
 
     async def kind_heads(org: str, ns: str, keys: list[str], *, scope: Any) -> list[Any]:
-        return [SimpleNamespace(memory_key=k) for k in keys if k not in w.unreadable]
+        return [
+            SimpleNamespace(
+                memory_key=k,
+                memory_type="hypothesis",
+                user_id="-",
+                session_id="-",
+                tags=tuple(w.hypothesis_tags.get(k, ())),
+            )
+            for k in keys
+            if k not in w.unreadable
+        ]
 
     async def recompute(
         org: str, ns: str, keys: list[str], *, actor: str, writer: Any = None
@@ -454,11 +468,48 @@ def test_a_tested_key_named_twice_or_the_experiments_own_is_refused(world: _Worl
 
 def test_a_repeated_outcome_with_the_same_result_writes_no_edge(world: _World) -> None:
     world.held = [_held("hyp:a", "refutes")]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:refuted", f"kind-status-by:{EXP}"]}
     world.prior = True
     world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
     out = _experiment(conditions="Staging", tests=[{"key": "hyp:a", "outcome": "refutes"}])
     assert world.link_calls == [] and world.recomputed == []
     assert out.edges_written == 0 and out.status_set == []
+
+
+def test_a_retried_experiment_after_a_failed_recompute_recomputes(world: _World) -> None:
+    # The first call's edge landed, then its recompute failed: H still reads the status an
+    # earlier experiment set. The resend writes no edge and sets H's status.
+    world.recompute_fails = 1
+    with pytest.raises(RuntimeError):
+        _experiment(tests=[{"key": "hyp:a", "outcome": "refutes"}])
+    assert _edges(world.edges) == [("hyp:a", "refutes", False)]
+    world.held = [_held("hyp:a", "refutes")]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:supported", "kind-status-by:exp:other"]}
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    world.link_calls.clear()
+    world.recomputed.clear()
+    out = _experiment(tests=[{"key": "hyp:a", "outcome": "refutes"}])
+    assert world.link_calls == [] and world.recomputed == [["hyp:a"]]
+    assert out.edges_written == 0
+    # An inconclusive outcome that replaced this experiment's refutation: H still names it.
+    world.held = [_held("hyp:a", "tests")]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:refuted", f"kind-status-by:{EXP}"]}
+    world.recomputed.clear()
+    _experiment(tests=[{"key": "hyp:a", "outcome": "inconclusive"}])
+    assert world.link_calls == [] and world.recomputed == [["hyp:a"]]
+    # Once H names no status by it, the inconclusive outcome stands with nothing to set.
+    world.hypothesis_tags = {"hyp:a": ["kind-status:supported", "kind-status-by:exp:other"]}
+    world.recomputed.clear()
+    _experiment(tests=[{"key": "hyp:a", "outcome": "inconclusive"}])
+    assert world.recomputed == []
+
+
+def test_a_done_record_that_tests_nothing_reads_no_edges(world: _World) -> None:
+    _experiment()
+    assert world.edge_reads == 0 and world.events == ["set", "record"]
+    _experiment(status="planned", result="")
+    assert world.edge_reads == 1
 
 
 def test_a_rerun_with_a_new_result_reasserts_its_outcome(world: _World) -> None:

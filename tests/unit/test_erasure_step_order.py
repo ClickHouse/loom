@@ -1,29 +1,91 @@
 """The erasure sagas' step order and what each step issues, pinned.
 
 Each saga runs end to end against a recording ClickHouse stub that reports
-one live row for every count, so every step reaches its mutation. The trace
-is the ordered step names with the statements each one submitted, reduced to
-(kind, table): `UPDATE` / `DELETE` / `DROP PARTITION` for an `ALTER TABLE`,
-`LIGHTWEIGHT` for a `DELETE FROM`. A refactor of how the steps are declared or submitted must
-leave the trace unchanged; a change to the trace is a change to what erasure
-does. Step names are stored in the ledger's `steps_completed`, so a rename is
-a resume break too. CH-free.
+one live row for every count, so every step reaches its mutation; the erased user's one
+experiment refuted another writer's hypothesis, so the step that sets its status again
+reaches its write. The trace is the ordered step names with the statements each one
+submitted, reduced to (kind, table): `UPDATE` / `DELETE` / `DROP PARTITION` for an
+`ALTER TABLE`, `LIGHTWEIGHT` for a `DELETE FROM`, `INSERT` for a row insert of memory
+versions. A refactor of how the steps are declared or submitted must leave the trace
+unchanged; a change to the trace is a change to what erasure does. Step names are
+stored in the ledger's `steps_completed`, so a rename is a resume break too. CH-free.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from server.erasure.store import census as erasure_census
+from server.memory.store.rows import _hydrate, identity_key
+from tests.unit import kinds_rows
 from tests.unit.erasure_saga_stub import ns_list as _ns_list
 from tests.unit.erasure_saga_stub import saga_runner
+from tests.unit.memory_rows import memory_head
+
+EXP, HYP = "exp:latency-run", "hyp:ledger-latency"
 
 
 @pytest.fixture
 def run(monkeypatch: pytest.MonkeyPatch) -> Any:
-    return saga_runner(monkeypatch)
+    run = saga_runner(monkeypatch)
+    _refuted_by_the_user(monkeypatch, run.ch)
+    return run
+
+
+def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
+    """The erased user's one experiment, in namespace `a`, refuted another writer's live
+    hypothesis there, which the step's reads answer at its newest version, the versions
+    the step inserts included. Every other read is the stub's."""
+    from server.memory.app import kind_records, kind_status
+    from server.memory.store import lifecycle, operator_edges, write_fence
+
+    first = memory_head(
+        org="o",
+        namespace="a",
+        agent="b",
+        memory_key=HYP,
+        memory_type="hypothesis",
+        tags=["kind-status:refuted", f"kind-status-by:{EXP}"],
+        version=1,
+    )
+
+    def newest() -> Any:
+        rows = [r for r in ch.versions if identity_key(r) == identity_key(first)]
+        return _hydrate(rows[-1]) if rows else first
+
+    async def experiment_keys_of_user(org: str, user_id: str) -> list[tuple[str, list[str]]]:
+        return [("a", [EXP])]
+
+    async def opened() -> bool:
+        return True
+
+    async def edge_rows_out(org: str, ns: str, keys: list[str], **_k: Any) -> list[Any]:
+        return [{"to_key": HYP, "relation": "refutes", "tombstoned_at": None}]
+
+    async def kind_heads(org: str, ns: str, keys: list[str], **_k: Any) -> list[Any]:
+        h = newest()
+        fields = {"namespace": "a", "agent": "b", "memory_id": h.memory_id}
+        return [replace(kinds_rows.head("hypothesis", h.tags, **fields), version=h.version)]
+
+    heads_by_ids, by_keys = lifecycle.heads_by_ids, write_fence.memory_rows_by_identity_keys
+
+    async def heads_by_ids_(org: str, ns: str, ids: list[str], **k: Any) -> dict[str, Any]:
+        h = newest()
+        return {h.memory_id: h} if ids == [h.memory_id] else await heads_by_ids(org, ns, ids, **k)
+
+    async def by_keys_(keys: list[Any], **k: Any) -> dict[Any, Any]:
+        h = newest()
+        return {identity_key(h): h} if keys == [identity_key(h)] else await by_keys(keys, **k)
+
+    monkeypatch.setattr(kind_status, "experiment_keys_of_user", experiment_keys_of_user)
+    monkeypatch.setattr(kind_records, "kinds_open", opened)
+    monkeypatch.setattr(operator_edges, "edge_rows_out", edge_rows_out)
+    monkeypatch.setattr(kind_status, "kind_heads", kind_heads)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_by_ids_)
+    monkeypatch.setattr(write_fence, "memory_rows_by_identity_keys", by_keys_)
 
 
 U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
@@ -399,9 +461,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_event_refs"),
         ),
     ),
-    # The status of the hypotheses the user's experiments assessed: new versions, inserted,
-    # never an ALTER (test_experiment_liveness.py).
-    ("kinds.recompute", _SILENT),
+    # The status of the hypothesis the user's experiment refuted, set again: a new version,
+    # inserted, never an ALTER.
+    ("kinds.recompute", (("INSERT", "loom.memory"),)),
     # the user's search rows, the summaries' and the shared copies'
     ("memory_embeddings.tombstone", ((L, "loom.memory_embeddings"),) * 3),
     ("code_links.delete", _CODE_LINKS),

@@ -2241,9 +2241,10 @@ hypothesis's status reads the key's active records and evidence edges from Click
 the heads of the key and of the experiments linked to it from the authority. A version
 written over a head that makes an experiment start or stop counting as evidence sets that
 status once it is committed, its publication pending or not
-(`lifecycle.insert_versions_over_heads`). The user erasure's `kinds.recompute` step finds the
-erased user's experiment keys in ClickHouse's `loom.memory`, whose rows the step before it
-tombstoned.
+(`lifecycle.insert_versions_over_heads`), as do each committed page of a `memory.clear` and
+each committed batch of a `namespace.restore`. The user erasure's `kinds.recompute` step
+finds the erased user's experiment keys in ClickHouse's `loom.memory`, whose rows the step
+before it tombstoned.
 
 The blacklist sweep waits until ClickHouse holds the memory rows committed in the
 pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential

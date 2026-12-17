@@ -241,12 +241,12 @@ stored and found (`server/memory/domain/memory_types.py`):
   that are done; `status_by` names the experiment, or `writer`. A planned experiment
   assesses nothing until it is recorded done. Every write that changes that evidence sets
   the status again, on every hypothesis row at the key: an `experiment.record`, an
-  evidence `memory.link` written or removed, an experiment row deleted, retired, restored,
-  retyped or moved, a hypothesis row written where its writer held no live one, restored
-  or rolled back, and the erasure of an experiment's writer. An experiment assesses a
-  hypothesis row only when every reader of that row can read the experiment: a user's
-  experiment sets a team hypothesis, and a team experiment never sets a user's or a
-  session's.
+  evidence `memory.link` written or removed, an experiment row deleted, cleared, retired,
+  restored, retyped, moved or copied in, a hypothesis row written where its writer held no
+  live one, copied in, restored or rolled back, and the erasure of an experiment's writer.
+  An experiment assesses a hypothesis row only when every reader of that row can read the
+  experiment: a user's experiment sets a team hypothesis, and a team experiment never sets
+  a user's or a session's.
 - **Refuted and set-aside rows** stay findable, and every printed line that serves one
   carries its label:
   `(refuted by exp:latency-run, 14 Dec)`,

@@ -123,22 +123,26 @@ def kind_changes(
     """By (org, namespace), what the version `rows`, each written over the head beside it
     in `heads` (None for none), changed: the keys of experiment rows that started or
     stopped counting as evidence, and of live hypothesis rows `revives(row, head)` says
-    hold status tags set against other evidence. A row that names no status is written
-    `active`, the column's default. Empty for rows of no kind."""
+    hold status tags set against other evidence. A key can be both: an experiment retyped
+    to a hypothesis stops counting, and its new row holds the experiment's tags. A row
+    that names no status is written `active`, the column's default, and one that names no
+    type is of no kind. Empty for rows of no kind."""
     found: dict[tuple[str, str], tuple[set[str], set[str], str]] = {}
     for r, h in zip(rows, heads, strict=True):
+        memory_type, tags = r.get("memory_type") or "", r.get("tags") or ()
         status, tombstoned_at = r.get("status") or "active", r.get("tombstoned_at")
-        flipped = counts_as_evidence(r["memory_type"], status, tombstoned_at, r["tags"]) != (
+        flipped = counts_as_evidence(memory_type, status, tombstoned_at, tags) != (
             h is not None and counts_as_evidence(h.memory_type, h.status, h.tombstoned_at, h.tags)
         )
-        revived = (
-            r["memory_type"] == "hypothesis" and is_live(status, tombstoned_at) and revives(r, h)
-        )
+        revived = memory_type == "hypothesis" and is_live(status, tombstoned_at) and revives(r, h)
         if flipped or revived:
             exps, hyps, _ = found.setdefault(
                 (str(r["org"]), str(r["namespace"])), (set(), set(), str(r["actor"] or ""))
             )
-            (exps if flipped else hyps).add(str(r["memory_key"]))
+            if flipped:
+                exps.add(str(r["memory_key"]))
+            if revived:
+                hyps.add(str(r["memory_key"]))
     return {
         scope: KindChange(sorted(exps), sorted(hyps), actor)
         for scope, (exps, hyps, actor) in found.items()
@@ -166,6 +170,15 @@ async def hear_kind_changes(changes: Mapping[tuple[str, str], KindChange]) -> No
                 namespace,
                 error_summary(e),
             )
+
+
+async def hear_new_rows(rows: Sequence[Mapping[str, Any]]) -> None:
+    """The evidence changes of version rows written with no head read (a copy into a
+    namespace, a snapshot restore), each heard as a new row at its identity: an experiment
+    row that counts, and a live hypothesis row, whose status tags were set against another
+    namespace's or another time's evidence. A live experiment such a row replaces is not
+    heard: the next evidence write on its hypotheses sets their status."""
+    await hear_kind_changes(kind_changes(rows, [None] * len(rows), revives=lambda _r, _h: True))
 
 
 async def write_versions_by_ids(
@@ -444,6 +457,7 @@ async def _insert_clickhouse_copies(
     exact: bool,
     refuse_values: bool,
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
+    reinstates: bool,
 ) -> int:
     inserted = not rows
     count = 0
@@ -475,10 +489,15 @@ async def _insert_clickhouse_copies(
                 refuse_values=refuse_values,
             )
     finally:
-        # A successful memory insert still owes its follow-ups when holder
-        # cleanup is cancelled. Refused and uncertain sends owe none here.
-        if inserted and (then is not None or (rows and landed is not None)):
-            count = await finish_followups(follow(), name="memory.copy_followups")
+        try:
+            # A successful memory insert still owes its follow-ups when holder
+            # cleanup is cancelled. Refused and uncertain sends owe none here.
+            if inserted and (then is not None or (rows and landed is not None)):
+                count = await finish_followups(follow(), name="memory.copy_followups")
+        finally:
+            # Once the rows are in, whether a follow-up failed or not.
+            if inserted:
+                await _hear_evidence(rows, read, reinstates=reinstates)
     return count
 
 
@@ -530,11 +549,12 @@ async def insert_versions_over_heads(
     its old version even over a live head.
 
     Once the rows are in, the writes that change a hypothesis's evidence are heard
-    (`kind_changes`, `hear_kind_changes`)."""
+    (`kind_changes`, `hear_kind_changes`), on both authorities also when a follow-up then
+    fails."""
     if not pg.enabled() or not rows:
         if caused:
             raise ValueError("only a Postgres commit enqueues the jobs it causes")
-        count = await _insert_clickhouse_copies(
+        return await _insert_clickhouse_copies(
             rows,
             read,
             ch=ch,
@@ -544,9 +564,8 @@ async def insert_versions_over_heads(
             exact=exact,
             refuse_values=refuse_values,
             guard_heads=guard_heads,
+            reinstates=reinstates,
         )
-        await _hear_evidence(rows, read, reinstates=reinstates)
-        return count
     check_memory_rows(rows)
     heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
     heads.update(guard_heads or {})
@@ -575,31 +594,33 @@ async def insert_versions_over_heads(
         raise pg_memory.AdmissionContendedError(
             "the write policy changed while it was checked"
         ) from None
-    if on_commit is not None:
-        on_commit()
     answer, failed, returned = 0, None, False
-    if then is not None:
-        try:
-            with pg_lease.leased(committed.deadline), sequential_reads():
-                answer = await then() or 0
-            returned = True
-            if documented and not documents:
-                await _settle_documents(committed, documented, ch=ch)
-        except pg_lease.PublicationPending:
-            _log.warning("a copy's follow-up was left: its commit's lease ended first")
-        except Exception as e:  # noqa: BLE001 — raised once the commit is published
-            failed = e
-        try:
-            await pg_publish.hand_over(committed, returned=returned)
-        except Exception as e:  # noqa: BLE001 — the lanes take them once the lease ends
-            _log.warning("deliveries left to their lease's end: %s", error_summary(e))
     try:
-        await pg_publish.publish(committed)
-    except pg_lease.PublicationPending:
-        _log.info("committed %d version row(s) left for the publication lanes", len(rows))
-    if landed is not None:
-        await landed()
-    await _hear_evidence(rows, read, reinstates=reinstates)
+        if on_commit is not None:
+            on_commit()
+        if then is not None:
+            try:
+                with pg_lease.leased(committed.deadline), sequential_reads():
+                    answer = await then() or 0
+                returned = True
+                if documented and not documents:
+                    await _settle_documents(committed, documented, ch=ch)
+            except pg_lease.PublicationPending:
+                _log.warning("a copy's follow-up was left: its commit's lease ended first")
+            except Exception as e:  # noqa: BLE001 — raised once the commit is published
+                failed = e
+            try:
+                await pg_publish.hand_over(committed, returned=returned)
+            except Exception as e:  # noqa: BLE001 — the lanes take them once the lease ends
+                _log.warning("deliveries left to their lease's end: %s", error_summary(e))
+        try:
+            await pg_publish.publish(committed)
+        except pg_lease.PublicationPending:
+            _log.info("committed %d version row(s) left for the publication lanes", len(rows))
+        if landed is not None:
+            await landed()
+    finally:
+        await _hear_evidence(rows, read, reinstates=reinstates)
     if failed is not None:
         raise failed
     return answer
@@ -1284,59 +1305,70 @@ async def _tombstone_ch_heads(
         )
         if not page:
             return total, vectors
+        read = {identity_key(h): _hydrate(h) for h in page}
         rows = [
             build_memory_version_row(
-                _hydrate(head),
+                h,
                 tombstoned_at=params["at"],
-                version=version_over(int(head["version"]), int(params["clear_version"])),
+                version=version_over(h.version, int(params["clear_version"])),
             )
-            for head in page
+            for h in read.values()
         ]
         blocks = [
             block[start : start + 16]
             for block in partition_blocks(rows, created_month)
             for start in range(0, len(block), 16)
         ]
-        for block in blocks:
-            expected = {
-                identity_key(h): _hydrate(h)
-                for h in page
-                if identity_key(h) in {identity_key(r) for r in block}
-            }
-            try:
-                await insert_memory_versions(
-                    block, ch=ch, expected_heads=expected, refuse_values=True
-                )
-            except pg_memory.AdmissionContendedError:
-                # Re-page at the original cutoff: a new value or lock is not ours to erase.
-                break
-            heads = await memory_rows_by_identity_keys(
-                [identity_key(r) for r in block], ch=ch, include_tombstoned=True, sequential=True
-            )
-            won = [
-                r
-                for r in block
-                if (
-                    (head := heads.get(identity_key(r))) is not None
-                    and head.version == r["version"]
-                    and head.tombstoned_at is not None
-                )
-            ]
-            total += len(won)
-            if on_page is not None and won:
+        cleared: list[dict[str, Any]] = []
+        try:
+            for block in blocks:
+                expected = {identity_key(r): read[identity_key(r)] for r in block}
                 try:
-                    await on_page([{c: r[c] for c in _ANNOUNCED} for r in won])
-                except Exception as e:  # noqa: BLE001 — committed tombstones survive a webhook failure
-                    degradations.partial("memory.webhook", "not_announced", error_summary(e))
-            vectors += await reemit_embedding_rows_for_keys(
-                [
-                    (identity_key(r), {"tombstoned_at": params["at"], "version": int(r["version"])})
-                    for r in won
-                ],
-                ch=ch,
+                    await insert_memory_versions(
+                        block, ch=ch, expected_heads=expected, refuse_values=True
+                    )
+                except pg_memory.AdmissionContendedError:
+                    # Re-page at the original cutoff: a new value or lock is not ours to erase.
+                    break
+                heads = await memory_rows_by_identity_keys(
+                    [identity_key(r) for r in block],
+                    ch=ch,
+                    include_tombstoned=True,
+                    sequential=True,
+                )
+                won = [
+                    r
+                    for r in block
+                    if (
+                        (head := heads.get(identity_key(r))) is not None
+                        and head.version == r["version"]
+                        and head.tombstoned_at is not None
+                    )
+                ]
+                cleared += won
+                total += len(won)
+                if on_page is not None and won:
+                    try:
+                        await on_page([{c: r[c] for c in _ANNOUNCED} for r in won])
+                    except Exception as e:  # noqa: BLE001 — committed tombstones survive a webhook failure
+                        degradations.partial("memory.webhook", "not_announced", error_summary(e))
+                vectors += await reemit_embedding_rows_for_keys(
+                    [
+                        (
+                            identity_key(r),
+                            {"tombstoned_at": params["at"], "version": int(r["version"])},
+                        )
+                        for r in won
+                    ],
+                    ch=ch,
+                )
+            else:
+                after = key_in_namespace(page[-1])
+        finally:
+            # Once a page, for its experiments that stopped counting as evidence.
+            await _hear_evidence(
+                cleared, [read[identity_key(r)] for r in cleared], reinstates=False
             )
-        else:
-            after = key_in_namespace(page[-1])
 
 
 async def _tombstone_where(
@@ -1445,6 +1477,12 @@ async def _tombstone_heads(
             except pg_lease.PublicationPending:
                 # Committed, so done: search serves no hit of a tombstoned head meanwhile.
                 _log.info("a cleared page is left for the publication lanes")
+            finally:
+                await _hear_evidence(
+                    committed.rows,
+                    [heads[identity_key(r)] for r in committed.rows],
+                    reinstates=False,
+                )
             total += len(rows)
         locked += len(heads) - len(rows)
         after, rereads = identity_key(page[-1]), 0

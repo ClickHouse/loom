@@ -3,12 +3,12 @@
 `experiment.record` sets the status of each hypothesis it supports or refutes, naming
 the experiment, and its writer reads it at once; a later experiment's assessment wins. A
 `refutes` link sets it only from an experiment, and one from a planned experiment counts
-once the experiment is recorded done. Deleting, retiring or retyping the experiment opens
-the hypothesis again; moving it keeps the status under the new key, and a moved refuted
-hypothesis stays refuted. Erasing the experiment's writer opens it again. Another writer's
-row of the key, a row `newest_wins` retired and a restored row read the evidence. A team
-experiment never labels a user's or a session's hypothesis, and a user's labels a team
-one.
+once the experiment is recorded done. Deleting, clearing, retiring or retyping the
+experiment opens the hypothesis again; moving it keeps the status under the new key, and a
+moved refuted hypothesis stays refuted. Erasing the experiment's writer opens it again.
+Another writer's row of the key, a row `newest_wins` retired, a restored row and a copy in
+another namespace read the evidence of their namespace. A team experiment never labels a
+user's or a session's hypothesis, and a user's labels a team one.
 
 Runs against a real Control Plane (LOOM_BASE_URL), under either storage authority.
 """
@@ -220,6 +220,12 @@ async def test_deleting_the_experiment_reopens_the_hypothesis(ns: _Caller) -> No
     assert await ns.state() == ("open", "")
 
 
+async def test_clearing_the_experiments_writer_reopens_the_hypothesis(ns: _Caller) -> None:
+    await _refuted(ns, agent="b")
+    await ns.call("memory.clear", agent="b", confirm_subject="b")
+    assert await ns.state() == ("open", "")
+
+
 async def test_superseding_the_experiment_reopens_the_hypothesis(ns: _Caller) -> None:
     await _refuted(ns)
     other = await ns.experiment("exp:latency-recount", name="latency recount")
@@ -333,6 +339,19 @@ async def test_restoring_a_hypothesis_recomputes_it(ns: _Caller) -> None:
     restored = await ns.call("memory.restore", memory_key=HYP)
     assert restored["restored"] is True and restored["memory_id"] == held["memory_id"]
     assert await ns.state() == ("refuted", EXP)
+
+
+async def test_a_copied_hypothesis_reads_the_evidence_of_its_namespace(ns: _Caller) -> None:
+    await _refuted(ns)
+    other = f"{ns.namespace}-copy"
+    await ns.call(
+        "memory.copy_to",
+        from_org=ns.org,
+        from_namespace=ns.namespace,
+        memory_key=HYP,
+        to_namespace=other,
+    )
+    assert await ns.state(namespace=other, agent="-") == ("open", "")
 
 
 async def test_a_team_experiment_never_labels_a_user_scoped_hypothesis(ns: _Caller) -> None:
