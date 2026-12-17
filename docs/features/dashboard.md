@@ -994,8 +994,8 @@ documents with Preview, **Copy URI**, download, the document view with its callo
 panels, and the [draft review](#draft-review). For a reader and a maintainer alike it
 leaves out **Add document** and the top bar's **New**, file drop and upload,
 **Sources**, **New collection**, row selection and every row write (**Replace
-content**, **Edit details**, **Move to…**, **Add to collection…**, **Stewardship…**,
-**Place legal hold…**, **Delete**), **Restore** and **Let back in…** in **Recently
+content**, **Edit details**, **Move to…**, **Stewardship…**, **Place legal hold…**,
+**Delete**), **Restore** and **Let back in…** in **Recently
 deleted**, and in the preview **Edit content**, **Re-upload**, the replaced documents,
 **Leave out of checks**, **Schema check** and **Report a problem…**. All documents keeps
 to memory namespaces and collections.

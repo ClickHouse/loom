@@ -33,6 +33,9 @@ export interface ListToolbarProps {
     count: number;
     onClear: () => void;
     actions: ListToolbarAction[];
+    /** The actions' labels need more than 680 px, as four or fewer short ones do not: they
+     *  fold below 960 px, as more than four do. */
+    wide?: boolean;
     /** The select-all checkbox, as Click UI's Table header has: `total` counts the rows it takes. */
     all?: { total: number; checked: boolean; onToggle: () => void };
   } | null;
@@ -43,7 +46,7 @@ export interface ListToolbarProps {
  * scrolls. It is one fixed 48 px row (a 32 px Click UI field and 8 px around it): while
  * rows are selected, the selection and its actions take the search's place in the same
  * row, so the bar never grows over the rows beneath it. Below 680 px of toolbar space (960 px
- * for more than four actions), the actions fold into one "Actions" menu. Its bottom edge shows only once it is stuck, Click UI's 1 px
+ * for more than four actions or long labels), the actions fold into one "Actions" menu. Its bottom edge shows only once it is stuck, Click UI's 1 px
  * separator. `main` keeps a matching scroll padding (styles.css), so a row reached with
  * Tab is never hidden under it.
  */
@@ -65,9 +68,9 @@ export function ListToolbar({ label, search = true, children, count, selection }
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const Bar = search ? "search" : "div";
   const selecting = !!selection && selection.count > 0;
-  // Four labelled actions fit beside the selection in 680 px of toolbar; the Library's five
-  // take 934 px, so more than four fold below 960 px.
-  const wide = (selection?.actions.length ?? 0) > 4;
+  // Four short labelled actions fit beside the selection in 680 px of toolbar; more than
+  // four, or labels as long as the Library's (its four take 766 px), fold below 960 px.
+  const wide = !!selection?.wide || (selection?.actions.length ?? 0) > 4;
   const reasons = menuReasons(selection?.actions.map((a) => a.reason) ?? [], "list-toolbar-actions");
   const wasSelecting = useRef(selecting);
   useLayoutEffect(() => {

@@ -732,20 +732,16 @@ export function Documents() {
     from: string;
     uris: string[];
     to?: string;
-    action?: "add-to-collection";
   } | null>(null);
   // Whether the open Move to… dialog moved any document: prefer the search when it is mounted.
   const movedSome = useRef(false);
   const moveOpener = useRef<HTMLElement | null>(null);
-  const openMove = useCallback(
-    (from: string, uris: string[], options?: { to?: string; action?: "add-to-collection" }) => {
-      movedSome.current = false;
-      const active = document.activeElement;
-      moveOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
-      setMoving({ from, uris, ...options });
-    },
-    [],
-  );
+  const openMove = useCallback((from: string, uris: string[], options?: { to?: string }) => {
+    movedSome.current = false;
+    const active = document.activeElement;
+    moveOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    setMoving({ from, uris, ...options });
+  }, []);
   useEffect(() => setMoving(null), [place]);
   const [editEntry, setEditEntry] = useState<KnowledgeEntry | null>(null);
   // The selected documents the Protect dialog covers, and a removal of protection in flight.
@@ -1535,8 +1531,7 @@ export function Documents() {
     closePreview();
     setReplacing({ entry, live, text });
   };
-  const onMove = (r: KnowledgeEntry, action?: "add-to-collection") =>
-    openMove(placeOf(r).namespace, [r.source_uri], { action });
+  const onMove = (r: KnowledgeEntry) => openMove(placeOf(r).namespace, [r.source_uri]);
   // Stable, so the passage list is not built again on each render of the page.
   const openPassage = useCallback(
     (uri: string, ns?: string) => handlers.current.openByUri(uri, () => sayGone(uri), ns),
@@ -2145,7 +2140,7 @@ export function Documents() {
       exclude: (r) => void handlers.current.onExclude(r),
       // None on a trunk, nor at a record time: the row is not what the request reads now.
       askRemoval: repository || then ? null : (entry, noun) => setAskingRemoval({ entry, noun }),
-      move: (r, action) => handlers.current.onMove(r, action),
+      move: (r) => handlers.current.onMove(r),
       toggle: toggleRow,
       tag: (t) => setQuery((cur) => toggleQueryToken(cur, `tag:${t}`)),
       openPlace: (p) => goTo(p),
@@ -2176,14 +2171,13 @@ export function Documents() {
   }, [everyRead, placeLabel, byName]);
   const selectedGroups = selected.size > 0 ? selectedByPlace() : null;
   const selectedPlaces = selectedGroups ? [...selectedGroups.keys()] : [];
-  const moveSelection = (action?: "add-to-collection") => {
+  const moveSelection = () => {
     const from = selectedPlaces[0];
     const docs = from ? selectedGroups?.get(from) : undefined;
     if (selectedPlaces.length === 1 && from && docs)
       openMove(
         from,
         docs.map((r) => r.source_uri),
-        { action },
       );
   };
   const passagesLeftOut = across && report ? everyPlace.length - report.read.length : 0;
@@ -2360,7 +2354,6 @@ export function Documents() {
       from={moving.from}
       fromLabel={placeLabel(moving.from)}
       sourceUris={moving.uris}
-      action={moving.action}
       places={movePlaces}
       initialTo={moving.to}
       placesReading={collectionsListState(collections)}
@@ -2746,19 +2739,13 @@ export function Documents() {
                 count: selected.size,
                 onClear: clearSelection,
                 all: { total: rowKeys.length, checked: selection.allSelected, onToggle: selection.toggleAll },
+                wide: true,
                 actions: [
                   {
                     label: "Move to…",
                     icon: "arrow-right",
                     reason: selectedPlaces.length > 1 ? "Move to… takes documents from one place at a time." : null,
                     onClick: () => moveSelection(),
-                  },
-                  {
-                    label: "Add to collection…",
-                    icon: "folder-closed",
-                    reason:
-                      selectedPlaces.length > 1 ? "Add to collection… takes documents from one place at a time." : null,
-                    onClick: () => moveSelection("add-to-collection"),
                   },
                   {
                     label: docsText("ui.review.protect_selected"),
@@ -3668,7 +3655,7 @@ interface DocRowActions {
   /** Ask the namespace's admins to remove a transcript or a thread; null where no request
    *  is asked (a trunk, a record time). */
   askRemoval: ((r: KnowledgeEntry, noun: DiscussionNoun) => void) | null;
-  move: (r: KnowledgeEntry, action?: "add-to-collection") => void;
+  move: (r: KnowledgeEntry) => void;
   /** Selection, for the bulk writes, by the row's key; a row whose writes are unavailable has none. */
   toggle: (key: string, range?: boolean) => void;
   tag: (tag: string) => void;
@@ -3846,12 +3833,6 @@ const DocRow = memo(function DocRow({
         { label: "Replace content", icon: "refresh", reason: writeReason, onSelect: () => replace(r) },
         { label: "Edit details", icon: "pencil", reason: writeReason, onSelect: () => edit(r) },
         { label: "Move to…", icon: "arrow-right", reason: writeReason, onSelect: () => move(r) },
-        {
-          label: "Add to collection…",
-          icon: "folder-closed",
-          reason: writeReason,
-          onSelect: () => move(r, "add-to-collection"),
-        },
         { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
         ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
       ];

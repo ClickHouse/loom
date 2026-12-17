@@ -9,12 +9,13 @@ refuses while a worker reported a pass within two workers-lease terms
 (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`, which it
 refuses after a ClickHouse restore: the bulk republication holds no lease an erasure
 waits on. After a Postgres restore it also refuses when Postgres holds a write committed
-after an erasure it would run again completed, in that erasure's scope (`_later_writes`):
-the promoted node of a failover holds what the deployment wrote on it before it stopped.
-After a Postgres restore it empties `loom.leases`, the workers election's row included:
-under `--allow-live` another process can then take the election while its holder still
-runs the workers, until that holder's next renewal finds no row (a sixth of the TTL, then
-the drain).
+after an erasure it would run again completed, in that erasure's scope, or its journal
+dropped a memory write of that scope committed then (`_later_writes`): the promoted node
+of a failover holds what the deployment wrote on it before it stopped. After a Postgres
+restore it empties `loom.leases`, the workers election's row included: under
+`--allow-live` another process can then take the election while its holder still runs
+the workers, until that holder's next renewal finds no row (a sixth of the TTL, then the
+drain).
 
 `loom restore-cleanup`: after a restore of a ClickHouse-only deployment or of a Loom Lite
 directory, end the connected-account and crawl-source authority the restored copy
@@ -253,17 +254,22 @@ async def _later_writes(point: datetime) -> str:
     holds what the deployment committed on it before it stopped."""
     from server.erasure.app import replay as erasure_replay
 
-    found = [
-        f"{entry['id']} ({entry['scope_type']}, {count} rows)"
-        for entry, count in await erasure_replay.later_writes(point)
-    ]
+    found = []
+    for entry, count in await erasure_replay.later_writes(point):
+        what = "writes the journal dropped" if count is None else f"{count} rows"
+        found.append(f"{entry['id']} ({entry['scope_type']}, {what})")
     if not found:
         return ""
     return (
         "Postgres holds writes committed after an erasure it would run again completed, in "
         f"that erasure's scope: {', '.join(found)}. Running it again would delete them, "
         "which no writer asked for. A failover's promoted node took them before the "
-        "deployment stopped: restore Postgres to the point from a backup instead "
+        "deployment stopped: restore Postgres to the point from a backup instead. Where the "
+        "journal dropped a memory row of the scope (for a user, of any namespace of the org) "
+        "dated after the erasure, past its horizon, the writes cannot be counted. A memory "
+        "revision committed before the erasure that the journal copied after it (a drop's "
+        "carry-forward, a late delivery's among them) counts too once the partition of its "
+        "commit hour has dropped; its audit ts shows when it was written "
         "(docs/operations/backup-and-recovery.md, after a Postgres failover)"
     )
 

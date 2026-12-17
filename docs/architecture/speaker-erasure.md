@@ -264,7 +264,7 @@ out:
 | `versions:<table>`                  | Rows below a rewritten head, and rows of a removed deleted document.                                                                                                   | `speaker.purge_versions` |
 | `loom.decision_sources`             | Decisions mined after the decisions step started (on the store's clock, which stamps each edge) from a recorded document at or below the revision the saga read.       | `speaker.decisions`      |
 | `decisions:<table>`                 | Rows the recorded decision keys still hold in `loom.memory`, `loom.memory_versions`, `loom.decision_reviews`, and their edges still served in `loom.decision_sources`. | `speaker.decisions`      |
-| `decisions:pg:<table>`              | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_revisions`.                                                                     | `speaker.decisions`      |
+| `decisions:pg:<table>`              | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal` and `memory_revisions`.                                                | `speaker.decisions`      |
 | `notes:loom.knowledge_source_rules` | `document` exclusion rule notes the retitle would still change.                                                                                                        | `speaker.rewrite`        |
 
 A census that finds residue reopens the step that owns its key and drops that step's

@@ -748,23 +748,11 @@ writes those tables in ClickHouse as before.
     procedure](../operations/upgrades.md#upgrade-procedure), step 12). No gate holds the
     rollout, and the mixed-version gate does not check this rule.
 43. **A revision's delivery time** (`delivered_at` on `loom.memory_revisions`, Postgres
-    migration `010_revision_delivered_at.sql`): under the Postgres authority N stamps a
-    revision it delivers more than 15 minutes after its commit, and the payload clearing
-    pass takes an unstamped one as delivered within 15 minutes of `committed_at`
-    ([payload clearing](storage-authority.md#payload-clearing)). N-1 completes a late
-    delivery without the stamp, so a revision it delivered late counts as delivered
-    earlier than it was, by up to that delivery's lateness, and stays so. Turn
-    `LOOM_PG_PAYLOAD_CLEAR_ENABLED` on no sooner than one clearing horizon after N
-    serves alone: every revision N-1 delivered is then past the horizon from its real
-    delivery. A rollback to N-1 starts that wait again: turn the switch off before it,
-    and on again no sooner than one clearing horizon after N serves alone after the roll
-    forward. The switch is off by default, and N-1 runs no clearing pass. N-1's delivery
-    cannot send a revision whose payload was cleared. Once a clearing pass has run,
-    `loom reconcile` runs only with a build that carries 010, and that build is the one
-    the deployment starts on after it; a rollback waits until N owes no claimable
-    delivery for a cleared revision, and while N-1 serves a retry of parked deliveries
-    leaves the cleared revisions out ([rollback](../operations/upgrades.md#rollback)).
-    No gate holds the rollout, and the mixed-version gate does not check this rule.
+    migration `010_revision_delivered_at.sql`): N neither stamps nor reads it, and runs no
+    payload clearing pass; it stays in the rows older builds wrote. N is the first release
+    after 1.4, whose upgrade is a full stop, so no N-1 process clears a payload or completes
+    a delivery beside it. A rollback is the full stop's restore. No gate holds the rollout,
+    and the mixed-version gate does not check this rule.
 
 44. **Document sources on any namespace** (`knowledge.source.*` without the trunk
     check): N-1 still refuses `add`, `check`, `rotate` and `sync_now` on a namespace
@@ -7007,7 +6995,7 @@ writes those tables in ClickHouse as before.
      `observe.extract:event:…`) `clear` with no peers (`memory_stage.disputes_nothing`),
      so neither the event nor its peers are marked `conflicted`; its revision probes no
      restatement, and it owes the conflict resolver no judgement. N-1 still marks both
-     for the events it writes, and the conflict resolver judges those rows as before. A
+     for the events it writes; N's conflict resolver releases those pairs (rule 406). A
      rollback changes no data. `tests/unit/test_memory_stage.py` and
      `tests/integration/test_conflicts_stage.py` check N's side; the mixed-version gate
      does not check this rule.
@@ -7908,14 +7896,31 @@ writes those tables in ClickHouse as before.
      behind. `tests/unit/test_refusal_scope_names.py` checks N's answers. The
      mixed-version gate does not check this rule.
 
-406. **A Go module the tier moved past without building** (no migration): N's
+406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
+     value of `memory_embeddings.conflict_checked_at`): N never judges an event
+     `observe_extract` distilled (source trace `observe.extract:event:…`). Its turn clears
+     every pair it is in, both sides, audited as `disputes_nothing`, and stamps its vector
+     rows `1970-01-01 00:00:03` (`RELEASED_MARK`); a claim's turn clears the claim's pairs
+     with live events the same way, and N's recheck reads a conflicted event an older
+     build judged (`1970-01-01 00:00:02`) once more for that. N reads `RELEASED_MARK` as no
+     queue entry and a real verdict time as one only above it. N-1 reads it as an older
+     build's verdict time, so while N-1 leads the workers it judges a released row that is
+     still `conflicted` (a pair a pinned row keeps) as it judged events before, stamps it
+     judged, and N releases it again. One pair can stay for a person: a claim written
+     close to a released event that N-1 judges `flag` against it, when the event is not
+     read again before the rollout ends. N-1's backlog count shows such rows as pending,
+     N's as judged. A rollback leaves the released rows as they are; N-1 judges the
+     conflicted ones, as before. `tests/unit/test_conflict_resolver.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
+407. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 407), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 408), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -7924,7 +7929,7 @@ writes those tables in ClickHouse as before.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 407)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 408)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -7994,7 +7999,7 @@ writes those tables in ClickHouse as before.
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
      deletions; the mixed-version gate does not check this rule.
 
-407. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+408. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -8009,7 +8014,7 @@ writes those tables in ClickHouse as before.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 406). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 407). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM one, which reads no row, takes and gives up that fence after it
