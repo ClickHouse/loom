@@ -71,7 +71,7 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
 
 
 def _health_provider_fields(
-    ch_ok: bool,
+    ch_ok: bool | None,
     otel_metrics_unindexed: tuple[str, ...] | None = None,
     *,
     ch_error: str | None = None,
@@ -168,7 +168,8 @@ def _health_provider_fields(
         ),
     )
     return {
-        "status": derive_status(ch_ok, problems),
+        # None (not pinged) is the gauge's, which reads only `problems`.
+        "status": derive_status(ch_ok is not False, problems),
         "embedding_model": settings.embedding_model,
         "embedding_dim_configured": settings.embedding_dim,
         "embedding_dim_probed": probed_dim,
@@ -189,7 +190,7 @@ def _health_provider_fields(
 def health_problems() -> list[dict[str, object]]:
     """This process's `/v1/health` problems without a ClickHouse round trip,
     for the `loom.health.problems` gauge."""
-    return cast("list[dict[str, object]]", _health_provider_fields(ch_ok=True)["problems"])
+    return cast("list[dict[str, object]]", _health_provider_fields(ch_ok=None)["problems"])
 
 
 async def _ping_clickhouse() -> tuple[bool, str | None]:
