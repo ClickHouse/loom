@@ -106,6 +106,36 @@ async def test_the_python_worker_indexes_the_mirror_head(monkeypatch, tmp_path: 
 _STAMP = datetime(2026, 1, 1, 12, 0, 0)  # the pass's own stamp, which restamp_current writes
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "named", ["pass:" + "b" * 40, "batch-1", ""], ids=["pass", "batch", "none"]
+)
+async def test_a_current_pass_claims_first_when_a_passs_apply_did_not_move(
+    monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """A pass that finds its tier current claims the tier's rows before it restamps when
+    the tier's `applying_key` names a pass's apply that its move did not follow, so the
+    claim marks the files that apply wrote; a batch's name, or none, claims nothing here."""
+    from server.code.app.index import compiler_tier, entry_lock
+
+    target, key = "t" * 40, "scip_commit_ts"
+    entries = {
+        key: {"value": target, "detail": "", "updated_at": _STAMP, "version": 41},
+        f"{key}_applying": {"value": named},
+    }
+
+    async def state_entry(org: str, ns: str, k: str) -> dict[str, Any] | None:
+        return entries.get(k)
+
+    repo = _repo(target)
+    repo.get_state_entry.side_effect = state_entry
+    claim = AsyncMock()
+    monkeypatch.setattr(entry_lock, "claim_tier_rows", claim)
+    cfg = repo_config(org="org", namespace="code")
+    await compiler_tier.restamp_current(repo, cfg, "typescript", key, target, _STAMP)
+    assert claim.await_count == (1 if named.startswith("pass:") else 0)
+
+
 _BATCH = {"detail": "batch-1"}  # a batch's watermark: its detail names the batch
 _MOVED = {"value": "u" * 40}
 
@@ -155,8 +185,10 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
         raise AssertionError("a restamp takes no fence")
 
     async def state_entry(*a: Any) -> dict[str, Any] | None:
-        assert a == ("org", "code", key)
+        assert a in (("org", "code", key), ("org", "code", f"{key}_applying"))
         assert sequential_reads_active()  # a move on another host is seen
+        if a[2] != key:
+            return None  # no pass's apply waits for its move
         return None if entry is None else {**read, **entry}
 
     async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
@@ -170,7 +202,9 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
     repo.paths_written_after.side_effect = written_after
     cfg = repo_config(org="org", namespace="code")
     await compiler_tier.restamp_current(repo, cfg, producer, key, target, _STAMP)
-    repo.get_state_entry.assert_awaited_once_with("org", "code", key)
+    reads = [c.args for c in repo.get_state_entry.await_args_list]
+    current = entry is not None and entry.get("value", target) == target
+    assert reads == [("org", "code", key), *([("org", "code", f"{key}_applying")] * current)]
     if written:
         detail = (entry or {}).get("detail", "")
         repo.set_state.assert_awaited_once_with(

@@ -1016,8 +1016,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   a store does not answer fails with the store's answer. A batch whose apply stopped three
   times before it ended (a lost lease, a store that did not answer, a pass too short for it,
   a stopped process) fails with that reason; a run whose batch waits for its tier's rows or
-  its fence keeps the job, and runs again after 2 minutes without counting. The retry starts
-  the count again. A batch past
+  its fence keeps the job, and runs again after 2 minutes without counting, the namespace's
+  later batches of every tier behind it. A run that fails while the tier's
+  `<watermark>_applying` key still names its batch runs again the same way, and the last
+  run the cap allows fails it: the next native pass's claim reads it as expired (below),
+  marks its files, clears the watermark, and the pass after it indexes in full. The retry
+  starts the count again. A batch past
   `LOOM_CODE_SCIP_MAX_BATCH_BYTES` is refused at its upload: to take a larger delta, raise
   the setting and give the workers process about 20 times it in memory.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,

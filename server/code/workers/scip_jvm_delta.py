@@ -69,7 +69,12 @@ from server.code.app.index.compiler_tier import (
     run_tier,
 )
 from server.code.app.index.denylist import denylist_for, takes_path
-from server.code.app.index.entry_lock import EntryLockLost, built_from, check_unmoved
+from server.code.app.index.entry_lock import (
+    EntryLockLost,
+    built_from,
+    check_unmoved,
+    claim_unmoved_apply,
+)
 from server.code.app.index.sandbox import tool_mounts
 from server.code.domain.index.repos import checkout_for
 from server.code.domain.index.state import written_at
@@ -351,7 +356,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
         past = await _rebuild_every_root(repo, cfg, state, stored, past)
         scip_commit = ""
     elif target == scip_commit:
-        # current: a note stands until a pass leaves nothing out
+        # current: a note stands until a pass leaves nothing out, and an apply its move
+        # did not follow is marked
+        await claim_unmoved_apply(repo, cfg.org, cfg.namespace, WATERMARK)
         return False if _note_stands(state) else None
     if await refusal_held(repo, cfg, WATERMARK, scip_commit, target, result, {}):
         return None

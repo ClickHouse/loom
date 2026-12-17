@@ -280,6 +280,21 @@ async def test_current_tier_runs_nothing(host: _Host) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_current_tier_claims_an_apply_its_move_did_not_follow(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A current tier builds nothing, and first checks for a pass's apply that its move
+    did not follow, whose claim marks the files it wrote (`claim_unmoved_apply`)."""
+    claim = AsyncMock()
+    monkeypatch.setattr(w, "claim_unmoved_apply", claim)
+    ok = tier_health.recovered("jvm", T0).to_json()
+    repo = _kept(git_head=HEAD, scip_commit_jvm=HEAD, **{"tier_health:jvm": ok})
+    res = await _pass(repo)
+    assert not res.errors and host.harness == []
+    claim.assert_awaited_once_with(repo, "org", "code-jvm", w.WATERMARK)
+
+
+@pytest.mark.asyncio
 async def test_first_run_is_full_and_retires_gone_documents(host: _Host) -> None:
     """The run retires each JVM document its index does not emit that the tier holds a row
     for, a symbol or an edge alone: a class of one name in two modules shares one symbol

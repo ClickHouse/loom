@@ -617,7 +617,8 @@ async def test_a_run_that_fails_while_its_tiers_key_names_the_batch_runs_again(
 ) -> None:
     """The apply fails after the batch named itself under its tier's `applying_key`, and
     the marks that would keep its files stale do not land: the key still names it, so
-    the run backs off as one a store did not answer does, and the job stays running."""
+    the run backs off as one a store did not answer does, and the job stays running. The
+    run the cap allows last fails the batch, which the key names as expired since."""
     batch = _batch()
     delta = {"commit": SHA, "files": [{"path": "src/a.cpp"}]}
     await _upload(batch, 0, total=1, payload=json.dumps(delta))
@@ -634,6 +635,15 @@ async def test_a_run_that_fails_while_its_tiers_key_names_the_batch_runs_again(
     assert (result.batches_failed, result.batches_applied, len(result.errors)) == (0, 0, 1)
     assert (await _job(batch))["state"] == "running"
     assert ch.applying == [(NS, "scip_commit_applying", batch)] and ch.states == []
+    for failed in (0, 1):  # the second run backs off too, and the third is the cap's last
+        await pg.execute(
+            "UPDATE loom.jobs SET lease_until = now() - interval '1 second' WHERE id = $1",
+            job_id(KIND, batch, NS),
+        )
+        assert (await _apply_pass()).batches_failed == failed
+    assert (await _status(batch)).status == "failed"
+    named = await entry_lock.named_batch(ch, ORG, NS, "scip_commit")  # type: ignore[arg-type]
+    assert (named.batch_id, named.owed) == (batch, "expired")
 
 
 async def test_the_batch_a_tiers_key_names_is_read_from_its_job(ch: _ClickHouse) -> None:

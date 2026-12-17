@@ -319,8 +319,9 @@ class NamedBatch(NamedTuple):
     """The batch a tier's `applying_key` names (`named_batch`): its ID, "" for none, the
     commit it applies, `owed`, whether its move is still owed ("pending" while it is
     pending with every part in, "expired" once a part or its record expired before its
-    move, or once it was recorded failed with the key still naming it, as only a build
-    before this one records it, with no marks; "" when it was recorded applied), and
+    move, or once it was recorded failed with the key still naming it, as a build before
+    this one records it, with no marks, or a job under the Postgres authority whose runs
+    reached their cap; "" when it was recorded applied), and
     `since`, a version no row of any of its attempts precedes: the earlier of the key
     row's and its upload's (`named_detail`)."""
 
@@ -515,6 +516,21 @@ async def name_pass_apply(repo: CodeRepo, org: str, namespace: str, commit: str)
         org, namespace, applying_key(claim.key[0]), PASS_APPLY + commit, detail=detail
     )
     claim.named = True
+
+
+async def claim_unmoved_apply(repo: CodeRepo, org: str, namespace: str, watermark: str) -> None:
+    """For a native pass that finds its tier current at the watermark's commit, so builds
+    and moves nothing: claim the tier's rows (`claim_tier_rows`) when its `applying_key`
+    names a native pass's apply that its move did not follow (`name_pass_apply`). The
+    branch may have gone back to the watermark's commit since that apply, which a later
+    window would not hold, and the claim marks the files it wrote. Nothing otherwise."""
+    from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        named = await repo.get_state_entry(org, namespace, applying_key(watermark)) or {}
+    if str(named.get("value") or "").startswith(PASS_APPLY):
+        await claim_tier_rows(repo, org, namespace)
 
 
 async def give_pass_apply_up(repo: CodeRepo, org: str, namespace: str) -> None:

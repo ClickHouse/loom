@@ -8166,10 +8166,11 @@ writes those tables in ClickHouse as before.
      pending with every part in, marks them before it names itself, and gives the key
      up once it is recorded applied. Under the Postgres authority the batch is a job
      (rule 408): N reads the named batch from it, gives the key up before the job ends,
-     and keeps a job whose batch waits for the lease or its fence running, its
-     namespace's later batches behind it, until a later pass; no N-1 process serves
-     beside N there. A pass that
-     finds its tier current restamps under its claim. While
+     keeps a job whose batch waits for the lease or its fence running, its namespace's
+     later batches of every tier behind it, until a later pass, and runs a failing job
+     the key still names again up to the job's cap, whose last run records it failed,
+     which the next claim reads as expired; no N-1 process serves beside N there. A
+     pass that finds its tier current restamps under its claim. While
      N-1 runs beside N, an N-1 apply worker can take a batch N named and record it
      failed with no marks, which N's next claim reads as expired, and an N-1 native
      pass ignores the key, so either can leave such a batch's rows read current until
