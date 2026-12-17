@@ -81,7 +81,9 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   one quoted name, `'<org>/<namespace>'`: between single quotes, with each quote mark,
   backslash, line break, control character, separator and character that renders as
   nothing written as an escape (an apostrophe is `\x27`). A refusal with no org names the
-  namespace alone the same way. The role refusals that `memory.copy_to`,
+  namespace alone the same way, and the role gate's and the collection gate's refusals,
+  and the MCP refusal of a collection to a token its own claim caps, write the token's
+  subject by the same rule. The role refusals that `memory.copy_to`,
   `memory.cross_promote`, `procedure.fork`, `memory.copy_rule.set`, `memory.copy_rule.run`,
   `memory.verify`, `namespace.register`, `namespace.restore`, `collection.create`,
   `collection.move`, `conversation.set_logging`, `grants.share_agent` for a restricted

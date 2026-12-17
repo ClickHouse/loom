@@ -34582,7 +34582,7 @@
          "add_help": true,
          "allow_abbrev": true,
          "defaults": {
-          "dry_run": null
+          "dry_run": true
          },
          "groups": [
           {
@@ -34715,7 +34715,7 @@
            ],
            "dest": "dry_run",
            "action": "_StoreFalseAction",
-           "default": null,
+           "default": true,
            "const": false,
            "choices": null,
            "nargs": 0,
@@ -34730,7 +34730,7 @@
            ],
            "dest": "dry_run",
            "action": "_StoreTrueAction",
-           "default": null,
+           "default": true,
            "const": true,
            "choices": null,
            "nargs": 0,
@@ -34810,7 +34810,7 @@
          "add_help": true,
          "allow_abbrev": true,
          "defaults": {
-          "dry_run": null
+          "dry_run": true
          },
          "groups": [
           {
@@ -34927,7 +34927,7 @@
            ],
            "dest": "dry_run",
            "action": "_StoreFalseAction",
-           "default": null,
+           "default": true,
            "const": false,
            "choices": null,
            "nargs": 0,
@@ -34942,7 +34942,7 @@
            ],
            "dest": "dry_run",
            "action": "_StoreTrueAction",
-           "default": null,
+           "default": true,
            "const": true,
            "choices": null,
            "nargs": 0,

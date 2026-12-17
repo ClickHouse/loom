@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
@@ -24,6 +24,7 @@ import { fmtInt, formatValue } from "../../lib/format";
 import { useMounted } from "../../lib/hooks";
 import { CorrectionReasonDialog } from "./CorrectionReasonDialog";
 import { Passage } from "./CuratorDraftReview";
+import { ReportNames } from "./reportNames";
 
 const ACTION: Record<string, string> = { revise: "Revise", add: "Add", procedure: "Revise procedure" };
 const READERS: Record<string, string> = { namespace: "Everyone who reads this namespace", user: "One user" };
@@ -92,7 +93,7 @@ function outcomeWords(outcome: CorrectionOutcome): string {
 }
 
 /** What an accept did with one report the plan resolves: the words that follow the
- *  report's id. */
+ *  report's link. */
 function reportWords(line: CorrectionReportLine): string {
   if (line.state === "resolved") return `resolved on revision ${line.resolution_revision ?? ""}`;
   if (line.state === "dismissed") return "was dismissed";
@@ -103,11 +104,13 @@ function reportWords(line: CorrectionReportLine): string {
   return `stays open: ${why}`;
 }
 
-/** A report's id as the link to it on the Review queue's Reports tab. */
+/** A report as the link to it on the Review queue's Reports tab, named by what it is
+ *  about (`ReportNames`). */
 function ReportLink({ reportId, namespace }: { reportId: string; namespace: string }) {
+  const reportName = useContext(ReportNames);
   return (
-    <PageLink view="admin:review_queue" query={{ tab: "reports", report: reportId }} namespace={namespace}>
-      {reportId}
+    <PageLink view="admin:review_queue" query={{ tab: "reports", report: reportId }} namespace={namespace} mono={false}>
+      {reportName(reportId)}
     </PageLink>
   );
 }
@@ -139,8 +142,8 @@ export interface CorrectionPlanProps {
  * and not published. The server decides who may accept: the button works only where its
  * `actions` names the call, and stays in view with the reason where they do not. A plan
  * whose target or source changed can still be sent: the server stores it stale and
- * publishes nothing. Every value, passage and reference is drawn as text; a report's id
- * and a run's reference are the link to that record's page.
+ * publishes nothing. Every value, passage and reference is drawn as text; a report and a
+ * run's reference are the link to that record's page, a report's named by what it is about.
  */
 export function CorrectionPlan({ org, namespace, correction, state, onChanged }: CorrectionPlanProps) {
   const [busy, setBusy] = useState(false);
@@ -239,7 +242,7 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
             ))}
             {reports.map((report) => (
               <li key={`report:${report.report_id}`} className="min-w-0 break-words">
-                Report <ReportLink reportId={report.report_id} namespace={namespace} /> {reportWords(report)}
+                <ReportLink reportId={report.report_id} namespace={namespace} /> {reportWords(report)}
               </li>
             ))}
           </ul>
@@ -364,7 +367,9 @@ function References({
           const page = reference.ref ? referencePage(reference.ref) : null;
           return (
             <li key={`${i}:${reference.ref}`} className="min-w-0 break-all">
-              {page ? (
+              {page?.query.report ? (
+                <ReportLink reportId={page.query.report} namespace={namespace} />
+              ) : page ? (
                 <PageLink view={page.view} query={page.query} namespace={namespace}>
                   {reference.ref}
                 </PageLink>

@@ -128,8 +128,9 @@ def _not_accessible_result(
         if needs:
             return _refusal_body(
                 f"collection {ns!r} is not in your accessible list: {needs}, and"
-                f" {getattr(auth, 'subject', '')!r} must hold a grant of at least viewer on it or"
-                f" a collection above it (directly, through a group or to everyone).{creator}",
+                f" {quoted_name(getattr(auth, 'subject', ''))} must hold a grant of at least viewer"
+                f" on it or a collection above it (directly, through a group or to everyone)."
+                f"{creator}",
                 ns,
                 auth,
                 org,

@@ -137,6 +137,31 @@ async def test_extract_auth_trusted_caller_without_obo_header_is_noop() -> None:
     assert out.impersonated_by == ""
 
 
+@pytest.mark.parametrize("header", ["-", " - ", "user:u-1"])
+async def test_extract_auth_refuses_a_header_that_names_no_loom_subject(header: str) -> None:
+    """Fails when a trusted caller that names `-` or a grant principal is acted for, or
+    served as itself: the request answers 403 AUTH_INSUFFICIENT with the subject rule's
+    reason."""
+    from fastapi import HTTPException
+
+    from server.core import principals
+    from server.transport import http as http_mod
+
+    req = _FakeRequest({"Authorization": "Bearer fake-token", "X-Loom-On-Behalf-Of": header})
+    with (
+        patch.object(bearer_mod, "authenticate_token", return_value=_auth("sa:gateway")),
+        patch.object(http_mod.settings, "trusted_callers", "sa:gateway"),
+        pytest.raises(HTTPException) as refused,
+    ):
+        await http_mod._extract_auth(req)  # type: ignore[arg-type]
+    assert refused.value.status_code == 403
+    reason = principals.subject_refusal(header.strip())
+    assert refused.value.detail == {
+        "code": "AUTH_INSUFFICIENT",
+        "message": f"a trusted caller acts for a Loom subject: {reason}",
+    }
+
+
 def test_agent_event_carries_impersonated_by() -> None:
     """The audit row serializes the field for the agent_events column."""
     from datetime import UTC, datetime
@@ -511,6 +536,32 @@ def test_knowledge_download_refuses_a_revoked_acted_for_subject(_bob_revoked: An
     assert r.status_code == 403, r.text
     assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
     assert "acts for is revoked" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("route", ["upload", "download"])
+def test_a_document_route_refuses_a_header_that_names_no_caller(_trusted: Any, route: str) -> None:
+    """Fails when the document upload or download route acts for `-`, or serves the trusted
+    caller as itself: 403 AUTH_INSUFFICIENT with the subject rule's reason."""
+    headers = {"Authorization": "Bearer fake-token", "X-Loom-On-Behalf-Of": "-"}
+    scope = {"org": "clickhouse", "namespace": "ns"}
+    if route == "upload":
+        r = _trusted.post(
+            "/v1/knowledge.upload",
+            params={**scope, "filename": "a.txt"},
+            content=b"hello",
+            headers=headers,
+        )
+    else:
+        r = _trusted.get(
+            "/v1/knowledge.download", params={**scope, "source_uri": "a.txt"}, headers=headers
+        )
+    assert r.status_code == 403, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["message"]) == (
+        "AUTH_INSUFFICIENT",
+        "a trusted caller acts for a Loom subject: a token subject may not be '-', which "
+        "stands for no caller",
+    )
 
 
 def test_an_op_refuses_acting_for_a_tokens_own_subject(

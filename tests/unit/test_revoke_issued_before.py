@@ -585,3 +585,20 @@ def test_cli_mint_refuses_a_blank_or_padded_subject_without_a_traceback(
     monkeypatch.setattr(keyring, "load_for_connected_mint", _read)
     rc = cli.main(["mint-token", "--subject", subject, "--org", "acme", "--namespaces", "shop"])
     assert rc == 2 and "nor start or end with whitespace" in capsys.readouterr().err
+
+
+def test_cli_mint_refuses_the_sentinel_subject_without_a_traceback(
+    fake_ch: _FakeCH,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refused before the keyring is read: `-` stands for no caller, so it is never
+    signed, connected or not."""
+    from server.auth import keyring
+
+    def _read(**_k: Any) -> None:
+        raise AssertionError("the keyring was read for a subject no token may carry")
+
+    monkeypatch.setattr(keyring, "load_for_connected_mint", _read)
+    rc = cli.main(["mint-token", "--subject", "-", "--org", "acme", "--namespaces", "shop"])
+    assert rc == 2 and "which stands for no caller: '-'" in capsys.readouterr().err

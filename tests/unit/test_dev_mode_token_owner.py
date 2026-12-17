@@ -5,6 +5,7 @@ An invalid supplied credential is refused before anything is minted or saved."""
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime, timedelta
 from typing import Any
@@ -15,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server.auth.jwt import mint_token
+from server.core import principals
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.claims_fake import MemoryClaims
@@ -272,6 +274,49 @@ def test_a_token_the_old_owner_made_is_listed_and_revoked_by_name(client: TestCl
     r = client.post("/v1/me/service_accounts.revoke", json={"name": "old", **old})
     assert r.status_code == 200, r.text
     rows = client.get("/v1/me/service_accounts", params=old).json()["rows"]
+    assert rows[0]["revoked_at"] is not None
+
+
+@pytest.mark.parametrize(
+    ("subject", "reason"),
+    [
+        ("-", principals.SENTINEL_SUBJECT),
+        ("everyone", principals.RESERVED_SUBJECT),
+        ("group:eng", principals.RESERVED_SUBJECT),
+        (" dev ", principals.BLANK_SUBJECT),
+    ],
+    ids=["sentinel", "everyone", "group", "padded"],
+)
+def test_with_auth_off_the_mint_refuses_an_owner_the_subject_rule_refuses(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, subject: str, reason: str
+) -> None:
+    """Fails when `service_accounts.create` signs or saves a token for a request `subject`
+    no token carries, or when the list and revoke routes do not reach a row saved under
+    such an owner: the mint answers 422 with the subject rule's reason and saves nothing."""
+    from server.auth.delegation import Delegated
+
+    def _no_mint(*args: Any, **kwargs: Any) -> str:
+        pytest.fail("a refused owner reached token minting")
+
+    store = client.app.state.token_store
+    owner = {"subject": subject, "org": "default"}
+    with monkeypatch.context() as unsigned:
+        unsigned.setattr(Delegated, "mint", _no_mint)
+        r = client.post("/v1/me/service_accounts.create", json={"name": "ci", **owner})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"code": "VALIDATION_FAILED", "message": reason}
+    assert store.writes == [] and store.rows == {}
+    # The name is not taken: a named owner mints under it.
+    named = {"name": "ci", "subject": "dev", "org": "default"}
+    r = client.post("/v1/me/service_accounts.create", json=named)
+    assert r.status_code == 200, r.text
+    # A row saved under such an owner is listed and revoked by naming that owner.
+    store.rows[("default", "ci")]["created_by"] = subject
+    rows = client.get("/v1/me/service_accounts", params=owner).json()["rows"]
+    assert [(row["name"], row["created_by"]) for row in rows] == [("ci", subject)]
+    r = client.post("/v1/me/service_accounts.revoke", json={"name": "ci", **owner})
+    assert r.status_code == 200, r.text
+    rows = client.get("/v1/me/service_accounts", params=owner).json()["rows"]
     assert rows[0]["revoked_at"] is not None
 
 
@@ -544,6 +589,32 @@ def test_the_callers_own_mint_routes_refuse_a_role_in_another_spelling(
     assert r.json()["detail"] == {"code": "VALIDATION_FAILED", "message": message}
     store = client.app.state.token_store
     assert store.writes == [] and store.rows == {}
+
+
+@pytest.mark.parametrize(
+    "route", ["token.mint-auth-off", "service_accounts-auth-off", "personal_tokens-auth-on"]
+)
+def test_a_mint_route_signs_a_named_subject_for_a_token_named_with_a_hyphen(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """Fails when a mint route signs the subject `-`, which stands for no caller, or
+    refuses the name `-`: a token's subject is `sa:<name>-<hash>`, which verifies."""
+    from server.auth.jwt import verify_token
+
+    path, headers = "/v1/me/service_accounts.create", {}
+    body: dict[str, Any] = {"name": "-", "namespaces": ["home"]}
+    if route.startswith("token.mint"):
+        path, body = "/v1/admin/token.mint", {**body, "org": "acme", "roles": ["viewer"]}
+    if route.startswith("personal_tokens"):
+        monkeypatch.setattr(settings, "auth_required", True)
+        monkeypatch.setattr(settings, "identity_provider", "")
+        assert settings.auth_actually_required()
+        path, headers = "/v1/me/personal_tokens.create", _alice_session()
+    r = client.post(path, json=body, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "-"
+    subject = verify_token(r.json()["token"]).subject
+    assert re.fullmatch(r"sa:--[0-9a-f]{6}", subject), subject
 
 
 def _identities(monkeypatch: pytest.MonkeyPatch) -> list[str]:
