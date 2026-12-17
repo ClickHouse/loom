@@ -88520,6 +88520,8 @@ pub struct RunCompleteOutput {
     pub run_id: String,
     pub status: RunCompleteOutputStatus,
     pub duration_ms: Integer,
+    #[serde(default = "default_run_complete_output_already_closed")]
+    pub already_closed: bool,
     #[serde(default = "default_run_complete_output_used_applied")]
     pub used_applied: Integer,
     #[serde(default = "default_run_complete_output_undelivered")]
@@ -89631,8 +89633,6 @@ pub struct RunGetOutput {
     pub recalled: Integer,
     #[serde(default = "default_run_get_output_recalled_keys")]
     pub recalled_keys: Vec<String>,
-    #[serde(default = "default_run_get_output_memories_written")]
-    pub memories_written: Vec<String>,
     #[serde(default = "default_run_get_output_observations")]
     pub observations: Integer,
     #[serde(default = "default_run_get_output_turns")]
@@ -115219,6 +115219,9 @@ fn default_run_compare_revisions_output_suites_truncated() -> bool {
 fn default_run_compare_revisions_output_note() -> String {
     serde_json::from_str("\"The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.\"").expect("schema default")
 }
+fn default_run_complete_output_already_closed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_run_complete_output_used_applied() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -115271,9 +115274,6 @@ fn default_run_get_output_recalled() -> Integer {
     serde_json::from_str("-1").expect("schema default")
 }
 fn default_run_get_output_recalled_keys() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_run_get_output_memories_written() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_run_get_output_observations() -> Integer {

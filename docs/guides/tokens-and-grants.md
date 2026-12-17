@@ -37,7 +37,7 @@ refuses to start with it (except the `make dev` stack).
 
 | Flag                       | Default      | Meaning                                                                                                                                                                         |
 | -------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row.                                                                                                                            |
+| `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row. `-`, an empty or padded name and a grant principal's spelling (`user:`, `group:`, `agent:`, `everyone`) are refused.       |
 | `--org`                    | _(required)_ | The org. `*` is a cross-org wildcard.                                                                                                                                           |
 | `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. Exclusive with `--namespace-role`.                                                        |
 | `--roles`                  | `writer`     | `viewer`, `writer` and/or `admin`, applied to every namespace the token names.                                                                                                  |
@@ -128,7 +128,7 @@ loom mint-token --service-account --subject sa:ci --org acme \
 
 | Claim                                                  | Meaning                                                                                                                                                                                                                                       |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sub`                                                  | The principal. Service-account subjects created from the dashboard start with `sa:`.                                                                                                                                                          |
+| `sub`                                                  | The principal. Service-account subjects created from the dashboard start with `sa:`. A token whose `sub` is `-`, is empty or has whitespace around it, or is spelled like a grant principal is refused (401 `AUTH_INVALID`).                  |
 | `org`                                                  | The org; `*` reaches every org.                                                                                                                                                                                                               |
 | `namespaces`                                           | The readable set, in order; `["*"]` reads every namespace of the org.                                                                                                                                                                         |
 | `roles`                                                | The flat role list, applied to every readable namespace.                                                                                                                                                                                      |
@@ -143,10 +143,10 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `exp`                                                  | Expiry, when minted with a TTL.                                                                                                                                                                                                               |
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                 |
 
-`sub` is never empty or blank and never starts or ends with whitespace. A flat token
-leaves `ns_roles` out or sends null; any other `ns_roles` is an object with at least one
-entry. `loom mint-token` signs no other token, and the server answers one with 401
-`AUTH_INVALID`.
+`sub` is never empty or blank, never starts or ends with whitespace and is never `-`. A
+flat token leaves `ns_roles` out or sends null; any other `ns_roles` is an object with at
+least one entry. `loom mint-token` signs no other token, and the server answers one with
+401 `AUTH_INVALID`.
 
 The JWT header's `kid` names the signing key. `GET /v1/whoami` shows what the server
 verified for a token: the first thing to check when a call is refused. Its `roles` are
@@ -516,7 +516,7 @@ On the dashboard, _Everything you belong to_ reads no collection: a `*` claim na
 and a delegated token reads a collection only when its claim lists it. _Only what you
 choose_ lists three groups: **Namespaces**, **Collections** and **Repositories
 (read-only)**. A collection is offered by its title and the collections it sits in
-(`Library › Papers`, its `col-…` name in its tooltip), and only where the person holds a
+(`Documents › Papers`, its `col-…` name in its tooltip), and only where the person holds a
 grant on it directly, the grant the mint accepts; one read through a parent, a group or
 everyone is not offered. **Saves memories to** never lists a collection.
 
@@ -562,7 +562,14 @@ TOKEN_NAME_TAKEN`, which does not say whose it is), free again once the token is
   or has expired; names starting `agent · ` are agents' own, and a name holds no `:`;
 - `parents` (every ancestor's token id, and the sign-in session of a third-party MCP
   client that minted it), `parent_subjects` (every ancestor's `sub`),
-  `parent_iats` (every ancestor's `iat`) and `creator` (the person at the root).
+  `parent_iats` (every ancestor's `iat`) and `creator` (the person at the root). Over MCP
+  a delegated token's sessions count toward the
+  [share of the kept session agents](../reference/mcp.md#sessions-and-identity) of the
+  root of its chain, the first of its `parent_subjects`: the person at the root of a
+  token, or the workload trust of an agent. The agents of one workload trust keep one
+  share between them in each server process, a sixty-fourth of the cap
+  `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`, and a session under an id
+  the server assigned loses nothing.
 
 On every request the gate rechecks a delegated token: the person's live grant must still
 reach the role, inside the token's own claim (the token subject's own grants do not widen
@@ -635,8 +642,9 @@ A namespace's directory row (`namespace.register`) says who may join it:
 | `requires_approval` | `true` / `false`                                   |
 
 `inherit` resolves to `open` for a public namespace that does not require approval, and to
-`approval` otherwise. `namespace.join` takes a `role` (default `writer`; ask for `viewer` to
-be admitted at once on an open namespace) and decides as below:
+`approval` otherwise. `namespace.join` takes a `role` (default `viewer`, so a join that names
+none is admitted at once on an open namespace; `writer` or `admin` is asked for by name) and
+decides as below:
 
 | Policy     | `viewer` join  | `writer` / `admin` join |
 | ---------- | -------------- | ----------------------- |
@@ -857,7 +865,11 @@ the namespace), combined with `all`, `any` and `not`. A `formerly`, `count_withi
 `not_since` leaf reads only the caller's own events, keyed by `agent` (default), `session`
 or `user`: the events recorded under the agent (and user or session) the call sends, or
 the user a token is pinned to, for every op, so send the same `agent` on the calls a rule
-relates. Windows are `<n>s|m|h|d`, capped by
+relates. A `breadth_within` leaf keyed by `agent`, `session` or `user` is unknown while a
+call that read a per-reader mirror of a connected source sits in its window under the
+agent (user, session) the judged call is recorded under or the one its exposure rows
+carry: an enforcing rule then refuses the call, a read included, with
+`errors: ["protected history unavailable"]`. Windows are `<n>s|m|h|d`, capped by
 `LOOM_POLICY_MAX_WINDOW_SECONDS` (default one day).
 
 | `LOOM_POLICY_MODE` | Effect                                                                                     |
@@ -922,7 +934,9 @@ person sign up again, under a new subject.
 `X-Loom-On-Behalf-Of: <subject>`: the call runs as that subject and every ledger row records
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
-signed in by their own issuer. A subject revoked outright (`loom revoke-token --subject`) or
+signed in by their own issuer. `-` is refused too (403): it stands for no caller, and a
+call that names it is not run as the trusted caller itself. A subject revoked outright
+(`loom revoke-token --subject`) or
 deprovisioned through SCIM is not acted for (403), nor is a bot that `loom bot disable` has
 disabled, or one of its agents (`sa:<bot>`, `sa:<bot>:<agent>`): a disable leaves the
 agents' grants and ends the bot's tokens with a cutoff. Revoking a bot outright refuses

@@ -63,6 +63,7 @@ const GENERIC = {
   status: "ok",
   problems: [],
   namespaces: [],
+  formats: [],
   agents: [],
   totals: { namespaces: 0, agents: 0, cross_namespace_recalls: 0, writes: 0, recalls: 0 },
   // One inbox, so the Tasks page goes on to read its tasks
@@ -177,12 +178,13 @@ const BUDGET: Record<
     view: "knowledge",
     // The select above the list reads the collections the person can open, once; the
     // Sources section reads the place's document sources, once; an admin's gaps tile reads
-    // the namespace's gaps, once.
+    // the namespace's gaps, once; the empty page names the file kinds the server reads, once.
     allow: {
       "/v1/knowledge.list": 1,
       "/v1/collection.list": 1,
       "/v1/knowledge.source.list": 1,
       "/v1/knowledge.gaps.list": 1,
+      "/v1/knowledge.formats": 1,
     },
   },
   Repositories: {
@@ -252,6 +254,8 @@ const BUDGET: Record<
       "/v1/decision.review_queue": 1,
       // The Review queue badge's count of the document drafts that wait: a number, no rows.
       "/v1/namespace.worklist": 1,
+      // The deployment's policy mode, which lists Policies in the admin drawer.
+      "/v1/health": 1,
     },
   },
   "Sidebar + Header (every page)": {

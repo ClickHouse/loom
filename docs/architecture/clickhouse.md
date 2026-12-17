@@ -2575,7 +2575,10 @@ versions.
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
   `mutations_sync = 0` and does not wait for it, since no path of that authority reads
   the table again (`loom.knowledge_uploads`, step `queue_carried:knowledge_uploads`;
-  `loom.memory_extraction_queue`, step `queue_carried:memory_extraction_queue`). The step
+  `loom.memory_extraction_queue`, step `queue_carried:memory_extraction_queue`;
+  `loom.memory_webhook_outbox` and `loom.memory_webhook_attempts`, step
+  `queue_carried:memory_webhook_outbox`; `loom.code_coverage_watches`, step
+  `queue_carried:code_coverage_watches`). The step
   `queue_carried:memory_projection_failures` submits its delete of
   `loom.memory_projection_failures` the same way, sparing the namespaces and users of an
   unfinished erasure, whose own step deletes their rows.

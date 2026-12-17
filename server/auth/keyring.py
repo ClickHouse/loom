@@ -770,7 +770,7 @@ async def _store_now(ch: _CHClient) -> datetime:
     """The keyring store's clock, which `activate_at` and `retired_at` use: Postgres's
     under the Postgres authority, else the ClickHouse server's."""
     if pg.enabled():
-        return await pg_keyring.now()
+        return await pg_keyring.store_now()
     row = await ch.query_one("SELECT now64(3) AS now")
     return row["now"] if row else server_now()
 

@@ -14,7 +14,7 @@ Each cache has a `name`, unique in the code. `process_cache_entries` (a setting,
 when the cache is built) may replace its `maxsize`, unless the cap is a setting of its
 own, passed as a callable that reads it. `evicted` counts the entries the bound dropped
 while a request could still have been served from them: unexpired, and put or read
-within the entry's `fresh_s`. A bound the cache's owner keeps under the cap (a caller's
+within the entry's `fresh_s`. A bound the cache's owner keeps under the cap (a holder's
 share of it) drops with `evict`, which counts the same. `loom.cache.evictions` reports
 that count per name, so a rising one names the cache whose cap its working set outgrew.
 

@@ -12,6 +12,7 @@ import {
   type MarkRef,
 } from "../../api/documentDrafts";
 import type { DerivedFromOut } from "../../api/knowledge";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { DiffView } from "../../components/DiffView";
 import { sourceChip, sourceName } from "../../components/docs/BuiltFromPanel";
 import { RevealedText } from "../../components/docs/RevealedText";
@@ -278,6 +279,17 @@ export function DraftReview({
       setNoteMissing(true);
       return;
     }
+    // A publish serves the text at once and is not undone, so a stray click asks first.
+    if (
+      decision === "publish" &&
+      !(await confirmAction({
+        title: docsText("ui.review.publish_confirm"),
+        message: docsText("ui.review.publish_confirm_body"),
+        confirmLabel: docsText("ui.review.publish"),
+      }))
+    )
+      return;
+    if (!mounted.current) return;
     setBusy(decision);
     setRefusal(null);
     try {

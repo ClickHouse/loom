@@ -18,7 +18,7 @@ confidence are listed beside the text and never changed in it.
 
 Any way of ingesting a file works ([ingesting files](../features/knowledge.md#ingesting-files)):
 
-- Dashboard: **Library** > **Add document**, then pick or drop the file. The dialog shows
+- Dashboard: **Documents** > **Add**, then pick or drop the file. The dialog shows
   its format as `transcript`.
 - Python SDK: `await agent.knowledge.ingest_file("standup.transcript.json")`.
 - HTTP: `POST /v1/knowledge.upload?org=&namespace=&filename=standup.vtt` with the file as
@@ -111,7 +111,7 @@ What reads them:
 - Agent text (`context.pack`, `loom_search`): a line after the passage,
   `Low-confidence words, check the recording: Friday. at 12:35 into the recording`.
 - `loom docs cat --turns`: a `low confidence: Friday. (0.31)` line under the turn.
-- The Library: the words are underlined in the turn list and in passage rows, with a line
+- The Documents page: the words are underlined in the turn list and in passage rows, with a line
   under the text that lists them.
 - Each turn's `asr_confidence`: the mean of its scored words.
 

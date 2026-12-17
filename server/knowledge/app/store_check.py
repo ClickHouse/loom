@@ -614,7 +614,7 @@ class _Run:
             )
         self.missing = []
 
-    def stopped(self, why: str) -> None:
+    def stop_slice(self, why: str) -> None:
         """The state after a slice the store or the clock ended."""
         now = utc_now()
         if why in (RATE, UNKNOWN, WAIT):
@@ -683,7 +683,7 @@ async def check_slice(
             await run.flush()
         run.state = replace(run.state, state="done", finished_at=utc_now(), cursor="", retry=())
     except _Stop as stop:
-        run.stopped(stop.why)
+        run.stop_slice(stop.why)
     return run.state, run.tally
 
 
@@ -704,7 +704,7 @@ async def follow_slice(
     credential = source_ops.credential_of(src, warn=False)
     run = _Run(src, credential, lane, until, "follow", check.follow_change_id(src.source_id), state)
     if not credential:
-        run.stopped(REFUSED)
+        run.stop_slice(REFUSED)
         return run.state, run.tally
     tag = domain.source_tag(src.name)
     sweeps = (
@@ -737,5 +737,5 @@ async def follow_slice(
                     run.state = _swept(run.state, which, Sweep("", started))
                     break
     except _Stop as stop:
-        run.stopped(stop.why)
+        run.stop_slice(stop.why)
     return run.state, run.tally

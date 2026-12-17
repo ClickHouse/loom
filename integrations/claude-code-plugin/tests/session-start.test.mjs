@@ -1,4 +1,5 @@
 import "./temp-home.mjs";
+import { bestOfThree } from "./best-of-three.mjs";
 import { noIds } from "./recalled-block.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -24,6 +25,7 @@ import {
   indexStatusBody,
   instructionsRouteCode,
   localFirstBlock,
+  matchNoteLine,
   notIndexedLine,
   opensConversation,
   ownsMcpEntry,
@@ -78,6 +80,7 @@ import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
 import { autoBriefKey } from "../lib/session-brief.mjs";
+import { renderCollectionsLine } from "../lib/collections-line.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mjs";
 
@@ -666,6 +669,46 @@ test("the hook prints plain text without a notice, and Claude Code's JSON with o
   assert.deepEqual(JSON.parse(sessionStartOutput("", "Notice.")), { systemMessage: "Notice." });
 });
 
+test("the session start prints a server's text and an index's name with what is not drawn escaped", () => {
+  const odd = "\u202e\u{e0049}";
+  const shown = "\\u202e\\udb40\\udc49";
+  const note = matchNoteLine(
+    {
+      indexed: true,
+      matchedVia: "fork_of",
+      repo: `acme/api${odd}`,
+      namespace: `code-${odd}api`,
+      checkoutSlug: "me/api",
+    },
+    [{ name: "origin", slug: "me/api" }],
+  );
+  // The joiner inside an emoji is one the collections line keeps on purpose.
+  const collections = renderCollectionsLine({
+    collections: [{ namespace: "col-guides", role: "viewer", description: "\u{1f469}\u200d\u{1f4bb} guides" }],
+  });
+  assert.ok(collections.includes("\u{1f469}\u200d\u{1f4bb} guides"));
+  const primer = renderPrimer({
+    project: "api",
+    rendered: `- a fact ${odd} kept\tas written`,
+    codeBlock: note,
+    lines: [collections],
+  });
+  const json = JSON.parse(sessionStartOutput(primer, `Notice ${odd}.`));
+  for (const out of [sessionStartOutput(primer), json.hookSpecificOutput.additionalContext]) {
+    assert.ok(out.includes(`# Loom code index: origin is a fork of acme/api${shown} → code-${shown}api\n`), out);
+    assert.ok(out.includes(`\n- a fact ${shown} kept\tas written\n`), out);
+    assert.ok(out.includes("\u{1f469}\\u200d\u{1f4bb} guides"), out);
+    assert.doesNotMatch(out, /[\u202e\u200d\u{e0049}]/u);
+  }
+  assert.equal(json.systemMessage, `Notice ${shown}.`);
+  // A text the writer is handed raw, in each form.
+  assert.equal(sessionStartOutput(`a line ${odd}\n`), `a line ${shown}\n`);
+  assert.deepEqual(JSON.parse(sessionStartOutput(`a line ${odd}\n`, "Notice.")), {
+    systemMessage: "Notice.",
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `a line ${shown}\n` },
+  });
+});
+
 test("a primer without a repository invents no tag", () => {
   const out = renderPrimer({ project: "app", repo: null, recordingLine: "Recording is on." });
   assert.ok(!out.includes("repo:"));
@@ -856,6 +899,18 @@ test("a token a sign-up hands back that is not printable ASCII is put on no requ
   assert.equal(out, `Tell the user once: ${refusalLine(path.join(home, ".loom", "config.json"))}\n`);
   assert.deepEqual(ops, ["auth/agent-signup", "after"]);
   assert.doesNotMatch(out, /sk-made|up-key/);
+});
+
+test("a session with no credential whose sign-up fails prints the server address with what is not drawn escaped", async (t) => {
+  const loom = await fakeLoom();
+  t.after(() => loom.close());
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-address-"));
+  const { code, out } = await sessionProcess(loom, home, { LOOM_BASE_URL: `${loom.url}/a\u200b` });
+  assert.equal(code, 0);
+  assert.equal(
+    out,
+    `Loom: no credential and sign-up at ${loom.url}/a\\u200b failed; hooks stay silent this session.\n`,
+  );
 });
 
 const TAG_OWN = String.raw`Save memory about this repository with tags: \["repo:[0-9a-f]+"\]\.`;
@@ -2047,6 +2102,18 @@ test("a searched primer prints a pinned team row the search also found once", as
   assert.ok(out.includes(TEAM_HIT), out);
 });
 
+test("the session start hook prints a memory the server lists with what is not drawn escaped", async (t) => {
+  const { home, dir } = checkout(t);
+  const listed = (format) => `- [conventions/format source=fact] Run make ${format} before committing.`;
+  const loom = await fakeLoom({
+    pack: () => ({ rendered: `<memories>\n${listed("\u202eformat\u{e0049}")}\n</memories>` }),
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { env: { LOOM_MODE: "memory" }, source: "startup" });
+  assert.ok(out.includes(`\n${listed("\\u202eformat\\udb40\\udc49")}\n</memories>\n`), out);
+  assert.doesNotMatch(out, /[\u202e\u{e0049}]/u);
+});
+
 /** The `token_budget` of every `context.pack` a memory-mode session sends with
  *  LOOM_CONTEXT_TOKEN_BUDGET set to `value`; undefined leaves it unset. */
 async function sentBudgets(t, value) {
@@ -2865,6 +2932,68 @@ test("a sentence in place of a bundle stays in a primer cut to what Claude Code 
     assert.equal(out.includes(BUNDLE_PAST_TEXT_LINE), false);
     assert.ok(out.endsWith(`\n\n${PRIMER_CUT_LINE}\n`), out.slice(-200));
   }
+});
+
+test("a primer is held to the host's limit by the text it prints", () => {
+  const parts = { project: "app", rendered: "Deploys go out on Tuesdays." };
+  const head = "# Loom code bundle: 1 file\n";
+  const rest = Buffer.byteLength(renderPrimer({ ...parts, bundle: head })) - head.length;
+  /** A bundle with `marks` byte order marks, three bytes each, that makes a primer of `total` bytes as it is built. */
+  const sized = (marks, total) => head + "\ufeff".repeat(marks) + "x".repeat(total - rest - head.length - 3 * marks);
+  // Three bytes under the limit as built; five escapes, each three bytes more than its mark, over it as printed.
+  const over = sized(5, PRIMER_TEXT_MAX - 3);
+  assert.equal(rest + Buffer.byteLength(over), PRIMER_TEXT_MAX - 3);
+  const out = renderPrimer({ ...parts, bundle: over });
+  assert.ok(out.startsWith(`${BUNDLE_PAST_TEXT_LINE}\n\n# Loom memory primer — project: app\n\n`), out.slice(0, 200));
+  assert.ok(Buffer.byteLength(out) <= PRIMER_TEXT_MAX, String(Buffer.byteLength(out)));
+  assert.equal(out.includes(PRIMER_CUT_LINE), false);
+  // A bundle whose printed text is the limit itself stays, its mark as an escape.
+  const kept = renderPrimer({ ...parts, bundle: sized(1, PRIMER_TEXT_MAX - 3) });
+  assert.equal(Buffer.byteLength(kept), PRIMER_TEXT_MAX);
+  assert.ok(kept.startsWith(`${head}\\ufeffxxx`), kept.slice(0, 60));
+});
+
+test("a primer whose pack text prints past the host's limit loses whole trailing lines of that text", () => {
+  // A zero width space is three bytes as the primer is built and six as it is printed.
+  const fact = (i, space) => `- fact ${i} ${space.repeat(60)}`;
+  const rendered = [DATA_NOTE, "", "<memories>", ...Array.from({ length: 40 }, (_, i) => fact(i, "\u200b"))].join("\n");
+  const parts = { ...PRIMER_PARTS, rendered: `${rendered}\n</memories>` };
+  assert.ok(Buffer.byteLength(rendered) < PRIMER_TEXT_MAX - 1_000, String(Buffer.byteLength(rendered)));
+  const out = renderPrimer(parts);
+  assert.ok(Buffer.byteLength(out) <= PRIMER_TEXT_MAX, String(Buffer.byteLength(out)));
+  assert.doesNotMatch(out, /\u200b/);
+  // Whole lines went from the end: each fact left is whole, in order, and one more would not fit.
+  const kept = out.split("\n").filter((line) => line.startsWith("- fact "));
+  assert.ok(kept.length > 0 && kept.length < 40, String(kept.length));
+  assert.deepEqual(
+    kept,
+    kept.map((_, i) => fact(i, "\\u200b")),
+  );
+  assert.ok(Buffer.byteLength(out) + fact(kept.length, "\\u200b").length + 1 > PRIMER_TEXT_MAX, String(out.length));
+  // The block keeps its closing tag, the cut line follows it, and the parts after the pack text stay.
+  const tail = `">\n\n${PRIMER_CUT_LINE}\n\ntask line\n\n# Loom: recording line\n`;
+  assert.match(out, /^Loom: a notice\n\n# Loom memory primer — project: loom\n\n<loom-recalled-data id="/);
+  assert.match(out, /\\u200b\n<\/loom-recalled-data id="[0-9a-f]+">\n\n# Loom memory primer: cut /);
+  assert.ok(out.endsWith(tail), out.slice(-200));
+  // A bundle gives way first, and the pack text then loses its lines the same way.
+  const bundled = renderPrimer({ ...parts, bundle: `# Loom code bundle: 1 file\n${"x".repeat(200)}` });
+  assert.ok(
+    bundled.startsWith(`Loom: a notice\n\n${BUNDLE_PAST_TEXT_LINE}\n\n# Loom memory primer`),
+    bundled.slice(0, 200),
+  );
+  assert.ok(Buffer.byteLength(bundled) <= PRIMER_TEXT_MAX, String(Buffer.byteLength(bundled)));
+  assert.ok(bundled.endsWith(tail), bundled.slice(-200));
+  // Escapes in a line of the hook's own that alone prints past the limit: no cut of the
+  // pack text brings the primer under, so the pack text stays whole beside that line.
+  const whole = renderPrimer({ ...PRIMER_PARTS, rendered: packText(2), lines: [`task ${"\u200b".repeat(2000)}`] });
+  assert.ok(Buffer.byteLength(whole) > PRIMER_TEXT_MAX);
+  assert.ok(whole.includes("\n- run 1\n</runs>\n</loom-recalled-data id="), whole.slice(0, 600));
+  assert.equal(whole.includes(PRIMER_CUT_LINE), false);
+  assert.ok(whole.endsWith(`">\n\ntask ${"\\u200b".repeat(2000)}\n\n# Loom: recording line\n`), whole.slice(-80));
+  // A pack text of one-character lines is not rendered again for each line that goes.
+  const short = { ...PRIMER_PARTS, rendered: Array.from({ length: 4800 }, () => "\u200b").join("\n") };
+  const best = bestOfThree(() => assert.ok(Buffer.byteLength(renderPrimer(short)) <= PRIMER_TEXT_MAX));
+  assert.ok(best < 500, `${Math.round(best)} ms`);
 });
 
 /** A pack past the limit: the home sections at the default 1,200-token budget, the

@@ -352,7 +352,30 @@ describe("ProposalsPanel", () => {
     await open();
     await userEvent.click(screen.getByRole("button", { name: "Reject" }));
     await waitFor(() => expect(useStore.getState().reviewDecisions).toBe(before + 1));
-    expect(toast).toHaveBeenCalledWith("Rejected", "ok");
+    expect(toast).toHaveBeenCalledWith("Rejected", "ok", expect.objectContaining({ action: expect.anything() }));
+  });
+
+  // Fails if a rejection offers no Undo, or its Undo reopens another key or under another
+  // hash than the one the rejection sent: a rejection is undone in one click.
+  it("a rejection's toast offers Undo, which reopens the key at the hash it was rejected with", async () => {
+    const shown = "c".repeat(64);
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { content_sha256: shown, version: 2 }));
+    await show([P]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Rejected", "ok", expect.anything()));
+    const undo = vi.mocked(toast).mock.calls.find(([msg]) => msg === "Rejected")?.[2]?.action;
+    expect(undo?.label).toBe("Undo");
+    const before = useStore.getState().reviewDecisions;
+    undo?.run();
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenLastCalledWith(SCOPE, ["deploy_window"], "reopen", {
+        deploy_window: shown,
+      }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Back in the queue", "ok"));
+    expect(useStore.getState().reviewDecisions).toBe(before + 1);
   });
 
   it("shows a high proposal as sensitive, and the toolbar says the list is cut", async () => {
@@ -1017,9 +1040,7 @@ describe("ProposalsPanel", () => {
     vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
     await open();
     const reason = screen.getByRole("textbox", { name: "Reason for rejecting" });
-    expect(reason).toHaveAccessibleDescription(
-      "Optional. Kept on the rejected fact. This tab cannot undo a rejection: an API call puts a rejected fact back in the queue.",
-    );
+    expect(reason).toHaveAccessibleDescription("Optional. Kept on the rejected fact.");
     expect(reason).toHaveAttribute("maxlength", "512");
     await userEvent.type(reason, "  Out of date ");
     await userEvent.click(screen.getByRole("button", { name: "Reject" }));
@@ -1571,9 +1592,6 @@ describe("a batch of proposals", () => {
     expect(item(dialog, "standup_time")).toHaveTextContent("Standup is at ten");
     expect(item(dialog, "standup_time")).toHaveTextContent("bob@example.com");
     expect(within(dialog).queryByText("rollback_rule")).toBeNull();
-    expect(
-      within(dialog).getByText("This tab cannot undo a rejection: an API call puts a rejected fact back in the queue."),
-    ).toBeInTheDocument();
     const reason = within(dialog).getByRole("textbox", { name: "Reason for rejecting" });
     expect(reason).toHaveAccessibleDescription("Optional. Kept on each rejected fact.");
     expect(reason).toHaveAttribute("maxlength", "512");
@@ -1592,6 +1610,36 @@ describe("a batch of proposals", () => {
       ),
     );
     expect(api.decideProposals).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if a batch rejection offers no Undo, or its Undo reopens a key the server did not
+  // reject, or under another hash than the one sent.
+  it("a batch rejection's toast offers Undo for the rows it rejected", async () => {
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [
+        { memory_key: "deploy_window", decided: true, status: "rejected", reason: "" },
+        {
+          memory_key: "standup_time",
+          decided: false,
+          status: "active",
+          reason: "not a proposal",
+          code: "not_proposed",
+        },
+      ],
+    });
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 2 proposals" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Rejected 1", "ok", expect.anything()));
+    const undo = vi.mocked(toast).mock.calls.find(([msg]) => msg === "Rejected 1")?.[2]?.action;
+    undo?.run();
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenLastCalledWith(SCOPE, ["deploy_window"], "reopen", {
+        deploy_window: P.content_sha256,
+      }),
+    );
   });
 
   it("the accept plan reads each text whole and sends each read's hash", async () => {

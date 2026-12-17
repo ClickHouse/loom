@@ -1487,7 +1487,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "tracker_embed": _picks("server.tracker.workers.embed._run"),
     "code_backport_gaps": _picks("server.code.workers.backport_gaps._run"),
     "code_coverage_notify": _picks(
-        "server.code.store.coverage_watches.pending_watches", "server.code.app.watches.notify_once"
+        (
+            "server.code.store.coverage_watches.pending_watches",
+            "server.code.store.pg_coverage_watches.pending",
+        ),
+        "server.code.app.watches.notify_once",
     ),
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
 }
@@ -1503,6 +1507,12 @@ LANE_PICKS = _picks(
 NOT_PICKS: dict[str, str] = {
     "server.auth.pg_attempts._expire_sql": "deletes expired attempt counts",
     "server.auth.pg_claims.EXPIRE_SQL": "deletes expired sign-in state keys",
+    "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
+        "deletes watches delivered 3 days ago"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
+        "deletes watches still undelivered 30 days after they were last watched"
+    ),
     "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
     "server.core.jobs._DELETE_QUIET": "deletes the quiet jobs a retention sweep read",
@@ -1576,6 +1586,7 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.core.jobs.sweep_enqueued": (
         "server.memory.store.pg_delete_checks",
         "server.memory.app.extraction_queue",
+        "server.memory.workers.webhook_deliver",
     ),
     "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
     "server.core.jobs.delete_quiet": ("server.code.store.index.pg_scip_jobs",),
@@ -1612,6 +1623,12 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.auth.pg_claims.EXPIRE_SQL": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.memory.store.pg_memory.claim_due": (

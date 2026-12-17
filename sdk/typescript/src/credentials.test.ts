@@ -194,8 +194,11 @@ describe("login", () => {
     const srv = fakeServer();
     const lines: string[] = [];
     const opts: LoginOptions = { fetch: srv.fetch, echo: (l) => lines.push(l), sleep: noSleep };
-    const info: WhoAmI = await login(SERVER, opts);
+    const info = await login(SERVER, opts);
     expect(info).toMatchObject({ profile: "default", server: SERVER, subject: "ada", org: "acme" });
+    // A sign-in answers its profile as a string, not as WhoAmI's optional `profile`.
+    const signedIn: [WhoAmI, string] = [info, info.profile];
+    expect(signedIn[1]).toBe("default");
     expect(lines[0]).toContain("BCDF-GHJK");
     expect(lines[1]).toBe(`Signed in to ${SERVER} as ada (acme).`);
     const polls = srv.sent.filter((c) => c.path === "/oauth/token");
@@ -1080,6 +1083,115 @@ describe("logout and whoami", () => {
     expect(srv.handed).toEqual(["Bearer sk-madeup-key"]);
   });
 
+  /** What a run at https://other.example is told while the default profile holds a session for SERVER. */
+  const HELD_ELSEWHERE =
+    `profile 'default' is signed in to ${SERVER}, not https://other.example; ask it with ` +
+    "`loom whoami --profile default`, or sign in here with " +
+    "`loom login --server https://other.example --profile '<name>'` and give the commands " +
+    "that call it `--profile '<name>'` (or set LOOM_PROFILE)";
+
+  it("whoami asks with the credential a client sends, in its order, at the server loom call picks", async () => {
+    store("default");
+    writeFileSync(join(home, ".loom", "token"), "tok-file\n");
+    const srv = fakeServer();
+    const opts: CredentialOptions = { fetch: srv.fetch };
+    const asked = () => ({ url: srv.sent.at(-1)?.url, auth: srv.sent.at(-1)?.auth });
+    // LOOM_API_KEY first, at the server signed in to when LOOM_BASE_URL is unset.
+    vi.stubEnv("LOOM_API_KEY", " sk-ci-key ");
+    vi.stubEnv("LOOM_CLIENT_ID", "bot-1");
+    vi.stubEnv("LOOM_WORKLOAD_TOKEN", "wl");
+    expect(await whoami(undefined, opts)).toEqual({
+      credential: "LOOM_API_KEY",
+      server: SERVER,
+      subject: "ada",
+      org: "acme",
+    });
+    expect(asked()).toEqual({ url: `${SERVER}/v1/whoami`, auth: "Bearer sk-ci-key" });
+    // Then a bot's LOOM_CLIENT_ID, with the token its exchange returns.
+    vi.stubEnv("LOOM_API_KEY", " ");
+    expect(await whoami(undefined, opts)).toMatchObject({ credential: "LOOM_CLIENT_ID", server: SERVER });
+    expect(asked()).toEqual({ url: `${SERVER}/v1/whoami`, auth: "Bearer a1" });
+    // Then the session stored for that server, asked at its own address however LOOM_BASE_URL writes it.
+    vi.stubEnv("LOOM_CLIENT_ID", "");
+    vi.stubEnv("LOOM_BASE_URL", "https://Loom.example:443/");
+    expect(await whoami(undefined, opts)).toEqual({ profile: "default", server: SERVER, subject: "ada", org: "acme" });
+    expect(asked()).toEqual({ url: `${SERVER}/v1/whoami`, auth: "Bearer a0" });
+    // Then ~/.loom/token, at a server the session is not for.
+    vi.stubEnv("LOOM_BASE_URL", "https://other.example");
+    expect(await whoami(undefined, opts)).toMatchObject({
+      credential: "~/.loom/token",
+      server: "https://other.example",
+    });
+    expect(asked()).toEqual({ url: "https://other.example/v1/whoami", auth: "Bearer tok-file" });
+    // A profile named is that session, at its server.
+    expect(await whoami("default", opts)).toMatchObject({ profile: "default", server: SERVER });
+    // With none of them, the session held for another server is named, not a sign-in that would end it.
+    rmSync(join(home, ".loom", "token"));
+    const sent = srv.sent.length;
+    await expect(whoami(undefined, opts)).rejects.toThrow(HELD_ELSEWHERE);
+    // With no session either, the sign-in at localhost.
+    rmSync(credentialsPath());
+    vi.stubEnv("LOOM_BASE_URL", "");
+    await expect(whoami(undefined, opts)).rejects.toThrow(
+      "not signed in (profile 'default'); run `loom login --server http://localhost:7777 --profile default`",
+    );
+    // A key is not sent to an address that holds a `user:password@`.
+    vi.stubEnv("LOOM_API_KEY", "sk-ci-key");
+    vi.stubEnv("LOOM_BASE_URL", "https://ci:made-up@loom.example");
+    await expect(whoami(undefined, opts)).rejects.toThrow(/base_?url/i);
+    expect(srv.sent).toHaveLength(sent);
+  });
+
+  it.each([
+    ["LOOM_API_KEY", false, "replace or unset it"],
+    ["LOOM_CLIENT_ID", false, "replace or unset it"],
+    ["~/.loom/token", false, `replace or delete it, or run \`loom login --server ${SERVER} --profile default\``],
+    ["~/.loom/token", true, `replace or delete it; ${HELD_ELSEWHERE}`],
+  ])("whoami says the server refused %s and what to do (a session held elsewhere: %s)", async (source, held, fix) => {
+    if (held) store("default");
+    else mkdirSync(join(home, ".loom"), { recursive: true, mode: 0o700 });
+    vi.stubEnv("LOOM_BASE_URL", held ? "https://other.example" : SERVER);
+    if (source === "LOOM_API_KEY") vi.stubEnv("LOOM_API_KEY", "sk-ci-key");
+    if (source === "LOOM_CLIENT_ID") {
+      vi.stubEnv("LOOM_CLIENT_ID", "bot-1");
+      vi.stubEnv("LOOM_WORKLOAD_TOKEN", "wl");
+    }
+    if (source === "~/.loom/token") writeFileSync(join(home, ".loom", "token"), "tok-file\n");
+    const srv = fakeServer();
+    srv.queue("/v1/whoami", { status: 401, body: { detail: "invalid token" } });
+    const err = (await whoami(undefined, { fetch: srv.fetch }).catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(AuthError);
+    expect([err.status, err.message]).toEqual([
+      401,
+      `asking the server who you are: HTTP 401; the server refused ${source}; ${fix}`,
+    ]);
+    // A refusal that lasts whatever the credential, such as a suspended org, says only that.
+    srv.queue("/v1/whoami", { status: 403, body: { error: "access_denied" } });
+    const denied = (await whoami(undefined, { fetch: srv.fetch }).catch((e: unknown) => e)) as LoomError;
+    expect(denied.message).toBe("asking the server who you are: access_denied");
+  });
+
+  it("login refuses the profile placeholder the held-session line prints, sending nothing", async () => {
+    const srv = fakeServer();
+    const said = "profile '<name>' is the placeholder a message prints: write the profile's name";
+    const opts: LoginOptions = { fetch: srv.fetch, echo: () => {}, sleep: noSleep, profile: "<name>" };
+    const err = (await login(SERVER, opts).catch((e: unknown) => e)) as LoomError;
+    expect([err.message, err.category, err.retryable]).toEqual([said, "input", false]);
+    vi.stubEnv("LOOM_PROFILE", "<name>");
+    await expect(login(SERVER, { ...opts, profile: undefined })).rejects.toThrow(said);
+    expect(srv.sent).toEqual([]);
+    expect(profiles()).toEqual({});
+  });
+
+  it("whoami names the sign-in again for a refused session", async () => {
+    store("default");
+    const srv = fakeServer();
+    srv.queue("/v1/whoami", { status: 401, body: {} });
+    await expect(whoami(undefined, { fetch: srv.fetch })).rejects.toThrow(
+      "asking the server who you are: HTTP 401; run `loom login --server https://loom.example --profile default` again",
+    );
+  });
+
   it("whoami sends a stored token that is not a string as its text", async () => {
     // The credentials file is read unvalidated.
     store("p", { access_token: 12345 as unknown as string });
@@ -1539,6 +1651,10 @@ describe("a server address in the sign-in's texts", () => {
       store("p", { server });
       const before = readFileSync(credentialsPath(), "utf8");
       await refusedSession(whoami("p", opts), named, parts);
+      // So does `whoami()`, which asks that session's server when LOOM_BASE_URL is unset.
+      vi.stubEnv("LOOM_PROFILE", "p");
+      await refusedSession(whoami(undefined, opts), named, parts);
+      vi.stubEnv("LOOM_PROFILE", "");
       await refusedSession(accessToken("p", opts), named, parts);
       // A token the server refused is not renewed there.
       await refusedSession(accessToken("p", { ...opts, refused: "a0" }), named, parts);

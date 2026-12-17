@@ -537,6 +537,18 @@ def _code_scip_batches(ch: Any, unfinished: Unfinished) -> Step:
     return scip_boot.mode_step(ch, unfinished)
 
 
+def _copy_service_accounts(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import service_accounts
+
+    return service_accounts.copy_step(ch)
+
+
+def _copy_machine_identities(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import machines
+
+    return machines.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -559,6 +571,18 @@ def _tasks_copied(ch: Any, unfinished: Unfinished) -> Split:
     from server.tasks.app import tasks_boot
 
     return tasks_boot.mode_step(ch, unfinished)
+
+
+def _memory_webhook_outbox(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import webhook_boot
+
+    return webhook_boot.mode_step(ch, unfinished)
+
+
+def _code_coverage_watches(ch: Any, unfinished: Unfinished) -> Step:
+    from server.code.app import watches_boot
+
+    return watches_boot.mode_step(ch, unfinished)
 
 
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
@@ -593,11 +617,18 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:working_memory": _working_memory,
     # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
     "queue_carried:code_scip_batches": _code_scip_batches,
+    # The tokens and bots, revoked and disabled ones too.
+    "table_copied:service_accounts": _copy_service_accounts,
+    "table_copied:machine_identities": _copy_machine_identities,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
     # the unfinished erasures'.
     "queue_carried:memory_projection_failures": _memory_projection_failures,
+    # The undelivered events of the last 3 days, then both ClickHouse tables emptied.
+    "queue_carried:memory_webhook_outbox": _memory_webhook_outbox,
+    # The undelivered watches of the last 30 days, then the ClickHouse table emptied.
+    "queue_carried:code_coverage_watches": _code_coverage_watches,
 }
 
 

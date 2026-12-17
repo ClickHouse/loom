@@ -174,10 +174,10 @@ def test_a_persons_review_act_is_refused_over_mcp_and_served_over_http(name: str
     res = _call(name, {"org": "acme", "namespace": "col-arch"})
     body = res["structuredContent"]
     assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
-    # A draft is decided in the Library; the rules are set in the dashboard.
+    # A draft is decided on the Documents page; the rules are set in the dashboard.
     where = mcp_op._INSTEAD.get(name, mcp_op._NEEDS_THE_USER)
     assert body["instead"] == where and where.startswith("this needs the user")
-    assert ("Library" in where) == (name == "knowledge.draft_decide")
+    assert ("Documents page" in where) == (name == "knowledge.draft_decide")
     assert "dashboard" in OPERATIONS_BY_NAME[name].reach
     direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
     assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
@@ -421,3 +421,43 @@ def test_setting_an_opt_out_reaction_is_refused_on_mcp_and_clearing_it_reaches_i
         return
     assert (body["code"], body["fields"], reached) == ("OP_NOT_ON_MCP", ["optout_reaction"], [])
     assert "loom sources optout-reaction" in body["instead"]
+
+
+def _listed() -> list:
+    from server.operations.registry import ALL_OPERATIONS
+
+    return [op for op in ALL_OPERATIONS if op.name not in _MCP_HIDDEN_OPS]
+
+
+def test_no_listed_ops_summary_names_an_op_mcp_hides() -> None:
+    """Fails when the one line the op catalog shows for an op sends the agent to an op it
+    cannot call."""
+    named = {
+        op.name: sorted(
+            set(re.findall(rf"\b{mcp_op.OP_MENTION}\b", mcp_op._purpose(op))) & _MCP_HIDDEN_OPS
+        )
+        for op in _listed()
+    }
+    assert {name: ops for name, ops in named.items() if ops} == {}
+
+
+def test_promotes_summary_is_its_whole_first_sentence() -> None:
+    """Fails when the catalog cuts promote's first sentence at its 140 characters."""
+    (op,) = [op for op in _listed() if op.name == "memory.promote"]
+    summary = mcp_op._purpose(op)
+    assert summary.endswith(".") and len(summary) < 140
+
+
+def test_a_summary_the_catalog_cuts_ends_at_a_word_and_says_so() -> None:
+    """Fails when the catalog's line for an op passes 140 characters, ends inside a word
+    or a hyphenated compound of the op's first sentence, is cut to the `…` alone, or is
+    cut short with no `…` that says so."""
+    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
+
+    def wrong(op) -> bool:
+        summary = mcp_op._purpose(op)
+        kept = summary.removesuffix("…")
+        said = " ".join(str(TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or "").split())
+        return len(summary) > 140 or summary == "…" or f"{kept} " not in f"{said} "
+
+    assert [op.name for op in _listed() if wrong(op)] == []
