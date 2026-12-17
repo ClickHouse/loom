@@ -985,7 +985,7 @@ describe("a redirect", () => {
   });
 
   /** A 200 that came through a redirect: what a `fetch` that does not honour `redirect: "manual"` hands over. */
-  const followed = (body: string, headers: Record<string, string> = {}) =>
+  const followed = (body: BodyInit, headers: Record<string, string> = {}) =>
     Object.defineProperty(
       new Response(body, { status: 200, headers: { "X-Request-Id": "word-e", ...headers } }),
       "redirected",
@@ -1024,6 +1024,19 @@ describe("a redirect", () => {
     const err = await refused(f, "memory.set", SENDS[0][2], { tokenProvider });
     expect([err.status, err.message]).toEqual([0, said(0)]);
     expect(handed).toEqual([""]);
+  });
+
+  // The two sends that keep an op's rate limit: a stream keeps none.
+  it.each(SENDS.slice(0, 2))("%s answered through a redirect leaves its next call unpaced", async (_, _op, send) => {
+    // The answer names a spent limit that resets in an hour: kept as the op's, it would hold the next call.
+    const spent = { "X-RateLimit-Limit": "1", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "3600" };
+    const f = answering(() => followed("{}", spent));
+    const slept: number[] = [];
+    const sleep = async (ms: number) => void slept.push(ms);
+    const t = new Transport({ baseUrl: "http://x", fetch: f.fetch, sleep, logLevel: "off" });
+    for (const _ of [1, 2]) await expect(send(t)).rejects.toMatchObject({ status: 0, message: said(0) });
+    expect(slept).toEqual([]);
+    expect(f.calls).toHaveLength(2);
   });
 
   type Asked = { method: string; path: string; headers: IncomingHttpHeaders; body: string };
@@ -1123,6 +1136,34 @@ describe("a redirect", () => {
       expect(state).toEqual({ value: "protected", marks: 1 });
       expect(f.calls).toHaveLength(1);
     });
+  });
+
+  it("a stream answered through a redirect whose event stream never ends is withheld within the timeout", async () => {
+    const { state, root } = family();
+    let givenUp = false;
+    const f = answering(() =>
+      followed(
+        new ReadableStream<Uint8Array>({
+          start: (c) => c.enqueue(new TextEncoder().encode("data: word-a\n\n")),
+          cancel: () => {
+            givenUp = true;
+          },
+        }),
+        { "Content-Type": "text/event-stream" },
+      ),
+    );
+    const t = new Transport({
+      baseUrl: "http://x",
+      fetch: f.fetch,
+      sessionProtection: root,
+      timeoutMs: 20,
+      logLevel: "off",
+    });
+    await expect(SENDS[2][2](t)).rejects.toBeInstanceOf(SessionProtectionUnavailable);
+    expect(state.value).toBe("protected");
+    // The body is given up, not read on after the call has ended.
+    expect(givenUp).toBe(true);
+    expect(f.calls).toHaveLength(1);
   });
 
   it("a 300 and a 304 are handled as before", async () => {

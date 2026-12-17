@@ -533,12 +533,23 @@ export class Transport {
         return protectEventStream(res, roots, this.timeoutMs, opts.signal);
       }
       let text = "";
+      // With a store bound the body is read through a reader this call holds, so the read is
+      // cancelled once its wait is given up: a body that `arrayBuffer()` reads is locked.
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       try {
         // A redirect's error is raised from the status alone: with no store bound its body is not read.
         if (moved && !roots.length) dropBody(res);
-        else text = roots.length ? decodeAnswer(await res.arrayBuffer()) : await res.text();
+        else if (roots.length) {
+          reader = res.body?.getReader();
+          const bytes = reader ? bytesThrough(reader) : res.arrayBuffer();
+          // Bound as the store's own work is: an answer that never ends is withheld, not waited for.
+          text = decodeAnswer(await boundProtection(bytes, roots, this.timeoutMs, opts.signal));
+        } else text = await res.text();
       } catch (e) {
-        if (roots.length) return boundProtection(refuseResponse(roots), roots, this.timeoutMs, opts.signal);
+        if (roots.length) {
+          reader?.cancel().catch(() => undefined);
+          return boundProtection(refuseResponse(roots), roots, this.timeoutMs, opts.signal);
+        }
         if (opts.signal?.aborted) throw aborted(e);
       }
       const echoed = res.headers.get("X-Request-Id") ?? requestId;
@@ -889,11 +900,11 @@ export class Transport {
             opts.signal,
           )
         : undefined;
-      this.recordRate(op, res);
-      // Raised before the answer is read as a refusal, as the op's answer or as a status to
-      // retry: a fresh token is not sent after it, and a policy that names the status does not
-      // ask again.
+      // Raised before the answer is read as the op's rate limit, as a refusal, as the op's
+      // answer or as a status to retry: its headers pace no later call, a fresh token is not
+      // sent after it, and a policy that names the status does not ask again.
       if (redirected(res)) throw redirectError(op, res, requestId);
+      this.recordRate(op, res);
       if (res.status === 401 && this.#provider && ctx.bearer && !ctx.reauthed) {
         // The token may have been revoked or rotated: once more with a fresh
         // one. The server refused before dispatch, and this is no policy retry.
@@ -1118,6 +1129,14 @@ function readBody(res: Response, signal: AbortSignal, strict: boolean): Promise<
       },
     );
   });
+}
+
+/** The whole body as bytes, read through `reader`, which the caller cancels to give the body up. */
+async function bytesThrough(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<ArrayBuffer> {
+  const chunks: Uint8Array[] = [];
+  for (let next = await reader.read(); !next.done; next = await reader.read()) chunks.push(next.value);
+  // A byte array is a blob part; TypeScript's lib types narrow it to ArrayBuffer-backed views.
+  return new Blob(chunks as BlobPart[]).arrayBuffer();
 }
 
 function abortError(): Error {
