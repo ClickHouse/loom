@@ -249,8 +249,11 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
         f"{rows[-1]['source_uri'][:100]!r} (its user id, 2,601 bytes of index text)",
     ]
     assert mover.overlong(("o", "n"), rows) == named
-    then = "delete the document under the ClickHouse authority (to keep it, write it at a"
-    assert f"; it is among {', '.join(named[:5])} and 1 more; {then} shorter address" in text
+    then = (
+        "delete the document under the ClickHouse authority (to keep it, add it first at "
+        "another address, with a key that fits)"
+    )
+    assert text.endswith(f"; it is among {', '.join(named[:5])} and 1 more; {then}"), text
     assert not [t for t in ("DETAIL", "tuple", "HINT", "1/3") if t in text], text
 
     def among(n: int) -> str:

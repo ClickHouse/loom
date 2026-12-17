@@ -1180,10 +1180,11 @@ def document_row(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 def storable_document(row: Mapping[str, Any]) -> bool:
     """Whether Postgres can hold the document's head: its keys hold text it can store (the
-    Postgres authority keeps such a document headless), its revision fits, and, deleted,
-    its index texts fit an entry uncompressed. A deleted head they may not fit has no head
+    Postgres authority keeps such a document headless), its revision fits, and, deleted, its
+    index texts fit an entry uncompressed. A deleted head they may not fit has no head
     either, as the Postgres authority serves a source with no head from ClickHouse, where it
-    is deleted too; a live one refuses the pass at its insert (`_insert`)."""
+    is deleted too; a live one goes to its insert, which refuses the pass when Postgres
+    refuses it (`_insert`)."""
     try:
         pg_documents.refuse_unstorable_keys(row)
     except ValidationError:
@@ -1405,8 +1406,8 @@ async def _insert(
     except asyncpg.exceptions.ProgramLimitExceededError as e:
         where = f"scope {scope[0]}/{scope[1]}"
         then = (
-            "delete the document under the ClickHouse authority (to keep it, write it at a "
-            "shorter address first, `replaces` naming this one)"
+            "delete the document under the ClickHouse authority (to keep it, add it first at "
+            "another address, with a key that fits)"
         )
         raise _too_long(where, e, "a document's key", overlong(scope, rows), then) from None
     return sum(digest(r) for r in rows)

@@ -467,12 +467,12 @@ scope and each row whose text is over that bound, with the text and its bytes. S
 not skipped, as the Postgres authority could not write its key again: every write of a
 document head's key fails, a delete included, so its writer could no longer remove it, and
 so does a catalog row's next version (an approval or an edit). Deleting the document under
-the ClickHouse authority clears the refusal (to keep it, its writer writes it at a shorter
-address first, `replaces` naming this one): the delete forgets the catalog rows of the
-version it retires, and the copy skips a deleted head whose text is over the bound and
-counts it. The Postgres authority serves such a source as ClickHouse serves it, a source
-with no head, deleted, and, as for a head a ledger request may cover, `loom reconcile` does
-not reassert its delete after a restore of a ClickHouse backup older than the delete.
+the ClickHouse authority clears the refusal (to keep it, it is added first at another
+address, with a key that fits): the delete forgets the catalog rows of the version it
+retires, and the copy skips a deleted head whose text is over the bound and counts it. The
+Postgres authority serves such a source as ClickHouse serves it, a source with no head,
+deleted, and, as for a head a ledger request may cover, `loom reconcile` does not reassert
+its delete after a restore of a ClickHouse backup older than the delete.
 
 ### Refusals: an org unit, only added
 
