@@ -1136,7 +1136,7 @@ def test_a_sessions_state_counts_the_sets_of_a_bounded_number_of_keys() -> None:
     assert _call("memory.set", hot, stored) is None
     for i in range(mentor_rules.SET_KEYS_MAX + 10):
         assert _call("memory.set", {"memory_key": f"k{i}", "value": "v"}, stored) is None
-    held = m._session("o", "ns", "", "-", "s1")["set_counts"]
+    held = m._session("o", "ns", "-", "s1")["set_counts"]
     digest = mentor_rules._set_key_digest
     assert len(held) == mentor_rules.SET_KEYS_MAX and digest("hot") in held
     late = {"memory_key": "late", "value": "v"}
@@ -1522,10 +1522,8 @@ def test_a_sessions_hints_are_counted_for_each_user_of_a_namespace(
     finally:
         ledger.set_hint_context("")
     digest = mentor_rules._set_key_digest("hot")
-    for user, sets in (("u1", 5), ("u2", 1)):
-        # The entry's caller: the pinned token's actor, none for a call with no token.
-        caller = f"process:sa:{user}" if way == "token" else ""
-        assert m._session("o", "ns", caller, user, "s1")["set_counts"] == {digest: sets}
+    assert m._session("o", "ns", "u1", "s1")["set_counts"] == {digest: 5}
+    assert m._session("o", "ns", "u2", "s1")["set_counts"] == {digest: 1}
 
 
 @_transports
