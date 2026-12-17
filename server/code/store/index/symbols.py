@@ -750,10 +750,10 @@ class SymbolsMixin(CodeRepoBase):
         commit (`scip_delta.uncovered_of`), or an uploaded batch that names the file failed
         after its apply began (`scip_apply._keep_stale`), or one that may have written its
         rows expired before its move (`entry_lock.mark_unmoved_rows`), or the apply its
-        tier's `applying_key` names, whose move has not given the key up, may have written
-        a row of the file or ended its mark (`_unmoved_paths`): an apply stopped before its
+        tier's `applying_key` names, which its move has not followed, may have written a
+        row of the file or ended its mark (`_unmoved_paths`): an apply stopped before its
         move leaves rows of a commit the watermark does not vouch for, until the tier's
-        next claim marks the same files.
+        next claim marks its files.
         The fast tier writes a file row when the file's bytes change, so a row newer than
         that time is content the compiler tier's build may not have seen; a deleted or unknown file
         is a tree the compiler tier's rows no longer describe; a marked file holds the rows

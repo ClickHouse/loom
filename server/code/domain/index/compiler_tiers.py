@@ -77,19 +77,14 @@ def named_detail_of(detail: object) -> tuple[str, int]:
     return str(held.get("commit") or ""), int(held.get("uploaded") or 0)
 
 
-def named_since(version: int, detail: object = None) -> int:
-    """The version the rows of the apply a tier's `applying_key` names are read from, its
-    key row's `version` given: that version less the servers' clock margin
-    (`CLOCK_MARGIN_S`), since it is on ClickHouse's clock or the upload's server's and a
-    row's on its writer's, so a row another build wrote from then until the apply reads
-    as the apply's. With the key row's `detail`, from the upload's time instead when it
-    is earlier (`named_detail`): no row of any attempt of the apply precedes it, one that
-    named itself again after a later batch replaced the key included, whose earlier rows
-    that batch marked (`entry_lock.mark_unmoved_rows`). Without, the rows of the attempt
-    the key names (`CodeRepo.scip_stale_paths`)."""
-    uploaded = named_detail_of(detail)[1]
-    first = min(version, uploaded) if uploaded else version
-    return first - CLOCK_MARGIN_S * 1_000_000_000
+def named_since(version: int) -> int:
+    """The version the rows of an apply a tier's `applying_key` names are read from, from
+    `version`, which no row of the apply precedes: that version less the servers' clock
+    margin (`CLOCK_MARGIN_S`), since the key row's version is on ClickHouse's clock or the
+    upload's server's and a row's on its writer's, so a row another build wrote from then
+    until the apply reads as the apply's (`entry_lock.named_batch`,
+    `CodeRepo.scip_stale_paths`)."""
+    return version - CLOCK_MARGIN_S * 1_000_000_000
 
 
 class TierSpec(NamedTuple):

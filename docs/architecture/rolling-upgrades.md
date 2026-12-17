@@ -8536,8 +8536,8 @@ those tables in ClickHouse as before.
      the next N claim, or an N batch, marks the files that apply wrote or ended a mark of,
      as below, and gives the key up, and the claim's pass goes on. N-1's passes neither name
      nor mark, so a native move N-1 runs after an N pass's unmoved apply can leave such a
-     file reading current, as before. While the key names an apply, N reads the same files
-     stale, from a minute before the key named that attempt; N-1 reads no key, so such a
+     file reading current, as before. While the key names an apply its move did not follow,
+     N reads its files stale, from a minute before the key; N-1 reads no key, so such a
      file reads current there until a claim marks it. A pass whose claim finds the named
      batch's parts or record expired marks stale each file of the tier with a row written,
      or a mark of the tier ended, since the batch's upload, which the key holds beside the

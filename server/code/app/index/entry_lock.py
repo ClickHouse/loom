@@ -320,7 +320,9 @@ class NamedBatch(NamedTuple):
     move, or once it was recorded failed with the key still naming it, as a build before
     this one records it, with no marks, or a job under the Postgres authority whose runs
     reached their cap; "" when it was recorded applied), and
-    `since`, the version its rows are read from (`named_since`)."""
+    `since`, the version the rows of every attempt of it are read from: the earlier of
+    the key row's and its upload's (`named_detail`), less the clock margin
+    (`named_since`)."""
 
     batch_id: str
     commit: str
@@ -544,8 +546,11 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     with own_write_reads():
         entry = await repo.get_state_entry(org, namespace, applying_key(watermark)) or {}
         batch_id = str(entry.get("value") or "")
-        commit = named_detail_of(entry.get("detail"))[0]
-        since = named_since(int(entry.get("version") or 0), entry.get("detail"))
+        commit, uploaded = named_detail_of(entry.get("detail"))
+        # every attempt's rows follow the upload, one that named itself again after a
+        # later batch replaced the key included
+        version = int(entry.get("version") or 0)
+        since = named_since(min(version, uploaded) if uploaded else version)
         if not batch_id:
             return NamedBatch("", "", "")
         if batch_id.startswith(PASS_APPLY):  # a native pass's apply, its move not followed
