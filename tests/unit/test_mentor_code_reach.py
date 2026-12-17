@@ -557,6 +557,38 @@ def test_a_tokens_entry_ends_when_the_agents_read_is_dropped_so_a_hint_is_said_o
     assert [hint[0] for hint in told if hint is not None] == codes
 
 
+def test_reads_that_overlap_wait_for_one_read_of_the_agent(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A warm-up and a pack that overlap issue the agent's statements once, and each
+    token's entry is built from that read, so both are served."""
+    ch = world.store(_CALLS)
+    # Each statement waits, as a store's does, so the second read starts inside the first.
+    for name in ("query_all", "query_one"):
+        sent = getattr(ch, name)
+
+        async def waits(sql: str, params: Any = None, _sent: Any = sent) -> Any:
+            await asyncio.sleep(0)
+            return await _sent(sql, params)
+
+        monkeypatch.setattr(ch, name, waits)
+
+    async def both() -> list[Any]:
+        return await asyncio.gather(
+            m.mentor_profile(ORG, NS, AGENT, auth=TOKEN_A),
+            m.mentor_profile(ORG, NS, AGENT, auth=TOKEN_B_NAMING),
+        )
+
+    mine, theirs = asyncio.run(both())
+    assert mine.facts["repos"] == 1 and theirs.facts["repos"] == 3
+    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS, tm.M_CODE_CALLS]
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is mine
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_B_NAMING) is theirs
+    # One read, so one set of said codes: each of the two hints is said once.
+    told = [_call(TOKEN_A, "s1"), _call(TOKEN_B_NAMING, "s2"), _call(TOKEN_A, "s3")]
+    assert [hint[0] for hint in told if hint is not None] == [h.code for h in mine.hints]
+
+
 def test_the_handshake_line_and_a_background_read_are_for_the_token_handed_in(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

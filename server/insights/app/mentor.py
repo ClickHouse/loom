@@ -53,6 +53,7 @@ from server.auth.jwt import AuthInfo
 from server.core.background import create_deferred_task
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import honours_read_scope
@@ -127,6 +128,8 @@ class _AgentRead:
 _reads: TtlCache[tuple[str, str, str, int], _AgentRead] = TtlCache(
     lambda: settings.mentor_ttl_seconds, name="insights.mentor_reads", maxsize=4096
 )
+# The agent's read while it runs: callers that overlap wait for the one read.
+_reading: SingleFlight[tuple[str, str, str, int], _AgentRead] = SingleFlight()
 # (org, namespace, agent, window seconds, the calling token's claims; None with
 # authentication off) -> the profile as that token is told it: the agent's read, the
 # repositories `code.repos` lists to the token as readable, the `code.*` calls made in
@@ -409,13 +412,9 @@ async def _compute(org: str, namespace: str, agent: str, window_seconds: int) ->
     )
 
 
-async def _agent_read(identity: tuple[str, str, str], window_seconds: int) -> _AgentRead:
-    """The agent's read for this window, made once per TTL; a failed one is remembered
-    for `FAILURE_TTL_SECONDS` at most. Never raises."""
-    key = (*identity, window_seconds)
-    read = _reads.get(key)
-    if read is not None:
-        return read
+async def _read_agent(identity: tuple[str, str, str], window_seconds: int) -> _AgentRead:
+    """Read the agent and keep the read; a failed one is remembered for
+    `FAILURE_TTL_SECONDS` at most. Never raises."""
     started = time.monotonic()
     try:
         profile: MentorProfile | None = await _compute(*identity, window_seconds)
@@ -424,8 +423,19 @@ async def _agent_read(identity: tuple[str, str, str], window_seconds: int) -> _A
         profile = None
     life = _ttl() if profile is not None else min(_ttl(), FAILURE_TTL_SECONDS)
     read = _AgentRead(profile, started + life, _shown_codes(profile))
-    _reads.put(key, read, ttl_s=life, started=started)
+    _reads.put((*identity, window_seconds), read, ttl_s=life, started=started)
     return read
+
+
+async def _agent_read(identity: tuple[str, str, str], window_seconds: int) -> _AgentRead:
+    """The agent's read for this window, made once per TTL. Callers that ask while it
+    runs wait for the one read, so the entries of an agent's tokens are built from the
+    same one. Never raises."""
+    key = (*identity, window_seconds)
+    read = _reads.get(key)
+    if read is not None:
+        return read
+    return await _reading.run(key, lambda: _read_agent(identity, window_seconds))
 
 
 async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], int] | None:
