@@ -405,8 +405,7 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
             print(f"✗ reseal failed: {e}", file=sys.stderr)
             return 1
         if uncopied:
-            # Until the copy, ClickHouse holds the only provider rows, which the reseal
-            # skips. A publish hook runs `--dry-run` before any new process copied them.
+            # Until the copy, ClickHouse holds the only provider rows, which the reseal skips.
             print(f"✗ {PUBLISH_LATER}", file=sys.stderr)
             return 1
         if not (args.dry_run or args.check):
