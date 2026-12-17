@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 import httpx
 
 import server.memory.store as memory_repo
+from server.core import shielded
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ModelCallRefused, PreconditionFailedError, ProviderUnavailableError
 from server.core.leases import LeaseUnavailable
@@ -744,7 +745,7 @@ async def resolve_row(
         # for a person and the row is not read again.
         try:
             await _release_dead_flags(org, namespace, row, counts)
-            await _release_event_pairs(org, namespace, row, row.conflict_with, counts)
+            await _release(org, namespace, row, row.conflict_with, counts)
         except PreconditionFailedError:
             counts.skipped_changed += 1  # a key is busy: the row is read again
             return None
@@ -767,7 +768,7 @@ async def resolve_row(
             await _release_dead_flags(org, namespace, row, counts)
             events = await queue.event_flags(org, namespace, queue.key_identity(row))
             if events:
-                await _release_event_pairs(org, namespace, row, events, counts)
+                await _release(org, namespace, row, events, counts)
         except PreconditionFailedError:
             counts.skipped_changed += 1  # a key is busy: the row stays owed
             return None
@@ -844,6 +845,16 @@ async def _release_dead_flags(org: str, namespace: str, row: Any, counts: Counts
         await _audit(org, namespace, head, acted, "")
 
 
+async def _release(
+    org: str, namespace: str, row: Any, peer_ids: Sequence[Any], counts: Counts
+) -> None:
+    """`_release_event_pairs` to its end through a cancellation (the pass deadline, a
+    shutdown), as a verdict's pairs are acted on: a pair cut between its two writes would
+    stay half cleared, with no audit row."""
+    release = _release_event_pairs(org, namespace, row, peer_ids, counts)
+    await shielded.to_its_end(release, name="conflict_resolver.release")
+
+
 async def _release_event_pairs(
     org: str, namespace: str, row: Any, peer_ids: Sequence[Any], counts: Counts
 ) -> None:
@@ -875,6 +886,11 @@ async def _release_event_pairs(
                     break
                 if not _live(peer):
                     continue
+                if not (
+                    memory_stage.is_distilled_event(head.source_trace)
+                    or memory_stage.is_distilled_event(peer.source_trace)
+                ):
+                    continue  # rewritten since its flag was read: the pair is judged
                 if await _clear(org, head, peer):
                     written = head
                     counts.cleared += 1

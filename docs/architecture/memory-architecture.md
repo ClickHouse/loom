@@ -448,7 +448,7 @@ emits (`memory/store/conflict_resolver.py`):
 | NULL                  | Nothing owed: no peer at the resolver floor when written.                                                                                                                      |
 | `1970-01-01 00:00:01` | Owed: a peer at the floor, a `conflict` verdict, or (outside `newest_wins`) a key another session of the same subject holds, or an earlier row of its bulk batch at the floor. |
 | `1970-01-01 00:00:02` | Judged.                                                                                                                                                                        |
-| `1970-01-01 00:00:03` | Released: an event distilled from a run, whose pairs the resolver released instead of judging.                                                                                 |
+| `1970-01-01 00:00:03` | Released: an event distilled from a run, whose pairs the resolver released instead of judging, or a row read as one whose memory row is none, never judged.                    |
 | `1970-01-01 00:00:00` | A judgement an older build deferred and lost: owed after 60 s.                                                                                                                 |
 | any later time        | Stamped by an older build: owed again only while the row is `conflicted`.                                                                                                      |
 

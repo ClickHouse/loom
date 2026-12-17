@@ -1311,8 +1311,9 @@ async def mark_restaters(
     """Flag each restater in `peer_values` (id -> the value it was judged by) `conflicted`
     against the row that replaced the value it restates, one-sided: the restater names the
     successor, and the successor is never written, so a resolve of the restater decides it
-    alone (`conflicts_ops._sides`). A restater that is retired, pinned, holds another value
-    by now, or is already flagged against the successor is left as it is; nothing is
+    alone (`conflicts_ops._sides`). A restater that is retired, pinned, disputes nothing
+    (`memory_stage.disputes_nothing`), holds another value by now, or is already flagged
+    against the successor is left as it is; nothing is
     written once the successor no longer holds `successor_sha` (`successor_moved`). The
     caller holds each restater's key write lock (`restates`), so the restater is read and
     written with no other locking writer between, and lands at its read version + 1."""
@@ -1329,6 +1330,10 @@ async def mark_restaters(
             held = True
             return True  # read with the restaters to learn whether its guard held
         if row.status not in ("active", "conflicted") or row.pinned:
+            return True
+        if memory_stage.disputes_nothing(row):
+            # A distilled event: the conflict resolver releases its pairs once and reads it
+            # no more, so a one-sided flag on it would stay.
             return True
         if memory_repo.stored_value_text(row) != peer_values.get(mid):
             return True  # revised since it was judged

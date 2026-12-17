@@ -1301,6 +1301,18 @@ async def test_a_claims_flag_against_an_event_is_released_on_both_sides_on_its_t
     assert row_env.llm_calls == 0 and row_env.marks == [queue.JUDGED_MARK]
 
 
+async def test_a_flag_whose_event_was_rewritten_as_a_claim_is_not_released(
+    row_env: NS,
+) -> None:
+    # Read as an event's flag, then the key was written as a claim under the same id: the
+    # re-read under the locks leaves the pair to be judged.
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
+    row_env.heads["m2"] = _mem("m2", session_id="s2", status="conflicted", conflict_with=["m1"])
+    row_env.events, row_env.peers = {"m2"}, []
+    counts = await _resolve()
+    assert row_env.acted == [] and row_env.audits == [] and counts.cleared == 0
+
+
 async def test_a_busy_key_on_a_later_pair_still_audits_the_pairs_released(
     row_env: NS, monkeypatch: pytest.MonkeyPatch
 ) -> None:
