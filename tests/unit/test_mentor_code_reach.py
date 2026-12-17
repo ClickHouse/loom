@@ -31,7 +31,7 @@ from fastapi import Response
 import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
 import tests.unit.test_mentor as tm
-from server.auth import fail_closed, org_host, service_accounts
+from server.auth import aliases, fail_closed, org_host, service_accounts
 from server.auth.jwt import AuthInfo
 from server.code.api.models_repos import CodeReposInput
 from server.code.app import index_status
@@ -168,7 +168,10 @@ def _entry(namespace: str, repo: str, **fields: Any) -> Any:
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
+def world(monkeypatch: pytest.MonkeyPatch, no_directory_ties: None) -> Iterator[_World]:
+    """The three entries and subject-b's two grants. The directory ties no other spelling
+    to a subject (`no_directory_ties`), so the read of a token's spellings issues no
+    statement."""
     held = _World(
         [
             _entry(API, "acme/api", org_readable=True),
@@ -908,10 +911,29 @@ def _a_grant_read_fails_once(monkeypatch: pytest.MonkeyPatch) -> AuthInfo:
     return TOKEN_B_NAMING
 
 
+def _the_spellings_read_fails_once(monkeypatch: pytest.MonkeyPatch) -> AuthInfo:
+    """A person's token, whose listing reads the spellings the directory ties to its
+    subject; it ties none."""
+    failed: list[str] = []
+
+    async def _spellings(org: str, subject: str, ch: Any) -> list[str]:
+        if not failed:
+            failed.append(subject)
+            raise RuntimeError("the store is down")
+        return [subject]
+
+    monkeypatch.setattr(aliases, "read_aliases", _spellings)
+    return TOKEN_A
+
+
 @pytest.mark.parametrize(
     ("fails_once", "readable"),
-    [(_the_account_row_read_fails_once, 1), (_a_grant_read_fails_once, 3)],
-    ids=["the_account_row_read", "a_grant_read"],
+    [
+        (_the_account_row_read_fails_once, 1),
+        (_a_grant_read_fails_once, 3),
+        (_the_spellings_read_fails_once, 1),
+    ],
+    ids=["the_account_row_read", "a_grant_read", "the_spellings_read"],
 )
 def test_a_count_that_rests_on_a_read_that_failed_is_unknown_until_the_entry_ends(
     world: _World,

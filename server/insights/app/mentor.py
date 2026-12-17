@@ -459,6 +459,7 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
     release tiers of one repository are one. None when the listing's answer rests on a
     read that failed, which its gate noted or marked (`fail_closed`): the count is then
     unknown. The note and the mark stay off the caller's request."""
+    from server.auth.aliases import aliases_of
     from server.auth.service_accounts import read_sa_creator
     from server.code.app.repos import readable_namespaces
     from server.code.domain.index.repos import configured_repos
@@ -467,11 +468,15 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
     fail_closed.reset()
     try:
         with degradations.scoped() as noted:
-            if auth is not None and not auth.creator:
-                # A token with no creator claim: the listing reads its account's row in a
-                # task of its own, whose mark does not reach this one. Read here first: a
-                # failure raises, and a row found is kept for the listing.
-                await read_sa_creator(org, auth.subject)
+            if auth is not None:
+                # The listing reads the token's spellings (its creator's and its own) and,
+                # with no creator claim, its account's row in tasks of their own, whose
+                # mark does not reach this one. Read here first: a failure raises, and an
+                # answer found is kept for the listing.
+                for subject in dict.fromkeys((auth.creator or auth.subject, auth.subject)):
+                    await aliases_of(org, subject)
+                if not auth.creator:
+                    await read_sa_creator(org, auth.subject)
             readable = await readable_namespaces(auth, org)
             held = set(readable)
             names = {c.repo for c in configured_repos() if c.org == org and c.namespace in held}
