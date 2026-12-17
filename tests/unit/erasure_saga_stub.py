@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextvars
 import json
 import re
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ from server.erasure.app import saga
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import steps_memory
+from server.knowledge.domain import marks
 
 _STEP: contextvars.ContextVar[str] = contextvars.ContextVar("step", default="")
 _ALTER = re.compile(r"ALTER TABLE\s+(\S+)\s+(UPDATE|DELETE|DROP PARTITION)\b")
@@ -28,6 +30,25 @@ class _AnyRow(dict[str, Any]):
         # h is a cityHash64; version an int the summary read parses; n a count;
         # target_key the hash of a link target's address; revision a turn map's key
         return 1 if key in ("h", "version", "n", "target_key", "top", "revision") else "x"
+
+
+def _decision_parts(needle: str) -> str:
+    """The parts of a decision mark resting on a decision of the namespace whose needle
+    (`decision_marks.namespace_needles`: the opening of a quoted address) the read
+    matched: one open part, as `marks.encode_parts` stores it."""
+    change = marks.PartChange(
+        key=json.loads(needle + '"') + "3f9a0c2e7b1d4a55",
+        kind="decision",
+        channel="frontmatter",
+        declared="",
+        state="revised",
+        change_kind="revised",
+        commit="",
+        author="",
+        place=None,
+        was=None,
+    )
+    return marks.encode_parts([marks._new_part(change, datetime(2026, 12, 1))])
 
 
 class _TraceCH:
@@ -86,6 +107,9 @@ class _TraceCH:
         if "AS top FROM loom.decision_sources" in sql:
             stamped = (_STEP.get(), "loom.decision_sources") in self.rewritten
             return [] if stamped else [_AnyRow()]
+        # A resting page's decision mark row: its parts hold the read's needle.
+        if "AS mark_id, parts FROM" in sql:
+            return [_AnyRow(parts=_decision_parts(params["needles"][0]))]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows

@@ -110,9 +110,21 @@ _LIVING_DOCUMENTS_USER = (
         ("OTHER", "INSERT"),
     ),
 )
+# A namespace's step first rewrites its decisions' addresses in the decision marks of
+# the pages resting on them, open-marks rows then episodes, so the stub counts no mark
+# row left and deletes only the parse records, anchors and mark events.
+_DECISION_SCRUB = (("OTHER", "INSERT"), ("OTHER", "INSERT"))
 _LIVING_DOCUMENTS_NS = (
     "living_documents.delete",
-    (_LINKS_SCRUB, *_LIVING_TABLES, _LINK_TARGETS, (L, "loom.document_rules")),
+    (
+        *_DECISION_SCRUB,
+        _LINKS_SCRUB,
+        (L, "loom.document_parses"),
+        (L, "loom.document_anchors"),
+        (L, "loom.document_mark_events"),
+        _LINK_TARGETS,
+        (L, "loom.document_rules"),
+    ),
 )
 # Agents' held edits, lightweight in every mode: a user's drafts whole, every version.
 _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
