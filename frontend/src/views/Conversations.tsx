@@ -81,13 +81,14 @@ const PHRASE_MAX_CHARS = 200;
 
 /** The box's text as a phrase the server takes. A longer one, such as a pasted error line,
  *  is cut at its last space within the limit: every turn that holds the whole text holds
- *  that start of it too. A start with no space in it is no phrase. */
+ *  that start of it too, and the rest is ranked by as words. A start with no space in it is
+ *  no phrase. */
 function phraseOf(text: string): string {
   const phrase = text.trim();
   if (phrase.length <= PHRASE_MAX_CHARS) return phrase;
-  // One character past the limit tells a cut between words from a cut through a word. Only an
-  // ASCII space ends a token for both of the server's phrase checks (its word index and its
-  // pattern), so a cut anywhere else could leave a token no turn holds.
+  // One character past the limit tells a cut between words from a cut through a word. ASCII
+  // whitespace ends a token for both of the server's phrase checks (its word index and its
+  // pattern); cutting at the punctuation they also share would copy both separator sets here.
   const cut = phrase.slice(0, PHRASE_MAX_CHARS + 1).search(/[ \t\n\v\f\r]+[^ \t\n\v\f\r]*$/);
   return cut > 0 ? phrase.slice(0, cut) : "";
 }
@@ -107,8 +108,10 @@ const QUOTED = new RegExp(`[${MARKS}]([^${MARKS}]*)[${MARKS}]`, "g");
 function searchArgs(text: string): { query: string; phrase?: string } {
   const quoted = [...text.matchAll(QUOTED)].find((m) => m[1].trim());
   const phrase = quoted ? phraseOf(quoted[1]) : "";
+  // A long quoted part's text past the cut is ranked by as words.
+  const tail = quoted && phrase ? quoted[1].trim().slice(phrase.length) : "";
   const words =
-    quoted && phrase ? `${text.slice(0, quoted.index)} ${text.slice(quoted.index + quoted[0].length)}` : text;
+    quoted && phrase ? `${text.slice(0, quoted.index)} ${tail} ${text.slice(quoted.index + quoted[0].length)}` : text;
   const rest = words.replace(QUOTE_MARKS, " ").replace(/\s+/g, " ").trim();
   return phrase ? { query: rest, phrase } : { query: rest || text };
 }

@@ -1,6 +1,7 @@
 """`loom secrets reseal`: after a root-secret rotation, seal every stored
 credential and signing key again under the new LOOM_JWT_SECRET, so
-LOOM_JWT_SECRET_PREVIOUS can be removed.
+LOOM_JWT_SECRET_PREVIOUS can be removed. A removed repository's leftover fetch
+token is written empty instead, and never listed as one to enter again.
 """
 
 from __future__ import annotations
@@ -22,7 +23,9 @@ from server.cli.signing_keys import PUBLISH_LATER
 # ReplacingMergeTree(version) each, so a row written at a higher version replaces the one
 # read. Kid `default` holds the root's own record, which `loom signing-key record-root`
 # writes. Under the Postgres authority a table of `_IN_POSTGRES` is read from PG_SEALED
-# instead.
+# instead. A tracker feed's token is not here: it is kept in the team's own record database,
+# which this client cannot reach, and each write of its repository row seals it again
+# (`server/tracker/app/github_feed.py`, `_put`).
 SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ("loom.signing_keys", "sealed_key", (), "signing_key", "kid != 'default'"),
     ("loom.code_repos", "github_token_enc", (), "code_repos.token", ""),
@@ -31,6 +34,7 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ("loom.knowledge_sources", "secret_enc", (), "knowledge_sources.secret", ""),
     ("loom.knowledge_sources", "approval_enc", (), "knowledge_crawl.approval", ""),
     ("loom.knowledge_source_push", "secret_enc", (), "knowledge_source_push.secret", ""),
+    ("loom.query_history_sources", "password_enc", (), "query_history_sources.password", ""),
     ("loom.connected_accounts", "credential_enc", (), "connected_accounts.credential", ""),
     ("loom.connected_accounts", "account_email_enc", (), "connected_accounts.email", ""),
     ("loom.provider_configuration", "envelope", (), "model-provider-configuration", ""),
@@ -78,6 +82,7 @@ _KEYS = {
     "loom.qa_sources": ("org", "name"),
     "loom.knowledge_sources": ("org", "namespace", "name"),
     "loom.knowledge_source_push": ("org", "namespace", "source_id"),
+    "loom.query_history_sources": ("org", "namespace", "name"),
     "loom.connected_accounts": ("org", "subject", "kind"),
     "loom.provider_configuration": ("config_id",),
     "loom.oauth_state": ("record_type", "id"),
@@ -221,12 +226,17 @@ async def reseal_all(
             unopened: list[str] = []
             for row in rows:
                 new, opens = _resealed_value(str(row[column]), path, purpose)
-                if not opens:
+                # No build reads a removed repository's token (an N-1 removal still copies
+                # it): clear it, never ask for it again.
+                retired = table == "loom.code_repos" and not row["active"]
+                if not opens and not retired:
                     unopened.append("/".join(str(row[k]) for k in _KEYS[table]))
                 if new is not None:
                     # The lowest version above the one read: an edit written
                     # meanwhile (at the server's clock) stays the newer row.
-                    out.append({**row, column: new, "version": int(row["version"]) + 1})
+                    out.append(
+                        {**row, column: "" if retired else new, "version": int(row["version"]) + 1}
+                    )
             counts[f"{table}.{column}"] = len(out)
             if unopened:
                 lost[f"{table}.{column}"] = unopened
@@ -300,6 +310,10 @@ async def _reseal_registry(
         from server.knowledge.app.source_push import reseal_registry
 
         return await reseal_registry(dry_run=dry_run, ch=ch)
+    if table == "loom.query_history_sources":
+        from server.knowledge.app.query_history_sources import reseal_registry as reseal_history
+
+        return await reseal_history(dry_run=dry_run, ch=ch)
     return None
 
 
