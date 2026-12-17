@@ -751,14 +751,14 @@ async def list_active(
     where, params = _active_where(subject, since)
     columns = "jti, revoked_at, expires_at, reason, revoked_by, issued_before"
     # Under the Postgres authority the bot registry is a Postgres table: the rows are read
-    # whole with their bots, then judged and cut to `limit` here, so the rows judged are
-    # the rows listed.
-    judged = orgs is not None and pg.enabled()
+    # whole with their bots, then judged against these orgs and cut to `limit` here, so the
+    # rows judged are the rows listed.
+    judged = orgs if pg.enabled() else None
     if orgs is not None:
         where += f" AND ({_NAMED_ORG} = '' OR {_NAMED_ORG} IN {{orgs:Array(String)}})"
         params |= {**_NAMED_ORG_PARAMS, **_NAMED_BOT_PARAMS, **_REVOKER_BOT_PARAMS}
         params["orgs"] = list(orgs)
-        if judged:
+        if judged is not None:
             columns += f", {_NAMED_BOT} AS bot, {_REVOKER_BOT} AS by_bot"
         else:
             others = (
@@ -767,7 +767,7 @@ async def list_active(
             )
             where += f" AND {_NAMED_BOT} NOT IN {others} AND {_REVOKER_BOT} NOT IN {others}"
     bound = ""
-    if limit is not None and not judged:
+    if limit is not None and judged is None:
         bound, params["lim"] = "LIMIT {lim:UInt32}", int(limit)
     rows = await get_client().query_all(
         f"""
@@ -779,8 +779,8 @@ async def list_active(
         """,
         params=params,
     )
-    if judged and orgs is not None:
-        rows = (await _of_orgs(rows, orgs))[:limit]
+    if judged is not None:
+        rows = (await _of_orgs(rows, judged))[:limit]
     out = []
     for r in rows:
         key = str(r["jti"])
