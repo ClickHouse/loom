@@ -498,7 +498,7 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
     # The start after it. The memory check's marker cannot tell a first start from one after
     # a start by hand, so the notice says which case its Ctrl-C step is for, and claims
     # neither.
-    first = run(LOOM_SKIP_START="0", LOOM_PORT="28977")
+    first = run(LOOM_SKIP_START="0")
     assert first.returncode == 0, first.stderr
     assert first.stdout.index(TELEMETRY_NOTICE) < first.stdout.index("compose up\n")
     assert (
@@ -520,7 +520,8 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
     assert files_again.returncode == 0, files_again.stderr
     assert (
         "The server reports while it runs. To turn it off, set LOOM_ADOPTION_TELEMETRY_ENABLED"
-        f"=false in {target}/.env and recreate the server."
+        f"=false in {target}/.env and recreate the server: docker compose --project-directory "
+        f"{target} up -d --force-recreate loom."
     ) in files_again.stdout
     assert "no report has gone out" not in files_again.stdout
 

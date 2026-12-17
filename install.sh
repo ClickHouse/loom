@@ -488,7 +488,7 @@ main() {
     printf '\nAdoption telemetry is on. The server sends ClickHouse a usage report every 12 hours and an activity snapshot every 30 minutes: an installation UUID, versions, request and active-user counts, and the email domains of namespace contact addresses with their activity, which the public adoption page lists (https://loom.clickhouse.com/adoption). No full email address, name, content or credential is sent.\n'
     if [ ! -f "$pending" ] && [ "$SKIP_START" = 1 ]; then
       # A rerun that starts nothing would leave the running server as it is.
-      printf 'The server reports while it runs. To turn it off, set LOOM_ADOPTION_TELEMETRY_ENABLED=false in %s/.env and recreate the server.' "$INSTALL_DIR"
+      printf 'The server reports while it runs. To turn it off, set LOOM_ADOPTION_TELEMETRY_ENABLED=false in %s/.env and recreate the server: docker compose --project-directory %s up -d --force-recreate loom.' "$INSTALL_DIR" "$INSTALL_DIR"
     elif [ ! -f "$pending" ]; then
       printf 'The server reports while it runs. To turn it off, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     elif [ "$SKIP_START" = 1 ]; then
