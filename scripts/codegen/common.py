@@ -53,7 +53,7 @@ class OpFacts:
     # `Operation.client_timeout_s`: the attempt timeout the TypeScript and Python SDKs give
     # the op while its caller set none, 0 for their default.
     client_timeout_s: int
-    # The op's `agent` names whose rows it reads or addresses and defaults to every agent's
+    # A read whose `agent` names whose rows it reads and defaults to every agent's
     # ("*"): a client's generic call does not send its own agent name there, which would
     # narrow the op to that agent's rows.
     every_agent: bool = False
@@ -70,7 +70,11 @@ class OpFacts:
             audit=bool(op.audit),
             read_only=op.read_only,
             client_timeout_s=int(op.client_timeout_s),
-            every_agent=agent is not None and not agent.is_required() and agent.default == "*",
+            # Reads only: a write addressed by key under "*" would reach another agent's row.
+            every_agent=op.read_only
+            and agent is not None
+            and not agent.is_required()
+            and agent.default == "*",
         )
 
 

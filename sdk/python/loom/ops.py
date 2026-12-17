@@ -2632,7 +2632,6 @@ OPS: dict[str, OpSpec] = {
         1500,
         True,
         False,
-        every_agent=True,
     ),
     "decision.pr_block": OpSpec(
         "decision.pr_block",
@@ -5140,7 +5139,6 @@ OPS: dict[str, OpSpec] = {
         200,
         True,
         False,
-        every_agent=True,
     ),
     "memory.outcome_run": OpSpec(
         "memory.outcome_run",

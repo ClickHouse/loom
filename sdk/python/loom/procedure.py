@@ -122,7 +122,7 @@ class ProcedureClient:
             {
                 "org": self._agent.org,
                 "namespace": self._agent.namespace,
-                "agent": self._agent.agent,
+                "agent": "*",
                 "memory_key": memory_key,
                 "at": at,
                 "recent_path": list(recent_path or []),
@@ -257,7 +257,7 @@ class ProcedureClient:
             {
                 "org": self._agent.org,
                 "namespace": self._agent.namespace,
-                "agent": self._agent.agent,
+                "agent": "*",
                 "prefix": prefix,
                 "tags": list(tags or []),
                 "limit": limit,

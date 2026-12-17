@@ -198,10 +198,20 @@ describe("author filter", () => {
     await bot.call("memory.search", { query: "q" }, { agentId: "writer-bot" });
     await bot.call("memory.search", { query: "q", agent: "writer-bot" } as never);
     await bot.call("memory.set", { memory_key: "k", value: "v" });
-    expect(bodies.map((body) => body.agent)).toEqual(["*", "writer-bot", "writer-bot", "reader-bot"]);
-    expect(OPS.filter((op) => op.everyAgent).map((op) => op.name)).toEqual(
-      expect.arrayContaining(["memory.search", "memory.ask"]),
-    );
+    await bot.recall("q");
+    // A write addressed by key stays on this Agent's row.
+    await bot.outcome("k", "positive");
+    expect(bodies.map((body) => body.agent)).toEqual([
+      "*",
+      "writer-bot",
+      "writer-bot",
+      "reader-bot",
+      "*",
+      "reader-bot",
+    ]);
+    const marked = OPS.filter((op) => op.everyAgent).map((op) => op.name);
+    expect(marked).toEqual(expect.arrayContaining(["memory.search", "memory.ask"]));
+    expect(marked).not.toContain("memory.outcome");
   });
 });
 
