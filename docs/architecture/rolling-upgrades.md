@@ -8385,6 +8385,20 @@ those tables in ClickHouse as before.
      subject field. `tests/unit/test_sdk_skill_review_commands.py` checks the command.
      The mixed-version gate does not check this rule.
 
+430. **A narrowed call is told a per-call hint only when its scope completes on every
+     operation the hint points at, and a brief names a key only while a live row holds
+     it** (no migration, no stored form): on N a call narrowed to one user or session is
+     told a per-call mentor hint only when its own read scope completes on every
+     operation the hint points at, and never `set_large_value`; `mentor.brief` names a
+     key or a key prefix only while a live row holds it; `coordination_loop` and
+     `records_for_identities` count calls that returned without an error; and a
+     session's hint state is filed under the calling token's subject as well as its org,
+     namespace, user id and session id. A process answers by its own build, so this holds
+     for every such call and brief once every process runs N.
+     `tests/unit/test_mentor_narrowed_caller.py`, `tests/unit/test_mentor_profile_keys.py`
+     and `tests/unit/test_mentor_session_state.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

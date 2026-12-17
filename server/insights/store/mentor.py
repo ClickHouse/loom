@@ -204,6 +204,9 @@ class ProfileReads:
         }
 
     async def outcomes(self) -> dict[str, int]:
+        """Counts of the agent's calls by what they sent and answered. `id_keyed_sets`,
+        the numbered writes, counts the calls `top_id_prefix` counts: those that returned
+        without an error."""
         r = await self._one(
             f"""
             SELECT countIf(operation = 'memory.set' AND args['out_duplicate_of'] != '') AS dup_sets,
@@ -221,7 +224,7 @@ class ProfileReads:
                                                        splitByChar(',', args['tags']))))
                        AS tracker_tagged_sets,
                    countIf(operation IN {_in(self.sets)}
-                           AND match(memory_key, {{id_re:String}})) AS id_keyed_sets
+                           AND match(memory_key, {{id_re:String}}) AND success) AS id_keyed_sets
             {_LEDGER_AGENT}
             """
         )
@@ -272,8 +275,9 @@ class ProfileReads:
         return {k: int(m.get(k) or 0) for k in ("keys_asked", "keys_missed")}
 
     async def hot_keys(self) -> dict[str, Any]:
-        """The key set and the key read most often within one named session. A key a user
-        erasure scrubbed is no key: its rows are left out."""
+        """The key set and the key read most often within one named session, over the
+        calls that returned without an error: a refused write is no write of its key. A
+        key a user erasure scrubbed is no key: its rows are left out."""
         r = await self._one(
             f"""
             SELECT maxIf(n, op_class = 'set') AS max_sets_one_key,
@@ -284,7 +288,8 @@ class ProfileReads:
                 SELECT session_id, memory_key,
                        if(operation IN {_in(self.sets)}, 'set', 'get') AS op_class,
                        count() AS n
-                {_LEDGER_AGENT} AND memory_key NOT IN ('', {{erased:String}}) AND {_REAL_SESSION}
+                {_LEDGER_AGENT} AND success = 1
+                  AND memory_key NOT IN ('', {{erased:String}}) AND {_REAL_SESSION}
                   AND operation IN {_in(self.sets + self.gets)}
                 GROUP BY session_id, memory_key, op_class
             )
@@ -298,22 +303,26 @@ class ProfileReads:
             "hot_get_key": str(r.get("hot_get_key") or ""),
         }
 
-    async def live_value_chars(self, key: str) -> int:
+    async def live_value_chars(self, key: str) -> int | None:
+        """The length of the value a live row of the namespace holds under `key`; None
+        when no live row holds it."""
         row = await self._one(
             f"SELECT length(value) AS hot_key_chars FROM loom.memory FINAL "
             f"WHERE {_SCOPE} AND memory_key = {{hot_key:String}} "
             "AND tombstoned_at IS NULL LIMIT 1",
             hot_key=key,
         )
-        return int(row.get("hot_key_chars") or 0)
+        return int(row.get("hot_key_chars") or 0) if row else None
 
     async def top_id_prefix(self) -> dict[str, Any]:
+        """The prefix most numbered writes share and their number, over the calls that
+        returned without an error."""
         r = await self._one(
             f"""
             SELECT max(n) AS top_prefix_sets, argMax(prefix, n) AS top_prefix
             FROM (
                 SELECT extract(memory_key, {{prefix_re:String}}) AS prefix, count() AS n
-                {_LEDGER_AGENT} AND operation IN {_in(self.sets)}
+                {_LEDGER_AGENT} AND success = 1 AND operation IN {_in(self.sets)}
                   AND match(memory_key, {{id_re:String}})
                 GROUP BY prefix
             )
@@ -323,6 +332,18 @@ class ProfileReads:
             "top_prefix_sets": int(r.get("top_prefix_sets") or 0),
             "top_prefix": str(r.get("top_prefix") or ""),
         }
+
+    async def prefix_is_live(self, prefix: str) -> bool:
+        """Whether a live row of the namespace has a numbered key under `prefix`, a key
+        counted under a prefix by the patterns `top_id_prefix` counts by."""
+        row = await self._one(
+            f"SELECT 1 AS live_prefix FROM loom.memory FINAL "
+            f"WHERE {_SCOPE} AND tombstoned_at IS NULL "
+            "AND match(memory_key, {id_re:String}) "
+            "AND extract(memory_key, {prefix_re:String}) = {top_prefix:String} LIMIT 1",
+            top_prefix=prefix,
+        )
+        return bool(row)
 
     # -- the namespace --------------------------------------------------------
 

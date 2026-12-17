@@ -1976,8 +1976,8 @@ A hint from the agent's profile that reached the agent in at least 5 sessions of
 in those sessions, is muted: `context.pack`, the response hint and the MCP handshake line skip it, and `mentor.brief`
 still lists it with its adoption counts. The window is the memory, so a muted hint returns once the agent has been
 told it in fewer than 5 sessions of the window. Hints fired by one call's own arguments and result are not muted.
-A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
-one, can be told a code once in each and the cap applies in each.
+A session's hints are counted per namespace, token subject and user, so a session that works in two namespaces, under
+two token subjects or for two users of one, can be told a code once in each and the cap applies in each.
 A hint from the agent's profile quotes counts from the calls every user made under the agent,
 so it reaches only a call that reads the whole namespace. A call narrowed to one user or
 session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
@@ -1987,7 +1987,11 @@ in `context.pack`; a token narrowed to one user or session gets no mentor line a
 Of the hints its own arguments and result fire, a narrowed call is not told one that points at an operation the read
 scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
 `set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and
-`memory.record.write`, and at `memory.link`. The next hint that applies takes its place.
+`memory.record.write`, and at `memory.link`. Nor is it told one that points at an operation its own read scope does
+not complete on (`IDENTITY_INCOMPLETE`): `get_miss` points at `search.query`, which takes no `user_id` or
+`session_id`, so a token that has to name its user or session on each call is not told it. `set_large_value` is told
+to no narrowed call: its advice moves the text into a namespace document, which every reader of the namespace reads.
+The next hint that applies takes its place.
 `loom mentor --org … --namespace … --agent …` prints the whole brief; run on the server with the
 store's credentials, it counts every repository of the org. See the
 [mentor ops](../reference/operations/mentor.md).
@@ -2015,7 +2019,8 @@ removed, shows within that time of `code.repos` showing it; when the mentor cann
 token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
 told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
 `tracker` is available only in the org the tracker sources belong to (`LOOM_TRACKER_ORG`), and
-only there does a hint name a tracker source.
+only there does a hint name a tracker source. A tracker source added to or removed from the
+configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
 
 A response's hint never waits for a read. A call that finds no profile cached starts the
 profile read in the background, and a later call carries the profile's hints. Each server
@@ -2029,19 +2034,26 @@ A hint from the agent's profile gives counts and names no memory key, on a respo
 pack and at the MCP handshake. A hint fired by a call's own arguments can name the key
 that call sent (`set_churn`). `coordination_loop` says how often one key was written or
 read in one session, and `records_for_identities` how many numbered writes share one
-prefix. `mentor.brief` names that key (`evidence.key`) and that prefix
-(`evidence.top_prefix`): it reads them from the request ledger at each brief, so it names
-what the ledger holds at that moment. `evidence.key` is the most written key when the hint
+prefix; both count calls that returned without an error, so a refused write is no write
+of its key. `mentor.brief` names that key (`evidence.key`) and that prefix
+(`evidence.top_prefix`): it reads them at each brief from the request ledger's rows of
+calls that returned without an error, and names a key only while a live row of the
+namespace holds it, and a prefix only while a live row has a numbered key under it.
+`evidence.key` is the most written key when the hint
 fired on writes and the most read key when it fired on reads alone; for a hint about two
 keys (`one key was written N× and another was read M×`), `evidence.key` is the written one
 and the read key is not named. `evidence.key` is absent when the side the hint fired on is
-under its count in that read, or when a read key's live value is not short (160 characters
-or more); `evidence.top_prefix` is absent when the shared prefix is empty or under its
-count; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A
+under its count in that read, when no live row holds the key, or when a read key's live
+value is not short (160 characters or more); `evidence.top_prefix` is absent when the
+shared prefix is empty or under its count, or when no live row has a numbered key under
+it; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A hint
+whose key or prefix is not named keeps its counts and its text. A
 profile kept by a server process holds counts, never a key. A process keeps a session's
-hint state for use during the six hours after the session's first call there: the hint
+hint state for use during the six hours after the session's first call there, filed under
+the org, namespace, calling token's subject, user id and session id of its calls: the hint
 codes told, how many, and how often each key was set, counted under a digest of the key
-and never under the key.
+and never under the key. Two token subjects that send the same user id and session id
+share no state.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The

@@ -1,9 +1,11 @@
 """A call narrowed to one user or session is told only the mentor hints its own arguments
-and result fire, and none of those that points at an operation refused to a token
-narrowed to one user or session. A profile counts the calls every user made under the
-agent, and its hints quote counts from them, so a profile reaches only a call that reads
-the whole namespace: as a response's hint, as the `mentor` section of `context.pack` and
-as the mentor line of the MCP handshake.
+and result fire, and of those only one whose every followed operation the read scope
+list serves to a token narrowed to one user or session and the call's own scope
+completes on, and never the one that advises moving its text into a namespace document.
+A profile counts the calls every user made under the agent, and its hints quote counts
+from them, so a profile reaches only a call that reads the whole namespace: as a
+response's hint, as the `mentor` section of `context.pack` and as the mentor line of the
+MCP handshake.
 
 Narrowed is the request's read scope: a token pinned with `read_user_id`, a token whose
 `read_scope` claim is `own_user` or `own_session`, a request that narrows itself with
@@ -29,7 +31,10 @@ from fastapi import Response
 
 import tests.unit.test_op_transport_contract as contract
 from server.auth.jwt import AuthInfo
+from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import (
+    NARROW_SAFE_OPS,
+    SCOPED_OPS,
     WHOLE_NAMESPACE,
     ReadFilters,
     honours_read_scope,
@@ -43,7 +48,7 @@ from server.observability import ledger
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from server.transport import http, mcp_op, mcp_outcome, mcp_primer, mcp_tools
+from server.transport import gates, http, mcp_op, mcp_outcome, mcp_primer, mcp_tools
 from tests.unit.mentor_seed import seed_profile
 from tests.unit.principals import acting_as, principal
 
@@ -169,6 +174,13 @@ _NARROWED = (
     "own_session_token_naming_no_session",
 )
 _WHOLE_NAMESPACE = ("namespace_wide_token", "no_auth")
+# Every narrowed kind: those above, a token that reads the whole namespace on a request
+# whose bound scope is narrowed, and a pinned token whose claim is `own_session`.
+_EVERY_NARROWED = (
+    *_NARROWED,
+    "namespace_wide_token_with_a_narrowed_scope_bound",
+    "pinned_own_session_token_with_its_scope_bound",
+)
 
 
 def _token(**claims: Any) -> AuthInfo:
@@ -201,6 +213,14 @@ def _caller(kind: str) -> Iterator[None]:
         # The scope does not resolve: such a token reads nothing until a session is named.
         with acting_as(_token(read_scope="own_session")):
             yield
+    elif kind == "namespace_wide_token_with_a_narrowed_scope_bound":
+        auth = _token()
+        with acting_as(auth), read_filters_bound(auth, _OWN_USER):
+            yield
+    elif kind == "pinned_own_session_token_with_its_scope_bound":
+        auth = _token(read_user_id="user-a", read_scope="own_session")
+        with acting_as(auth), read_filters_bound(auth, _OWN_SESSION):
+            yield
     elif kind == "namespace_wide_token":
         with acting_as(_token()):
             yield
@@ -226,6 +246,7 @@ def _told(
 
 _transports = pytest.mark.parametrize("transport", ["http", "mcp"])
 _narrowed = pytest.mark.parametrize("caller", _NARROWED)
+_every_narrowed = pytest.mark.parametrize("caller", _EVERY_NARROWED)
 _whole_namespace = pytest.mark.parametrize("caller", _WHOLE_NAMESPACE)
 
 
@@ -240,10 +261,17 @@ _OWN_USER_CLAIM = dataclasses.replace(
 _OWN_SESSION_CLAIM = dataclasses.replace(
     contract._principal(Role.WRITER), subject="reads-its-own-session", read_scope="own_session"
 )
+_PINNED_OWN_SESSION = dataclasses.replace(
+    contract._principal(Role.WRITER),
+    subject="pinned-reads-its-own-session",
+    read_user_id="user-a",
+    read_scope="own_session",
+)
 _GATE_TOKENS = {
     "tok-pinned-to-user-a": _PINNED,
     "tok-reads-its-own-user": _OWN_USER_CLAIM,
     "tok-reads-its-own-session": _OWN_SESSION_CLAIM,
+    "tok-pinned-reads-its-own-session": _PINNED_OWN_SESSION,
     "tok-whole-namespace": contract._principal(Role.WRITER),
 }
 # token, op, what the body adds to the op's required fields
@@ -274,9 +302,10 @@ _WHOLE_AT_THE_GATE = {
 @pytest.fixture(scope="module")
 def _served() -> Iterator[contract._Env]:
     """One router and MCP dispatch for the module. Its `memory.set` stub answers every
-    write as a duplicate of another row."""
+    write as a duplicate of another row and its `memory.get` stub every read as a miss."""
     with pytest.MonkeyPatch.context() as mp:
-        served = contract._patched_app(mp, answers={"memory.set": _FIRES["set_duplicate"][2]})
+        answers = {"memory.set": _FIRES["set_duplicate"][2], "memory.get": _FIRES["get_miss"][2]}
+        served = contract._patched_app(mp, answers=answers)
         app_env = next(served)
         for token, auth in _GATE_TOKENS.items():
             mp.setitem(contract._TOKENS, token, auth)
@@ -387,7 +416,10 @@ _PLANES = {"repos": 2, "documents": 7, "tracker_sources": ["qa"]}
 
 
 def _call(op: str, args: dict[str, Any], result: dict[str, Any]) -> tuple[str, str] | None:
-    return m.call_hint(op, args, result, session_key="s1", **_HERE)
+    """What the transports ask: they hand `call_hint` the gate's answer on a scope."""
+    return m.call_hint(
+        op, args, result, session_key="s1", scope_completes=gates.scope_completes, **_HERE
+    )
 
 
 @pytest.mark.parametrize("facts", [_PLANES, {"documents": 7}], ids=["every_plane", "documents"])
@@ -473,8 +505,8 @@ def test_a_narrowed_get_that_misses_is_told_get_miss(transport: str, cached: boo
 
 @_transports
 def test_a_narrowed_callers_fifth_set_of_its_own_key_is_told_set_churn(transport: str) -> None:
-    """The count is the caller's own: its session state is held under the user its token
-    is pinned to."""
+    """The count is the caller's own: its session state is held under its token and the
+    user that token is pinned to."""
     _cache(_profile(_KEY))
     mine = {**_HERE, "memory_key": "mine", "value": "v"}
     with _caller("pinned_token"):
@@ -482,7 +514,7 @@ def test_a_narrowed_callers_fifth_set_of_its_own_key_is_told_set_churn(transport
     assert sets[:4] == [None] * 4
     assert sets[4] is not None and sets[4][0] == "set_churn", sets
     assert "'mine' was set 5 times" in sets[4][1]
-    state = m._sessions.get(("o", "ns", "user-a", "s1"))
+    state = m._sessions.get(("o", "ns", "process:sa:caller", "user-a", "s1"))
     assert state is not None and len(m._sessions) == 1
     assert state["set_counts"] == {mentor_rules._set_key_digest("mine"): 5}
 
@@ -490,7 +522,9 @@ def test_a_narrowed_callers_fifth_set_of_its_own_key_is_told_set_churn(transport
 # --- a narrowed call is told no hint that points at an operation refused to it -------
 #
 # The ops that count as following a per-call hint are `mentor_rules.CALL_HINT_OPS`; the
-# ops served to a token narrowed to one user or session are `honours_read_scope`.
+# ops served to a token narrowed to one user or session are `honours_read_scope`; whether
+# the caller's own scope completes on one is `gates.scope_completes`; the codes whose
+# advice is namespace-wide are `mentor_rules.NAMESPACE_WIDE_ADVICE`.
 
 # code -> a call that fires its rule with no profile fact: the op, its arguments, its
 # result, and how many such calls it takes
@@ -615,18 +649,21 @@ def test_a_write_that_reads_the_whole_namespace_is_told_the_hint(
     assert _POINTS_AT_A_REFUSED_OP[code] in told[1] and published == code, told
 
 
-@pytest.mark.parametrize(
-    ("caller", "code"),
-    [("pinned_token", "set_large_value"), ("namespace_wide_token", "set_stack_trace")],
-)
-def test_a_rule_passed_over_leaves_the_next_rule_its_turn(caller: str, code: str) -> None:
-    """A long stack trace: a narrowed write is told the hint of the next rule that
-    applies, which names no operation it is refused."""
-    args = {"memory_key": "crash/1", "value": _TRACE + "x" * 5000}
-    with _caller(caller):
-        hint = _call("memory.set", args, {"memory_id": "1"})
-    assert hint is not None and hint[0] == code, hint
-    assert ("context.offload" in hint[1]) is (code == "set_stack_trace"), hint
+def test_a_rule_passed_over_leaves_the_next_rule_its_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two rules that both fire on one write: a narrowed write is told the second, which
+    names no operation it is refused, and a write that reads the whole namespace the
+    first."""
+    refused = ("set_stack_trace", "park the dump with context.offload")
+    served = ("set_churn", "keep it in working_memory.set")
+    monkeypatch.setattr(m, "CALL_RULES", (lambda *_a: refused, lambda *_a: served))
+    told = {}
+    for caller in ("pinned_token", "namespace_wide_token"):
+        m.reset_cache()
+        with _caller(caller):
+            told[caller] = _call("memory.set", {"memory_key": "k", "value": "v"}, {})
+    assert told == {"pinned_token": served, "namespace_wide_token": refused}
 
 
 def test_a_hint_not_told_is_not_marked_shown_and_spends_none_of_the_sessions_cap(
@@ -636,19 +673,20 @@ def test_a_hint_not_told_is_not_marked_shown_and_spends_none_of_the_sessions_cap
     op, args, result, _ = _FIRES["set_stack_trace"]
     with _caller("pinned_token"):
         assert _told("http", op, {**_HERE, **args}, result) is None
-        state = m._sessions.get(("o", "ns", "user-a", "s1"))
+        state = m._sessions.get(("o", "ns", "process:sa:caller", "user-a", "s1"))
         assert state is not None and (state["count"], state["shown"]) == (0, set())
         miss = _told("http", "memory.get", {**_HERE, "memory_key": "mine"}, {"found": False})
     assert miss is not None and miss[0] == "get_miss", miss
 
 
 @pytest.mark.parametrize("code", sorted(_FIRES))
-def test_a_narrowed_call_is_told_a_per_call_hint_exactly_when_no_operation_of_it_is_refused(
+def test_a_pinned_call_is_told_a_per_call_hint_exactly_when_its_operations_are_served_to_it(
     code: str,
 ) -> None:
-    """For each rule a call fires with no profile fact: the hint is told to a narrowed
-    call exactly when every operation that counts as following it is served to a token
-    narrowed to one user or session, and a told sentence names only such operations."""
+    """For each rule a call fires with no profile fact: the hint is told to a call of a
+    token pinned to one user exactly when every operation that counts as following it is
+    served to a token narrowed to one user or session and its advice is not
+    namespace-wide, and a told sentence names only such operations."""
     with _caller("namespace_wide_token"):
         whole = _fired(code)
     assert whole is not None and whole[0] == code, whole
@@ -656,6 +694,7 @@ def test_a_narrowed_call_is_told_a_per_call_hint_exactly_when_no_operation_of_it
     with _caller("pinned_token"):
         told = _fired(code)
     served = all(honours_read_scope(op) for op in mentor_rules.CALL_HINT_OPS[code])
+    served = served and code not in mentor_rules.NAMESPACE_WIDE_ADVICE
     assert (told[0] if told else None) == (code if served else None), told
     if told is not None:
         named = _ops_named(told[1])
@@ -693,6 +732,167 @@ def test_a_code_the_table_of_followed_operations_does_not_name_is_not_told_to_a_
         hint = _told(transport, "memory.get", {**_HERE, "memory_key": "mine"}, {"found": False})
         published = ledger.current_hint_code()
     assert (hint[0] if hint else "", published) == (code, code)
+
+
+# --- a hint whose advice is namespace-wide is told to no narrowed call ---------------
+
+
+@_transports
+@_every_narrowed
+def test_a_narrowed_write_of_a_long_value_is_not_told_to_move_it_into_a_namespace_document(
+    transport: str, caller: str
+) -> None:
+    """`set_large_value` advises `knowledge.upsert`, and a namespace document is read by
+    every reader of the namespace: the write is told nothing and its ledger row names no
+    hint code."""
+    op, args, result, _ = _FIRES["set_large_value"]
+    with _caller(caller):
+        told = _told(transport, op, {**_HERE, **args}, result)
+        published = ledger.current_hint_code()
+    assert (told, published) == (None, "")
+
+
+@_transports
+@_whole_namespace
+def test_a_long_value_written_by_a_call_that_reads_the_whole_namespace_is_told_the_hint(
+    transport: str, caller: str
+) -> None:
+    op, args, result, _ = _FIRES["set_large_value"]
+    with _caller(caller):
+        told = _told(transport, op, {**_HERE, **args}, result)
+        published = ledger.current_hint_code()
+    assert told is not None and told[0] == "set_large_value", told
+    assert "knowledge.upsert" in told[1] and published == "set_large_value", told
+
+
+def test_the_codes_whose_followed_write_is_namespace_wide_are_the_ones_named_as_namespace_wide_advice() -> (
+    None
+):
+    """Read from the two tables: a code with a followed operation that writes and that
+    the read scope list serves through a group entry, whose access is the namespace's."""
+
+    def by_group(op: str) -> bool:
+        return honours_read_scope(op) and op not in SCOPED_OPS and op not in NARROW_SAFE_OPS
+
+    wide = {
+        code
+        for code, ops in mentor_rules.CALL_HINT_OPS.items()
+        if any(by_group(op) and not OPERATIONS_BY_NAME[op].read_only for op in ops)
+    }
+    assert wide == mentor_rules.NAMESPACE_WIDE_ADVICE == {"set_large_value"}
+
+
+# --- a narrowed call is told no hint at an operation its own scope does not complete on
+
+# What each call names where its operation's input has the field.
+_NAMES = {"user_id": "user-a", "session_id": "s1"}
+_NARROWED_AT_THE_ROUTER = {
+    "pinned_token": "tok-pinned-to-user-a",
+    "own_user_token_naming_its_user": "tok-reads-its-own-user",
+    "own_session_token_naming_its_user_and_session": "tok-reads-its-own-session",
+    "pinned_own_session_token_naming_its_session": "tok-pinned-reads-its-own-session",
+}
+_at_the_router = pytest.mark.parametrize("case", sorted(_NARROWED_AT_THE_ROUTER))
+_FOLLOWED = sorted({op for ops in mentor_rules.CALL_HINT_OPS.values() for op in ops})
+
+
+def _answered(
+    app_env: contract._Env, transport: str, token: str, op_name: str, more: dict[str, Any]
+) -> tuple[bool, str]:
+    """Whether a served call of `op_name` that names `_NAMES` and `more`, each where the
+    operation's input has the field, is answered, and everything it sends its caller."""
+    op = OPERATIONS_BY_NAME[op_name]
+    named = {k: v for k, v in {**_NAMES, **more}.items() if k in op.input_model.model_fields}
+    body = {**contract._body(op), **named}
+    if transport == "http":
+        answer = contract._post(app_env, op, body, f"Bearer {token}")
+        return answer.status_code == 200, json.dumps(dict(answer.headers)) + answer.text
+    out = contract._mcp(op, body, _GATE_TOKENS[token])
+    return out["result"]["isError"] is False, json.dumps(out)
+
+
+@_transports
+@_at_the_router
+@pytest.mark.parametrize("code", ["get_miss", "set_churn"])
+def test_a_narrowed_call_is_told_a_per_call_hint_exactly_when_the_gate_serves_it_every_followed_operation(
+    _served: contract._Env, transport: str, case: str, code: str
+) -> None:
+    """`get_miss` points at `search.query`, which takes no `user_id` or `session_id`: a
+    token that has to name its user or session on each call is refused it and is not told
+    the hint. The gate is one for both transports and is asked over HTTP, which serves
+    every operation: an MCP connection serves `memory.search` as `loom_search`."""
+    token = _NARROWED_AT_THE_ROUTER[case]
+    followed = [
+        _answered(_served, "http", token, op, {})[0] for op in mentor_rules.CALL_HINT_OPS[code]
+    ]
+    m.reset_cache()
+    op_name, args, _result, times = _FIRES[code]
+    answers = [_answered(_served, transport, token, op_name, args) for _ in range(times)]
+    assert all(answered for answered, _ in answers), answers
+    assert (code in answers[-1][1]) is all(followed), (followed, answers[-1][1])
+
+
+@_at_the_router
+def test_the_scope_question_and_the_gate_agree_on_every_followed_operation(
+    _served: contract._Env, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Asked inside a served call of the token, for every operation the table of followed
+    operations names: the read scope list and the scope question together answer what the
+    gate answers a call of that operation by the same token."""
+    token = _NARROWED_AT_THE_ROUTER[case]
+    asked: dict[str, bool] = {}
+    headers = http._mentor_headers
+
+    def _asking(*args: Any) -> None:
+        for op in _FOLLOWED:
+            asked[op] = honours_read_scope(op) and gates.scope_completes(op)
+        headers(*args)
+
+    monkeypatch.setattr(http, "_mentor_headers", _asking)
+    assert _answered(_served, "http", token, "memory.list", {})[0]
+    monkeypatch.setattr(http, "_mentor_headers", headers)
+    served = {op: _answered(_served, "http", token, op, {})[0] for op in _FOLLOWED}
+    assert asked == served
+
+
+def test_a_narrowed_call_handed_no_scope_answer_is_told_no_per_call_hint() -> None:
+    op, args, result, _ = _FIRES["get_miss"]
+    with _caller("pinned_token"):
+        assert m.call_hint(op, args, result, session_key="s1", **_HERE) is None
+    with _caller("namespace_wide_token"):
+        told = m.call_hint(op, args, result, session_key="s1", **_HERE)
+    assert told is not None and told[0] == "get_miss", told
+
+
+@_transports
+@pytest.mark.parametrize(
+    "caller", ["own_user_token_naming_no_user", "own_session_token_naming_no_session"]
+)
+@pytest.mark.parametrize("code", ["get_miss", "set_churn"])
+def test_a_token_whose_scope_does_not_resolve_is_told_no_per_call_hint(
+    transport: str, caller: str, code: str
+) -> None:
+    op, args, result, times = _FIRES[code]
+    with _caller(caller):
+        told = [_told(transport, op, {**_HERE, **args}, result) for _ in range(times)]
+        published = ledger.current_hint_code()
+    assert (told, published) == ([None] * times, "")
+
+
+def test_asking_whether_a_scope_completes_leaves_the_requests_scope_alone() -> None:
+    """The question runs the gate's read scope step, which binds what it resolves: it
+    is asked apart from the request, whose scope stays the one the transport bound."""
+    auth = _token(read_scope="own_user")
+    with acting_as(auth), read_filters_bound(auth, _OWN_USER):
+        assert gates.scope_completes("memory.list") is True
+        assert gates.scope_completes("search.query") is False
+        assert request_scope() is _OWN_USER and request_narrowed()
+
+
+def test_a_name_no_operation_has_completes_no_scope() -> None:
+    with _caller("namespace_wide_token"):
+        assert gates.scope_completes("memory.list") is True
+        assert gates.scope_completes("memory.no_such_operation") is False
 
 
 # --- no profile read is started for a narrowed call ---------------------------------

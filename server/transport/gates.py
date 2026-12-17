@@ -58,6 +58,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   the gate for that namespace (`policy_gate.gate_row`).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
   request), resolved once and bound for the handler's store reads.
+- `scope_completes`: whether the request's read scope would pass `read_scope` on
+  another op, which the transports hand the mentor so that a narrowed call is pointed
+  only at an op it is served. It binds nothing.
 - `traffic_class` and `rate_limit`: availability controls. Both FAIL OPEN on
   their own errors — an unclassifiable call is `interactive`, a limiter that
   raises admits the call — and each failure is counted and logged once per
@@ -73,10 +76,12 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 
 from __future__ import annotations
 
+import contextvars
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import agents, org_host, tenancy
@@ -749,6 +754,35 @@ def _would_act_as_nobody(op: Operation) -> bool:
     fields = getattr(op.input_model, "model_fields", {})
     carries_identity = "user_id" in fields or "session_id" in fields
     return carries_identity and (not op.read_only or op.name == "cost.summary")
+
+
+def scope_completes(op_name: str) -> bool:
+    """Whether a call of `op_name` by the current caller would pass `read_scope`: one that
+    names the user and session of the request's own read scope in each of the two fields
+    the op's input has. False for a name no op has and for a request whose scope does not
+    resolve. `read_scope` binds what it resolves, so it runs in a copy of the context and
+    the request keeps its scope. Reads no store."""
+    from server.auth.context import current_auth
+    from server.core.errors import AuthInsufficientError
+    from server.identity.domain.read_scope import request_read_filters
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME.get(op_name)
+    if op is None:
+        return False
+    auth = current_auth()
+    try:
+        scope = request_read_filters(auth)
+        fields = op.input_model.model_fields
+        named = SimpleNamespace(
+            read_scope=None,
+            user_id=scope.user_id if "user_id" in fields else None,
+            session_id=scope.session_id if "session_id" in fields else None,
+        )
+        contextvars.copy_context().run(read_scope, op, auth, named)
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return False
+    return True
 
 
 async def traffic_class(
