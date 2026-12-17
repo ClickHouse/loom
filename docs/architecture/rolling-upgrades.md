@@ -50,7 +50,9 @@ later reseal retires stays where the reseal no longer reaches. The conversation 
 copied once too, by `loom migrate` or that boot, into Postgres heads that ClickHouse's table
 then projects (`server/knowledge/app/threads_boot.py`). Service-account tokens and bots are
 copied whole, revoked and disabled ones too, since a revocation still reaches what their
-tokens made. ClickHouse-only reads and writes those tables in ClickHouse as before.
+tokens made. Namespace invitations are copied for as long as the ClickHouse TTL keeps them,
+a week past their expiry, so a user's erasure still finds the ones that user made.
+ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6551,7 +6553,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names nineteen steps:
+     the start runs them first. N names these twenty-one steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6569,18 +6571,20 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
-     Postgres, revoked and disabled ones too, `heads_copied:document_catalog` and
+     Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
+     the invitations the ClickHouse TTL still keeps, `heads_copied:document_catalog` and
      `heads_copied:document_uploaders`, the document catalog's and upload records' copies
      (rule 417), `queue_carried:memory_projection_failures`, which copies the active and
-     abandoned projection failures (rule 423), and `queue_carried:memory_webhook_outbox`,
-     which copies the webhook events of the last 3 days not yet delivered (rule 432). A step
-     may be added only by a release whose upgrade is a full stop: a process of the build
-     before it would run sagas while the step copies. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
-     ClickHouse authority N runs no step and reads no record. A rollback is the full stop's
-     restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
-     `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
-     mixed-version gate does not check this rule.
+     abandoned projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which
+     copies the webhook events of the last 3 days not yet delivered (rule 432), and
+     `queue_carried:code_coverage_watches`, which copies the live undelivered coverage
+     watches (rule 435). A step may be added only by a release whose upgrade is a full stop:
+     a process of the build before it would run sagas while the step copies. N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
+     first boot. Under the ClickHouse authority N runs no step and reads no record. A
+     rollback is the full stop's restore; N-1 ignores the table.
+     `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
+     steps and the gate; the mixed-version gate does not check this rule.
 
 336. **Decision marks and `rests_on` links are read before they are written** (migration
      `255_decision_mark_cause.sql`): the migration appends `decision` to the mark `cause`
@@ -8273,16 +8277,23 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      does not check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
-     N, and a caller keeps a share of the kept agents** (`POST /mcp`; no migration, no
+     N, and a holder keeps a share of the kept agents** (`POST /mcp`; no migration, no
      stored form): N charges each `initialize` entry sent with a verified token to a
      slot of its caller's own and to its org's bucket in the `default` rate class,
      before it assigns a session id or keeps an agent, and past the limit answers that
      entry a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s`
-     and `status: 429`. An `initialize` sent with no verified token draws nothing. N
-     keeps for one caller the agents of at most a sixty-fourth of the cap of its session
-     agent cache, and at least one (64 at the default cap), and drops that caller's own
-     least recently used sessions first. A session whose kept agent was dropped writes
-     as the agent its id names, else the default agent. The limiter's buckets are where
+     and `status: 429`. An `initialize` sent with no verified token draws nothing. A
+     holder is the token's org claim, the root of its chain (the person at the root of a
+     token, or the workload trust of an agent: the first of its `parent_subjects`, else
+     its `creator` claim, else its subject) and the end user it is pinned to: under the
+     same org claim a person's own token and every token minted from it are one, and so
+     are the agents of one workload trust. N keeps for one holder the agents of at most a
+     sixty-fourth of the cap of its session agent cache, and at least one (64 at the
+     default cap, which `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`),
+     and drops that holder's own least recently used sessions first, so the agents of
+     one workload trust keep one share between them. A session whose kept agent was
+     dropped writes as the agent its id names, else the default agent, and one under an
+     id the server assigned loses nothing. The limiter's buckets are where
      the tool calls' buckets are and the kept agents are each process's own, so an
      `initialize` is charged and bounded by the process that answers it. A client that
      is refused sends `initialize` again after `retry_after_s`. No fleet gate, and a
@@ -8602,7 +8613,25 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-437. **A rate limit draw that names no namespace is keyed by its caller on N** (no
+437. **A subject's revocation is written for a caller every org admits**
+     (`POST /v1/admin/revoke_subject` and `POST /v1/admin/sso.adopt`; no migration): N
+     writes a subject's own revocation and its operator cutoff, which hold in every
+     org, only for a caller every org admits, and with auth off. Any other token
+     caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and nothing
+     is written; the orgs or a decision that cannot be read answer 503. An end user's
+     key, `<org>/user:<id>`, is decided in the org it names and, on N, revoked alone;
+     N-1 also revokes the spellings the directory of that org pairs with it. An
+     `sso.adopt` with `apply` and without `keep_tokens` writes that cutoff for each
+     owner it links: N-1 applies it for a caller the orgs of its accounts admit, and N
+     only for a caller every org admits, answering any other the 403 before the plan
+     is read. A call is answered by the build of the replica it reaches, so this
+     holds for every call once every replica runs N. Both builds write rows of one
+     form and nothing else is stored, so a rollback needs no step.
+     `tests/unit/test_admin_revoke_subject.py` and
+     `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+438. **A rate limit draw that names no namespace is keyed by its caller on N** (no
      migration, no stored form): N draws the session end of `DELETE /mcp`, an MCP
      `initialize` sent with a verified token, the lookup of the code namespaces a
      refusal names and the poll of a worker subject that has no namespace of its own

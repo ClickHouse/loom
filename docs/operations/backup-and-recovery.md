@@ -1179,7 +1179,8 @@ removed since. The restore ends both before any client reaches it:
 4. Start the copy with its workers off, on a port no client is configured for, and issue
    again every delete, erasure, refusal and grant revocation recorded in step 1: the same
    delete, an `erasure.request` with the same scope, a `blacklist.add` with the same
-   pattern, a `grants.revoke`. A platform admin, a handle in `LOOM_PLATFORM_ADMINS` or a
+   pattern, a `grants.revoke`. A platform admin [every org
+   admits](sso.md#deprovisioning-without-scim), a handle in `LOOM_PLATFORM_ADMINS` or a
    token from `loom mint-token --platform-admin` ([platform
    admins](sso.md#platform-admins)), sends each other `cutoff` row of step 2 again with
    `POST /v1/admin/revoke_subject`, its subject, `org` an org the subject signs in to, and
