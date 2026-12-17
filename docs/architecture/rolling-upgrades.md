@@ -8319,14 +8319,18 @@ those tables in ClickHouse as before.
        `moved`, which its refusal texts do not name; a reload loads N's bundle.
      - A client built from a closed enum of reasons reads `moved` once regenerated; an
        older Rust client fails to parse the restore answer that carries it.
-     - N-1 writes a move's own row once per call, when all its documents have moved; N
-       counts that row for a document only up to a minute after the document's
-       tombstone. A document moved more than a minute before its N-1 call ended reads on
-       N as deleted with no reason: a restore at the source brings it back beside its
-       copy, as on N-1. The other way round, an N-1 call tombstones a document early, and
-       the document is moved back and deleted while the call still runs: when the call's
-       row lands within a minute of that delete's tombstone, N reads the delete as
-       `moved`, and a restore at the source restores nothing. A row N-1 wrote before the
+     - N-1 writes a move's own row once per call, when all its documents have moved and
+       it has given up every claim; N counts that row for a document only up to a minute
+       after the document's tombstone. A document moved more than a minute before its
+       N-1 call ended reads on N as deleted with no reason: a restore at the source
+       brings it back beside its copy, as on N-1. So does an N restore that runs before
+       an N-1 call's row lands: reading the row again under the source's claim does not
+       close that race, since N-1 writes the row after the claim is given up. The other
+       way round, an N-1 call tombstones a document early, and the document is written
+       again at the source (moved back, or any write) and deleted while the call still
+       runs: when the call's row lands within a minute of that delete's tombstone, N
+       reads the delete as `moved`, and a restore at the source restores nothing; after
+       a move back, neither place restores the delete. A row N-1 wrote before the
        upgrade reads either way on N for good, not only while both builds serve.
 
      A rollback leaves nothing behind. `tests/unit/test_knowledge_restore.py` and
