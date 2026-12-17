@@ -169,7 +169,29 @@ def test_callers_of_a_name_too_many_hold_names_the_choices_and_exits_3(wired, ca
     wired(_edges([], [], ambiguous=True, candidates=["A::parse", "B::parse"], note="pass id"))
     code, out, err = _run(capsys, "callers", "parse")
     assert (code, out) == (3, "")
-    assert err.splitlines() == ["ambiguous: name one of", "  A::parse", "  B::parse"]
+    # The refusal's note names a field the command has no flag for, and is left out.
+    assert err.splitlines() == [
+        "ambiguous: name one of (at most 20 are listed)",
+        "  A::parse",
+        "  B::parse",
+    ]
+
+
+def test_callers_of_a_path_and_line_is_one_answer(wired, capsys) -> None:
+    # A line inside a nested function seeds the inner definition and the one around it.
+    seeds = ["Parser::parse::inner", "Parser::parse"]
+    wired(_edges([_edge("src/main.py", 12, "main")], seeds))
+    assert _run(capsys, "callers", "src/parser.py:44") == (0, "src/main.py:12  main\n", "")
+
+
+def test_callers_names_a_definition_that_is_not_the_one_asked_for(wired, capsys) -> None:
+    edges = [_edge("src/main.py", 12, "main", "Base::run"), _edge("src/b.py", 3, "go", "Sub::run")]
+    wired(_edges(edges, ["Sub::run"], note="includes callers of the base declaration\x1b[2J"))
+    code, out, err = _run(capsys, "callers", "Sub::run")
+    assert code == 0
+    assert out.splitlines() == ["src/main.py:12  main  -> Base::run", "src/b.py:3  go"]
+    # The server's text reaches the terminal with its control characters escaped.
+    assert err == "includes callers of the base declaration\\x1b[2J\n"
 
 
 def test_callers_with_none_recorded_exits_4(wired, capsys) -> None:
@@ -178,12 +200,26 @@ def test_callers_with_none_recorded_exits_4(wired, capsys) -> None:
 
 
 def test_callers_of_a_name_the_index_lacks_exits_4_with_the_refusal(wired, capsys) -> None:
-    refusal = {"code": "RESOURCE_NOT_FOUND", "message": "symbol not found: nope\x1b[2J"}
+    refusal = {"code": "RESOURCE_NOT_FOUND", "message": "symbol not found: nope"}
     wired((404, {"detail": refusal}))
     code, out, err = _run(capsys, "callers", "nope")
     assert (code, out) == (4, "")
-    # The server's text reaches the terminal with its control characters escaped.
-    assert err == "loom lookup: [RESOURCE_NOT_FOUND] symbol not found: nope\\x1b[2J\n"
+    assert err == "loom lookup: [RESOURCE_NOT_FOUND] symbol not found: nope\n"
+
+
+@pytest.mark.parametrize(
+    ("lookup", "answer"),
+    [
+        ("callers", {"detail": {"code": "UNKNOWN_BRANCH", "message": "no such branch"}}),
+        ("callers", {"detail": "Not Found"}),
+        ("def", {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "no such thing"}}),
+        ("outline", {"detail": {"code": "UNKNOWN_BRANCH", "message": "no such branch"}}),
+    ],
+)
+def test_any_other_404_is_a_refusal_and_exits_1(wired, capsys, lookup, answer) -> None:
+    wired((404, answer))
+    code, out, err = _run(capsys, lookup, "parse")
+    assert (code, out) == (1, "") and err.startswith("loom lookup: ")
 
 
 def test_outline_prints_one_declaration_a_line_with_its_name(wired, capsys) -> None:
@@ -200,7 +236,7 @@ def test_outline_prints_one_declaration_a_line_with_its_name(wired, capsys) -> N
 
 def test_outline_of_a_file_the_index_lacks_exits_4(wired, capsys) -> None:
     wired(_outline([], indexed=False, verdict="not_covered"))
-    line = "no declaration of that file in the index: not_covered\n"
+    line = "none of those declarations of that file in the index: not_covered\n"
     assert _run(capsys, "outline", "x.md") == (4, "", line)
 
 
@@ -212,7 +248,7 @@ def test_json_prints_the_answer_and_keeps_the_exit_code(wired, capsys) -> None:
 
 
 def test_a_refusal_exits_1(wired, capsys) -> None:
-    wired((403, {"detail": {"code": "FORBIDDEN", "message": "no role on the namespace"}}))
+    wired((403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no role on the namespace"}}))
     code, out, err = _run(capsys, "def", "parse")
     assert (code, out) == (1, "") and err.startswith("loom lookup: ")
 
