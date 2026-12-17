@@ -93,9 +93,12 @@ beforeEach(() => {
     "fetch",
     vi.fn(
       async () =>
-        new Response(JSON.stringify({ rows: [], workers: {}, transfers: [], orgs: [], settings: [], changes: [] }), {
-          status: 200,
-        }),
+        new Response(
+          JSON.stringify({ rows: [], workers: {}, transfers: [], orgs: [], settings: [], changes: [], entries: [] }),
+          {
+            status: 200,
+          },
+        ),
     ),
   );
 });
