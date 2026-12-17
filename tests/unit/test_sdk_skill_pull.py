@@ -556,8 +556,8 @@ def test_the_pull_command_of_a_status_row_holds_no_credential_of_the_server_addr
     server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `pull` of a `--json` row, or anything else the status prints, holds
-    the `user:password@` of the `--server` the run was given."""
-    held = ["--server", "https://ci:s3cret@loom.example"]
+    the fragment of the `--server` the run was given, where a credential can ride."""
+    held = ["--server", "https://loom.example#s3cret"]
     server.serve(_answer(name="behind"))
     assert _pull(to, *held, skill="team/behind") == 0
     server.listed["team"] = [_row(_answer(FILES[:2], name="behind", revision=2))]
@@ -566,7 +566,7 @@ def test_the_pull_command_of_a_status_row_holds_no_credential_of_the_server_addr
     assert cli.main(["skill", "status", str(to), "--json", *held]) == 1
     printed = capsys.readouterr()
     (report,) = json.loads(printed.out)
-    assert report["pull"] == pull and "ci:" not in pull and "@" not in pull
+    assert report["pull"] == pull and "#" not in pull
     assert "s3cret" not in printed.out + printed.err
     assert cli.main(["skill", "status", str(to), *held]) == 1
     printed = capsys.readouterr()

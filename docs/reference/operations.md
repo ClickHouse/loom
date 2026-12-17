@@ -660,7 +660,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.import_evidence`](operations/memory.md#memoryimport_evidence) | Write exported evidence chunks and digests into a namespace, re-embedded here and linked to their memory keys. | writer | write | yes | yes |
 | [`memory.inspect`](operations/memory.md#memoryinspect) | Inspect one user, agent or session of a namespace, read-only. | viewer | read | no |  |
 | [`memory.instructions_plan`](operations/memory.md#memoryinstructions_plan) | Plan the rules from Loom for one instruction file of a repository. | viewer | read | no |  |
-| [`memory.instructions_sync`](operations/memory.md#memoryinstructions_sync) | Record which memories a repository's instruction files carry at one default-branch commit, and the lines a reviewer declined or kept. | viewer | idempotent | no | yes |
+| [`memory.instructions_sync`](operations/memory.md#memoryinstructions_sync) | Record which memories a repository's instruction files carry at one default-branch commit, and the lines a reviewer declined or kept. | viewer | idempotent, no replay | no | yes |
 | [`memory.keys`](operations/memory.md#memorykeys) | Every live row's identity and key in one read: a set an exporter can check its paged listing against, since a row that moves while pages are read can be skipped. | viewer | read | hidden |  |
 | [`memory.lineage`](operations/memory.md#memorylineage) | Assemble the provenance chain for a SHARED memory. | viewer | read | no |  |
 | [`memory.link`](operations/memory.md#memorylink) | Author an explicit edge between two memories (or two entities). | writer | write | yes | yes |

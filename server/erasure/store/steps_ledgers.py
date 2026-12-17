@@ -224,11 +224,11 @@ async def _delete_many(
 async def delete_idempotency_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """The org's cached replay bodies (loom.idempotency has no namespace
-    column, see its census row), and its cached query vectors (`_drop_vectors`).
-    Returns the replay bodies deleted; the vectors' count is logged. A row with
-    org '' leaves by the table's TTL."""
-    del namespace  # the rows carry no namespace; the scope is the org
+    """The org's cached replay bodies (loom.idempotency names a namespace only
+    on the row of a call addressed by a row's id, see its census row), and its
+    cached query vectors (`_drop_vectors`). Returns the replay bodies deleted; the
+    vectors' count is logged. A row with org '' leaves by the table's TTL."""
+    del namespace  # the scope is the org: every stored answer of the org is removed
     n = await delete_scoped("loom.idempotency", org=org, scope_where="1", params={}, ch=ch)
     n += await delete_pg_idempotency(org)
     await _drop_vectors(org, ch=ch)

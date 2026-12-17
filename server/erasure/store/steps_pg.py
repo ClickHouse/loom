@@ -1785,7 +1785,8 @@ async def delete_pg_cell_jobs_by_session(org: str, namespace: str, session_id: s
 
 async def delete_pg_idempotency(org: str) -> int:
     """The org's replay answers: as loom.idempotency's step, the scope is the org (no
-    column names the namespace or the end user). A claim a request in flight holds is
+    column names the end user, and `row_namespace` only the namespace that held the row
+    of a call addressed by a row's id). A claim a request in flight holds is
     fenced instead, its token advanced and its lease ended: that request's commit no
     longer matches it and is refused (`pg_memory.IdempotencyFenced`), so no answer
     it built from erased rows is stored, and a retry takes the claim over above it."""

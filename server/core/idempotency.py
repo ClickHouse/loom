@@ -16,6 +16,12 @@ subject for erasure, and both transports consult the cache only after the
 token, authorization and policy gates have admitted the call. A replay therefore
 never reaches an anonymous caller, another tenant, another end user of the
 same subject or another operation.
+
+The row of a call to an op addressed by a row's id also records, in `row_namespace`,
+the namespace its handler's check admitted the caller on as the one that holds that
+row, or "-" where it admitted the caller on none: the transports serve that answer to a
+repeat whose caller holds the op's role on the recorded namespace
+(`gates.idempotency_check`). Every other row records "".
 """
 
 from __future__ import annotations
@@ -47,6 +53,8 @@ class CacheHit:
     status_code: int
     body: dict[str, Any] | list[Any] | str | int | float | bool | None
     headers: dict[str, str]
+    # The namespace the row records (`store`): "" where it records none.
+    row_namespace: str = ""
 
 
 @dataclass(frozen=True)
@@ -177,7 +185,9 @@ async def check(idempotency_key: str, body_hash: str) -> CacheResult:
     free, claim = await claiming
     if found is not None:
         if claim is not None:
-            await _release_beside_answer(claim)  # a replay runs no handler
+            # A hit holds no claim: a replay runs no handler, and a hit that is not served
+            # runs as a call with no key.
+            await _release_beside_answer(claim)
         return found
     if claim is not None:
         from server.core import request_tail
@@ -196,8 +206,8 @@ async def check(idempotency_key: str, body_hash: str) -> CacheResult:
 
 async def _stored(idempotency_key: str) -> dict[str, Any] | None:
     return await get_client().query_one(
-        "SELECT body_hash, status_code, response_body, response_headers, expires_at "
-        "FROM loom.idempotency FINAL WHERE idempotency_key = {k:String}",
+        "SELECT body_hash, status_code, response_body, response_headers, expires_at, "
+        "row_namespace FROM loom.idempotency FINAL WHERE idempotency_key = {k:String}",
         params={"k": idempotency_key},
     )
 
@@ -252,6 +262,7 @@ def _result(row: dict[str, Any], body_hash: str) -> CacheResult | None:
             status_code=int(row["status_code"]),
             body=json.loads(row["response_body"]) if row["response_body"] else None,
             headers=json.loads(row["response_headers"] or "{}"),
+            row_namespace=_to_str(row["row_namespace"]),
         ),
         conflict=False,
     )
@@ -267,13 +278,18 @@ async def store(
     *,
     org: str,
     subject: str,
+    row_namespace: str,
 ) -> None:
     """Best-effort cache write after a successful handler. Never raises:
     a failed insert just means the next retry re-executes the handler.
     `org` and `subject` are the admitted caller's (the `Scope` the key was
-    made from), so erasure can delete the row."""
+    made from), so erasure can delete the row. `row_namespace`: for an op addressed by
+    a row's id, the namespace its handler's check admitted the caller on as the one that
+    holds the row, or "-" for none; "" records nothing."""
     if pg.enabled():
-        await _pg_store(org, idempotency_key, status_code, response_body, response_headers)
+        await _pg_store(
+            org, idempotency_key, status_code, response_body, response_headers, row_namespace
+        )
         return
     now = naive_utc_now()
     try:
@@ -289,6 +305,7 @@ async def store(
                     "status_code": status_code,
                     "response_body": json.dumps(response_body, sort_keys=True, default=str),
                     "response_headers": json.dumps(response_headers or {}, sort_keys=True),
+                    "row_namespace": row_namespace,
                     "created_at": now,
                     "expires_at": now + TTL,
                 }
@@ -303,7 +320,7 @@ async def store(
 _PG_READ = """
 SELECT request_digest, state, operation, lease_token,
        coalesce(lease_until > now(), false) AS held, expires_at < now() AS expired,
-       status_code, response_body, response_headers, revisions
+       status_code, response_body, response_headers, revisions, row_namespace
 FROM loom.idempotency WHERE org = $1 AND key_hash = $2 FOR UPDATE
 """
 
@@ -411,6 +428,7 @@ def _done_hit(row: Any) -> CacheHit:
         status_code=int(row["status_code"] or 200),
         body=row["response_body"],
         headers=dict(row["response_headers"] or {}),
+        row_namespace=row["row_namespace"] or "",  # null: the row records none
     )
 
 
@@ -466,6 +484,7 @@ async def _pg_store(
     status_code: int,
     response_body: Any,
     response_headers: dict[str, str] | None,
+    row_namespace: str,
 ) -> None:
     bound = _bound.get()
     if bound is None or bound[:2] != (org, key):
@@ -476,8 +495,8 @@ async def _pg_store(
         async with pg.transaction() as conn:
             await conn.execute(
                 "UPDATE loom.idempotency SET state = 'done', status_code = $4, "
-                "response_body = $5, response_headers = $6, lease_until = NULL "
-                "WHERE org = $1 AND key_hash = $2 AND lease_token = $3",
+                "response_body = $5, response_headers = $6, row_namespace = $7, "
+                "lease_until = NULL WHERE org = $1 AND key_hash = $2 AND lease_token = $3",
                 org,
                 key,
                 bound[2],
@@ -485,6 +504,7 @@ async def _pg_store(
                 # Through JSON once: a datetime or a model in the body becomes its text.
                 json.loads(json.dumps(response_body, default=str)),
                 response_headers or {},
+                row_namespace or None,
             )
     except Exception as e:  # noqa: BLE001 — the answer stands; a retry gets the committed replay
         # Its type and code only: the error may quote the answer.

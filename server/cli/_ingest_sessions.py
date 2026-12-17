@@ -428,6 +428,7 @@ class Tally:
     rc: int = 0
     # The post the run stopped on may have stored its turn uncounted: it got no answer or
     # an error (a proxy's 504 can follow the store), or one that ignored ts/source_class.
+    # Not a post no request was built for, which the server never saw.
     maybe_stored: bool = False
 
 
@@ -477,7 +478,7 @@ def import_turns(
             if t.ts is not None:
                 body["ts"] = t.ts.isoformat()
         tally.sent += 1
-        rc, resp = post_turn(
+        rc, resp, built = post_turn(
             target.base,
             target.headers,
             body,
@@ -487,7 +488,7 @@ def import_turns(
             written=tally.written,
         )
         if rc:
-            tally.rc, tally.maybe_stored = rc, True
+            tally.rc, tally.maybe_stored = rc, built
             break
         if use_import and {"ts", "source_class"} & {str(x) for x in resp.get("ignored_args") or []}:
             print(
@@ -588,7 +589,8 @@ def finish_import(target: ImportTarget, tally: Tally, done: str, *, use_import: 
     """The end of a file or export import: its error, the recording-off stop, or `done`,
     then the turns whose embed failed (`unembedded_line`, `use_import` saying the turns
     went through conversation.import) and the undo line when a turn was written, or may
-    have been by the post an error stopped on."""
+    have been by the post an error stopped on. A run that stopped because no request
+    could be built from the server's address prints no undo line."""
     if tally.logging_off:
         print(recording_off_line(target.org, target.namespace, None, None, target.session))
         print(f"stopped after {tally.written} turn(s)")
