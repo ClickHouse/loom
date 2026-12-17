@@ -412,7 +412,8 @@ def _held_elsewhere(user_id: str) -> str:
 
 async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
     """memory.get's answer for a key the caller's user holds no row of. A get under the
-    `*` agent already read the key across users, so nothing is asked again."""
+    `*` agent that named no user already read the key across users, and one that named a
+    user is told of no other (`_held_by_another_user`), so nothing is asked again."""
     held = "" if identity.agent == "*" else await _held_by_another_user(identity, memory_key)
     why = f"{_held_elsewhere(held)} Send that user_id to read it." if held else ""
     return MemoryGetOutput(found=False, next=why)

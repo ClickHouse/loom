@@ -3072,10 +3072,11 @@ async def head_by_key(
     if agent != "*":
         args += [agent, uid, sid]
         where += " AND agent = $4 AND user_id = $5 AND session_id = $6"
-    for column, value in (("user_id", uid), ("session_id", sid)):
-        if agent == "*" and value not in ("-", "*"):
-            args.append(value)
-            where += f" AND {column} = ${len(args)}"
+    else:
+        for column, value in (("user_id", uid), ("session_id", sid)):
+            if value not in ("-", "*"):
+                args.append(value)
+                where += f" AND {column} = ${len(args)}"
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(

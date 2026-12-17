@@ -119,16 +119,22 @@ async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str) -> N
 async def _key_head(
     ch: Any, input: MemoryEvidenceInput, scope: ReadFilters
 ) -> dict[str, Any] | None:
-    """The live row of the key under a wildcard identity, as memory.list accepts: a key is
-    unique within a namespace, so the row is resolved by key alone. Extracted memories
-    carry the extraction's session_id, which a caller auditing a namespace does not know.
-    Still inside the read scope."""
+    """The live row of the key under a wildcard identity, as memory.list accepts: the row
+    is resolved by key under any agent, of a named user and session ('-' and '*' name
+    none). Extracted memories carry the extraction's session_id, which a caller auditing a
+    namespace does not know. Still inside the read scope."""
     params: dict[str, Any] = {"o": input.org, "n": input.namespace, "k": input.memory_key}
+    named = ""
+    for column, value in (("user_id", input.user_id), ("session_id", input.session_id)):
+        if value not in ("-", "*"):
+            named += f" AND {column} = {{{column}:String}}"
+            params[column] = value
     hit = await ch.query_all(
         "SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, "
         "session_id, source_resource_id FROM loom.memory FINAL "
         "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
         "AND tombstoned_at IS NULL"
+        + named
         + scope_and(scope, params)
         + " ORDER BY status = 'active' DESC, version DESC LIMIT 1",
         params,

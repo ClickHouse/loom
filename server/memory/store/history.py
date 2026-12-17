@@ -203,12 +203,18 @@ async def list_history(
     loom.memory alone is ReplacingMergeTree(version): a background merge
     keeps only the head, so it cannot serve as the history."""
     ch = ch or _default_client()
-    # Agent "*" reads the key's history namespace-wide (every writer's rows,
-    # like get_by_key's wildcard) — a key another client wrote
-    # has a history too; each row names its writer.
+    # Agent "*" reads the key's history under every writer, of a named user and
+    # session, as get_by_key's wildcard does ('-' and '*' name none): a key another
+    # client wrote has a history too; each row names its writer.
     if identity.agent == "*":
         ident_where = """org = {org:String} AND namespace = {ns:String}
           AND memory_key = {k:String}"""
+        for column, param, value in (
+            ("user_id", "u", identity.user_id),
+            ("session_id", "s", identity.session_id),
+        ):
+            if value not in ("-", "*"):
+                ident_where += f" AND {column} = {{{param}:String}}"
     else:
         ident_where = """org = {org:String} AND namespace = {ns:String}
           AND agent = {a:String} AND user_id = {u:String}
