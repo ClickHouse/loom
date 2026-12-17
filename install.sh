@@ -478,17 +478,19 @@ main() {
   umask "$saved_umask"
 
   # Adoption telemetry is on unless .env turns it off: said on every run while it is
-  # on, before the server starts. Until a server of this install has answered (the
-  # memory check's marker, below), this run's start is its first, which sends the
-  # first report; a server that started but failed its check is told the same.
+  # on, before the server starts. The memory check's marker (below) goes once a server
+  # of this install answered it, so without the marker that server has reported. With
+  # it, this start may be the first (a new install, or after a files-only run or one
+  # that stopped before the start) or not (a start by hand, a failed check), so the
+  # notice says which case its Ctrl-C step is for.
   if [ "$(bool_of "$(get_env LOOM_ADOPTION_TELEMETRY_ENABLED)")" != false ]; then
     printf '\nAdoption telemetry is on. The server sends ClickHouse a usage report every 12 hours and an activity snapshot every 30 minutes: an installation UUID, versions, request and active-user counts, and the email domains of namespace contact addresses with their activity, which the public adoption page lists (https://loom.clickhouse.com/adoption). No full email address, name, content or credential is sent.\n'
     if [ ! -f "$INSTALL_DIR/.memory-check-pending" ]; then
       printf 'The server reports while it runs. To turn it off, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     elif [ "$SKIP_START" = 1 ]; then
-      printf 'To turn it off before the server starts, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
+      printf 'If the server of this install has not run before, no report has gone out: to turn it off before it starts, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     else
-      printf 'The server sends its first report once it starts. To turn it off, press Ctrl-C now and run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
+      printf 'If the server of this install has not run before, its first report goes out once it starts: to keep it from going out, press Ctrl-C now and run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     fi
     printf ' What is sent: https://github.com/%s/blob/main/docs/features/observability/telemetry.md#self-hosted-adoption\n' "$REPOSITORY"
   fi

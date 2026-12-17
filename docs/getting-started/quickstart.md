@@ -353,10 +353,11 @@ domain activity feeds the public [adoption page](https://loom.clickhouse.com/ado
 Full email addresses, names, customer content and credentials are not sent.
 
 The installer says so before the server starts, on every run while it is on. To turn it
-off, set `LOOM_ADOPTION_TELEMETRY_ENABLED=false` on every server and worker replica: run
-the install command with it in front of `sh loom-install.sh` (released stack), which keeps
-it in `~/.loom/.env`, or add it to `~/.loom/.env` (released stack) or `.env` (checkout) and
-recreate the server. With a settings file, set `adoption_telemetry_enabled: false`.
+off, set `LOOM_ADOPTION_TELEMETRY_ENABLED=false` on every server and worker replica. On a
+running stack, add it to `~/.loom/.env` (released stack) or `.env` (checkout) and recreate
+the server; running the install command again would also install the release it names. To
+install with it off, put it in front of `sh loom-install.sh`, which keeps it in
+`~/.loom/.env`. With a settings file, set `adoption_telemetry_enabled: false`.
 [Telemetry](../features/observability/telemetry.md#self-hosted-adoption) lists every field
 sent.
 

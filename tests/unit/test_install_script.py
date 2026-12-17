@@ -437,7 +437,7 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
     assert "email domains of namespace contact addresses" in first.stdout
     assert "https://loom.clickhouse.com/adoption" in first.stdout
     assert (
-        "To turn it off before the server starts, run the install command again with"
+        "no report has gone out: to turn it off before it starts, run the install command again"
         in first.stdout
     )
     assert "LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`" in first.stdout
@@ -466,7 +466,7 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
 def test_the_telemetry_notice_comes_before_the_server_starts(
     install, installer_env: dict[str, str]
 ) -> None:
-    run, _ = install
+    run, target = install
     # `compose up` says so on standard output, where the notice goes.
     _start_stubs(
         installer_env, docker_body='case "$*" in *" up -d"*) echo "compose up" ;; esac\nexit 0'
@@ -474,13 +474,19 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
     # Files alone: the way out is a rerun before the server starts.
     files = run()
     assert files.returncode == 0, files.stderr
-    assert "To turn it off before the server starts, run the install command again" in files.stdout
-    # The first start, over the .env that run wrote: the server reports once it runs, so the
-    # way out is to stop this run.
+    assert "no report has gone out: to turn it off before it starts" in files.stdout
+    # The start after it. The memory check's marker cannot tell a first start from one after
+    # a start by hand, so the notice says which case its Ctrl-C step is for, and claims
+    # neither.
     first = run(LOOM_SKIP_START="0", LOOM_PORT="28977")
     assert first.returncode == 0, first.stderr
-    assert 0 <= first.stdout.index(TELEMETRY_NOTICE) < first.stdout.index("compose up\n")
-    assert "press Ctrl-C now and run the install command again with" in first.stdout
+    assert first.stdout.index(TELEMETRY_NOTICE) < first.stdout.index("compose up\n")
+    assert (
+        "If the server of this install has not run before, its first report goes out once it "
+        "starts: to keep it from going out, press Ctrl-C now and run the install command again"
+    ) in first.stdout
+    assert "The server sends its first report" not in first.stdout
+    assert not (target / ".memory-check-pending").exists()
     # Once a server of this install answered, it has been reporting: nothing to stop now.
     again = run(LOOM_SKIP_START="0")
     assert again.returncode == 0, again.stderr
