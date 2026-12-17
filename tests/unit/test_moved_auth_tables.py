@@ -310,6 +310,17 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
+    "org_model_calls": {
+        "server/identity/store/model_calls.py:insert_row": "pg:server.core.pg_model_calls.write",
+        "server/identity/store/model_calls.py:get": "pg:server.core.pg_model_calls.row",
+        "server/identity/store/model_calls.py:copy_step": "copy",
+        "server/llm/customer.py:_read": "pg:server.core.pg_model_calls.switched_off",
+        "server/memory/app/extraction_queue.py:drop_waiting": (
+            "pg:server.core.pg_model_calls.long_off"
+        ),
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
 }
 
 
