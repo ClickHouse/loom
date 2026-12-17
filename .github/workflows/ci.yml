@@ -2046,7 +2046,7 @@ jobs:
       # the queue table run on that job. Of the copy rule runs, one test reads its proposal
       # back through the Postgres read paths and one looks a `served_to` rule's receipts up
       # by the authority's heads; the others read ClickHouse rows and run on that job. The
-      # presence leakage file holds no Postgres row either, but runs here too: the reads that
+      # presence leakage file holds no Postgres row, but runs here too: the reads that
       # answer a run across namespaces are checked under auth in both storage modes, as the
       # tenant-isolation files are. The plugin's question cases record a person's in-session
       # answer as a decision on their run, which writes memory under the authority. A brief

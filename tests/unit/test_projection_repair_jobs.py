@@ -686,6 +686,7 @@ async def test_the_org_scope_reads_the_same_in_postgres(
         " OR namespace IN {col_readable:Array(String)})"
         f" AND {not_reserved_sql()} AND namespace NOT IN {{ns_hidden:Array(String)}}",
         {"col_prefix": "col-", "col_readable": ["col-x"], "ns_hidden": ["secret"]},  # type: ignore[dict-item]
+        hidden=("secret",),
     )
     assert admin.pg_terms(bind) == [
         "(NOT starts_with(namespace, $2::text) OR namespace = ANY($3::text[]))",

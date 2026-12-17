@@ -323,17 +323,6 @@ def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list
     return f" AND {term}", bound
 
 
-def _hidden_of(params: dict[str, list[str]]) -> list[str]:
-    """The hidden names `_hidden_sql` bound in `params`, in order: `ns_hidden`, then
-    `ns_hidden_1`, ... for a list one parameter does not carry."""
-    hidden = list(params.get("ns_hidden", []))
-    part = 1
-    while f"ns_hidden_{part}" in params:
-        hidden += params[f"ns_hidden_{part}"]
-        part += 1
-    return hidden
-
-
 async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:
     """A WHERE fragment that leaves out every collection of `org` the current
     caller cannot read: by prefix, so it names only the readable ones. Empty
@@ -360,13 +349,15 @@ class OrgScopeFilter:
     Otherwise append ``where`` + ``params``; every filter `resolve_org_scope`
     returns, the widest included, leaves out the mirrors. ``names`` are the
     namespaces a member's scope lists, exactly those its filter admits, None for a
-    scope that admits the org but for its exclusions.
+    scope that admits the org but for its exclusions. ``hidden`` are the namespaces an
+    org-wide scope leaves out by name, the list its ``ns_hidden`` parameters bind.
     """
 
     accessible: bool
     where: str
     params: dict[str, list[str]]
     names: tuple[str, ...] | None = None
+    hidden: tuple[str, ...] = ()
 
     def pg_terms(self, bind: Callable[[Any], str]) -> list[str]:
         """The same scope as Postgres terms over `namespace`, for a read of rows Postgres
@@ -391,9 +382,9 @@ class OrgScopeFilter:
                 )
             where += _not_reserved_sql("namespace")
             terms.append(NOT_RESERVED_PG)
-            if hidden := _hidden_of(self.params):
-                where += _hidden_sql("namespace", hidden)[0]
-                terms.append(f"NOT (namespace = ANY({bind(hidden)}::text[]))")
+            if self.hidden:
+                where += _hidden_sql("namespace", self.hidden)[0]
+                terms.append(f"NOT (namespace = ANY({bind(list(self.hidden))}::text[]))")
         if where != self.where:
             raise ValueError("pg_terms: the org scope's filter holds a term it does not render")
         return terms
@@ -430,7 +421,7 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
         term, bound = _hidden_sql(column, hidden)
         where += term
         params.update(bound)
-    return OrgScopeFilter(accessible=True, where=where, params=params)
+    return OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
 
 
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
