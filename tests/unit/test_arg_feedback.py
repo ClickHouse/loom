@@ -41,6 +41,7 @@ from server.transport.arg_feedback import (
 )
 from server.transport.lean_results import lean_result
 from tests.unit.nesting_transports import IDENT, probe, wire
+from tests.unit.test_repo_reference_fields import TYPED_FIELDS
 
 
 def _model(name: str) -> Any:
@@ -863,6 +864,123 @@ def test_deep_nested_misspelling_suggests_and_unknown_key_omits_example() -> Non
     near = guesses(_model("memory.apply"), conflict)
     assert near == {"target.filter.tag_any": "target.filter.tags_any"}
     assert example(OPERATIONS_BY_NAME["memory.apply"], conflict, near) is None
+
+
+# ----------------------------------------- a repository reference in the example
+
+# A made-up clone URL with user info, and the same URL as an op reads it.
+_CLONE_URL = "https://ci:made-up@git.example/acme/api.git"
+_URL_READ = "https://git.example/acme/api.git"
+
+
+@pytest.mark.parametrize("loom_op", [False, True], ids=["listed-tool", "wrapper-tool"])
+def test_the_example_over_the_endpoint_shows_a_repository_reference_as_it_is_read(
+    monkeypatch: pytest.MonkeyPatch, loom_op: bool
+) -> None:
+    """Fails when `POST /mcp` answers a `code.why` call that left out `end_line`, sent by
+    the op's listed tool or through `loom_op`, with an example that holds a part of the
+    user info of the URL sent as `repo`, in the text or in `structuredContent`, or with
+    the line that says a value is hidden: the reference is shown as the op reads it. The
+    422 of the same call over HTTP holds no part of the value."""
+    op = dataclasses.replace(OPERATIONS_BY_NAME["code.why"], handler=_never_run)
+    transports = wire(monkeypatch, [op])
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return dict(IDENT)
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    arguments = {"repo": _CLONE_URL, "path": "src/a.py", "start_line": 1}
+    response = transports.frames(op, arguments, batch=False, loom_op=loom_op)
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["isError"] is True
+    shown = {"repo": _URL_READ, "path": "src/a.py", "start_line": 1, "end_line": 1}
+    assert result["structuredContent"]["example"] == shown
+    text = result["content"][0]["text"]
+    assert _from_example(text)[0] == f"example: {json.dumps(shown)}"
+    assert HIDDEN_VALUE_LINE not in text
+    answered = json.dumps(response.json())
+    assert "made-up" not in answered and "ci:" not in answered
+    over_http = transports.post(op, arguments)
+    assert over_http.status_code == 422
+    assert "made-up" not in over_http.text and "git.example" not in over_http.text
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"repo": _CLONE_URL, "path": "src/a.py", "start_line": 1, "endline": 9},
+        {"repo_url": _CLONE_URL, "path": "src/a.py", "start_line": 1, "endline": 9},
+    ],
+    ids=["another-key-corrected", "its-own-key-corrected"],
+)
+def test_a_corrected_call_shows_a_repository_reference_as_it_is_read(
+    arguments: dict[str, Any],
+) -> None:
+    """Fails when the example that corrects a misspelled key holds a part of the user info
+    of a URL sent as `repo`, or sent under a misspelled name the example corrects to
+    `repo`, or is followed by the line that says a value is hidden."""
+    message, data = _fail("code.why", arguments)
+    shown = {"repo": _URL_READ, "path": "src/a.py", "start_line": 1, "end_line": 9}
+    assert data["example"] == shown
+    assert _from_example(message) == [f"example: {json.dumps(shown)}"]
+    assert "made-up" not in message and "made-up" not in json.dumps(data)
+
+
+def _reference_calls(
+    model: type[BaseModel], seen: frozenset[type[BaseModel]]
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """(`Model.field`, a call) for each field of `model`, at any depth, that the registry
+    guard lists as read by the rule (`TYPED_FIELDS`), with the made-up URL there: alone,
+    or as the one item of a list field. A field of a nested model is sent in an object
+    or, where the model is a list's item, in an array of one."""
+    for name, info in model.model_fields.items():
+        if f"{model.__name__}.{name}" in TYPED_FIELDS:
+            in_list = "list[" in str(info.annotation)
+            yield f"{model.__name__}.{name}", {name: [_CLONE_URL] if in_list else _CLONE_URL}
+        for sub in _models_in(info.annotation):
+            if sub in seen:
+                continue
+            for field, call in _reference_calls(sub, seen | {sub}):
+                yield field, {name: [call] if "list[" in str(info.annotation) else call}
+
+
+def test_no_op_input_shows_the_user_info_of_a_repository_reference_in_an_example() -> None:
+    """Fails when the example would show a part of the user info of a URL under a field
+    of a registered op's input, at any depth, that the op reads by the rule, or when a
+    field the registry guard lists is not reached here. A credential beside it is still
+    hidden, and the call as sent is not changed."""
+    reached: set[str] = set()
+    for op in OPERATIONS_BY_NAME.values():
+        for field, call in _reference_calls(op.input_model, frozenset({op.input_model})):
+            reached.add(field)
+            shown = json.dumps(masked(op.input_model, call))
+            assert "made-up" not in shown and "ci:" not in shown, (op.name, call)
+            assert _URL_READ in shown, (op.name, call)
+    assert reached == TYPED_FIELDS
+    call = {"repos": [_CLONE_URL, 7], "token": _SECRET}
+    assert masked(_model("code.repos"), call) == {"repos": [_URL_READ, 7], "token": "…"}
+    assert call == {"repos": [_CLONE_URL, 7], "token": _SECRET}
+
+
+def test_a_reference_as_sent_is_not_read_before_its_key_is_corrected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read of the arguments as sent, which counts no character of a
+    string, hands a string to the rule: a value of any length would be read whole."""
+    read: list[str] = []
+
+    def _read(value: str) -> str:
+        read.append(value)
+        return value
+
+    monkeypatch.setattr(arg_feedback, "without_user_info", _read)
+    call = {"repo": _CLONE_URL, "repos": [_CLONE_URL]}
+    assert masked(_model("code.repos"), call, as_sent=True) == call
+    assert read == []
+    with pytest.raises(TooLongToShow):
+        masked(_model("code.repos"), {"repo": "https://ci:" + "made-up" * 60 + "@git.example/a/b"})
+    assert read == []
 
 
 # ---------------------------------------------------- over the MCP transport
