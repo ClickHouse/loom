@@ -960,6 +960,70 @@ def test_a_shared_base_last_in_a_diamond_extends_names_the_exclude(
         ], order
 
 
+def test_a_wildcard_include_never_descends_into_dot_or_node_modules_dirs(
+    tmp_path: Path,
+) -> None:
+    """TypeScript resolves any wildcard `include` — not only the bare
+    `**/*` — without descending into a dot-prefixed or node_modules
+    directory: `packages/**/*` indexes `packages/app/p.ts` but not the
+    member under `packages/app/.ph` or `packages/app/node_modules/nest`,
+    and `**/*.ts` skips `.hidden` (tsc 5.9.3 --listFilesOnly)."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/**/*"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "packages/app/p.ts", "export const p = 1;\n")
+    _write(tmp_path, "packages/app/.ph/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "packages/app/.ph/p.ts", "export const p = 1;\n")
+    _write(
+        tmp_path,
+        "packages/app/node_modules/nest/tsconfig.json",
+        json.dumps({"include": ["*.ts"]}),
+    )
+    _write(tmp_path, "packages/app/node_modules/nest/p.ts", "export const p = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["**/*.ts"]}))
+    _write(tmp_path, ".hidden/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, ".hidden/p.ts", "export const p = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+
+
+def test_an_include_wildcard_never_reaches_a_final_node_modules_directory(
+    tmp_path: Path,
+) -> None:
+    """TypeScript's wildcard stops at any directory named `node_modules`,
+    however deep and including the last: the member `x/node_modules` is
+    not selected under `include: ["**/*"]`, and neither is a root
+    `node_modules` member when a cleared `exclude: []` removed the named
+    default entries (tsc 5.9.3 lists only `app/p.ts`)."""
+    for cfg, member in (
+        ({"include": ["**/*"]}, "x/node_modules"),
+        ({"include": ["**/*"], "exclude": []}, "node_modules"),
+    ):
+        _write(tmp_path, "tsconfig.json", json.dumps(cfg))
+        _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, "app/p.ts", "export const p = 1;\n")
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, f"{member}/p.ts", "export const p = 1;\n")
+        _commit(tmp_path)
+        assert discover_umbrella_projects(tmp_path) == ["app", "."], cfg
+
+
+def test_a_wrong_case_config_dir_template_is_a_literal_path(tmp_path: Path) -> None:
+    """TypeScript substitutes the `${configDir}` template in exactly that
+    case: an exclude naming `${CONFIGDIR}/gen` (or `${configdir}/gen`)
+    names a literal path that is not there, so the member `gen` stays a
+    member and its file is in the program (tsc 5.9.3 lists `gen/a.ts`)."""
+    for entry in ("${CONFIGDIR}/gen", "${configdir}/gen"):
+        _write(tmp_path, "tsconfig.json", json.dumps({"include": ["**/*"], "exclude": [entry]}))
+        _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, "app/p.ts", "export const p = 1;\n")
+        _write(tmp_path, "gen/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, "gen/a.ts", "export const a = 1;\n")
+        _commit(tmp_path)
+        assert discover_umbrella_projects(tmp_path) == ["app", "gen", "."], entry
+
+
 def test_an_exclude_glob_matching_an_ancestor_directory_prunes_its_subtree(
     tmp_path: Path,
 ) -> None:
@@ -1005,9 +1069,9 @@ def test_an_inherited_glob_exclude_prunes_a_matching_ancestor(tmp_path: Path) ->
 def test_a_wildcard_exclude_skips_a_hidden_directory(tmp_path: Path) -> None:
     """TypeScript's wildcard never descends into a dot-prefixed directory
     the pattern does not name: `include: ["**/*"]` leaves `.hidden` out,
-    while an entry that names it reaches it as any explicit directory
-    does."""
-    for include, expected in ((["**/*"], ["app", "."]), ([".hidden"], [".hidden", "."])):
+    while an entry that names it — as a wildcard, since TypeScript reads
+    a bare directory name as a file and reports TS18003 — reaches it."""
+    for include, expected in ((["**/*"], ["app", "."]), ([".hidden/*"], [".hidden", "."])):
         _write(tmp_path, "tsconfig.json", json.dumps({"include": include}))
         _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
         _write(tmp_path, "app/a.ts", "export const a = 1;\n")

@@ -79,13 +79,19 @@ NO_REFERENCES_PREFIX = ".scip-norefs."
 # the member directories, which `extends` does not merge but does overwrite.
 ROOT_MEMBER_PREFIX = ".scip-root."
 _CONFIG_DIR = "${configdir}"
+# TypeScript substitutes this template in exactly this case; `${CONFIGDIR}`
+# and `${configdir}` name literal paths.
+_CONFIG_DIR_EXACT = "${configDir}"
 # TypeScript's own default `exclude`, in effect whenever a config names no
 # `exclude` of its own — and a generated config that sets one replaces it.
 DEFAULT_EXCLUDE = ("node_modules", "bower_components", "jspm_packages")
 _GLOB_CHARS = re.compile(r"[*?]")
-# TypeScript's default-include wildcard: any path under a directory that is
-# neither dot-prefixed nor named node_modules.
-_WILDCARD = r"(?:(?!\.)(?!node_modules(?:/|$))[^/]+/)*(?!\.)[^/]*$"
+# TypeScript resolves a wildcard `include` without descending into a
+# dot-prefixed or node_modules directory, at any depth and in the final
+# segment too; an entry naming one (`**/.github/*`, `.hidden/*`) still
+# reaches it. The span is the guard for the directories a `**/` spans.
+_WILDCARD_SPAN = r"(?:(?!\.)(?!node_modules(?:/|$))[^/]+/)*"
+_WILDCARD = rf"{_WILDCARD_SPAN}(?!node_modules$)(?!\.)[^/]*$"
 
 
 def strip_jsonc(text: str) -> str:
@@ -301,7 +307,7 @@ def _workspace_packages(root: Path) -> list[tuple[str, Path, dict[str, Any]]]:
     return workspace_packages(root)
 
 
-def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+def _glob_to_regex(pattern: str, guarded: bool = False) -> re.Pattern[str]:
     """A tsconfig `include` or `exclude` entry as a regex over a `/`-separated
     checkout-relative path, matched as TypeScript matches it: `*` and `?` stop
     at a directory, `**/` spans any number of them (zero included), and an
@@ -310,38 +316,40 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     and member paths are normalized without it. A lone `*` or `?` never
     crosses a directory, so `src/*.ts` keeps its depth and its suffix —
     completing the entry to `**/*` would let one star span directories and
-    drop the extension."""
+    drop the extension. `guarded` is TypeScript's include resolution: a
+    wildcard never names a dot-prefixed or node_modules segment, while
+    `exclude` matching does reach those files."""
     pattern = posix_path(pattern)
     if pattern in ("", ".", "**", "**/*"):
         # `posix_path` strips a `./` prefix, so `./` arrives empty: it, a
         # bare `.` and the wildcard `**/*` all name the config's whole tree.
-        # TypeScript reads that wildcard as its default include: never a
-        # dot-prefixed or node_modules directory, though an entry naming
-        # one (`**/.github/*`, `.hidden/*`) reaches it.
-        return re.compile(_WILDCARD)
+        # TypeScript reads that wildcard as its default include.
+        return re.compile(_WILDCARD if guarded else r"(?:[^/]+/)*[^/]+$")
     _, star, _ = pattern.partition("*")
     if not star and "?" not in pattern:
         tail = "(?:.*)?$" if pattern.endswith("/") else "(?:/.*)?$"
         return re.compile(re.escape(pattern) + tail)
     if pattern.endswith("/"):
         pattern += "**/*"
+    span = _WILDCARD_SPAN if guarded else "(?:[^/]+/)*"
     out: list[str] = []
     i, n = 0, len(pattern)
     while i < n:
-        if pattern[i] == "*":
+        if pattern[i] in "*?":
+            # TypeScript's dot guard belongs to a path segment that STARTS
+            # with a wildcard: `*.ts` skips `.a.ts`, `index*.ts` reaches
+            # `index.ts`, and a `**/` span never names a dot directory.
+            if guarded and (i == 0 or pattern[i - 1] == "/") and not pattern.startswith("**", i):
+                out.append(r"(?!\.)")
             if pattern.startswith("**/", i):
-                out.append("(?:[^/]+/)*")
+                out.append(span)
                 i += 3
                 continue
             if pattern.startswith("**", i):
                 out.append(".*")
                 i += 2
                 continue
-            out.append("[^/]*")
-            i += 1
-            continue
-        if pattern[i] == "?":
-            out.append("[^/]")
+            out.append("[^/]*" if pattern[i] == "*" else "[^/]")
             i += 1
             continue
         out.append(re.escape(pattern[i]))
@@ -353,7 +361,12 @@ def _matchers(data: dict[str, Any], key: str) -> list[re.Pattern[str]]:
     patterns = data.get(key)
     if key == "exclude" and not isinstance(patterns, list):
         patterns = list(DEFAULT_EXCLUDE)
-    return [_glob_to_regex(entry) for entry in (patterns or []) if isinstance(entry, str) and entry]
+    guarded = key == "include"
+    return [
+        _glob_to_regex(entry, guarded)
+        for entry in (patterns or [])
+        if isinstance(entry, str) and entry
+    ]
 
 
 def _reaches(matchers: list[re.Pattern[str]], rel: str, files: list[str]) -> bool:
@@ -453,7 +466,7 @@ def _member_dirs(data: dict[str, Any]) -> list[re.Pattern[str]]:
     `**/*` applies only when the config names neither `files` nor `include`,
     so a `files: []` root reaches no directory and keeps only its references."""
     if "files" not in data and "include" not in data:
-        return [re.compile(_WILDCARD)]
+        return [re.compile(_WILDCARD)]  # TypeScript's default `**/*` include
     return _matchers(data, "include")
 
 
@@ -529,7 +542,7 @@ def _discover(
         entries = list(DEFAULT_EXCLUDE)
     excluded = [
         _glob_to_regex(posix_path(entry[len(_CONFIG_DIR) :].lstrip("/")))
-        if entry.lower().startswith(_CONFIG_DIR)
+        if entry.startswith(_CONFIG_DIR_EXACT)
         else _glob_to_regex(entry)
         # an empty entry names no path and is ignored, as _matchers reads it
         for entry in entries
@@ -694,7 +707,7 @@ def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None)
     for entry in [*(data.get("files") or []), *(data.get("include") or [])]:
         if not isinstance(entry, str):
             return False
-        if entry.lower().startswith(_CONFIG_DIR):
+        if entry.startswith(_CONFIG_DIR_EXACT):
             entry = str(directory) + entry[len(_CONFIG_DIR) :]
         fixed = _GLOB_CHARS.split(entry, maxsplit=1)[0]
         path = os.path.normpath(os.path.join(config.parent, fixed))
@@ -834,7 +847,7 @@ def _relocate_exclude(entry: str, base_dir: Path, config_dir: Path) -> str:
     and the generated member sits beside the config that runs it, so the
     template already means the right tree — joining it with the base's
     directory would exclude a path beside the base instead."""
-    if entry.lower().startswith(_CONFIG_DIR):
+    if entry.startswith(_CONFIG_DIR_EXACT):
         return posix_path(entry)
     return posix_path(
         os.path.normpath(os.path.relpath(os.path.join(str(base_dir), entry), config_dir))
