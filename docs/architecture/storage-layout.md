@@ -116,8 +116,9 @@ of the Postgres half. Postgres stores no vector, so a lost vector table is rebui
 by re-embedding every row at provider cost. `memory_versions` is a system of record too:
 it holds history written before a deployment's journal existed, and it is the only copy of a
 version past the journal's horizon
-([the journal](storage-authority.md#the-journal-and-the-vector-stage)). `memory_revisions`
-holds only the revisions older builds wrote, until an erasure deletes them.
+([the journal](storage-authority.md#the-journal-and-the-vector-stage)). No commit writes
+`memory_revisions` ([revision metadata](storage-authority.md#revision-metadata) says what it
+holds).
 
 `loom.memory` keeps the current text of each key in ClickHouse. It is the source of
 `memory_versions_mv`, one of the tables `insights.query` grants, and read by statements
@@ -554,13 +555,13 @@ passed. ClickHouse-only keeps the queue, its view and its reads.
 What a memory or knowledge commit owes ClickHouse stays in `memory_deliveries` and
 `knowledge_deliveries`. Those rows are the one publication path, all under the delivery
 fencing: the publication lanes send the memory deliveries, helped by a request that waits on
-a namespace's backlog ([publication](storage-authority.md#publication)), and a knowledge
-writer publishes its own delivery under the commit's token, the cell's
-`knowledge_pg_delivery` loop what is left. Nothing else writes the rows a commit owes
-ClickHouse but the `datasets` exception below; rewrites of derived rows in those tables (a
-pending-embed row's re-embed, the conflict resolver's version rows, the provider rebuild's
-table renamed in whole with writers drained) publish no commit. Under Postgres a search
-document rewrite among them commits a content delivery row that an erasure waits for
+a namespace's backlog ([publication](storage-authority.md#publication)). A knowledge writer
+publishes its own delivery under the commit's token, and the cell's `knowledge_pg_delivery`
+loop publishes what is left. Nothing else writes the rows a commit owes ClickHouse but the
+`datasets` exception below; rewrites of derived rows in those tables (a pending-embed row's
+re-embed, the conflict resolver's version rows, the provider rebuild's table renamed in
+whole with writers drained) publish no commit. Under Postgres a search document rewrite
+among them commits a content delivery row that an erasure waits for
 ([content deliveries](storage-authority.md#content-deliveries)). No staging table or queue
 is in ClickHouse. Work a revision owes ClickHouse is a target bit on its delivery row.
 
@@ -632,9 +633,10 @@ partition's merges fold the versions. No `DELETE` or mutation reaches the projec
 per expired head would queue the erasure's `ALTER TABLE ... DELETE` behind it.
 
 `pg_delivery` itself claims `publish` jobs under the delivery fencing
-(`server/core/pg_lease.py`), so each cell has one publication path per journal.
-`pg_delivery` publishes the memory journal and every head outside the knowledge plane
-that is not journaled. `knowledge_pg_delivery` publishes the knowledge commits and the
+(`server/core/pg_lease.py`), so each cell has one publication path per journal. The
+publication lanes publish the memory journal; `pg_delivery` publishes the audit outbox and
+the `publish` jobs of the heads outside the knowledge plane that are not journaled.
+`knowledge_pg_delivery` publishes the knowledge commits and the
 `knowledge_ingestions` projection of `knowledge_jobs`; wave 2 moves that projection's
 inline insert there.
 

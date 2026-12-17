@@ -387,13 +387,13 @@ the row without the fields its typed columns hold (`pg_memory.slim_row`), as a h
 
 Every reader of a revision reads the journal. No commit writes `memory_revisions` and no
 reader reads it (`tests/unit/test_journal_readers.py`): a redaction scrubs and an erasure
-deletes the rows older builds left there. A delivery points at its journal row by
-`(org, namespace, seq, committed_at)` (`pg_memory._POINTED`): a lane's claim, a parked head
-and a republish join on it. A read by range (an admission's gap, `memory.history`, a
-redaction's reach) takes the newest copy of each seq, since a drop's carry-forward copies a
-row under its seq into the current hour. The history reads (`history_target`,
-`status_before`, `revisions_at`, the moved-source refusal) read the journal, then
-ClickHouse's `memory_versions` for what the journal no longer holds, as do
+deletes the rows it holds ([revision metadata](#revision-metadata)). A delivery points at
+its journal row by `(org, namespace, seq, committed_at)` (`pg_memory._POINTED`): a lane's
+claim, a parked head and a republish join on it. A read by range (an admission's gap,
+`memory.history`, a redaction's reach) takes the newest copy of each seq, since a drop's
+carry-forward copies a row under its seq into the current hour. The history reads
+(`history_target`, `status_before`, `revisions_at`, the moved-source refusal) read the
+journal, then ClickHouse's `memory_versions` for what the journal no longer holds, as do
 `memory.history`'s held versions (`pg_memory.held_revisions`). A version the journal lacks
 was taken by a drop only when it is at or below its key's head and below the lowest revision
 of the key that the journal holds above its namespace's floor
@@ -636,7 +636,7 @@ sequenceDiagram
     W->>P: commit: refusal locks, erasure and refusal checks, judge (generations, heads), gap check, head recheck, guarded write (generation, head, journal row, staged vectors, delivery, idempotency)
     P-->>W: committed (seq, delivery unsent and due 50 ms later)
     Note over W: answers, or waits for its publication
-    L->>P: claim every due delivery (next token, lease)
+    L->>P: claim due deliveries (up to a batch; next token, lease)
     L->>C: one insert per table for the pass's claims
     L->>P: clear the delivered targets under the claim's token
 ```

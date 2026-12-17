@@ -663,8 +663,9 @@ Reads that found earlier writes not yet in ClickHouse waited past
 `LOOM_PG_PROJECTION_WAIT_MS` and answered 503 `PROJECTION_BEHIND`, for 5 minutes running
 ([pipeline SLOs](monitoring.md#pipeline-slos)).
 
-First step: ClickHouse reachability, then `loom.pg.backlog` and the `pg_delivery` worker's
-passes. The ops that waited, with the alert's job:
+First step: ClickHouse reachability, then `loom.pg.backlog` and the publication lanes:
+LoomPublishLaneUnheld, the lane slot rows in `loom.leases` and the `slots not checked`
+warning. The ops that waited, with the alert's job:
 
 ```promql
 sum by (loom_operation) (increase(
@@ -702,12 +703,15 @@ then ClickHouse reachability. In `GET /v1/health?include=postgres`,
 
 ## LoomDeliveryParked
 
-A delivery or a task event is parked for 5 minutes: ClickHouse kept refusing it, or a
-delivery has nothing to send.
+A delivery or a task event is parked for 5 minutes: ClickHouse kept refusing it, a restore
+reconcile holds a knowledge delivery, or a delivery has nothing to send.
 
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
-`parked_deliveries` in `GET /v1/health?include=postgres`. A delivery parked with
+`parked_deliveries` and `parked_knowledge_deliveries` in `GET /v1/health?include=postgres`.
+A knowledge delivery held with `held by loom reconcile` stays parked until a reconcile run
+completes: with none running, run it again whole
+([restoring one store](backup-and-recovery.md#restoring-one-store)). A delivery parked with
 `payload cleared, nothing to send` stays parked, and keeps this alert firing, until its row
 is deleted ([parked deliveries](postgres.md#what-the-boot-checks)). With
 `source="task_outbox"` it is a task event, logged by the `task_event_send` worker with its
