@@ -456,17 +456,19 @@ class SkillGetOutput(BaseModel):
     # against this build's registry.
     operations: list[SkillOperation] = Field(default_factory=list)
     # Why the answered draft may have nobody to publish it: `sign_in_off` (the server
-    # runs without sign-in, so no caller is a person) or `no_other_admin` (you may not
-    # publish it, and no admin grant on the namespace names someone else who may: other
-    # than `contributors` where the namespace's review rule is on, other than you where
-    # it is off). Read from grants only: an org administrator, or a token that carries
-    # the admin role, can still publish. Empty when someone may publish it and for a
-    # revision that is no draft; a later build may answer a code not named here.
+    # runs without sign-in and this call carries no token, so it is no person) or
+    # `no_other_admin` (you may not publish it, and no admin grant on the namespace other
+    # than a service account's names someone else who may: other than `contributors`
+    # where the namespace's review rule is on, other than you where it is off). Read
+    # from your role, the review rule and the grants: an org administrator, or a token
+    # that carries the admin role, can still publish. Empty when someone may publish it,
+    # when the rule could not be read and for a revision that is no draft; a later
+    # build may answer a code not named here.
     no_publisher: str = ""
     # True when you may publish the answered draft yourself, also if you contributed to
-    # it: you administer the namespace as a person with a token of your own and its
-    # review rule is `off`, or you are the one user of a single-user server. False for a
-    # revision that is no draft.
+    # it: you administer the namespace as a person and its review rule is `off`, so you
+    # publish it signed in as yourself, whatever token this call carries; or you are the
+    # one user of a single-user server. False for a revision that is no draft.
     self_publish: bool = False
     # Whether the answered revision's text was copied from another namespace's skill
     # by `skill.fork`, or was saved over such a copy; false for a built-in and when no
@@ -581,19 +583,20 @@ class SkillSaveOutput(BaseModel):
     # On a conflict, the skill's latest revision; otherwise None.
     current: SkillCurrent | None = None
     # Why the draft this call stored may have nobody to publish it: `sign_in_off` (the
-    # server runs without sign-in, so no caller is a person) or `no_other_admin` (you
-    # may not publish it, and no admin grant on the namespace names someone else who
-    # may: other than the draft's contributors where the namespace's review rule is on,
-    # other than you where it is off). Read from grants only: an org administrator, or
-    # a token that carries the admin role, can still publish. Empty when someone may
-    # publish it and when nothing was stored; a later build may answer a code not named
-    # here.
+    # server runs without sign-in and this call carries no token, so it is no person) or
+    # `no_other_admin` (you may not publish it, and no admin grant on the namespace other
+    # than a service account's names someone else who may: other than the draft's
+    # contributors where the namespace's review rule is on, other than you where it is
+    # off). Read from your role, the review rule and the grants: an org administrator,
+    # or a token that carries the admin role, can still publish. Empty when someone may
+    # publish it, when the rule could not be read and when nothing was stored; a later
+    # build may answer a code not named here.
     no_publisher: str = ""
     # True when you may publish the draft this call stored yourself: you administer the
-    # namespace as a person with a token of your own and its review rule is `off`, or
-    # you are the one user of a single-user server. You publish it from the dashboard,
-    # the CLI or an SDK (`skill.decide`), never over an agent's tool connection. False
-    # when nothing was stored.
+    # namespace as a person and its review rule is `off`, or you are the one user of a
+    # single-user server. You publish it signed in as yourself, from the dashboard, the
+    # CLI or an SDK (`skill.decide`), never over an agent's tool connection or with a
+    # token made for another. False when nothing was stored.
     self_publish: bool = False
     # Up to 3 subjects of the namespace's admin grants, other than you, who may publish
     # the draft this call stored; empty when the grants name none or were not read, and

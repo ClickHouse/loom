@@ -158,7 +158,7 @@ def names_other_evidence(state: SkillState, entries: Iterable[Entry]) -> bool:
 
 def no_publisher(sign_in_required: bool, other_admin_grants: int) -> str:
     """Why a draft may have nobody to publish it; empty when someone may. A publish
-    needs a person: without sign-in no caller is one. With it, it needs an
+    needs a person: without sign-in a call without a token is none. Else it needs an
     administrator: `other_admin_grants` counts the live admin grants of the namespace
     that name someone who may publish it other than the caller. The code is a hint
     read from grants: `planned` and the reviewer rule alone decide a publish."""
@@ -191,13 +191,14 @@ def draft_next(
 ) -> str:
     """What happens to a draft a call stored, in two sentences: it is not served, and who
     may publish it, from the hint (`no_publisher`, `self_publish`, `publishers`). Over an
-    agent's tool connection (`agent`) a self-publish is left to the person, as the
-    server cannot tell their CLI or SDK call from one an agent sends with their token."""
+    agent's tool connection, or with a token that is not the person's own (`agent`), a
+    self-publish is left to the person: that call is not theirs to publish from, and an
+    agent may have sent it."""
     saved = "The draft is not served until it is published."
     if code == SIGN_IN_OFF:
         return (
-            "The draft is not served, and nobody can publish it: the server runs without "
-            "sign-in, so no caller is a person."
+            "The draft is not served, and nobody can publish it without a token: the "
+            "server runs without sign-in, so a call without one is no person."
         )
     if self_publish and agent:
         return (

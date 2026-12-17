@@ -131,6 +131,28 @@ async def test_an_admin_keeps_its_own_capture_without_attesting(
     assert _audited(desk) == [("memory.proposal_accept", "k", True)]
 
 
+async def test_an_admin_keeps_its_own_capture_on_its_own_call_reading_no_rule(
+    desk: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an administrator keeping the capture it wrote, on its own call, reads
+    the namespace's review rule, so a rule that cannot be read refuses a keep it does not
+    decide."""
+    from server.core.errors import OverloadedError
+    from server.memory.app import review_routes
+    from tests.unit.principals import over_http
+
+    async def unread(*_a: Any) -> bool:
+        raise OverloadedError("the namespace's review rule could not be read")
+
+    monkeypatch.setattr(review_routes, "rule_on", unread)
+    own_namespace(monkeypatch, True)
+    await _seed(desk, _row(1, "k", "a fact", actor="human:alice"))
+    with over_http():
+        [out] = await _decide(ALICE, "accept", {"k": "a fact"}, desk)
+    assert (out.decided, out.status) == (True, "active")
+    assert _audited(desk) == [("memory.proposal_accept", "k", True)]
+
+
 async def test_a_writer_keeps_drops_and_reopens_its_captures(
     desk: _Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:

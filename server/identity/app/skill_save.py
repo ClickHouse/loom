@@ -54,6 +54,7 @@ from server.identity.api.models_skills import (
 from server.identity.app import skill_evidence
 from server.identity.app.caller_home import is_memory_home
 from server.identity.app.namespace_kinds import kind_map
+from server.identity.app.reviewers import own_token
 from server.identity.app.skill_publishers import publishing_of
 from server.identity.app.skills import asks_to_be_listed, checked, notes
 from server.identity.domain.skill_decide import EVIDENCE, draft_next, names_other_evidence
@@ -278,7 +279,8 @@ async def save_files(
             self_publish=hint.self_publish,
             publishers=hint.publishers,
             more=hint.more,
-            agent=invocation.call_transport() == "mcp",
+            agent=invocation.call_transport() == "mcp"
+            or (auth is not None and not own_token(auth)),
         ),
     )
 

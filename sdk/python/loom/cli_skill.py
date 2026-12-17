@@ -1742,7 +1742,9 @@ def _unserved_lines(names: list[str]) -> list[str]:
     return [head, *(f"  {name}" for name in names)]
 
 
-def decision_plan(decision: str, answer: dict[str, Any], judged: object) -> dict[str, Any] | None:
+def decision_plan(
+    decision: str, answer: dict[str, Any], judged: dict[str, Any] | str | None
+) -> dict[str, Any] | None:
     """What a decision would do: from a read of the skill (`answer`), the revision, its
     hash and author and the state now; from the server's dry run of the decision
     (`judged`: its answer, or the message of the refusal it would get), the state after
@@ -1808,7 +1810,7 @@ async def _preview(
     asked: dict[str, Any],
     sent: dict[str, Any],
     namespace: str,
-) -> tuple[dict[str, Any], object] | None:
+) -> tuple[dict[str, Any], dict[str, Any] | str | None] | None:
     """The read of the skill and the server's dry run of the decision, in one session:
     the dry run's answer, or the message of the refusal it would get (None when the read
     found nothing). None, said on standard error, when the server does not serve

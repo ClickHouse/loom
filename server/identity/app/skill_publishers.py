@@ -21,6 +21,7 @@ import logging
 from collections.abc import Sequence
 from typing import NamedTuple
 
+from server.auth import context
 from server.auth.authz import CachedGate
 from server.auth.single_user import reachable_only_locally, single_user_person
 from server.identity.app import reviewers
@@ -57,30 +58,22 @@ async def _caller(org: str, namespace: str) -> tuple[str, bool]:
     return auth.subject, await CachedGate(auth, org).admits(namespace, Role.ADMIN)
 
 
-async def _rule_on(org: str, namespace: str) -> bool:
-    """The namespace's review rule; on when it cannot be read, which names the fewest
-    publishers."""
-    try:
-        return await review_routes.rule_on(org, namespace)
-    except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
-        log.warning("skill: the review rule of %s/%s was not read: %r", org, namespace, e)
-        return True
-
-
 async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -> Publishing:
     """Who may publish a draft of `namespace` that `contributors` saved, for the caller.
 
-    Without sign-in no grant is read: the one user of a server only this machine reaches
-    publishes its own drafts (from the dashboard, the CLI or an SDK, without a token:
-    `reviewers.Reviewer.single_user`), and on any other server no caller is a person.
-    With it, the caller's person publishes it themselves where the rule is off and they
-    administer the namespace: signed in as themselves, from the dashboard, the CLI or an
-    SDK, whatever token this call carries (`reviewers.own_call` judges the publish). They
-    publish it as a reviewer where they administer it as a person and saved none of it
-    (their subject alone is compared: no alias is read). The grants named are those of
-    others than the contributors where the rule is on, and of others than the caller
-    where it is off."""
-    if not settings.auth_actually_required():
+    Without sign-in a call without a token reads no grant: the one user of a server only
+    this machine reaches publishes its own drafts (from the dashboard, the CLI or an SDK:
+    `reviewers.Reviewer.single_user`), and on any other server that call is no person.
+    A call with a token, with sign-in or without it, is judged by its person: they
+    publish it themselves where the rule is off and they administer the namespace,
+    signed in as themselves, from the dashboard, the CLI or an SDK, whatever token this
+    call carries (`reviewers.own_call` judges the publish). They publish it as a reviewer
+    where they administer it as a person and saved none of it (their subject alone is
+    compared: no alias is read). The grants named are those of others than the
+    contributors where the rule is on, and of others than the caller where it is off.
+    A rule that cannot be read leaves the answer empty, as grants that cannot be read
+    leave it without names."""
+    if not settings.auth_actually_required() and context.current_auth() is None:
         single_user = settings.effective_identity_provider() == "single-user"
         if single_user and reachable_only_locally():
             return Publishing(self_publish=bool(single_user_person()))
@@ -90,7 +83,11 @@ async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -
     except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
         log.warning("skill: the role of the caller on %s/%s was not read: %r", org, namespace, e)
         subject, admin = "", False
-    rule_on = await _rule_on(org, namespace)
+    try:
+        rule_on = await review_routes.rule_on(org, namespace)
+    except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
+        log.warning("skill: the review rule of %s/%s was not read: %r", org, namespace, e)
+        return Publishing()
     self_publish = admin and not rule_on
     reviews = admin and reviewers.independent({subject.casefold()}, contributors)
     excluding = list(contributors) if rule_on else [subject] if subject else []

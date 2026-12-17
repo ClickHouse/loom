@@ -116,8 +116,8 @@ Copy another namespace's published skill into this namespace as its next draft.
 | `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names, as `skill.check` reports them. |
 | `current` | `SkillCurrent \| None` | On a conflict, the skill's latest revision; otherwise None. |
-| `no_publisher` | `str` | Why the draft this call stored may have nobody to publish it: `sign_in_off` (the server runs without sign-in, so no caller is a person) or `no_other_admin` (you may not publish it, and no admin grant on the namespace names someone else who… |
-| `self_publish` | `bool` | True when you may publish the draft this call stored yourself: you administer the namespace as a person with a token of your own and its review rule is `off`, or you are the one user of a single-user server. |
+| `no_publisher` | `str` | Why the draft this call stored may have nobody to publish it: `sign_in_off` (the server runs without sign-in and this call carries no token, so it is no person) or `no_other_admin` (you may not publish it, and no admin grant on the… |
+| `self_publish` | `bool` | True when you may publish the draft this call stored yourself: you administer the namespace as a person and its review rule is `off`, or you are the one user of a single-user server. |
 | `publishers` | `list[str]` | Up to 3 subjects of the namespace's admin grants, other than you, who may publish the draft this call stored; empty when the grants name none or were not read, and when nothing was stored. |
 | `next` | `str` | What happens to the draft this call stored, in words: it is not served until it is published, and who may publish it. |
 | `forked_from` | `SkillForkedFrom \| None` | The original's revision the call read, as `{namespace, name, revision, content_sha256}`, whether or not the call stored a revision. |
@@ -168,8 +168,8 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `contributors` | `list[str]` | Everyone who saved part of the answered revision's unpublished text: each saver's subject and the principal that created its token. |
 | `open_draft` | `SkillOpenDraft \| None` | The latest revision when no decision names it; None when the skill has no open draft, and for a caller who may not write to the namespace. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the answered revision named when it was saved, against this build's registry. |
-| `no_publisher` | `str` | Why the answered draft may have nobody to publish it: `sign_in_off` (the server runs without sign-in, so no caller is a person) or `no_other_admin` (you may not publish it, and no admin grant on the namespace names someone else who may… |
-| `self_publish` | `bool` | True when you may publish the answered draft yourself, also if you contributed to it: you administer the namespace as a person with a token of your own and its review rule is `off`, or you are the one user of a single-user server. |
+| `no_publisher` | `str` | Why the answered draft may have nobody to publish it: `sign_in_off` (the server runs without sign-in and this call carries no token, so it is no person) or `no_other_admin` (you may not publish it, and no admin grant on the namespace other… |
+| `self_publish` | `bool` | True when you may publish the answered draft yourself, also if you contributed to it: you administer the namespace as a person and its review rule is `off`, so you publish it signed in as yourself, whatever token this call carries; or you… |
 | `forked` | `bool` | Whether the answered revision's text was copied from another namespace's skill by `skill.fork`, or was saved over such a copy; false for a built-in and when no revision is answered. |
 | `forked_from` | `SkillForkedFrom \| None` | The original of a forked revision, as `{namespace, name, revision, content_sha256}`; None unless `forked` is true and the caller may read the original's namespace. |
 | `evidence_count` | `int` | With `include_evidence`: how many runs and memories the answered revision names as what it was built from; 0 without the flag and for a built-in. |
@@ -238,8 +238,8 @@ Save a skill folder as the next draft revision of the namespace's skill.
 | `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names, as `skill.check` reports them. |
 | `current` | `SkillCurrent \| None` | On a conflict, the skill's latest revision; otherwise None. |
-| `no_publisher` | `str` | Why the draft this call stored may have nobody to publish it: `sign_in_off` (the server runs without sign-in, so no caller is a person) or `no_other_admin` (you may not publish it, and no admin grant on the namespace names someone else who… |
-| `self_publish` | `bool` | True when you may publish the draft this call stored yourself: you administer the namespace as a person with a token of your own and its review rule is `off`, or you are the one user of a single-user server. |
+| `no_publisher` | `str` | Why the draft this call stored may have nobody to publish it: `sign_in_off` (the server runs without sign-in and this call carries no token, so it is no person) or `no_other_admin` (you may not publish it, and no admin grant on the… |
+| `self_publish` | `bool` | True when you may publish the draft this call stored yourself: you administer the namespace as a person and its review rule is `off`, or you are the one user of a single-user server. |
 | `publishers` | `list[str]` | Up to 3 subjects of the namespace's admin grants, other than you, who may publish the draft this call stored; empty when the grants name none or were not read, and when nothing was stored. |
 | `next` | `str` | What happens to the draft this call stored, in words: it is not served until it is published, and who may publish it. |
 

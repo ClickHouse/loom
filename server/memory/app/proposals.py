@@ -473,14 +473,17 @@ async def decide(
 async def _accepts_own(org: str, namespace: str, decider: Decider, picked: dict[str, Any]) -> bool:
     """Whether the reviewer accepts the proposals they made (`reviewers.reviews_own`):
     asked only of a person's own call when a picked row names the reviewer as its
-    proposer, so any other acceptance reads no rule."""
+    proposer, so any other acceptance reads no rule. The captures the caller keeps as
+    their writer (`_refusal`'s `mine`) need no rule, and are left out."""
     reviewer = decider.reviewer
     if reviewer is None or not reviewer.own_call:
         return False
     proposers = {
         subject_of(actor)
         for row in picked.values()
-        if not isinstance(row, DecideResult) and is_valid_actor(actor := str(row.actor or ""))
+        if not isinstance(row, DecideResult)
+        and is_valid_actor(actor := str(row.actor or ""))
+        and not (decider.own_actor and actor == decider.own_actor and is_capture(row))
     }
     if all(reviewer.independent_of({proposer}) for proposer in proposers):
         return False

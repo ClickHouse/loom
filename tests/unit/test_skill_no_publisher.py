@@ -72,13 +72,16 @@ def test_no_publisher_is_pure_and_total() -> None:
 async def test_save_answers_sign_in_off_without_sign_in(
     store: Skills, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the code is empty on a server without sign-in that others reach, or
-    when a grants statement is issued there."""
+    """Fails when the code is empty for a call without a token on a server without
+    sign-in that others reach, or a grants statement is issued for it; or when a call
+    with a token there, whose person may publish, is told that nobody can."""
     single_user.serve(monkeypatch, bind_host="0.0.0.0")
-    out = await _save(ALICE)
+    out = await _save(None)
     assert (out.written, out.no_publisher) == (True, SIGN_IN_OFF)
-    assert (await _get(ALICE, 1)).no_publisher == SIGN_IN_OFF
+    assert (await _get(None, 1)).no_publisher == SIGN_IN_OFF
     assert store.admins_asked == []
+    got = await _get(ADA, 1)
+    assert (got.no_publisher, got.self_publish) == ("", True)
 
 
 async def test_the_single_user_of_a_local_server_is_answered_no_code(
@@ -88,16 +91,16 @@ async def test_the_single_user_of_a_local_server_is_answered_no_code(
     own drafts, is told that nobody can or is not told they may, when a caller with a
     token, who is not that user, is told they may, or when a grant is read for it."""
     single_user.serve(monkeypatch)
-    out = await _save(ALICE)
-    assert (out.written, out.no_publisher, out.self_publish) == (True, "", False)
-    assert (await _get(ALICE, 1)).no_publisher == ""
     with single_user.from_peer():
-        you = await _save(None, "two", 1)
+        you = await _save(None)
         assert (you.written, you.no_publisher, you.self_publish) == (True, "", True)
-        assert (await _get(None, 2)).self_publish
+        assert (await _get(None, 1)).self_publish
     # Outside the HTTP op transport, as over an agent's tool connection, they may not.
-    assert not (await _get(None, 2)).self_publish
+    assert not (await _get(None, 1)).self_publish
     assert store.admins_asked == []
+    # A token is judged by its person, who is not that user.
+    out = await _save(ALICE, "two", 1)
+    assert (out.written, out.no_publisher, out.self_publish) == (True, "", False)
 
 
 async def test_the_count_excludes_the_revisions_contributors_whatever_their_case(
@@ -233,6 +236,12 @@ async def test_get_is_answered_when_the_grants_read_fails(store: Skills) -> None
 
 ADA = principal("admin", subject="ada@example.com", service_account=False)
 TOM = "tom@example.com"
+# What a save tells a caller that may be an agent holding the person's token.
+LEAVE_IT = (
+    "The draft is not served until it is published. The person whose token saved it may "
+    "publish it themselves, from the dashboard, the CLI or an SDK, after reading it: tell "
+    "them, and do not publish it for them."
+)
 
 
 async def test_an_administrator_publishes_their_own_draft_where_the_rule_is_off(
@@ -272,11 +281,29 @@ async def test_a_sole_administrator_on_another_clients_sign_in_is_told_to_publis
     with invocation.bind({"transport": "mcp"}):
         out = await _save(elsewhere)
     assert (out.no_publisher, out.self_publish, out.publishers) == ("", True, [])
-    assert out.next == (
-        "The draft is not served until it is published. The person whose token saved it "
-        "may publish it themselves, from the dashboard, the CLI or an SDK, after reading "
-        "it: tell them, and do not publish it for them."
-    )
+    assert out.next == LEAVE_IT
+
+
+async def test_a_save_on_a_token_not_the_persons_own_leaves_the_publish_to_them(
+    store: Skills,
+) -> None:
+    """Fails when a save over the HTTP op transport on a token that is not the person's
+    own, one made from another token or another client's sign-in, is told that its
+    caller may publish the draft, or a save on their own token is not."""
+    from tests.unit.principals import over_http
+
+    store.admins = ["ada@example.com"]
+    made = dataclasses.replace(ADA, creator="tom@example.com")
+    elsewhere = dataclasses.replace(ADA, session_id="another-client", first_party=False)
+    with over_http():
+        said = [
+            (await _save(auth, body, expected)).next
+            for expected, (auth, body) in enumerate(
+                [(made, "one"), (elsewhere, "two"), (ADA, "three")]
+            )
+        ]
+    assert said[:2] == [LEAVE_IT, LEAVE_IT]
+    assert " You may publish it yourself from the dashboard, " in said[2]
 
 
 async def test_under_the_rule_the_author_is_told_who_else_publishes(store: Skills) -> None:
@@ -307,13 +334,19 @@ async def test_a_reader_who_may_publish_is_answered_no_code(store: Skills) -> No
     assert (await _get(BOB, 1)).no_publisher == NO_OTHER_ADMIN
 
 
-async def test_an_unread_rule_names_the_fewest_publishers(store: Skills) -> None:
-    """Fails when a review rule that could not be read fails the save, or lets the
-    author read that they may publish their own draft."""
+async def test_an_unread_rule_leaves_the_hint_empty(store: Skills) -> None:
+    """Fails when a review rule that could not be read fails the save, or the answer
+    still says who may publish the draft, or that nobody may."""
     store.rule_fails = True
     store.admins = ["ada@example.com"]
     out = await _save(ADA)
-    assert out.written and (out.no_publisher, out.self_publish) == (NO_OTHER_ADMIN, False)
+    assert out.written
+    assert (out.no_publisher, out.self_publish, out.publishers) == ("", False, [])
+    assert out.next.endswith(
+        f" An administrator of {NAMESPACE} publishes it from the dashboard, the CLI or an "
+        "SDK; an agent's tool connection does not publish."
+    )
+    assert store.admins_asked == []
 
 
 def test_the_next_sentence_names_up_to_three_and_says_when_there_are_more() -> None:
@@ -337,8 +370,8 @@ def test_the_next_sentence_names_up_to_three_and_says_when_there_are_more() -> N
         publishers=["a", "b", "c"], more=True
     )
     assert said(code=SIGN_IN_OFF) == (
-        "The draft is not served, and nobody can publish it: the server runs without "
-        "sign-in, so no caller is a person."
+        "The draft is not served, and nobody can publish it without a token: the server "
+        "runs without sign-in, so a call without one is no person."
     )
     assert said().endswith(
         " An administrator of team publishes it from the dashboard, "
