@@ -129,7 +129,6 @@ _DECISION = "decision.record"
 
 # The changes that take statements off the path, with the release each lands in.
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
-_GRANTS = ("grants read from Postgres", "N+1")
 _HEADS = ("document heads in Postgres", "N+2")
 _RECORD_HEADS = ("record heads in Postgres", "N")
 
@@ -164,14 +163,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # What a user erasure reads of the user's identity and documents.
     *_allowed(
         (_USER_ERASURE,),
-        _seq("erasure.store.steps_principals.rewrite_live_rows", "collections"),
-        _GRANTS,
-    ),
-    *_allowed(
-        (_USER_ERASURE,),
         [
-            "final:collections",
-            "final:principal_groups",
             *_seq("auth.aliases.spellings", "namespaces"),
         ],
         _SETTINGS,

@@ -102,6 +102,7 @@ from server.core import (
     pg_code_repos,
     pg_cursors,
     pg_grants,
+    pg_groups,
     pg_registry,
     usage_counts,
 )
@@ -2064,10 +2065,11 @@ async def delete_pg_run_claims_by_user(org: str, user_id: str) -> int:
     return await _erase_run_claims(org, None, user_id)
 
 
-# A user's access heads: the grants naming the user and the registry rows of the collections
-# they made. Each function commits its last write with the step's mark, in the transaction
-# that bumps the org's generations; the ClickHouse step of the same name without `pg_`
-# erases what ClickHouse holds (`server.erasure.store.steps_principals`).
+# A user's access heads: the grants naming the user, the groups that list them, and the
+# registry and tree rows of the collections they made. Each function commits its last write
+# with the step's mark, in the transaction that bumps the org's generations; the ClickHouse
+# step of the same name without `pg_` erases what ClickHouse holds
+# (`server.erasure.store.steps_principals`).
 
 
 async def delete_pg_grants_by_user(org: str, user_id: str) -> int:
@@ -2093,6 +2095,20 @@ async def _rewrite_registry(org: str, where: str, sets: str, arg: str) -> int:
     return len(rewritten)
 
 
+async def pg_groups_of_user(org: str, user_id: str) -> list[str]:
+    """The live groups of the head that list the user."""
+    return await pg_groups.member_groups(org, "user:" + user_id)
+
+
+async def mark_pg_step(org: str) -> None:
+    """The step's mark alone, for a step whose writes each commit in a transaction of their
+    own: after the last, so a copy restored from between two of them lacks it."""
+    if pg.unstorable(org):
+        return
+    async with pg.transaction() as conn:
+        await _mark_step(conn, org)
+
+
 async def retire_pg_personal_collection_by_user(org: str, user_id: str) -> int:
     """The user's personal collection out of the registry head, and the user's id off its
     row."""
@@ -2105,23 +2121,29 @@ async def retire_pg_personal_collection_by_user(org: str, user_id: str) -> int:
 
 
 async def pg_collections_created_by(org: str, user_id: str) -> list[str]:
-    """The collections whose registry head row names the user as their creator."""
+    """The collections whose registry or tree head row names the user as their creator (a
+    create cut short has the second without the first)."""
+    principal = "user:" + user_id
     rows = await pg_registry.select(
-        ["namespace"],
-        "org = $1 AND kind = 'collection' AND owner_email = $2",
-        org,
-        "user:" + user_id,
-        order=["namespace"],
+        ["namespace"], "org = $1 AND kind = 'collection' AND owner_email = $2", org, principal
     )
-    return [str(r["namespace"]) for r in rows]
+    tree = await pg_groups.owned(org, principal)
+    return sorted({*tree, *(str(r["namespace"]) for r in rows)})
 
 
 async def forget_pg_collection_owner_by_user(org: str, user_id: str) -> int:
-    """Blank the user as the creator of the collections they made in the registry head. The
-    collections stay."""
-    return await _rewrite_registry(
-        org, "kind = 'collection' AND owner_email = $2", "owner_email = ''", "user:" + user_id
-    )
+    """Blank the user as the creator of the collections they made in the tree head and the
+    registry head. The collections stay. Returns the rows rewritten in both."""
+    if pg.unstorable((org, user_id)):
+        return 0
+    principal = "user:" + user_id
+    async with grant_cache.writing() as w:
+        tree = await pg_groups.forget_owner(w, org, principal)
+        forgotten = await pg_registry.rewrite(
+            w, org, "kind = 'collection' AND owner_email = $2", "owner_email = ''", principal
+        )
+        await _mark_step(w.conn, org)
+    return tree + len(forgotten)
 
 
 # A page of a scope's conversation thread heads deleted, picked in key order and locked:
@@ -3053,6 +3075,20 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "no memory or document content. A user erasure deletes the user's own rows and "
         "rewrites the rows it issued (`pg_grants.revoke`), and it is deleted with the org."
     ),
+    "loom.principal_groups": (
+        "a SCIM group's id, display name and external id; no memory or document content. "
+        "Deleted with the org."
+    ),
+    "loom.principal_group_members": (
+        "which user a SCIM group lists: a group id and a principal; no memory or document "
+        "content. A user erasure deletes the user's rows (`pg_groups.remove_member`), and "
+        "they are deleted with the org."
+    ),
+    "loom.collections": (
+        "each collection's parent in its org's tree and the principal that created it; no "
+        "memory or document content. A user erasure blanks the user as a creator "
+        "(`pg_collections.forget_owner`), and it is deleted with the org."
+    ),
     "loom.code_repos": (
         "the repository registry's head: a repository entry a person added (GitHub "
         "owner/name, branch, join rule, a sealed fetch token), deployment configuration "
@@ -3269,12 +3305,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
 # document sources, push setup, mirrors, pending source retirements, record heads, jobs,
 # learnings queue, thread heads, working-memory blocks, conflict allowlist pairs, shared
-# heads, context offload heads or grants live in, which the in-use check reads, each with
-# the condition that makes its row hold the name ('' for every row). A redaction's row is
-# not among them: it would hold the namespace in use for the journal's horizon after its
-# last memory went. The journal is: a namespace whose memories all left their heads holds
-# its revisions there alone, and a read of it plans and locks every hourly partition
-# (storage-authority.md, "The journal and the vector stage").
+# heads, context offload heads, grants or collection tree rows live in, which the in-use
+# check reads, each with the condition that makes its row hold the name ('' for every
+# row). A redaction's row is not among them: it would hold the namespace in use for the
+# journal's horizon after its last memory went. The journal is: a namespace whose memories
+# all left their heads holds its revisions there alone, and a read of it plans and locks
+# every hourly partition (storage-authority.md, "The journal and the vector stage").
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
@@ -3311,6 +3347,7 @@ PG_IN_USE_TABLES: dict[str, str] = {
     "loom.shared_current": "",
     "loom.context_offloads": "",
     "loom.namespace_grants": " AND " + LIVE_GRANT,
+    "loom.collections": " AND NOT deleted",
 }
 
 # The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
@@ -3334,12 +3371,14 @@ PG_IN_USE_LIVE: dict[str, tuple[str, str]] = {
 }
 # The tables of PG_IN_USE_TABLES whose ClickHouse legs the in-use check leaves out, because
 # Postgres takes their writes and their ClickHouse rows go stale. A source retired in
-# Postgres stays `active` in ClickHouse, a forgotten mirror stays not `deleted` and a grant
-# revoked in Postgres stays live in its frozen ClickHouse row, so those legs would keep a
-# freed name in use. Every push setup ClickHouse holds is one the first boot copied, so its
-# leg would only repeat what Postgres answers. A table moved to Postgres joins this set when
-# its ClickHouse leg would do no more than that.
-PG_IN_USE_FROZEN = frozenset({_SOURCES, _PUSH, _MIRRORS, "loom.namespace_grants"})
+# Postgres stays `active` in ClickHouse, a forgotten mirror stays not `deleted`, and a grant
+# revoked or a collection deleted in Postgres stays live in its frozen ClickHouse row, so
+# those legs would keep a freed name in use. Every push setup ClickHouse holds is one the
+# first boot copied, so its leg would only repeat what Postgres answers. A table moved to
+# Postgres joins this set when its ClickHouse leg would do no more than that.
+PG_IN_USE_FROZEN = frozenset(
+    {_SOURCES, _PUSH, _MIRRORS, "loom.namespace_grants", "loom.collections"}
+)
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
@@ -3349,10 +3388,11 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     definition, an original's catalog row or upload record, an active document source, a
     push setup, a live mirror, a pending source retirement, a record head, a job, a learning
     candidate or supporter, a task, a conversation thread head, a working-memory block, a
-    conflict allowlist pair, a live repository entry, a live grant, a shared head or a
-    context offload head of (org, namespace): one committed but not yet delivered to
-    ClickHouse is in no census table there, a block, a pair or an offload head, never sent
-    there, is in none, and a grant's ClickHouse row is frozen (`PG_IN_USE_FROZEN`).
+    conflict allowlist pair, a live repository entry, a live grant, a live tree row, a shared
+    head or a context offload head of (org, namespace): one committed but not yet delivered
+    to ClickHouse is in no census table there, a block, a pair or an offload head, never
+    sent there, is in none, and a grant's or a tree row's ClickHouse row is frozen
+    (`PG_IN_USE_FROZEN`).
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
     passed: the head reads empty before."""
@@ -3368,14 +3408,14 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
 
 
 async def pg_holds_org(org: str) -> bool:
-    """Whether the Postgres authority holds a registry row of `org` or a row, live or not,
-    of a table of `PG_IN_USE_TABLES`, a grant among them: one committed but not yet
-    delivered to ClickHouse makes the org taken there too. A head of `PG_IN_USE_LIVE` is
+    """Whether the Postgres authority holds a registry row or a group of `org` or a row, live
+    or not, of a table of `PG_IN_USE_TABLES`, a grant or a tree row among them: one
+    committed but not yet delivered to ClickHouse makes the org taken there too. A head of `PG_IN_USE_LIVE` is
     left out: `org_in_use` reads its mirror in ClickHouse, which waits for the org's
     undelivered entries."""
     if not pg.enabled() or pg.unstorable(org):
         return False
-    tables = ("loom.namespaces", *PG_IN_USE_TABLES)
+    tables = ("loom.namespaces", "loom.principal_groups", *PG_IN_USE_TABLES)
     branches = [f"(SELECT 1 FROM {t} WHERE org = $1 LIMIT 1)" for t in tables]
     row = await pg.fetchrow(" UNION ALL ".join(branches) + " LIMIT 1", org)
     return row is not None
@@ -3725,13 +3765,19 @@ _STEP_ONLY = {
     _EXCLUSIONS: ("pg_knowledge_sources.retire", "true"),
 }
 # The rows each user access step changes, dated by their last write, and what `$2` binds:
-# the user as a principal, or the name of their personal collection. A grant's version is
-# its writer's clock in nanoseconds. A registry row's `updated_at` is cut to whole seconds,
-# so one written in the second `$3` names counts.
+# the user as a principal, or the name of their personal collection. A grant's, a group's
+# or a tree row's version is its writer's clock in nanoseconds. A registry row's
+# `updated_at` is cut to whole seconds, so one written in the second `$3` names counts.
 _ACCESS_WRITES = {
     "pg_grants.revoke": (
         "SELECT count(*) FROM loom.namespace_grants WHERE org = $1"
         " AND (subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3",
+        "principal",
+    ),
+    "pg_groups.remove_member": (
+        "SELECT count(*) FROM loom.principal_group_members m JOIN loom.principal_groups g"
+        " ON g.org = m.org AND g.group_id = m.group_id WHERE m.org = $1 AND m.member = $2"
+        " AND NOT g.deleted AND to_timestamp(g.version / 1e9) > $3",
         "principal",
     ),
     "pg_personal.retire": (
@@ -3740,8 +3786,9 @@ _ACCESS_WRITES = {
         "personal",
     ),
     "pg_collections.forget_owner": (
-        "SELECT count(*) FROM loom.namespaces WHERE org = $1 AND kind = 'collection'"
-        " AND owner_email = $2 AND updated_at >= $3",
+        "SELECT (SELECT count(*) FROM loom.namespaces WHERE org = $1 AND kind = 'collection'"
+        " AND owner_email = $2 AND updated_at >= $3) + (SELECT count(*) FROM loom.collections"
+        " WHERE org = $1 AND owner = $2 AND to_timestamp(version / 1e9) > $3)",
         "principal",
     ),
 }
@@ -3768,9 +3815,9 @@ async def pg_written_after(
     that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
     again would delete that was written then. A user's learnings step also takes the org's
     curator drafts whose report is gone, whatever the user id, so those proposed or decided
-    since count too, and a user's access steps change the grants and registry rows naming
-    the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a table the user step
-    reaches by who wrote them (`_BY_ACTOR`). None when the memory steps run and the journal,
+    since count too, and a user's access steps change the grant, group, registry and tree
+    rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a table
+    the user step reaches by who wrote them (`_BY_ACTOR`). None when the memory steps run and the journal,
     the only dated record of a memory write, dropped a row committed after `after`: in one of
     the namespaces, or in any namespace of the org for a user."""
     arg: Any
