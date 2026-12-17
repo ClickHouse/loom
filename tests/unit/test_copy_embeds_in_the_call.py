@@ -2,16 +2,17 @@
 in the call as memory.set embeds a write, so a search finds the copy as soon as the call
 answers, with no embedding worker running.
 
-Every search leg reads `loom.memory_embeddings` rows with `embedding_dim > 0`
-(`search_sql._build_where`): a copy left with the embedding worker's dim-0 stub is found by
-no search, even for its exact text, until the worker fills it.
+Every search leg but loom_search's profile leg reads `loom.memory_embeddings` rows with
+`embedding_dim > 0` (`search_sql._build_where`): a copy left with the embedding worker's
+dim-0 stub is found by no search, even for its exact text, until the worker fills it.
 
 These tests fail when a copy is written without its search document, when the document's
 identity, version, hash or texts are not the copy's and the embedder's, when its dates,
 concepts and age are not the copy row's, when a 'high', episodic or profile copy is given
-one, when a copy is written although its embedding failed, when a copy whose publication is
-pending under the Postgres authority answers as written, and when a copy on ClickHouse does
-not fold its document into the BM25 statistics as a late write."""
+one, when loom_search's profile leg does not return a profile copy, when a copy is written
+although its embedding failed, when a copy whose publication is pending under the Postgres
+authority answers as written, and when a copy on ClickHouse does not fold its document into
+the BM25 statistics as a late write."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -28,12 +30,17 @@ from server.auth.jwt import AuthInfo
 from server.core import pg_lease
 from server.core.hashing import sha256_value_json
 from server.embedding import get_embedder
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
 from server.memory.app import copy_ops
+from server.memory.app.loom_search.fanout import profile_hit_matches
+from server.memory.app.profile_search import search_profile
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.store import MemoryRow
 from server.operations.base import Role
+from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 _MID = "11111111-1111-1111-1111-111111111111"
 _VALUE = "Deploys freeze on Fridays after 3pm."
@@ -214,16 +221,37 @@ async def test_a_high_sensitivity_copy_has_no_search_document(writes: _Writes, c
 @pytest.mark.parametrize("memory_type", ["episodic", "profile"])
 @pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
 @pytest.mark.asyncio
-async def test_a_copy_of_a_type_no_search_returns_has_no_search_document(
+async def test_an_episodic_or_profile_copy_has_no_search_document(
     writes: _Writes, copy: Any, memory_type: str
 ) -> None:
     """An episodic or a profile row has no embedding row (`is_embedded`), as memory.set
-    stores one, so the copy has none either and no search returns it."""
+    stores one, so the copy has none either: no search returns an episodic copy, and
+    loom_search's profile leg reads a profile copy's row itself (the test below)."""
     writes.source = _row("A", memory_type=memory_type)
     await copy()
     assert writes.documented == [] and writes.queued == []
     (row,) = writes.plain
     assert (row["namespace"], row["memory_type"]) == ("B", memory_type)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
+@pytest.mark.asyncio
+async def test_the_profile_leg_finds_a_profile_copy(
+    writes: _Writes, copy: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the row a profile copy stores is not one loom_search's profile leg
+    returns in the target namespace: its statements run on the copy as stored."""
+    writes.source = _row("A", memory_type="profile")
+    await copy()
+    ch = KeptCH(tmp_path, ddl("memory"))
+    await ch.insert("loom.memory", writes.plain)
+    # The word rule alone: the copy has no vector.
+    monkeypatch.setattr(settings, "mcp_loom_search_profile_min_similarity", 0.0)
+    hits = await search_profile(
+        "o", ["B"], "freeze", top_k=5, lexical=profile_hit_matches, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert [h["label"] for h in hits] == ["deploy/freeze"]
 
 
 class _Down:

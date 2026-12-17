@@ -8562,14 +8562,17 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      entry (`pathnameView` in `frontend/src/lib/state.ts`). Every link a server builds
      still names `/library`, which every build serves: a draft's `review_url` and the
      notes that carry it, an invite's collection link, a source worker account's
-     `connect_url` and the document links a code index page stores. So do the page loads
-     N's dashboard makes itself: the one that ends a worker account's connection, and the
-     document links of `PageLink` and of a file's covering documents, which the browser
-     loads for another namespace or a new tab (`loadHref`). N-1 serves `/library` alone.
-     While both builds serve, these reach N-1 with a `/documents` address it does not
-     open, and the same address opens on N:
-     - a reload of an N tab on Documents, another link to Documents opened in a new
-       tab, or an address copied from it, which N-1 answers with the router's 404;
+     `connect_url` and the document links a code index page stores. So does every address
+     of Documents N's dashboard gives the browser to load (`loadHref` and `loadPath`):
+     the one that ends a worker account's connection, and each link to Documents, which
+     the browser loads for a new tab or another namespace, among them the rail's and the
+     mobile tabs' entry, `PageLink`, `PlaceLink`, a file's covering documents and the
+     task panel's "Open Sources of" another namespace. A plain click on one moves in
+     place to `/documents`. N-1 serves `/library` alone. While both builds serve, these
+     reach N-1 with a `/documents` address it does not open, and the same address opens
+     on N:
+     - a reload of an N tab on Documents, or an address copied from it, which N-1
+       answers with the router's 404;
      - the stale-chunk reload: Documents is its own chunk, and when an N-1 replica
        answers that chunk's request, `frontend/src/lib/staleChunk.ts` reloads the
        current address, `/documents`, which can reach N-1 and answer the 404;
@@ -8584,6 +8587,8 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `/documents` addresses people kept; every link a server built and every page load
      the dashboard makes itself still opens. `tests/unit/test_dashboard_routes.py`,
      `frontend/src/lib/state.test.ts`, `frontend/src/components/PageLink.test.tsx`,
+     `frontend/src/components/docs/DocsCovering.test.tsx`,
+     `frontend/src/views/tasks/TaskPanel.test.tsx`,
      `frontend/src/views/WorkerConnectCallback.test.tsx` and
      `frontend/e2e/library-all.spec.ts` check N's side; the mixed-version gate does not
      check this rule, and no test checks the stale-chunk or sign-in case.

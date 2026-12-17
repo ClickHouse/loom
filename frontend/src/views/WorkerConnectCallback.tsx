@@ -13,7 +13,7 @@ import { PageContainer } from "../layout/PageContainer";
 import { isModifiedClick } from "../lib/graphLink";
 import { useMounted } from "../lib/hooks";
 import { replacePage } from "../lib/navigation";
-import { navigationHref, useStore } from "../lib/state";
+import { loadHref, useStore } from "../lib/state";
 import { consumeWorkerConnectReturn, type WorkerConnectReturn } from "../lib/workerConnect";
 
 // The finish route's own bounds: a longer value is refused there, so it is not sent.
@@ -80,7 +80,7 @@ export function WorkerConnectCallback() {
             {ENDED[shown]}
           </p>
           <Link
-            href={navigationHref("knowledge", {})}
+            href={loadHref("knowledge", {})}
             size="sm"
             onClick={(e: MouseEvent) => {
               if (isModifiedClick(e)) return;

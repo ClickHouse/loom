@@ -244,11 +244,14 @@ describe("MemoryInspector lifecycle actions", () => {
   });
 
   // Fails when the copy dialog of a memory no search returns promises that its copy is
-  // searchable: the server gives a 'high' copy, and an episodic or profile one, no search document.
+  // searchable (the server gives a 'high' copy, and an episodic one, no search document),
+  // or says no search returns a profile copy, which loom_search's profile leg finds.
+  const NONE = "No search returns it there, as none returns it here";
   it.each([
-    ["a 'high' memory", { sensitivity: "high" }],
-    ["an episodic memory", { memory_type: "episodic" }],
-  ])("says no search returns the copy of %s", async (_, over) => {
+    ["a 'high' memory", { sensitivity: "high" }, NONE],
+    ["an episodic memory", { memory_type: "episodic" }, NONE],
+    ["a profile memory", { memory_type: "profile" }, "It is searchable there as soon as the copy is made"],
+  ])("says what search returns the copy of %s", async (_, over, said) => {
     vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, ...over });
     useStore.setState({
       authed: true,
@@ -260,7 +263,7 @@ describe("MemoryInspector lifecycle actions", () => {
     await screen.findByText("oat milk, no sugar");
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Copy to…" }));
     const dialog = await screen.findByRole("dialog", { name: "Copy to namespace" });
-    expect(dialog).toHaveTextContent("No search returns it there, as none returns it here");
+    expect(dialog).toHaveTextContent(said);
   });
 
   it("closes an open expiry menu when the role falls short, and keeps it shut when it is back", async () => {
