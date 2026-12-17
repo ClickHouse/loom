@@ -91,12 +91,11 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   vi.stubGlobal(
     "fetch",
-    vi.fn(
-      async () =>
-        new Response(JSON.stringify({ rows: [], workers: {}, transfers: [], orgs: [], settings: [], changes: [] }), {
-          status: 200,
-        }),
-    ),
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith("/v1/erasure.suppressions_list")) return Response.json({ entries: [], next_cursor: null });
+      return Response.json({ rows: [], workers: {}, transfers: [], orgs: [], settings: [], changes: [] });
+    }),
   );
 });
 afterEach(() => {

@@ -18,7 +18,7 @@ import { humanizeError } from "../../lib/errorWords";
 import { CopyButton } from "../../components/CopyButton";
 import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
-import { toast } from "../../components/Toast";
+import { toast, toastError } from "../../components/Toast";
 import { Alert, Loading, SectionHeading } from "../../components/ui";
 import { actorText } from "./auditGroups";
 import { FindByEmail } from "./FindByEmail";
@@ -86,7 +86,7 @@ function SuppressionsPanel({
       setEntries((listed) => [...(listed ?? []), ...page.entries]);
       setCursor(page.next_cursor);
     } catch (e) {
-      if (!signal.aborted) toast(humanizeError(e, { read: true }), "error");
+      if (!signal.aborted) toastError("Couldn't load more entries", e, { read: true });
     } finally {
       if (!signal.aborted) setMore(false);
     }
