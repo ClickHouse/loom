@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -48,7 +48,10 @@ import {
 import { saveJson } from "../../lib/download";
 import { holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
 import { holdLink } from "../../lib/legalHolds";
+import { FindByEmail } from "./FindByEmail";
 import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
+import { SpeakerSuppressions, WORDS_KEPT_OUT_ID } from "./SpeakerSuppressions";
+import { useOpReason } from "../../lib/useOpReason";
 import { requesterText, speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
 
 const ERASURE_STATE: Record<string, BadgeState> = { completed: "success", failed: "danger" };
@@ -86,6 +89,8 @@ export function ErasuresPanel() {
   const [userPrefill, setUserPrefill] = useState<string | null>(null);
   // The email whose speaker erasures the table lists; '' lists every erasure.
   const [personEmail, setPersonEmail] = useState("");
+  // Namespace admins see the words speaker erasures keep out, under the table.
+  const keptOutShown = useOpReason("erasure.suppressions_list", identity.namespace) === null;
 
   const orgWide: ScopeKind[] = hasOrgAdminClaim(whoami) ? ["user_id"] : [];
   // With no namespace picked there is no namespace to name: only the org-wide scope is left.
@@ -162,6 +167,16 @@ export function ErasuresPanel() {
     </div>
   );
 
+  // The Details link to the panel: the dialog closes, then the panel's heading takes the focus.
+  const showWordsKeptOut = () => {
+    setDetails(null);
+    window.setTimeout(() => {
+      const heading = document.getElementById(WORDS_KEPT_OUT_ID);
+      heading?.scrollIntoView?.({ block: "start" });
+      heading?.focus();
+    }, 0);
+  };
+
   const openSpeaker = eraseChoices.includes("speaker")
     ? (start: SpeakerStart) => {
         setDetails(null);
@@ -216,8 +231,11 @@ export function ErasuresPanel() {
   return (
     <>
       {actions}
-      {eraseChoices.includes("speaker") && <FindByEmail value={personEmail} onFind={setPersonEmail} />}
+      {eraseChoices.includes("speaker") && (
+        <FindByEmail value={personEmail} onFind={setPersonEmail} clearLabel="Show every erasure" />
+      )}
       {body}
+      <SpeakerSuppressions onErasure={setDetails} />
       {dialog && (
         <ScopeDialog
           mode={dialog}
@@ -237,45 +255,15 @@ export function ErasuresPanel() {
           }}
         />
       )}
-      {details && <ErasureDetails erasureId={details} onSpeaker={openSpeaker} onClose={() => setDetails(null)} />}
-    </>
-  );
-}
-
-/** "Find by email": the speaker erasures of one person, found by the email's hash. */
-function FindByEmail({ value, onFind }: { value: string; onFind: (email: string) => void }) {
-  const [typed, setTyped] = useState(value);
-  const helperId = useId();
-  return (
-    <form
-      className="mb-4 flex flex-wrap items-end gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        onFind(typed.trim());
-      }}
-    >
-      <div className="space-y-1">
-        <TextField label="Find by email" type="email" value={typed} onChange={setTyped} aria-describedby={helperId} />
-        <p id={helperId} className="text-xs text-text-muted">
-          Loom matches the email's hash; it does not store the email.
-        </p>
-      </div>
-      <Button type="secondary" htmlType="submit" disabled={!typed.trim()}>
-        Find
-      </Button>
-      {value && (
-        <Button
-          type="empty"
-          htmlType="button"
-          onClick={() => {
-            setTyped("");
-            onFind("");
-          }}
-        >
-          Show every erasure
-        </Button>
+      {details && (
+        <ErasureDetails
+          erasureId={details}
+          onSpeaker={openSpeaker}
+          onWordsKeptOut={keptOutShown ? showWordsKeptOut : undefined}
+          onClose={() => setDetails(null)}
+        />
       )}
-    </form>
+    </>
   );
 }
 
@@ -566,14 +554,18 @@ function truncatedSections(data: ErasureExport): string[] {
 
 /** One saga's state from erasure.status: where it stands and what the final census found.
  *  `onSpeaker`, given to whoever may preview a person's words, opens that page from a
- *  speaker erasure's name-only matches and from a completed user erasure. */
+ *  speaker erasure's name-only matches and from a completed user erasure;
+ *  `onWordsKeptOut`, given to whoever sees the Words kept out panel, goes to it from a
+ *  speaker erasure. */
 function ErasureDetails({
   erasureId,
   onSpeaker,
+  onWordsKeptOut,
   onClose,
 }: {
   erasureId: string;
   onSpeaker?: (start: SpeakerStart) => void;
+  onWordsKeptOut?: () => void;
   onClose: () => void;
 }) {
   const [status, setStatus] = useState<ErasureStatus | null>(null);
@@ -628,6 +620,13 @@ function ErasureDetails({
           )}
           {status.failure_reason && <MetaRow label="Failure">{status.failure_reason}</MetaRow>}
           {status.scope_type === "speaker" && <SpeakerCounts status={status} onSpeaker={onSpeaker} />}
+          {status.scope_type === "speaker" && onWordsKeptOut && (
+            <MetaRow label="Later syncs">
+              <Link component="button" type="button" size="sm" onClick={onWordsKeptOut}>
+                Words kept out
+              </Link>
+            </MetaRow>
+          )}
           <MetaRow label={leftBehindLabel(status.holds_partial)}>
             {!status.verified_at ? (
               status.status === "in_progress" ? (

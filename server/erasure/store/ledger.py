@@ -4,6 +4,7 @@ and the re-verify CLI read, and the checkpoint every step appends."""
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, cast
 
@@ -248,6 +249,28 @@ NOT_ONLY_RESERVED = (
     f" AND NOT (scope_type = 'namespace_list' AND notEmpty({_LIST_NAMESPACES})"
     f" AND arrayAll(x -> {reserved_name_sql('x')}, {_LIST_NAMESPACES}))"
 )
+
+
+async def speaker_requesters(
+    org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Per speaker saga of `erasure_ids` still in the ledger, its requester as stored and
+    the namespaces its scope names. A saga past the ledger's 90 days is absent."""
+    if not erasure_ids:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT toString(id) AS erasure_id, requester,"
+        f" {_LIST_NAMESPACES} AS namespaces"
+        " FROM loom.erasure_requests FINAL"
+        " WHERE id IN {ids:Array(UUID)} AND org = {org:String} AND scope_type = 'speaker'"
+        f" AND {LIVE_LEDGER}"
+        " LIMIT {n:UInt32}",
+        params={"ids": list(erasure_ids), "org": org, "n": len(erasure_ids)},
+    )
+    return {
+        str(r["erasure_id"]): (str(r["requester"]), tuple(str(n) for n in r["namespaces"]))
+        for r in rows
+    }
 
 
 async def list_requests(

@@ -161,4 +161,41 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
 
+## `erasure.suppressions_list`
+
+The words kept out after speaker erasures in one namespace: one entry per erased person, with counts and never an identifier.
+
+`POST /v1/erasure.suppressions_list` · MCP `loom_erasure_suppressions_list` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `limit` | `int` | `50` | Entries per page, 1 to 200; default 50. |
+| `cursor` | `str \| None` | `None` | next_cursor of the previous page. |
+| `person_email` | `str` | `''` | List only the entry of the person with this email; Loom matches the email's hash and stores no email. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `entries` | `list[SuppressionEntryOut]` | Newest first. |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
+
+## `erasure.suppressions_remove`
+
+Stop keeping one erased person's words out of later syncs.
+
+`POST /v1/erasure.suppressions_remove` · not served over MCP · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `entry_id` | `str` | required | The entry id from erasure.suppressions_list. |
+| `confirm` | `str` | `''` | The entry id again; required. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `removed` | `bool` | False: the entry was already removed |
+| `returns` | `str` | what comes back now |
+
 <!-- prettier-ignore-end -->

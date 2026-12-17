@@ -1,13 +1,14 @@
-"""Wire models of `erasure.speaker_preview`: where one person's words are in a
-namespace's meetings and chats, and what an erasure of them would change
-(docs/architecture/speaker-erasure.md)."""
+"""Wire models of `erasure.speaker_preview`, where one person's words are in a
+namespace's meetings and chats and what an erasure of them would change, and of
+`erasure.suppressions_list` and `erasure.suppressions_remove`, the words a speaker erasure
+keeps out of later writes (docs/architecture/speaker-erasure.md)."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.hashing import valid_unicode
 from server.core.input_bounds import ClosedModel
@@ -234,10 +235,85 @@ class ErasureSpeakerPreviewOutput(BaseModel):
     unchecked_namespaces: list[str] = Field(default_factory=list)
 
 
+class ErasureSuppressionsListInput(BaseModel):
+    """The words kept out after speaker erasures in one namespace: one entry per erased
+    person, with counts and never an identifier."""
+
+    org: str
+    namespace: str
+    limit: int = Field(
+        default=50, ge=1, le=200, description="Entries per page, 1 to 200; default 50."
+    )
+    cursor: str | None = Field(default=None, description="next_cursor of the previous page.")
+    person_email: str = Field(
+        default="",
+        max_length=320,
+        description="List only the entry of the person with this email; Loom matches the "
+        "email's hash and stores no email.",
+    )
+
+    @field_validator("person_email")
+    @classmethod
+    def _an_email(cls, value: str) -> str:
+        if value and "@" not in value:
+            raise ValueError("person_email: an email address")
+        return value
+
+
+class SuppressionIdentifierCounts(BaseModel):
+    emails: int
+    slack_user_ids: int
+    speaker_names: int
+
+
+class SuppressionEntryOut(BaseModel):
+    entry_id: str
+    identifiers: SuppressionIdentifierCounts
+    erasure_id: str
+    reference: str
+    created_at: datetime
+    # The erasure's requester as `erasure.status` answers it; '' once its record is past
+    # the ledger's 90 days, or when the caller may not read that erasure.
+    requester: str = ""
+    # Each document counted once, at its largest drop; drops in a mirrored source's copies
+    # are counted for nobody.
+    turns_dropped: int
+    documents_dropped: int
+    last_dropped_at: datetime | None = None
+    retitle_later: bool
+
+
+class ErasureSuppressionsListOutput(BaseModel):
+    # Newest first.
+    entries: list[SuppressionEntryOut]
+    # Pass as `cursor` for the next page; None when this page is the last.
+    next_cursor: str | None = None
+
+
+class ErasureSuppressionsRemoveInput(BaseModel):
+    """Stop keeping one erased person's words out of later syncs."""
+
+    org: str
+    namespace: str
+    entry_id: str = Field(
+        pattern=r"^sx_[0-9a-f]{12}$", description="The entry id from erasure.suppressions_list."
+    )
+    confirm: str = Field(default="", description="The entry id again; required.")
+
+
+class ErasureSuppressionsRemoveOutput(BaseModel):
+    removed: bool  # False: the entry was already removed
+    returns: str  # what comes back now
+
+
 __all__ = [
     "MAX_IDENTIFIERS",
     "ErasureSpeakerPreviewInput",
     "ErasureSpeakerPreviewOutput",
+    "ErasureSuppressionsListInput",
+    "ErasureSuppressionsListOutput",
+    "ErasureSuppressionsRemoveInput",
+    "ErasureSuppressionsRemoveOutput",
     "MatchBasis",
     "SpeakerHeld",
     "SpeakerIdentifiersInput",
@@ -250,5 +326,7 @@ __all__ = [
     "SpeakerSuggestionSource",
     "SpeakerTitle",
     "SpeakerUnchecked",
+    "SuppressionEntryOut",
+    "SuppressionIdentifierCounts",
     "UncheckedReason",
 ]
