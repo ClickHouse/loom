@@ -68,7 +68,7 @@ const KEPT_ONLY = "Kept for memories; this session was not recorded.";
 
 /** How the box reads: its words rank the turns by words and meaning, and a part in quotes is a
  *  phrase every hit holds. */
-const QUOTES_HINT = 'Put words in "quotes" to match them exactly.';
+const QUOTES_HINT = 'Put a phrase in "quotes" to match it exactly.';
 /** Only mine narrows a search; the recent threads stay every writer's. */
 const MINE_SEARCH_ONLY = "Applies to the search.";
 /** More turns matched than one search scores: the newest were scored. */
@@ -92,8 +92,8 @@ function phraseOf(text: string): string {
     .slice(0, PHRASE_MAX_CHARS);
 }
 
-// A part in straight or curly quotes.
-const QUOTED = /["\u201c]([^"\u201c\u201d]+)["\u201d]/;
+// A part in straight or curly quotes that holds more than spaces.
+const QUOTED = /["\u201c]\s*([^"\u201c\u201d\s][^"\u201c\u201d]*)["\u201d]/;
 
 /** What the search sends for the box's text: its first part in quotes as the phrase every hit
  *  holds, the rest as the words to rank by, under the server's default mode, which fuses the
@@ -103,7 +103,9 @@ function searchArgs(text: string): { query: string; phrase?: string } {
   const quoted = QUOTED.exec(text);
   const phrase = quoted ? phraseOf(quoted[1]) : "";
   if (!quoted || !phrase) return { query: text };
-  return { query: text.replace(quoted[0], " ").replace(/\s+/g, " ").trim(), phrase };
+  // A stray quote mark left in the rest is no word to rank by.
+  const rest = text.replace(quoted[0], " ").replace(/["\u201c\u201d]/g, " ");
+  return { query: rest.replace(/\s+/g, " ").trim(), phrase };
 }
 
 /** A listed thread's name: its title, else the user's message the list carries (its last
@@ -172,6 +174,9 @@ export function Conversations() {
   const [searchError, setSearchError] = useState<unknown>(null);
   // The query the hits on screen answer, for the matched words' weight.
   const [hitsFor, setHitsFor] = useState("");
+  // The words a hit line bolds: the phrase's and the rest of the box, without the quotes.
+  const searched = searchArgs(hitsFor);
+  const emphasized = `${searched.phrase ?? ""} ${searched.query}`;
   const [threadsRetry, setThreadsRetry] = useState(0);
   // Threads come a page at a time, most recently active first, over the past year.
   const [threadPage, setThreadPage] = useState(0);
@@ -805,7 +810,7 @@ export function Conversations() {
             <ListState
               kind="filtered"
               things="conversations"
-              filter={`"${hitsFor}"`}
+              filter={/["\u201c\u201d]/.test(hitsFor) ? hitsFor : `"${hitsFor}"`}
               onClear={() => {
                 setSearchBox((n) => n + 1);
                 clearSearch();
@@ -893,7 +898,7 @@ export function Conversations() {
                       )}
                       {/* Spaces for the line's name ("You Are refunds… 3h ago"); the flex gap draws them. */}{" "}
                       <span className="min-w-0 flex-1 truncate">
-                        {emphasize(truncate(h.content_excerpt || "", 280), hitsFor)}
+                        {emphasize(truncate(h.content_excerpt || "", 280), emphasized)}
                       </span>{" "}
                       <span className="shrink-0">
                         <ListTime time={h.ts} quiet />
