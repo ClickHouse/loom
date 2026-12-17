@@ -72,7 +72,7 @@ function drafted(row: Partial<DraftDocRow>, over: Partial<CodeDraftDoc> = {}): C
         skip_reason: "",
         rejected: null,
         draft_id: "d-1",
-        review_url: "/documents?doc=code-doc%3Asrc%2Fpkg%2Fstorage&draft=d-1",
+        review_url: "/library?doc=code-doc%3Asrc%2Fpkg%2Fstorage&draft=d-1",
         command: "",
         note: "",
         ...row,

@@ -532,7 +532,8 @@ export function pathnameView(): View | null {
   const m = p.match(/^\/(.+?)\/?$/);
   if (m) return pathToView(m[1]);
   const v = urlParam("view");
-  if (v) return ALL_VIEWS.find((x) => x === v) ?? pathToView(v === "library" ? viewToPath("knowledge") : v);
+  if (v === "library") return "knowledge";
+  if (v) return ALL_VIEWS.find((x) => x === v) ?? pathToView(v);
   return urlParam("memory") ? "memories" : null;
 }
 

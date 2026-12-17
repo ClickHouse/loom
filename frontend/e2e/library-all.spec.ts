@@ -132,8 +132,8 @@ test.describe("1440 px", () => {
     expect(await violations(page)).toEqual([]);
   });
 
-  // Links already sent (emails, invites, agents' answers) name /library: each opens Documents
-  // at /documents with the query it came with.
+  // Every link the server builds, and the worker connect return, names /library: each opens
+  // Documents at /documents with the query it came with.
   test("a /library link opens Documents at /documents with its query", async ({ page }) => {
     await open(page, "/library?collection=col-eng");
     await expect(page).toHaveURL(

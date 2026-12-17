@@ -117,6 +117,19 @@ describe("a link whose namespace is a collection, with auth off", () => {
     expect(useStore.getState().identity?.namespace).not.toBe("col-r");
   });
 
+  // Fails when a source worker account's `connect_url` (`/library?namespace=<collection>&sources=open`)
+  // stops opening that collection's Sources at /documents.
+  it("opens a connect link's collection at /documents with its Sources open", async () => {
+    window.history.replaceState(null, "", "/library?namespace=col-r&sources=open");
+    render(<App />);
+    await waitFor(() => expect(useStore.getState().view).toBe("knowledge"));
+    const params = new URLSearchParams(window.location.search);
+    expect(window.location.pathname).toBe("/documents");
+    expect(params.get("collection")).toBe("col-r");
+    expect(params.get("sources")).toBe("open");
+    expect(useStore.getState().identity?.namespace).not.toBe("col-r");
+  });
+
   it("drops the root's view key when it rewrites the link for the Library", async () => {
     window.history.replaceState(null, "", "/?view=documents&namespace=col-r&doc=notes.md");
     render(<App />);

@@ -216,7 +216,7 @@ function open(
     />,
   );
 }
-/** The dialog as a person's own Library opens it: no opening place, nothing picked. */
+/** The dialog as a person's own My files opens it: no opening place, nothing picked. */
 async function openOwn(list: ListState = { rows: ROWS }) {
   render(<Harness list={list} opened={null} own={OWN} admin={false} />);
   // The form shows once the own place's source list said this deployment adds sources.
@@ -821,7 +821,7 @@ describe("the add-source dialog's destination", () => {
   });
 });
 
-describe("the add-source dialog from a person's own Library", () => {
+describe("the add-source dialog from a person's own My files", () => {
   it("opens with nothing picked and Check off, after one read of the own place's source list", async () => {
     await openOwn();
     expect(sourceReads(OWN)).toBe(1);

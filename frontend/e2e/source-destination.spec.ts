@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { installApi, isRecord, pickOption } from "./fixtures";
 import { violations } from "./axe";
 
-// A person's own Library holds no source: Add a source there picks, or makes, the collection
+// A person's own My files holds no source: Add a source there picks, or makes, the collection
 // the source goes to. These fixtures exercise the browser's wiring of that flow. They do not
 // qualify provider consent, ingestion or who the server lets read a copy.
 
@@ -197,7 +197,7 @@ async function openFromOwnLibrary(page: Page) {
   return dialog;
 }
 
-test("from a person's own Library, New collection, Check and Add end on the collection that holds the source", async ({
+test("from a person's own My files, New collection, Check and Add end on the collection that holds the source", async ({
   page,
 }) => {
   const state = await install(page);

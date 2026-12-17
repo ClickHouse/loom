@@ -82,7 +82,7 @@ test("an open name family is axe-clean, each member led by its description", asy
   expect(await violations(page)).toEqual([]);
 });
 
-test("a collection is not in the open picker, which links to the Library instead", async ({ page }) => {
+test("a collection is not in the open picker, which links to Documents instead", async ({ page }) => {
   const collections = [
     { ...row("col-research", "collection", "admin"), title: "Research" },
     row("col-handbook", "collection", "viewer"),

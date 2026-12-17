@@ -384,7 +384,7 @@ export function AddDocumentDialog({
     if (entries.length === 0) {
       // What reading left out may be why: a folder that is itself hidden, say.
       const left = skips ? skipsLine(skips) : "";
-      setError(`The folder holds no files Documents could take.${left ? ` ${left}` : ""}`);
+      setError(`The folder holds no files that can be added.${left ? ` ${left}` : ""}`);
       return;
     }
     setError(null);

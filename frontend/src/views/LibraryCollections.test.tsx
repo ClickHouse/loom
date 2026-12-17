@@ -879,7 +879,7 @@ describe("the Library on a collection", () => {
     await user.click(screen.getByRole("button", { name: "Add document" }));
     fireEvent.drop(screen.getByTestId("add-doc-drop"), folderDrop("Q4", ["a.md"]));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "1 folder was not read (folders are taken once Documents has listed its collections",
+      "1 folder was not read (folders are taken once the Documents page has listed its collections",
     );
   });
 
@@ -894,7 +894,7 @@ describe("the Library on a collection", () => {
     await user.click(screen.getByRole("button", { name: "Add document" }));
     fireEvent.drop(screen.getByTestId("add-doc-drop"), folderDrop("Q4", ["a.md"]));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "1 folder was not read (folders are taken once Documents has listed its collections",
+      "1 folder was not read (folders are taken once the Documents page has listed its collections",
     );
   });
 

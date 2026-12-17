@@ -98,24 +98,24 @@ describe("the return from a worker profile's authorization server", () => {
     expect(sent.map((r) => r.search).filter((search) => /state|code/.test(search))).toEqual([]);
     expect(finishes()[0].body).toEqual({ state: "st-1", code: "code-proof" });
     await waitFor(() =>
-      expect(replacePage).toHaveBeenCalledWith("/documents?namespace=team&sources=open&worker_account=connected"),
+      expect(replacePage).toHaveBeenCalledWith("/library?namespace=team&sources=open&worker_account=connected"),
     );
   });
 
   // Fails when a word is dropped or changed on the way, or the Sources section is not opened.
   it.each(["connected", "declined", "unavailable"])(
-    "each answer word goes to the Library with that word: %s",
+    "each answer word goes to Documents with that word: %s",
     async (word) => {
       finish = () => json({ status: word, namespace: "team docs" });
       arrive("?state=st-1&code=c-1");
       await waitFor(() =>
-        expect(replacePage).toHaveBeenCalledWith(`/documents?namespace=team+docs&sources=open&worker_account=${word}`),
+        expect(replacePage).toHaveBeenCalledWith(`/library?namespace=team+docs&sources=open&worker_account=${word}`),
       );
       expect(replacePage).toHaveBeenCalledTimes(1);
     },
   );
 
-  it("expired stays on the page with a link to the Library", async () => {
+  it("expired stays on the page with a link to Documents", async () => {
     arrive("?state=st-1&code=c-1");
     expect(await screen.findByText("That attempt expired: connect again.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open Documents" })).toHaveAttribute("href", "/documents");

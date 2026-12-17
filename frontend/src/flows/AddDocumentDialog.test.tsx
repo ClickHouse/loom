@@ -2064,7 +2064,7 @@ describe("AddDocumentDialog", () => {
       });
       expect(
         await screen.findByText(
-          "1 folder was not read (folders are taken once Documents has listed its collections, and not when it holds too many to list): drop or pick the files inside it.",
+          "1 folder was not read (folders are taken once the Documents page has listed its collections, and not when it holds too many to list): drop or pick the files inside it.",
         ),
       ).toBeInTheDocument();
     });
@@ -2097,7 +2097,7 @@ describe("AddDocumentDialog", () => {
       expect(await screen.findByText(/^1 folder was not read/)).toBeInTheDocument();
       rerender(<AddDocumentDialog {...props} tree={{ rows: [team], shown: team }} />);
       dropFolder(dir(".notes", [file("a.md")]));
-      expect(await screen.findByText(/^The folder holds no files Documents could take/)).toBeInTheDocument();
+      expect(await screen.findByText(/^The folder holds no files that can be added/)).toBeInTheDocument();
       expect(screen.queryByText(/^1 folder was not read/)).not.toBeInTheDocument();
     });
 
@@ -2122,7 +2122,7 @@ describe("AddDocumentDialog", () => {
       await mountTree();
       dropFolder(dir(".notes", [file("a.md")]));
       expect(
-        await screen.findByText("The folder holds no files Documents could take. Hidden folders not read: .notes."),
+        await screen.findByText("The folder holds no files that can be added. Hidden folders not read: .notes."),
       ).toBeInTheDocument();
     });
 
@@ -2130,7 +2130,7 @@ describe("AddDocumentDialog", () => {
       await mountTree();
       dropFolder(dir("x", [dir(".git", [file("HEAD")])]));
       expect(
-        await screen.findByText("The folder holds no files Documents could take. Hidden folders not read: x/.git."),
+        await screen.findByText("The folder holds no files that can be added. Hidden folders not read: x/.git."),
       ).toBeInTheDocument();
       const user = userEvent.setup({ applyAccept: false });
       await user.upload(screen.getByLabelText("Choose a file to upload"), [
