@@ -8,10 +8,14 @@ so is a root whose `include` reaches directories with their own
 `tsconfig.json` — it loads each of them as one program. This helper expands
 such a root to its member project directories or explicit tsconfig files, and
 on a delta pass keeps only the members that contain a changed path. A change
-to a shared config or lockfile falls back to the full member set, and so does
-a TypeScript path that no member owns when the window also selects a member
-or changes a manifest or lockfile. A window whose only changes are such paths
-selects none: the merge keeps a document only from a member that owns it.
+to a shared config or lockfile falls back to the full member set — as does a
+change to any tsconfig except a member's own stop config, the one config
+`discover` read and stopped at for that member: any other config may be one
+discovery expanded through, however it was reached, and its change adds or
+removes members. A TypeScript path that no member owns also keeps the full
+set when the window also selects a member or changes a manifest or lockfile.
+A window whose only changes are such paths selects none: the merge keeps a
+document only from a member that owns it.
 
 A root's members are its references, plus every directory with a tracked
 `tsconfig.json` that the root's `include` reaches and its `exclude` does not,
@@ -43,10 +47,11 @@ import contextlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 _HERE = Path(__file__).resolve().parent
@@ -481,12 +486,17 @@ def _member_dirs(data: dict[str, Any]) -> list[re.Pattern[str]]:
     return _matchers(data, "include")
 
 
-def discover_umbrella_projects(checkout: Path, tsconfig: Path | None = None) -> list[str]:
+def discover_umbrella_projects(
+    checkout: Path, tsconfig: Path | None = None, expanded: set[Path] | None = None
+) -> list[str]:
     """Member project directories or explicit tsconfig paths of an umbrella
     root: its references, plus every tracked tsconfig directory its `include`
     reaches and its `exclude` does not, plus every workspace package with a
     tsconfig, plus the root's own files when it has any — an empty list when
-    the root names no member at all, which is a regular single project."""
+    the root names no member at all, which is a regular single project. With
+    `expanded`, it also collects each config discovery read and expanded
+    through — an umbrella a reference named that is not itself a member —
+    so a change to one can count as a walked config change by name."""
     checkout = checkout.resolve()
     root = tsconfig or (checkout / "tsconfig.json")
     if not root.is_file():
@@ -496,7 +506,22 @@ def discover_umbrella_projects(checkout: Path, tsconfig: Path | None = None) -> 
     except (OSError, ValueError, json.JSONDecodeError) as err:
         _reject("root tsconfig is not readable", f"{root} ({err})")
         return []
-    return _discover(checkout, root, data)
+    return _discover(checkout, root, data, expanded=expanded)
+
+
+def expanded_config_paths(checkout: Path) -> set[str]:
+    """The checkout-relative configs `discover` reads and expands through at
+    HEAD: umbrellas a reference named, absent from the member list it
+    returns. A change to one adds or removes members, so the filter and the
+    config gate must know them by path, not by member name."""
+    checkout = checkout.resolve()
+    expanded: set[Path] = set()
+    discover_umbrella_projects(checkout, expanded=expanded)
+    out: set[str] = set()
+    for path in expanded:
+        with contextlib.suppress(ValueError):
+            out.add(posix_path(str(path.relative_to(checkout))))
+    return out
 
 
 def _discover(
@@ -505,6 +530,7 @@ def _discover(
     data: dict[str, Any],
     tracked: list[str] | None = None,
     seen: set[Path] | None = None,
+    expanded: set[Path] | None = None,
 ) -> list[str]:
     if tracked is None:
         tracked = _tracked_paths(checkout)
@@ -541,7 +567,7 @@ def _discover(
         if not rel:
             _reject("reference names no path", entry)
             continue
-        for member in _reference_members(checkout, root, rel, tracked, seen):
+        for member in _reference_members(checkout, root, rel, tracked, seen, expanded):
             add(member)
     reached = _member_dirs(data)
     # TypeScript's program omits the chain's exclusions, not just the
@@ -588,6 +614,7 @@ def _reference_members(
     rel: str,
     tracked: list[str] | None,
     seen: set[Path] | None = None,
+    expanded: set[Path] | None = None,
 ) -> list[str]:
     """The members a reference names: a nested umbrella expands to its own
     members, a regular project is its directory or its explicit config file."""
@@ -609,12 +636,14 @@ def _reference_members(
             _reject("member tsconfig is not readable", f"{member_tsconfig} ({err})")
             member = {}
         if _is_solution_config(member):
+            if expanded is not None:
+                expanded.add(member_tsconfig)
             stack = set() if seen is None else seen
             # once expanded, the config stays on the walk: a cycle hit or a
             # finished expansion alike keeps it recognised, as the expander
             # this replaced did — a sibling reference that leads back here
             # ends at the seen config instead of re-entering it.
-            return _discover(checkout, member_tsconfig, member, tracked, stack)
+            return _discover(checkout, member_tsconfig, member, tracked, stack, expanded)
     try:
         if explicit is not None and explicit.is_file():
             return [posix_path(str(explicit.relative_to(checkout)))]
@@ -632,6 +661,12 @@ def _is_solution_config(data: dict[str, Any]) -> bool:
     if not isinstance(references, list) or not references:
         return False
     return not _declares_files(data)
+
+
+def is_umbrella_tsconfig(data: dict[str, Any]) -> bool:
+    """A solution-style umbrella: a config with references and no files of
+    its own, the shape `discover_umbrella_projects` expands."""
+    return _is_solution_config(data)
 
 
 class ProjectRun(NamedTuple):
@@ -1091,15 +1126,134 @@ def is_project_config_change(relpath: str) -> bool:
     return name.startswith("tsconfig") and name.endswith(".json")
 
 
+def is_member_config_change(
+    relpath: str, projects: list[str], expanded: set[str] | None = None
+) -> bool:
+    """A change that can rebuild a member: `is_project_config_change`, an
+    explicit member's own config whatever it is named (`app/build.json`,
+    `web/jsconfig.json`), or a config `discover` expanded through at HEAD
+    (`expanded`) — the same set the selector treats as a member's own or a
+    walked change, deleted cases included: a deleted member config is that
+    member's own change, and the member survives discovery as a phantom (a
+    reference to a missing target is still a member), so the pass reindexes
+    it, the indexer fails it, and its rows stay as skipped — as for a
+    deleted `tsconfig.json`. A member *directory* named `x.json` cannot
+    collide: its changes ride under `x.json/`, never as the bare path."""
+    return (
+        is_project_config_change(relpath)
+        or posix_path(relpath) in {_member_stop_config(project) for project in projects}
+        or (expanded is not None and posix_path(relpath) in expanded)
+    )
+
+
 def is_index_trigger(relpath: str) -> bool:
     """A path that should select its owning member for (re)indexing."""
     return is_typescript_path(relpath) or is_project_config_change(relpath)
 
 
-def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
+def _member_stop_config(project: str) -> str:
+    """The config `discover` reads and stops at for a member: the explicit
+    file a member named by a config is, or the directory member's own
+    `tsconfig.json`."""
+    path = posix_path(project)
+    return path if path.endswith(".json") else f"{path.rstrip('/')}/tsconfig.json"
+
+
+def _walked_config_change(
+    projects: list[str],
+    relpath: str,
+    base_configs: dict[str, dict[str, Any]] | None = None,
+    expanded: set[str] | None = None,
+) -> bool:
+    """A tsconfig `discover` may have walked, whose change adds or removes
+    members, so it counts as shared. Discovery reads every config a reference
+    names and expands each umbrella it finds, and a reference may name a config
+    beside or below a member: a root config may reference `configs/tsconfig.json`
+    whose own references name sibling directories, or `app/hub` inside the
+    member `app`, whose references name members outside `app`. Without the tree
+    the selector cannot tell an umbrella from a leaf, so any config below a
+    member's scope is a walked one unless it is exactly the config discovery
+    stopped at for some member — the member's own `tsconfig.json`, or the
+    explicit file a member named by a config is (any `.json`: discovery names
+    a member by whatever explicit reference it holds). A config below no member's
+    scope is a walked one too: a nested umbrella in a member's ancestor
+    directory or a sibling umbrella beside the members. A config `discover`
+    expanded through at HEAD — `expanded`, its paths — is one by name: it is
+    absent from the member list, its name may be no tsconfig, and its change
+    swaps the members it expands. A stop config selects
+    only its member: it is a leaf now (a member's own config is the config
+    discovery stopped at, never one it expanded through), so its change adds
+    and removes no member — unless it was an umbrella at BASE, the collapse
+    case: the change retired the members it expanded there, and only the full
+    set retires their rows. `base_configs` holds each changed config's parsed
+    content at BASE; without it the selector cannot tell a collapsed hub from
+    a leaf that always was one, so it falls back to the tree shape: a stop
+    config below another member's scope (a nested hub that collapsed) stays a
+    walked one, and a stop config at the root or in its own member's directory
+    stays narrow."""
+    path = posix_path(relpath)
+    name = Path(path).name
+    stop = next((p for p in projects if path == _member_stop_config(p)), None)
+    if stop is None:
+        if expanded is not None and path in expanded:
+            return True
+        if base_configs is not None and is_umbrella_tsconfig(base_configs.get(path, {})):
+            # a hub the window deleted: it expanded members at BASE, and the
+            # pass that drops it retires their rows as a full pass
+            return True
+        return "/" in path and name.startswith("tsconfig") and name.endswith(".json")
+    if base_configs is not None:
+        base = base_configs.get(path)
+        # absent at BASE: the member existed there too (a reference to a
+        # directory without a tsconfig is still a member), so its change
+        # retires no member; a leaf at BASE was a member there too.
+        return base is not None and is_umbrella_tsconfig(base)
+    if "/" not in path:
+        return False  # a root tsconfig is shared already; without BASE the
+        # selector cannot tell a root member that collapsed from one that
+        # always was a leaf
+    directory = posix_path(str(PurePosixPath(path).parent))
+    return any(
+        (scope := project_scope(project)) not in ("", ".")
+        and project != stop
+        and (directory == scope or directory.startswith(scope + "/"))
+        for project in projects
+    )
+
+
+def _base_config(checkout: Path, base_rev: str, relpath: str) -> dict[str, Any] | None:
+    """The config's parsed content at BASE, or None when BASE holds no
+    readable copy of it (the file is new, git cannot read the rev, or it is
+    not a JSON object — a fixture like `[1, 2]` is no config, as
+    `load_tsconfig` also refuses)."""
+    proc = subprocess.run(
+        ["git", "-C", str(checkout), "show", f"{base_rev}:{relpath}"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(_TRAILING_COMMA.sub(r"\1", strip_jsonc(proc.stdout.decode("utf-8"))))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def select_projects_for_delta(
+    projects: list[str],
+    changed_paths: list[str],
+    base_configs: dict[str, dict[str, Any]] | None = None,
+    expanded: set[str] | None = None,
+) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes keep
-    the full set. A TypeScript path that no named project owns keeps the full
-    set when the window also selects a project or changes a manifest or
+    the full set, and so does a config `discover` walked, however it was
+    reached, one it expanded through at HEAD (`expanded`, see
+    `_walked_config_change`), or one that was an umbrella at BASE (see
+    `_walked_config_change`; `base_configs` is their content at BASE, keyed by
+    normalized path). A TypeScript path that no named
+    project owns keeps the full set when the window also selects a project or
+    changes a manifest or
     lockfile, and selects none when the window holds nothing else: the merge
     would drop it from every member's index.
 
@@ -1108,19 +1262,29 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
     """
     if not projects:
         return []
-    if any(is_shared_change(path) for path in changed_paths):
+    if any(is_shared_change(path) for path in changed_paths) or any(
+        _walked_config_change(projects, path, base_configs, expanded) for path in changed_paths
+    ):
         return list(projects)
     selected = [
         project
         for project in projects
-        if any(project_owns(project, path) and is_index_trigger(path) for path in changed_paths)
+        if any(
+            (project_owns(project, path) and is_index_trigger(path))
+            # a member named by a config file: its own change is its own,
+            # whatever the file is named — discovery made it a member
+            or posix_path(path) == _member_stop_config(project)
+            for path in changed_paths
+        )
     ]
     unowned_ts = [
         path
         for path in changed_paths
         if is_typescript_path(path) and not any(project_owns(project, path) for project in projects)
     ]
-    if unowned_ts and (selected or any(is_project_config_change(path) for path in changed_paths)):
+    if unowned_ts and (
+        selected or any(is_member_config_change(path, projects, expanded) for path in changed_paths)
+    ):
         # The converter reads definition kinds from the members it is given, so a
         # narrower set would write fewer `calls` edges for the owned files than the
         # full set does; an unowned manifest rebuilds every member, as before.
@@ -1152,6 +1316,12 @@ def main(argv: list[str] | None = None) -> int:
     filt = sub.add_parser("filter", help="narrow projects to the delta's changed paths")
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
+    filt.add_argument(
+        "--base-rev",
+        help="read each changed tsconfig's content at this rev, so a config that "
+        "was an umbrella there (a hub that collapsed to a leaf) keeps every member",
+    )
+    filt.add_argument("--checkout", type=Path, help="checkout to read BASE configs from")
     filt.add_argument("projects", nargs="*")
 
     shared = sub.add_parser(
@@ -1176,10 +1346,23 @@ def main(argv: list[str] | None = None) -> int:
 
     config = sub.add_parser(
         "has-config",
-        help="exit 0 if the window contains a package manifest, lockfile, or tsconfig",
+        help="exit 0 if the window contains a package manifest, lockfile, tsconfig, "
+        "or a discovered member's own config",
     )
     config.add_argument("--changed-file-list", type=Path)
     config.add_argument("--deleted-file-list", type=Path)
+    config.add_argument(
+        "--checkout",
+        type=Path,
+        help="checkout to discover expanded configs from, so a hub change that "
+        "is no member's own config still sets the config-only rebuild",
+    )
+    config.add_argument(
+        "projects",
+        nargs="*",
+        help="discovered members, so an explicit member config named something "
+        "but tsconfig* (build.json, jsconfig.json) counts as its member's change",
+    )
 
     args = parser.parse_args(argv)
     if args.cmd == "discover":
@@ -1195,10 +1378,39 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if any(is_shared_change(path) for path in changed) else 1
     elif args.cmd == "has-config":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        return 0 if any(is_project_config_change(path) for path in changed) else 1
+        projects = list(args.projects)
+        expanded_members = expanded_config_paths(args.checkout) if args.checkout else set()
+        return (
+            0
+            if any(is_member_config_change(path, projects, expanded_members) for path in changed)
+            else 1
+        )
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        projects = select_projects_for_delta(list(args.projects), changed)
+        delta_expanded = expanded_config_paths(args.checkout) if args.checkout else None
+        base_configs: dict[str, dict[str, Any]] | None = None
+        if args.base_rev and args.checkout is not None:
+            # A config that was an umbrella at BASE and is a member's stop
+            # config now collapsed the hub; one that is no config of any
+            # member now was an expanded hub the window deleted. Either way
+            # only the full set retires the members it expanded at BASE.
+            base_configs = {}
+            stop_configs = {_member_stop_config(p) for p in args.projects}
+            for path in changed:
+                path = posix_path(path)
+                name = Path(path).name
+                # only configs: a JSON fixture in the window is not one, and
+                # loading it would hand a list to the umbrella test
+                if (name.startswith("tsconfig") and name.endswith(".json")) or (
+                    name.endswith(".json")
+                    and (path in stop_configs or path in (delta_expanded or set()))
+                ):
+                    parsed = _base_config(args.checkout, args.base_rev, path)
+                    if parsed is not None:
+                        base_configs[path] = parsed
+        projects = select_projects_for_delta(
+            list(args.projects), changed, base_configs, delta_expanded
+        )
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
     # the list with `mapfile -t -d ''`.

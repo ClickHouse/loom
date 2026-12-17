@@ -101,8 +101,12 @@ class HealthState:
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
-    # Whether a sign-in lately found loom.oauth_signin_state at its key limit.
+    # Whether a sign-in lately found loom.oauth_signin_state at its key limit; under the
+    # Postgres authority, whether a device start was refused at its bound.
     oauth_signin_state_full: bool = False
+    # Under the Postgres authority, the attempt kinds whose new keys this process was
+    # refused lately (`attempts.full_kinds()`).
+    auth_attempts_full: tuple[str, ...] = ()
     # Provider participants this process's last sweep could not retire
     # (`provider_barrier.stale_participants()`): None = not swept yet.
     stale_participants: tuple[Mapping[str, str], ...] | None = None
@@ -1090,12 +1094,26 @@ def _analysis_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 
 def _oauth_claim_problems(settings: Any, state: HealthState) -> list[Problem]:
-    """A full claims table turns new sign-ins away until the sweep frees keys.
-    Nothing to say where sign-in is not mounted (auth off, no MCP connect)."""
+    """A full claims table turns new sign-ins away until the sweep frees keys; under the
+    Postgres authority, device starts past their bound are turned away instead. Nothing
+    to say where sign-in is not mounted (auth off, no MCP connect)."""
     if not (settings.auth_actually_required() or settings.oauth_enabled):
         return []
     if not state.oauth_signin_state_full:
         return []
+    if pg.enabled():
+        return [
+            Problem(
+                "oauth_signin_state_full",
+                "warn",
+                "device sign-ins reached LOOM_OAUTH_DEVICE_STARTS_PER_WINDOW (seen by this "
+                "process within 15 minutes), so new ones answer 429 until older starts leave "
+                "the window; codes, sessions and browser sign-ins are not refused.",
+                "Rate-limit /oauth/device_authorization by network at the proxy, or raise "
+                "LOOM_OAUTH_DEVICE_STARTS_PER_WINDOW when the traffic is real.",
+                source="runtime",
+            )
+        ]
     return [
         Problem(
             "oauth_signin_state_full",
@@ -1105,6 +1123,28 @@ def _oauth_claim_problems(settings: Any, state: HealthState) -> list[Problem]:
             "swept every five minutes.",
             "Rate-limit /oauth/device_authorization, /oauth/device and /oauth/callback by "
             "network at the proxy; the server log names an address it refused each minute.",
+            source="runtime",
+        )
+    ]
+
+
+def _auth_attempt_problems(state: HealthState) -> list[Problem]:
+    """Under the Postgres authority, attempts from keys with no attempt in their window
+    are bounded per kind; past the bound such attempts answer 429."""
+    if not state.auth_attempts_full:
+        return []
+    kinds = ", ".join(state.auth_attempts_full)
+    return [
+        Problem(
+            "auth_attempts_full",
+            "warn",
+            f"attempts from keys with no attempt in their window (an address, identifier or "
+            f"workload trust) reached their bound for {kinds} (seen by this process within "
+            "15 minutes), so every such attempt answers 429 until older ones leave the "
+            "window, even from a person who has signed in before; only keys that made an "
+            "attempt within the window are let in.",
+            "Rate-limit the sign-in, sign-up and token routes by network at the proxy, or "
+            "raise LOOM_AUTH_ATTEMPTS_NEW_KEYS_PER_WINDOW when the traffic is real.",
             source="runtime",
         )
     ]
@@ -1380,6 +1420,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _analysis_problems(settings, st)
         + _assistant_problems(settings, st)
         + _oauth_claim_problems(settings, st)
+        + _auth_attempt_problems(st)
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)

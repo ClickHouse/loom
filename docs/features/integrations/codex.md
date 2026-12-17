@@ -1,3 +1,9 @@
+---
+description: "Give Codex persistent memory across sessions with the ClickHouse Loom plugin: MCP tools, hooks that capture the session and load a primer, and the code shunt."
+seo:
+  title: "Persistent memory for Codex CLI: the ClickHouse Loom plugin"
+---
+
 # Codex plugin
 
 The Codex plugin gives Codex the same Loom integration as Claude Code: MCP tools, hooks

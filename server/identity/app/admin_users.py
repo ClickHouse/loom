@@ -8,6 +8,7 @@ from typing import Any
 from server.auth.context import current_auth, restricted_namespaces_hidden_from
 from server.auth.login import platform_roles
 from server.core.ch import get_client
+from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.identity.api.models_admin_users import (
@@ -67,9 +68,11 @@ async def _narrow_and_note(input: AdminUsersInput) -> tuple[str, dict[str, Any]]
         # The answer lists no user; the note tells it from an org that has none.
         degradations.partial("identity", "restricted_unread")
         return None
-    # Always bound, empty included, so every caller sends one statement text.
-    where = " AND namespace NOT IN {ns_hidden:Array(String)}"
-    params: dict[str, Any] = {"ns_hidden": hidden}
+    # Always bound, empty included, so every caller whose list fits one parameter sends
+    # one statement text.
+    not_hidden, bound = none_of("namespace", hidden, "ns_hidden")
+    where = f" AND {not_hidden}"
+    params: dict[str, Any] = dict(bound)
     if input.namespace:
         where += " AND namespace = {ns:String}"
         params["ns"] = input.namespace

@@ -91,8 +91,10 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
 Two settings decide how the namespace's documents anchor code. `document_repo` names the
 repository its documents describe when they name none themselves (no `repo:` tag, no
 `loom-repo:` frontmatter): a repository id, `owner/name` or a remote URL the
-administrator reads; one they cannot read is refused as an unknown one is, and `''`
-clears it. `document_auto_anchors: false` turns off the
+administrator reads,
+[read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference);
+one they cannot read is refused as an unknown one is, and `''` clears it.
+`document_auto_anchors: false` turns off the
 [automatic anchors](knowledge.md#automatic-anchors) of every document here; the anchors
 it removes close their open marks in the administrator's name. Each is kept when left
 out, and the answer carries the stored rules in `document_rules`, which `namespace.get`
@@ -144,7 +146,7 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. When the server sends mail, a new request that lands pending emails the namespace's admins. On a namespace with no admin, a request waits on the org's admins; on a restricted one with no admin, it is refused (409, `reason: "no_admin"`). |
 | `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark and takes the namespace up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `namespace.list`                                                     | org admin          | Every namespace in the org.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `namespace.list`                                                     | org admin          | Every namespace in the org but the collections and the restricted namespaces the caller cannot read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `insights.sql_access`                                                | viewer             | The SQL users whose `loom sql-access` grant covers the namespace, each with the views it holds and how the grant covers the namespace; their names only for an admin of the namespace ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 A SQL grant is not a membership: it gives a ClickHouse user the
@@ -718,7 +720,8 @@ member's own namespace starts with the team's standing rules without asking for 
 - **Its size.** 400 tokens (1,600 characters) in every mode, split evenly between the
   namespaces served. A guide takes at most half of its namespace's share; a cut one ends
   with `(full text: namespace.guide_get namespace=<namespace>)`. A pinned row that does
-  not fit in what is left of the share is not served, nor are the rows after it, and
+  not fit in what is left of the share is not served, nor are the rows after it, except
+  after a session's hint note (`hint:<session>`), which is left out alone, and
   `section_meta.other_namespaces.pins_cut` names the namespace. One namespace's share
   holds five rows of a line each beside its guide; with three namespaces that each have
   a guide, a share holds about two. `section_token_budgets` changes the size:
@@ -1928,16 +1931,26 @@ the ladder below counts them, as rows the ledger records under the agent.
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 A call carries a hint only for a namespace the role gate checked or the namespace its handler admitted the caller
 on: an op that skips the gate's namespace check carries one only once its handler has admitted the caller on a
-namespace (`memory.verify`, `decision.review`, `audit.list`, `code.why`, `code.catch_up`, `code.draft_targets`, and
-`memory.copy_to` and `memory.cross_promote` for the namespace they write to), and `code.repos` carries none.
+namespace (`memory.verify`, `decision.review`, `audit.list`, `extraction_policy.get`, `namespace.register`, `code.why`,
+`code.catch_up`, `code.draft_targets`, and
+`memory.copy_to`, `memory.cross_promote` and `code.draft_doc` for the namespace they write to), and `code.repos`
+carries none.
+A hint from the agent's profile that reached the agent in at least 5 sessions of the window, with no later call of any of its ops
+in those sessions, is muted: `context.pack`, the response hint and the MCP handshake line skip it, and `mentor.brief`
+still lists it with its adoption counts. The window is the memory, so a muted hint returns once the agent has been
+told it in fewer than 5 sessions of the window. Hints fired by one call's own arguments and result are not muted.
 A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
 one, can be told a code once in each and the cap applies in each.
-A hint from the agent's profile can quote a repository name and counts from the calls every user made under the agent,
+A hint from the agent's profile quotes counts from the calls every user made under the agent,
 so it reaches only a call that reads the whole namespace. A call narrowed to one user or
 session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
 fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
 in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP handshake and is refused
 `mentor.brief`.
+Of the hints its own arguments and result fire, a narrowed call is not told one that points at an operation the read
+scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
+`set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and
+`memory.record.write`, and at `memory.link`. The next hint that applies takes its place.
 `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
 
@@ -1949,6 +1962,11 @@ use it. The mentor has a rule for a plane with `mentored: true`. The others (`sk
 `conversations`, `profile`, `namespace` and `erasure`) are listed and counted, never reported as
 unused. `skills` counts the `skill.*` calls; `tasks` counts the `task.*` and `inbox.*` calls, among
 them the `task.counts` a coding-agent plugin sends at session start under the session's agent.
+`code index` is available when the org has an indexed repository that is the namespace's own,
+readable to the whole org, or granted to a subject the agent called under; its hint gives their
+number and names none, since `code.repos` lists to each caller the repositories it can read.
+`tracker` is available only in the org the tracker sources belong to (`LOOM_TRACKER_ORG`), and
+only there does a hint name a tracker source.
 
 A response's hint never waits for a read. A call that finds no profile cached starts the
 profile read in the background, and a later call carries the profile's hints. Each server

@@ -238,7 +238,7 @@ async def _release(
             machines.subject(name), by=actor_subject, reason=_REASON
         )
     await sso_links.forget_account(org, namespace, actor_subject, ch=ch)
-    await machines.forget_namespace(org, namespace, actor_subject, ch=ch)
+    await machines.forget_namespace(org, namespace, ch=ch)
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(org)
     aliases.invalidate(org, [previous_owner, str(existing.get("contact_email") or "")])

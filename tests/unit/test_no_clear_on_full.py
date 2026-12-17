@@ -64,6 +64,8 @@ TAGS = ("in-flight:", "owed:", "code-keyed:", "per-org:", "per-mirror:", "replac
 UNBOUNDED: dict[str, str] = {
     "server/assistant/app/runtime.py::_running": _IN_FLIGHT,
     "server/auth/aliases.py::_GENERATION": "per-org: a change count, never dropped (a lower one could equal an in-flight read's)",
+    "server/auth/attempts.py::_blocks": "code-keyed: one block per attempt kind the code names",
+    "server/auth/attempts.py::_refused_at": "code-keyed: one time per attempt kind the code names",
     "server/auth/authz.py::_forgets": "per-org: a forget count, never dropped (a lower one could equal an in-flight read's)",
     "server/auth/issuer_keys.py::_fetching": _IN_FLIGHT,
     "server/auth/keyring.py::_warned": _CODE_KEYED,
@@ -121,6 +123,9 @@ UNBOUNDED: dict[str, str] = {
     "server/core/org_quota.py::_unusable": _CODE_KEYED,
     "server/core/pg_cursors.py::_done": "code-keyed: one entry per copy record the code names, never dropped",
     "server/core/pg_listen.py::_warned": _CODE_KEYED,
+    "server/core/pg_mirrors.py::_left_out": "code-keyed: one entry per call site of behind",
+    "server/core/pg_mirrors.py::_mirrors": "code-keyed: one entry per registered mirror table",
+    "server/core/pg_mirrors.py::_senders": "code-keyed: one entry per mirror table this process sends",
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
@@ -138,6 +143,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/vectors/patch_parts.py::_cache": "code-keyed: one reading per table",
     "server/core/vectors/index/state.py::_cache": _PER_ORG,
     "server/core/vectors/index/state.py::_fleet": "code-keyed: one beat per index spec",
+    "server/core/vectors/index/state.py::_forgets": _PER_ORG,
     "server/core/vectors/index/state.py::_verified": _PER_ORG,
     "server/embedding/_cache.py::_INFLIGHT": _IN_FLIGHT,
     "server/embedding/embedder.py::_secondary": _CODE_KEYED,
@@ -156,6 +162,9 @@ UNBOUNDED: dict[str, str] = {
     "server/insights/workers/usage_cost_rollup.py::_retry_at": "owed: an hour still to roll up, dropped once rolled up or past LOOKBACK",
     "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,
     "server/knowledge/app/copy_freshness.py::_reading": _IN_FLIGHT,
+    "server/knowledge/app/decision_link_pass.py::_FAILED_NOW": "in-flight: the targets counted failing this pass, emptied at each pass's start",
+    "server/knowledge/app/decision_link_pass.py::_FAILS": "replaced: a failure count per target the probes list, pruned to them at each pass's end (an org whose probe failed keeps its last)",
+    "server/knowledge/app/decision_link_pass.py::_THROUGH": "replaced: a bound per target the probes list, pruned to them at each pass's end (an org whose probe failed keeps its last)",
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
     "server/knowledge/app/grep.py::_ORG_SLOTS": "in-flight: an org's running knowledge.grep calls, deleted when the count returns to 0",
@@ -231,6 +240,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/memory/app/decision_cascade.py::_SEEN": (
         "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"
         " one costs one extra backfill"
+    ),
+    "server/knowledge/app/decision_link_pass.py::_SEEN": (
+        "the decision-link pass's cursors of each target namespace, at most SEEN_MAX: a"
+        " dropped one costs a cold start, and _THROUGH keeps its bound"
     ),
     "server/knowledge/app/turn_backfill.py::state.failures": (
         "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"

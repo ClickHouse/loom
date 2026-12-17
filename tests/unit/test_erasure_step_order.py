@@ -86,10 +86,10 @@ _CODE_LINKS = (
 
 # The parse records, anchors and marks, lightweight deletes: a user's by whole key.
 # A namespace's anchor rules go with it; a user erasure rewrites the rules rows, then
-# the repository documents options, that name the user. The edges naming an erased
-# document are scrubbed first (a rewrite), so the stub counts no edge left in scope and
-# only the reverse rows are deleted: a user's by key and by owner, a namespace's by its
-# documents and its targets.
+# the repository documents options, that name the user. The edges other pages hold to
+# an erased document are scrubbed first (a rewrite of those edges only), then both link
+# tables' rows go: a user's by edge key and by the user's documents they name, a
+# namespace's by its documents and its targets.
 _LIVING_TABLES = (
     (L, "loom.document_parses"),
     (L, "loom.document_anchors"),
@@ -98,21 +98,35 @@ _LIVING_TABLES = (
     (L, "loom.document_mark_events"),
 )
 _LINKS_SCRUB = ("OTHER", "INSERT")
+_LINKS = (L, "loom.document_links")
 _LINK_TARGETS = (L, "loom.document_link_targets")
 _LIVING_DOCUMENTS_USER = (
     "living_documents.delete",
     (
         *_LIVING_TABLES,
         _LINKS_SCRUB,
+        _LINKS,
+        _LINKS,
         _LINK_TARGETS,
         _LINK_TARGETS,
         ("OTHER", "INSERT"),
         ("OTHER", "INSERT"),
     ),
 )
+# A namespace's step first rewrites its decisions' addresses in the decision marks of
+# other namespaces' pages resting on them, open-marks rows then episodes; its own mark
+# rows go with its other rows.
+_DECISION_SCRUB = (("OTHER", "INSERT"), ("OTHER", "INSERT"))
 _LIVING_DOCUMENTS_NS = (
     "living_documents.delete",
-    (_LINKS_SCRUB, *_LIVING_TABLES, _LINK_TARGETS, (L, "loom.document_rules")),
+    (
+        *_DECISION_SCRUB,
+        _LINKS_SCRUB,
+        *_LIVING_TABLES,
+        _LINKS,
+        _LINK_TARGETS,
+        (L, "loom.document_rules"),
+    ),
 )
 # Agents' held edits, lightweight in every mode: a user's drafts whole, every version.
 _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
@@ -286,6 +300,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "knowledge_reports.delete",
         (("OTHER", "INSERT"), (D, "loom.knowledge_reports"), (D, "loom._migration_lock")),
     ),
+    ("speaker_suppressions.delete", ((L, "loom.speaker_suppressions"),)),
     (
         "corrections.delete",
         (("OTHER", "INSERT"), (D, "loom.corrections"), (D, "loom._migration_lock")),
@@ -750,3 +765,48 @@ def test_under_postgres_the_run_claims_step_runs_right_after_the_runs_step(
     assert "pg_run_claims.delete" in saga_steps.PG_ONLY_STEPS
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert "pg_run_claims.delete" not in [n for n, _ in saga_steps.authority_steps(steps)]
+
+
+@pytest.mark.parametrize("scope", ["user_id", "namespace"])
+def test_under_postgres_the_tasks_step_runs_beside_the_jobs_step(
+    scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pg_tasks.delete` runs right after `pg_cell_jobs.delete`, before every ClickHouse
+    step: a user's reminder and question tasks before `tasks.person_delete`, a
+    namespace's tasks before `tasks.delete`. A ClickHouse-only saga runs neither the step
+    nor a statement of it."""
+    from server.core import pg
+    from server.erasure.app import saga_steps
+
+    steps = saga_steps.USER_STEPS if scope == "user_id" else saga_steps.NAMESPACE_STEPS
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    names = [name for name, _ in saga_steps.authority_steps(steps)]
+    tasks = names.index("pg_tasks.delete")
+    assert names[tasks - 1] == "pg_cell_jobs.delete"
+    assert tasks < names.index("memory.tombstone")
+    assert "pg_tasks.delete" in saga_steps.PG_ONLY_STEPS
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert "pg_tasks.delete" not in [n for n, _ in saga_steps.authority_steps(steps)]
+
+
+def test_under_postgres_the_task_outbox_step_runs_after_the_tasks_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace's `pg_task_outbox.delete` runs right after `pg_tasks.delete`, so no
+    transition of its tasks commits another event, and before `tasks.delete` deletes the
+    events that landed. A user scope has none: a task event names user '-'. A
+    ClickHouse-only saga runs no such step."""
+    from server.core import pg
+    from server.erasure.app import saga_steps
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    names = [name for name, _ in saga_steps.authority_steps(saga_steps.NAMESPACE_STEPS)]
+    outbox = names.index("pg_task_outbox.delete")
+    assert names[outbox - 1] == "pg_tasks.delete"
+    assert outbox < names.index("tasks.delete")
+    assert "pg_task_outbox.delete" in saga_steps.PG_ONLY_STEPS
+    user = [name for name, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
+    assert "pg_task_outbox.delete" not in user
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    names = [name for name, _ in saga_steps.authority_steps(saga_steps.NAMESPACE_STEPS)]
+    assert "pg_task_outbox.delete" not in names

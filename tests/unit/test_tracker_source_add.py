@@ -157,11 +157,19 @@ def _auth(subject: str = "alice", role: Role = Role.ADMIN) -> AuthInfo:
     )
 
 
-def _probe(grants: list[str] | None = None, described: rc.Described | None = None):
+def _probe(
+    grants: list[str] | None = None,
+    described: rc.Described | None = None,
+    *,
+    refused: list[str] | None = None,
+    undescribed: list[str] | None = None,
+):
     async def _fake(**kw: Any) -> ob.ProbeResult:
         return ob.ProbeResult(
             grants=ob.review_grants(grants or RO_GRANTS, [{"role_name": "analyst"}]),
             described=described if described is not None else _full_schema(),
+            refused=list(refused or []),
+            undescribed=list(undescribed or []),
         )
 
     return _fake
@@ -412,6 +420,32 @@ async def test_add_registers_the_source_its_namespaces_and_the_registrant(_cfg) 
         "tracker-stack-private",
     }
     assert "s3cret" not in json.dumps(listed.model_dump())
+
+
+@pytest.mark.asyncio
+async def test_add_remembers_the_tables_a_hidden_catalogue_refused_or_left_unknown(
+    _cfg, monkeypatch
+) -> None:
+    """A probe through a credential that cannot read the catalogue, refused one optional
+    table and so leaving the rest undescribed: the registration's remembered report
+    carries both, so the refused table is lacking and an unknown one is not."""
+    from server.tracker.domain.catalogue import RISK_SNAPSHOT
+
+    described = _full_schema()
+    del described["checks"], described["component_risk_snapshot"]
+    monkeypatch.setattr(
+        ob,
+        "probe_credential",
+        _probe(described=described, refused=["checks"], undescribed=["component_risk_snapshot"]),
+    )
+    monkeypatch.setattr(settings, "tracker_live_serve", True, raising=False)
+    out = await handle_tracker_source_add(_add_input())
+    assert out.contract["refused"] == ["checks"]
+    assert out.contract["undescribed"] == ["component_risk_snapshot"]
+    rep = reports.cached("clickstack")
+    assert rep is not None and rep.ok and rep.undescribed == ["component_risk_snapshot"]
+    s = src.TrackerSource(ORG, "tracker-clickstack")
+    assert await s.lacking((*RISK_SNAPSHOT, "checks")) == ["checks"]
 
 
 @pytest.mark.asyncio

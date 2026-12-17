@@ -451,7 +451,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Stores:
             version=s.doc_version, revision=3, format="csv", agent="a", user_id="u",
             session_id="-", actor="user:u", source_class="imported", doc_id="doc-1",
             source_uri=uri, tags=[], metadata="{}", ingestion_id="i-1", superseded_at=None,
-            protected_by="", protected_at=None,
+            namespace=ns, content_sha256="a" * 64, protected_by="", protected_at=None,
         )  # fmt: skip
 
     async def at_version(
@@ -939,7 +939,7 @@ def test_under_postgres_a_publish_names_its_held_job_and_an_erased_one_stops_the
             run()
     finally:
         ingest_run._RUN_TOKEN.reset(reset)
-    run()  # no token: a job only ClickHouse holds, published with no fence
+    run()  # no token: a run under the ClickHouse authority, published with no fence
     assert passed == [("o", "ns", "j"), None]
 
 

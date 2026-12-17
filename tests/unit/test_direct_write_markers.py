@@ -1,28 +1,24 @@
-"""A namespace's write stamp (`server.core.write_stamps`): raised before the commit of the
-transaction that clears a searched delivery, on one pooled connection. A direct ClickHouse
-write raises none: on a replicated ClickHouse it leaves its unconfirmed markers in the
-transaction that holds it, or in one of its own, and on one server it sends Postgres
-nothing."""
+"""Unconfirmed markers under the Postgres authority (`server.core.unconfirmed`): a direct
+ClickHouse write on a replicated ClickHouse leaves its markers in the `pg.transaction()`
+block that holds it, before that block commits on its one pooled connection, or in a
+transaction of its own; on one server it sends Postgres nothing. A delivery's clear marks
+each searched target no confirm covered."""
 
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
-from pathlib import Path
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from server.core import ch as ch_mod
-from server.core import lease_writes, pg, rmt_carry, unconfirmed, write_stamps
+from server.core import content_deliveries, lease_writes, pg, rmt_carry, unconfirmed
 from server.core.ch_writes import partition_of
 from server.memory.store import MemoryRow, pg_memory, refusals, shared
 from server.settings import settings
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
 class _Conn:
@@ -30,7 +26,6 @@ class _Conn:
 
     def __init__(self, log: list[tuple[str, Any]]) -> None:
         self.log = log
-        self.stamp_fails: Exception | None = None
         self.mark_fails: Exception | None = None
         self.locked: list[dict[str, Any]] = []  # what `_complete_in`'s locking read returns
 
@@ -53,11 +48,7 @@ class _Conn:
         return False
 
     async def execute(self, sql: str, *args: Any) -> str:
-        if sql == write_stamps.RAISE_SQL:
-            if self.stamp_fails:
-                raise self.stamp_fails
-            self.log.append(("stamp", sorted(zip(*args, strict=True))))
-        elif sql == unconfirmed._INSERT:  # the witnesses go as JSON text
+        if sql == unconfirmed._INSERT:  # the witnesses go as JSON text
             if self.mark_fails:
                 raise self.mark_fails
             org, namespace, tbl, witness, version, user_id = args
@@ -66,6 +57,10 @@ class _Conn:
             self.log.append(("mark", list(marks)))
         elif sql == pg_memory._mark_sql():
             self.log.append(("mark", list(zip(*args, strict=True))))
+        elif sql == content_deliveries._OPEN:
+            self.log.append(("open", None))
+        elif sql == content_deliveries._DELETE:
+            self.log.append(("close", None))
         else:
             self.log.append(("sql", sql))
         return "OK"
@@ -124,10 +119,6 @@ def _kinds(log: list[tuple[str, Any]]) -> list[str]:
     return [kind for kind, _ in log if kind != "sql"]
 
 
-def _stamps(log: list[tuple[str, Any]]) -> list[Any]:
-    return [pairs for kind, pairs in log if kind == "stamp"]
-
-
 ROW = {"org": "o", "namespace": "n"}
 EVIDENCE = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
 TURN = {**ROW, "agent": "a", "user_id": "-", "session_id": "-"}
@@ -155,55 +146,45 @@ KEYED = {
 }
 
 
-# raise_stamps and direct_rows
+# direct_rows
 
 
-async def test_raise_stamps_sends_one_statement_over_the_distinct_pairs(
-    log: list[tuple[str, Any]],
-) -> None:
-    conn = _Conn(log)
-    await write_stamps.raise_stamps(conn, [("o", "b"), ("o", "a"), ("o", "B"), ("o", "a")])
-    assert _stamps(log) == [[("o", "B"), ("o", "a"), ("o", "b")]]
-    sql = write_stamps.RAISE_SQL
-    assert "statement_timestamp()" in sql and "now()" not in sql
-    assert 'ORDER BY k.org COLLATE "C", k.namespace COLLATE "C"' in sql
-    assert f"make_interval(secs => {write_stamps.SLACK_S})" in sql
-    assert "GREATEST(s.stamp, EXCLUDED.stamp)" in sql
-    await write_stamps.raise_stamps(conn, [])
-    assert len(log) == 1
-
-
-@pytest.mark.parametrize("table", sorted(write_stamps.DIRECT_TABLES))
+@pytest.mark.parametrize("table", sorted(unconfirmed.DIRECT_TABLES))
 def test_every_row_of_a_direct_table_with_a_namespace_is_direct(table: str) -> None:
     other = {"org": "o", "namespace": "m"}
     rows = [ROW, other, {"org": "o", "namespace": ""}, {"namespace": "x"}]
-    assert write_stamps.direct_rows(table, rows) == [ROW, other]
+    assert unconfirmed.direct_rows(table, rows) == [ROW, other]
 
 
 def test_only_the_shared_mirror_of_the_embeddings_is_direct() -> None:
     shared_row = {**ROW, "scope": "shared"}
     rows = [shared_row, {"org": "o", "namespace": "m", "scope": ""}]
-    assert write_stamps.direct_rows("loom.memory_embeddings", rows) == [shared_row]
-    assert write_stamps.direct_rows("loom.memory", [ROW]) == []
-    assert write_stamps.direct_rows("loom.entity_edges", [ROW]) == []
+    assert unconfirmed.direct_rows("loom.memory_embeddings", rows) == [shared_row]
+    assert unconfirmed.direct_rows("loom.memory", [ROW]) == []
+    assert unconfirmed.direct_rows("loom.entity_edges", [ROW]) == []
 
 
 # pg.transaction()
 
+ONE = unconfirmed.Marker("o", "b", "shared", ("k",), 1)
+TWO = unconfirmed.Marker("o", "a", "shared", ("k",), 2)
 
-async def test_a_blocks_notes_are_raised_on_its_connection_before_its_commit(
+
+async def test_a_blocks_markers_are_inserted_on_its_connection_before_its_commit(
     conn: _Conn, log: list[tuple[str, Any]]
 ) -> None:
     async with pg.transaction() as c:
-        assert write_stamps.note({("o", "b")}) and write_stamps.note({("o", "a")})
+        assert unconfirmed.note([ONE]) and unconfirmed.note([TWO])
         await c.execute("UPDATE x")
-    assert _kinds(log) == ["BEGIN", "stamp", "COMMIT"]
-    assert _stamps(log) == [[("o", "a"), ("o", "b")]]
+    assert _kinds(log) == ["BEGIN", "mark", "COMMIT"]
+    assert _marks(log) == [
+        [("o", "b", "shared", ["k"], 1, "-"), ("o", "a", "shared", ["k"], 2, "-")]
+    ]
     assert log[1] == ("sql", "UPDATE x")
-    assert not write_stamps.note({("o", "c")})  # no open block
+    assert not unconfirmed.note([ONE])  # no open block
 
 
-async def test_a_block_that_notes_nothing_sends_no_stamp(
+async def test_a_block_that_notes_nothing_inserts_no_marker(
     conn: _Conn, log: list[tuple[str, Any]]
 ) -> None:
     async with pg.transaction():
@@ -211,47 +192,47 @@ async def test_a_block_that_notes_nothing_sends_no_stamp(
     assert _kinds(log) == ["BEGIN", "COMMIT"]
 
 
-async def test_a_durable_blocks_stamp_follows_its_durable_message(
+async def test_a_durable_blocks_markers_follow_its_durable_message(
     conn: _Conn, log: list[tuple[str, Any]]
 ) -> None:
     async with pg.durable_transaction():
-        write_stamps.note({("o", "n")})
-    assert _kinds(log) == ["BEGIN", "stamp", "COMMIT"]
+        unconfirmed.note([ONE])
+    assert _kinds(log) == ["BEGIN", "mark", "COMMIT"]
     assert log[1] == ("sql", pg.DURABLE_MESSAGE)
 
 
-async def test_a_block_that_raises_after_a_note_sends_none_and_rolls_back(
+async def test_a_block_that_raises_after_a_note_inserts_none_and_rolls_back(
     conn: _Conn, log: list[tuple[str, Any]]
 ) -> None:
     with pytest.raises(ValueError):
         async with pg.transaction():
-            write_stamps.note({("o", "n")})
+            unconfirmed.note([ONE])
             raise ValueError("refused")
     assert _kinds(log) == ["BEGIN", "ROLLBACK"]
 
 
-async def test_a_stamp_that_fails_rolls_back_and_answers_503(
+async def test_a_marker_insert_that_fails_rolls_back_and_answers_503(
     conn: _Conn, log: list[tuple[str, Any]]
 ) -> None:
-    conn.stamp_fails = ConnectionResetError("Postgres went away")
+    conn.mark_fails = ConnectionResetError("Postgres went away")
     with pytest.raises(pg.PostgresUnavailableError) as raised:
         async with pg.transaction():
-            write_stamps.note({("o", "n")})
+            unconfirmed.note([ONE])
     assert raised.value.status_code == 503
     assert _kinds(log) == ["BEGIN", "ROLLBACK"]
 
 
-async def test_a_stamp_error_that_is_no_outage_is_not_retryable(
+async def test_a_marker_error_that_is_no_outage_is_not_retryable(
     conn: _Conn, log: list[tuple[str, Any]]
 ) -> None:
-    conn.stamp_fails = RuntimeError("a bug, not an outage")
+    conn.mark_fails = RuntimeError("a bug, not an outage")
     with pytest.raises(RuntimeError, match="not an outage"):
         async with pg.transaction():
-            write_stamps.note({("o", "n")})
+            unconfirmed.note([ONE])
     assert _kinds(log) == ["BEGIN", "ROLLBACK"]
 
 
-async def test_a_nested_blocks_notes_go_to_the_inner_block(
+async def test_a_nested_blocks_markers_go_to_the_inner_block(
     monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]]
 ) -> None:
     @asynccontextmanager
@@ -260,21 +241,21 @@ async def test_a_nested_blocks_notes_go_to_the_inner_block(
 
     monkeypatch.setattr(pg, "connection", connection)
     async with pg.transaction():
-        write_stamps.note({("o", "outer")})
+        unconfirmed.note([ONE])
         async with pg.transaction():
-            write_stamps.note({("o", "inner")})
+            unconfirmed.note([TWO])
         log.append(("inner done", None))
-    assert _kinds(log) == ["BEGIN", "BEGIN", "stamp", "COMMIT", "inner done", "stamp", "COMMIT"]
-    assert _stamps(log) == [[("o", "inner")], [("o", "outer")]]
+    assert _kinds(log) == ["BEGIN", "BEGIN", "mark", "COMMIT", "inner done", "mark", "COMMIT"]
+    assert [[m[1] for m in marks] for marks in _marks(log)] == [["a"], ["b"]]
 
 
-async def test_a_note_after_the_blocks_stamps_were_raised_is_refused(conn: _Conn) -> None:
+async def test_a_note_after_the_blocks_markers_were_inserted_is_refused(conn: _Conn) -> None:
     async with pg.transaction() as c:
-        noted = write_stamps._noted.get()
+        noted = unconfirmed._noted.get()
         assert noted is not None
-        await write_stamps.raise_noted(c, noted)
-        # A task that outlived its block's stamp raises its own.
-        assert not write_stamps.note({("o", "late")})
+        await unconfirmed.insert_noted(c, noted)
+        # A task that outlived its block inserts its own.
+        assert not unconfirmed.note([ONE])
 
 
 # Direct writes (`_CHClient.insert`)
@@ -286,7 +267,7 @@ DIRECT_ROWS = sorted(KEYED.items())
 async def test_a_direct_write_on_one_server_sends_postgres_nothing(
     conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]], table: str, row: Any
 ) -> None:
-    """No stamp, and no marker: one server shows an insert at its acknowledgement."""
+    """No marker: one server shows an insert at its acknowledgement."""
     await ch.insert(table, [row])
     assert _kinds(log) == ["insert"]
     async with pg.transaction():
@@ -403,8 +384,10 @@ def admitted(monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]]) -> Non
 async def test_a_content_insert_marks_on_its_publications_connection(
     conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]], table: str
 ) -> None:
+    """The send's delivery row opens in a statement of its own before the transaction, and
+    closes as the block's last statement, before the markers."""
     await refusals.insert_content_rows(ch, table, [{"agent": "a", **KEYED[table], "content": "c"}])
-    assert _kinds(log) == ["BEGIN", "lock", "insert", "mark", "COMMIT"]
+    assert _kinds(log) == ["open", "BEGIN", "lock", "insert", "close", "mark", "COMMIT"]
 
 
 def _shared_row(**over: Any) -> dict[str, Any]:
@@ -440,7 +423,8 @@ async def test_a_shared_tombstone_marks_on_its_retirements_connection(
 async def test_a_shared_vector_tombstone_marks_on_its_publications_connection(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
-    """Demote's mirror tombstone, published with embeddings=True and no delivery."""
+    """Demote's mirror tombstone, published with embeddings=True and no delivery: a content
+    send, whose row opens before the transaction and closes before the markers."""
     from server.memory.store import inserts
 
     async def sources(_ch: Any, rows: Any) -> Any:
@@ -458,7 +442,7 @@ async def test_a_shared_vector_tombstone_marks_on_its_publications_connection(
     vector = {**KEYED["loom.memory_embeddings"], "agent": "_shared"}
     tomb = {**vector, "tombstoned_at": datetime(2026, 1, 1)}
     await inserts.insert_embedding_rows([tomb], ch=ch)
-    assert _kinds(log) == ["BEGIN", "lock", "insert", "mark", "COMMIT"]
+    assert _kinds(log) == ["open", "BEGIN", "lock", "insert", "close", "mark", "COMMIT"]
 
 
 @pytest.mark.usefixtures("admitted", "replicated")
@@ -537,83 +521,20 @@ async def test_a_session_summary_marks_in_a_transaction_of_its_own(
 # Delivery clears (`pg_memory._complete_in`)
 
 
+# When the journal row each locked delivery points at was committed.
+COMMITTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
+
+
 def _locked(namespace: str, targets: int) -> dict[str, Any]:
     return {
         "org": "o",
         "namespace": namespace,
         "seq": 1,
+        "committed_at": COMMITTED_AT,
         "targets": targets,
         "lease_token": pg_memory.FIRST_TOKEN,
         "lag_ms": 1.0,
     }
-
-
-@pytest.mark.parametrize("done", [pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW, pg_memory.SEARCH_DOC])
-async def test_a_searched_clear_raises_its_deliveries_stamps_before_its_commit(
-    conn: _Conn, log: list[tuple[str, Any]], done: int
-) -> None:
-    conn.locked = [_locked("n", pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW)]
-    await pg_memory.complete([("o", "n", 1)], done, tokens=pg_memory.FIRST_TOKEN)
-    assert _kinds(log) == ["BEGIN", "stamp", "COMMIT"]
-    assert _stamps(log) == [[("o", "n")]]
-    # The locking read, the delete and the update come first.
-    assert [s for k, s in log if k == "sql"][1].startswith("WITH emptied AS (DELETE")
-
-
-@pytest.mark.parametrize("targets", [pg_memory.OLD_VECTORS, pg_memory.AUDIT_ROW])
-async def test_a_clear_of_no_searched_target_raises_none(
-    conn: _Conn, log: list[tuple[str, Any]], targets: int
-) -> None:
-    conn.locked = [_locked("n", targets | pg_memory.MEMORY_ROW)]
-    await pg_memory.complete([("o", "n", 1)], targets, tokens=pg_memory.FIRST_TOKEN)
-    assert _stamps(log) == []
-
-
-async def test_deferred_audits_raise_none(conn: _Conn, log: list[tuple[str, Any]]) -> None:
-    conn.locked = [_locked("n", pg_memory.AUDIT_ROW | pg_memory.SEARCH_DOC)]
-    claim = pg_memory.Claimed(
-        org="o",
-        namespace="n",
-        seq=1,
-        targets=4,
-        lease_token=7,
-        attempts=1,
-        row={},
-        audit={},
-        deadline=0.0,
-        replaced_lease_s=0.0,
-    )
-    await pg_memory.defer_audits([claim], 1.0)
-    assert _stamps(log) == []
-
-
-async def test_complete_each_sends_one_stamp_statement_over_every_group(
-    conn: _Conn, log: list[tuple[str, Any]]
-) -> None:
-    conn.locked = [_locked("b", pg_memory.MEMORY_ROW), _locked("a", pg_memory.SEARCH_DOC)]
-    await pg_memory.complete_each(
-        [
-            pg_memory.Clear(("o", "b", 1), pg_memory.MEMORY_ROW),
-            pg_memory.Clear(("o", "a", 1), pg_memory.SEARCH_DOC),
-        ]
-    )
-    assert _kinds(log) == ["BEGIN", "stamp", "COMMIT"]
-    assert _stamps(log) == [[("o", "a"), ("o", "b")]]
-
-
-async def test_a_delivery_another_holder_took_raises_no_stamp(
-    conn: _Conn, log: list[tuple[str, Any]]
-) -> None:
-    conn.locked = []  # the token no longer matches: the locking read finds nothing
-    await pg_memory.complete([("o", "n", 1)], pg_memory.MEMORY_ROW, tokens=9)
-    assert _stamps(log) == []
-
-
-async def test_a_clear_outside_a_transaction_refuses(log: list[tuple[str, Any]]) -> None:
-    conn = _Conn(log)
-    conn.locked = [_locked("n", pg_memory.MEMORY_ROW)]
-    with pytest.raises(RuntimeError, match="outside pg.transaction"):
-        await pg_memory._complete_in(conn, [("o", "n", 1)], pg_memory.MEMORY_ROW, 1)
 
 
 # Unconfirmed markers on a replicated ClickHouse (`server.core.unconfirmed`)
@@ -698,18 +619,22 @@ async def test_a_clear_marks_each_searched_target_it_clears_unless_confirmed(
     owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
     conn.locked = [_locked("n", owed)]
     await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, model="m")])
-    # The revision's key and version are read from its row by the insert itself; its
-    # search document's marker names the model it was built with.
-    assert _marks(log) == [[("o", "n", 1, pg_memory.SEARCHED, "m")]]
-    assert _kinds(log) == ["BEGIN", "mark", "stamp", "COMMIT"]
+    # The revision's key and version are read by the insert itself from the journal row
+    # the delivery points at; its search document's marker names the model it was built
+    # with.
+    assert _marks(log) == [[("o", "n", 1, COMMITTED_AT, pg_memory.SEARCHED, "m")]]
+    assert _kinds(log) == ["BEGIN", "mark", "COMMIT"]
     log.clear()
     await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, confirmed=owed)])
-    assert _kinds(log) == ["BEGIN", "stamp", "COMMIT"]
+    # A confirmed clear sends its two locking reads, its delete and its update, and nothing
+    # else.
+    assert _kinds(log) == ["BEGIN", "COMMIT"]
+    assert len([sql for kind, sql in log if kind == "sql"]) == 4
     log.clear()
     await pg_memory.complete_each(
         [pg_memory.Clear(("o", "n", 1), pg_memory.SEARCHED, confirmed=pg_memory.SEARCH_DOC)]
     )
-    assert _marks(log) == [[("o", "n", 1, pg_memory.MEMORY_ROW, "")]]
+    assert _marks(log) == [[("o", "n", 1, COMMITTED_AT, pg_memory.MEMORY_ROW, "")]]
     # A search document's marker needs its model.
     with pytest.raises(ValueError, match="model"):
         await pg_memory.complete(
@@ -724,40 +649,6 @@ def test_a_markers_witness_is_its_tables_key_as_rmt_carry_holds_it() -> None:
     assert [c for c, _ in unconfirmed.spec("memory_embeddings").columns] == list(key[2:])
     assert "scope" in key and "embedding_model" in key
     sql = pg_memory._mark_sql()
-    assert "'private'::text, k.model" in sql
-
-
-# Source checks
-
-_WRITES = re.compile(r"\b(INSERT|UPDATE|DELETE|TRUNCATE)\b")
-
-
-def _strings(path: Path) -> list[str]:
-    import ast
-
-    tree = ast.parse(path.read_text())
-    return [
-        n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
-    ]
-
-
-def test_only_the_stamp_module_writes_the_table() -> None:
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        if path == ROOT / "server/core/write_stamps.py":
-            continue
-        for text in _strings(path):
-            if "namespace_write_stamps" in text:
-                assert not _WRITES.search(text), path
-    erasure = sorted(
-        p
-        for p in (ROOT / "server/erasure").rglob("*.py")
-        if "namespace_write_stamps" in p.read_text()
-    )
-    # An erasure keeps the stamps (steps_pg); only an org's deletion deletes the org's
-    # (org_scope), and the org never writes again.
-    store = ROOT / "server/erasure/store"
-    assert erasure == [store / "org_scope.py", store / "steps_pg.py"]
-    from server.erasure.store import steps_pg
-
-    assert "loom.namespace_write_stamps" in steps_pg.PG_NO_MEMORY_CONTENT
-    assert "INSERT INTO loom.namespace_write_stamps" in write_stamps.RAISE_SQL
+    assert "'private'::text, d.model" in sql
+    assert "JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) = " in sql
+    assert "memory_revisions" not in sql

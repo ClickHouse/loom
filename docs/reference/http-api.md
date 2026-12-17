@@ -69,6 +69,7 @@ See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 | Method and path                                                                                                                 | Auth   | What it is                                                                                                                                                               |
 | ------------------------------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `POST /mcp`, `DELETE /mcp`                                                                                                      | bearer | The MCP endpoint (JSON-RPC over streamable HTTP); see [MCP](./mcp.md).                                                                                                   |
+| `GET /mcp/server-card`                                                                                                          | none   | The MCP Server Card, for discovery before a client connects; see [MCP](./mcp.md#endpoint).                                                                               |
 | `POST /v1/auth/login`                                                                                                           | none   | Dashboard sign-in with a password; answers a token.                                                                                                                      |
 | `POST /v1/auth/self-signup`                                                                                                     | none   | A person claims a namespace. Off unless `LOOM_SELF_SIGNUP=open`; closed when sign-in is delegated to an OIDC provider.                                                   |
 | `POST /v1/auth/agent-signup`                                                                                                    | none   | A bot signs itself up: an `agent-<slug>` namespace, a writer token, and a claim code a person later uses to take ownership. Same gates.                                  |
@@ -111,13 +112,13 @@ the same routes), and the curated `agent.deployment` methods over them.
 
 | Method and path | Needs | What it is |
 | --- | --- | --- |
-| `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read. |
+| `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused and the tokens it holds revoked. |
-| `POST /v1/admin/bots.list` | `platform_admin` | Every registered bot: its namespaces and roles, key or issuer, and limits. |
+| `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, and limits. |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
-| `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget. |
+| `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget, in the orgs and namespaces the caller may read. |
 | `POST /v1/admin/cell.blacklist_global_add` | `platform_admin automation bot` | Add one exact global blacklist pattern with the verified bot as its author. |
 | `POST /v1/admin/cell.blacklist_global_list` | `platform_admin automation bot` | List exact-global blacklist rows and report whether more rows exist. |
 | `POST /v1/admin/cell.bot_identity` | `platform_admin bot` | Report the calling bot's fresh public identity; it grants no automation purpose. |
@@ -132,9 +133,9 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/cell.signing_keys_rotate` | `platform_admin automation bot` | Rotate a signing key through the ordinary cell owner and return public metadata. |
 | `POST /v1/admin/cell.subject_revoke` | `platform_admin automation bot` | Revoke one exact global subject through the ordinary subject revocation owner. |
 | `POST /v1/admin/claim_release` | `org_admin` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it; the name stays reserved. |
-| `POST /v1/admin/consumers` | `platform_admin` | Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name. |
-| `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging. |
-| `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read. |
+| `POST /v1/admin/consumers` | `platform_admin` | Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name, of the orgs and namespaces the caller may read. |
+| `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read. |
+| `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |
 | `POST /v1/admin/models` | `platform_admin` | Save the LLM and embedding setup as the next configuration; an embedding change queues a rebuild of the vector tables. |
 | `POST /v1/admin/models/discard` | `platform_admin` | Give up a failed model transition that never replaced a live table, keeping the settings in force. |
@@ -144,7 +145,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/namespace.adopt` | `org_admin` | Install a new admin on a standard namespace that has no remaining active admin grant: the recovery path for an orphaned one. |
 | `POST /v1/admin/prompts.evaluate` | `platform_admin` | Compute a should-promote verdict for one prompt version. |
 | `POST /v1/admin/ratelimit.set` | `platform_admin` | Install a per-(namespace\|org) rate-limit override. |
-| `GET /v1/admin/revocations` | `platform_admin` | The unexpired revocations, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's and its org admin removals, `?since=` to those written since (see `loom revoke-token --list`). |
+| `GET /v1/admin/revocations` | `platform_admin` | The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's and its org admin removals, `?since=` to those written since (see `loom revoke-token --list`). |
 | `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`). |
 | `GET /v1/admin/schema.status` | `platform_admin` | Report the gap between what migrations expect and what's in CH. |
 | `POST /v1/admin/settings.history` | `platform_admin` | The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after. |
@@ -162,12 +163,43 @@ the same routes), and the curated `agent.deployment` methods over them.
 <!-- END GENERATED: admin_routes -->
 
 Monitoring use of these routes is in [Monitoring](../operations/monitoring.md),
-and tokens in [Tokens and grants](../guides/tokens-and-grants.md).
-
-There is no inbound webhook route: GitHub and tracker data are pulled by
-workers, and task-inbox webhooks are outbound (`task_webhook_deliver`). There
-is no `/metrics` scrape endpoint either; metrics leave over OpenTelemetry (see
+and tokens in [Tokens and grants](../guides/tokens-and-grants.md). There is no
+`/metrics` scrape endpoint; metrics leave over OpenTelemetry (see
 [Telemetry](../features/observability/telemetry.md)).
+
+### Provider callbacks
+
+A document source's provider posts its change notifications to one route, the only
+inbound webhook route: GitHub and tracker data are pulled by workers, and task-inbox
+and memory webhooks are outbound (`task_webhook_deliver`, `memory_webhook_deliver`).
+The route is not a registry op and takes no bearer token: the delivery's signature or
+channel token is checked against the source's push setup.
+
+| Method and path                                                        | Auth                 | What it is                                                                                                                                                                                                                                              |
+| ---------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /hooks/knowledge/{namespace}/{source_id}/{generation}?org=<org>` | the provider's proof | A `gdrive`, `notion` or `linear` source's change notification, which asks for the source's sync turn; `knowledge.source.push_configure` answers this address as `callback_url` ([change notifications](../features/knowledge.md#change-notifications)). |
+
+The route answers a delivery in the order it checks it:
+
+- 422 for an address without `org`, or whose `source_id` or `generation` is not a
+  UUID, before the handler runs.
+- 403 for an org this server does not serve.
+- 413 for a body over 64 KiB.
+- 403 while `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` is off. The switch is read after
+  the checks above, so a deployment with push off still answers them.
+- 403 for a setup that is not current and for a proof that does not verify; 409
+  `ERASURE_RUNNING` while an erasure of the namespace will still run; 422
+  `SOURCE_NOT_SERVED` for a source this build does not serve, and
+  `NAMESPACE_INACTIVE` or `PERSONAL_NAMESPACE` for a namespace that holds no source.
+- 200 for a delivery it accepts.
+
+The route's own 403, 413 and 200 have an empty body, so a refused delivery learns
+nothing about the setup. The 422 before the handler lists the failed checks in
+`detail`. The coded 409 and 422 answers, and other refusals such as a 503 while a
+store the handler reads does not answer, carry their code in the
+[error envelope](./errors.md#the-error-envelope-over-http). A delivery the handler has
+not answered within 4 seconds fails with 500 and no error code, including one still
+waiting for the lease that serializes writes to the namespace's sources.
 
 ## Request
 
@@ -269,7 +301,21 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   names the repository for any `code.*` call that names none, the `code.repo.*` writes
   included.
 - An idempotent replay is looked up only after authorization and policy admit
-  the call, so a stored answer never reaches another principal.
+  the call, so a stored answer never reaches another principal. A replayed call
+  judged in its handler is served from the stored answer and asks no rule.
+- The history policy step of this sequence judges a call by the rules of the
+  namespace the role gate checked the caller's role on, and of no other. The
+  history policy of a call addressed by a row's id, and of a copy into a
+  namespace, runs in its handler for the namespace that holds the row (the one the
+  copy writes to), after the handler's own check of the caller on it. So does that
+  of `code.why`, `code.catch_up` and `code.draft_targets`, for the code namespace
+  the handler reads: the trunk of the repository the call names, or for `code.why`
+  and `code.catch_up` the branch namespace of that repository the call names.
+  `audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` by
+  an admin of the namespace and `namespace.register` of a namespace that is
+  registered are judged in their handler, for the namespace they name, and
+  `code.draft_doc` for the namespace it writes to. The refusal is the same
+  `403 POLICY_FORBIDDEN`.
 - A rate limiter or traffic classifier that fails lets the request through and
   logs the failure: an outage of that machinery degrades fairness, not
   availability.
@@ -279,28 +325,28 @@ each gate and the handler do.
 
 ## Headers
 
-| Direction | Header                                                | Meaning                                                                                                                                                                                                                                                                                                                                              |
-| --------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| request   | `Authorization: Bearer <jwt>`                         | The token.                                                                                                                                                                                                                                                                                                                                           |
-| request   | `Idempotency-Key: <string>`                           | Replay key for an idempotent op; see [Idempotency](#idempotency).                                                                                                                                                                                                                                                                                    |
-| request   | `X-Request-Id`                                        | Your request id, 1 to 64 letters, digits, `.`, `_` or `-`; echoed back and stamped on every ledger row and ClickHouse query of the call. A fresh UUID when absent or of any other form.                                                                                                                                                              |
-| request   | `X-Loom-On-Behalf-Of: <subject>`                      | Act as another subject. Honoured only for a token whose subject is in `LOOM_TRUSTED_CALLERS`; the real caller is recorded as `impersonated_by`.                                                                                                                                                                                                      |
-| request   | `X-Loom-Run-Id: <run_id>`                             | Label the call's ledger rows with a run without filtering the read. A body `run_id` on a read filters to that run's rows instead. On `run.intent` it also names the caller's run when the body names none, over HTTP and MCP, for a run active in the call's namespace ([how a call names its run](../features/runs.md#how-a-call-names-its-run)).   |
-| request   | `X-Loom-Repo: repo:<10 hex>`                          | The repository the call works in, as the coding-agent plugins tag it: a memory search, `context.pack` and `memory.for_file` leave out the memories an instruction file there already carries at their current text. Any other value names none.                                                                                                      |
-| request   | `X-Loom-Client: <client>`                             | The calling client, such as `claude-code` or `codex`, recorded on the call's trace. With `X-Loom-Repo`, a memory is left out only for a client (`claude-code` or `codex`) that loads the file holding it; without the header, only what both load is left out.                                                                                       |
-| request   | `X-Loom-Lineage: <id>`                                | The session line the call works in: a letter or digit, then up to 127 letters, digits, `_`, `.`, `:` or `-`, lowercased. Automatic surfaces serve a session-only memory on its line alone ([scoped memories](../architecture/memory-architecture.md#scoped-memories)). Any other value names none.                                                   |
-| request   | `X-Loom-Branch: <branch>`                             | The branch the call works on, with `X-Loom-Repo`: the automatic surfaces serve a memory kept for one branch only on that branch of that repository. Trimmed and lowercased; a value outside `[a-z0-9._/+-]{1,200}` names none.                                                                                                                       |
-| request   | `X-Loom-Call-Origin` and the other invocation headers | Optional caller metadata (origin, caller type, hook, conversation, prompt, tool call, benchmark ids) for the call's trace; see [Loom call observations](../operations/monitoring.md#loom-call-observations). A supplied `traceparent` parents the request span; the call span links to both.                                                         |
-| response  | `X-Request-Id`                                        | Quote it in a bug report; the SDK errors carry it as `request_id` / `requestId`.                                                                                                                                                                                                                                                                     |
-| response  | `X-Schema-Version`                                    | The data-plane schema version.                                                                                                                                                                                                                                                                                                                       |
-| response  | `Server-Timing`                                       | The request's time from the outermost ASGI layer (`app`), the handler's part of it (`handler`), its waits on model providers, which its budget leaves out (`provider`), plus ClickHouse time, statement count and bytes read (`ch`), and pooled Postgres time and statement count ([`pg`](../architecture/storage-authority.md#pooled-connections)). |
-| response  | `X-RateLimit-Limit` / `-Remaining` / `-Reset`         | Token-bucket state for the call's op class: of the [tiers](#rate-limits) the call drew, the bucket with the smallest share of its limit left, or on a 429 the one that refused.                                                                                                                                                                      |
-| response  | `Retry-After`                                         | Seconds to wait, on `429 RATE_LIMITED`, `503 OVERLOADED` and `503 AUTH_UNAVAILABLE`.                                                                                                                                                                                                                                                                 |
-| response  | `X-Loom-Traffic-Class`                                | The traffic class the call ran as and where it came from, `<class>;source=<source>`.                                                                                                                                                                                                                                                                 |
-| response  | `X-Idempotent-Replay: true`                           | The body is a stored replay, not a fresh execution.                                                                                                                                                                                                                                                                                                  |
-| response  | `X-Loom-Ignored-Args`                                 | Body keys the op did not apply: fields the op itself declined, then keys it does not read (see below).                                                                                                                                                                                                                                               |
-| response  | `X-Loom-Hint` / `X-Loom-Hint-Code`                    | Advice about how the caller uses Loom, when one applies to this call. The body is unchanged; the SDKs log it once per distinct text.                                                                                                                                                                                                                 |
-| response  | `X-Trace-Id`                                          | The OpenTelemetry trace id of the call, when tracing is on.                                                                                                                                                                                                                                                                                          |
+| Direction | Header                                                | Meaning                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| request   | `Authorization: Bearer <jwt>`                         | The token.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| request   | `Idempotency-Key: <string>`                           | Replay key for an idempotent op; see [Idempotency](#idempotency).                                                                                                                                                                                                                                                                                                                                                    |
+| request   | `X-Request-Id`                                        | Your request id, 1 to 64 letters, digits, `.`, `_` or `-`; echoed back and stamped on every ledger row and ClickHouse query of the call. A fresh UUID when absent or of any other form.                                                                                                                                                                                                                              |
+| request   | `X-Loom-On-Behalf-Of: <subject>`                      | Act as another subject. Honoured only for a token whose subject is in `LOOM_TRUSTED_CALLERS`; the real caller is recorded as `impersonated_by`.                                                                                                                                                                                                                                                                      |
+| request   | `X-Loom-Run-Id: <run_id>`                             | Label the call's ledger rows with a run without filtering the read. A body `run_id` on a read filters to that run's rows instead. On `run.intent` it also names the caller's run when the body names none, over HTTP and MCP, for a run active in the call's namespace ([how a call names its run](../features/runs.md#how-a-call-names-its-run)).                                                                   |
+| request   | `X-Loom-Repo: repo:<10 hex>`                          | The repository the call works in, as the coding-agent plugins tag it: a memory search, `context.pack` and `memory.for_file` leave out the memories an instruction file there already carries at their current text. Any other value names none.                                                                                                                                                                      |
+| request   | `X-Loom-Client: <client>`                             | The calling client, such as `claude-code` or `codex`, recorded on the call's trace. With `X-Loom-Repo`, a memory is left out only for a client (`claude-code` or `codex`) that loads the file holding it; without the header, only what both load is left out.                                                                                                                                                       |
+| request   | `X-Loom-Lineage: <id>`                                | The session line the call works in: a letter or digit, then up to 127 letters, digits, `_`, `.`, `:` or `-`, lowercased. Automatic surfaces serve a session-only memory on its line alone ([scoped memories](../architecture/memory-architecture.md#scoped-memories)). Any other value names none.                                                                                                                   |
+| request   | `X-Loom-Branch: <branch>`                             | The branch the call works on, with `X-Loom-Repo`: the automatic surfaces serve a memory kept for one branch only on that branch of that repository. Trimmed and lowercased; a value outside `[a-z0-9._/+-]{1,200}` names none.                                                                                                                                                                                       |
+| request   | `X-Loom-Call-Origin` and the other invocation headers | Optional caller metadata (origin, caller type, hook, conversation, prompt, tool call, benchmark ids) for the call's trace; see [Loom call observations](../operations/monitoring.md#loom-call-observations). A supplied `traceparent` parents the request span; the call span links to both.                                                                                                                         |
+| response  | `X-Request-Id`                                        | Quote it in a bug report; the SDK errors carry it as `request_id` / `requestId`.                                                                                                                                                                                                                                                                                                                                     |
+| response  | `X-Schema-Version`                                    | The data-plane schema version.                                                                                                                                                                                                                                                                                                                                                                                       |
+| response  | `Server-Timing`                                       | The request's time from the outermost ASGI layer (`app`), the handler's part of it, with the restricted-access audit row written after the handler (`handler`), its waits on model providers, which its budget leaves out (`provider`), plus ClickHouse time, statement count and bytes read (`ch`), and pooled Postgres time and statement count ([`pg`](../architecture/storage-authority.md#pooled-connections)). |
+| response  | `X-RateLimit-Limit` / `-Remaining` / `-Reset`         | Token-bucket state for the call's op class: of the [tiers](#rate-limits) the call drew, the bucket with the smallest share of its limit left, or on a 429 the one that refused.                                                                                                                                                                                                                                      |
+| response  | `Retry-After`                                         | Seconds to wait, on `429 RATE_LIMITED`, `503 OVERLOADED` and `503 AUTH_UNAVAILABLE`.                                                                                                                                                                                                                                                                                                                                 |
+| response  | `X-Loom-Traffic-Class`                                | The traffic class the call ran as and where it came from, `<class>;source=<source>`.                                                                                                                                                                                                                                                                                                                                 |
+| response  | `X-Idempotent-Replay: true`                           | The body is a stored replay, not a fresh execution.                                                                                                                                                                                                                                                                                                                                                                  |
+| response  | `X-Loom-Ignored-Args`                                 | Body keys the op did not apply: fields the op itself declined, then keys it does not read (see below).                                                                                                                                                                                                                                                                                                               |
+| response  | `X-Loom-Hint` / `X-Loom-Hint-Code`                    | Advice about how the caller uses Loom, when one applies to this call. The body is unchanged; the SDKs log it once per distinct text.                                                                                                                                                                                                                                                                                 |
+| response  | `X-Trace-Id`                                          | The OpenTelemetry trace id of the call, when tracing is on.                                                                                                                                                                                                                                                                                                                                                          |
 
 A browser client on another origin sees only the response headers the CORS
 policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,
@@ -544,6 +590,9 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
 - The header is ignored on ops that are not idempotent.
+- A `read` op and an op of kind `idempotent, no replay` in the
+  [operations reference](./operations.md#reading-the-table) store no answer: a call
+  repeated with one key runs again, and a reused key is never a conflict.
 - The cache is best-effort: two identical requests racing on different
   replicas can both execute. That is why only ops that are already safe to
   repeat take a key; the key removes duplicate work, it is not a lock.
@@ -607,8 +656,8 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
   and the body parsed, before authorization reads anything; the namespace and actor
   buckets after authorization. A call refused before its handler starts gets its org
   token and its trust domain's back, never its subject token; a trusted caller, which
-  has no subject bucket, keeps both spent
-  ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+  has no subject bucket, keeps both spent; a call a history rule refuses in its handler
+  keeps its charge ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
 - Traffic class `bench` draws from its own bucket sized by
   `LOOM_RATELIMIT_CLASS_FRACTIONS` (default `{"bench": 0.5}`), so a benchmark
   never spends production's budget.

@@ -119,6 +119,16 @@ file-size and core-dump limits hold as on Linux; the process limit stops a new p
 does not count there. The service reads each child's physical footprint every 10 ms and kills one past
 `LOOM_EXTRACTOR_MEMORY_MB`.
 
+On Windows the service builds a temporary copy of Python and the parser packages for
+an AppContainer. The container has read and execute access to that copy and no network
+capabilities. Each parser starts with just its input and output pipes in a job that
+limits CPU time, committed memory and the number of processes to one. The helper holds
+the only job handle. Ending the helper closes that handle and stops the parser.
+The service creates a dedicated profile for the AppContainer, uses its own temporary
+folder and removes the profile when the service exits normally.
+Before it accepts documents, the service starts a probe in the same container and
+refuses to run if the probe can list the private directory.
+
 ## The artifact
 
 | Part       | Holds                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -770,9 +780,10 @@ until the lease's TTL has run out on the server's clock, past the insert's own b
 claimed statement's server-side limit and a commit margin), and by then the insert has landed or been stopped: the next
 run finishes it published when its row landed (whatever was written after it: a delete or a text write stands), fails it
 as overtaken as above, or retires the chunks; a rerun of a job that published finishes without publishing again or
-retiring the chunks it published. A cancel is a row of its own (`loom.knowledge_ingest_cancels`), never a version of the
-job's, which only the worker holding the job's lease writes; the worker reads it before the publish and when it takes
-the job, and a job whose own publish is found ends published whatever cancel came after. A pass runs one job under
+retiring the chunks it published. A cancel is a row of its own (`loom.knowledge_ingest_cancels`; under the Postgres
+authority the job's `cancel_requested_at` in `loom.knowledge_jobs`), never a version of the job's, which only the worker
+holding the job's lease writes; the worker reads it before the publish and when it takes the job, and a job whose own
+publish is found ends published whatever cancel came after. A pass runs one job under
 `LOOM_KNOWLEDGE_INGEST_MAX_PASS_SECONDS`, taking one source's jobs one at a time in the order they were asked (only the
 oldest open job of a source is offered, a stale one before any later one), and namespaces in turn (the one served
 longest ago first), and a run cut off at that deadline or by a stopped process counts toward the job's attempts.

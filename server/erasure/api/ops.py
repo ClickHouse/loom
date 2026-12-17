@@ -15,6 +15,10 @@ from server.erasure.api.erasure import (
 from server.erasure.api.models_speaker import (
     ErasureSpeakerPreviewInput,
     ErasureSpeakerPreviewOutput,
+    ErasureSuppressionsListInput,
+    ErasureSuppressionsListOutput,
+    ErasureSuppressionsRemoveInput,
+    ErasureSuppressionsRemoveOutput,
 )
 from server.erasure.app.handlers import (
     handle_erasure_export,
@@ -26,6 +30,11 @@ from server.erasure.app.speaker_preview import (
     handle_erasure_speaker_preview,
     preview_audit_namespace,
     preview_audit_subject,
+)
+from server.erasure.app.speaker_saga import request_audit_subject
+from server.erasure.app.suppressions import (
+    handle_erasure_suppressions_list,
+    handle_erasure_suppressions_remove,
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
@@ -47,6 +56,8 @@ erasure_request = Operation(
     required_role=Role.WRITER,
     skip_namespace_authz=True,
     audit=True,
+    # A speaker scope is audited as its summary and the person's hashes, never clear.
+    audit_subject=request_audit_subject,
     client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,
 )
 
@@ -116,10 +127,38 @@ erasure_speaker_preview = Operation(
 )
 
 
+erasure_suppressions_list = Operation(
+    name="erasure.suppressions_list",
+    maturity="experimental",
+    input_model=ErasureSuppressionsListInput,
+    output_model=ErasureSuppressionsListOutput,
+    handler=handle_erasure_suppressions_list,
+    idempotent=True,
+    required_role=Role.ADMIN,
+)
+
+
+erasure_suppressions_remove = Operation(
+    name="erasure.suppressions_remove",
+    maturity="experimental",
+    input_model=ErasureSuppressionsRemoveInput,
+    output_model=ErasureSuppressionsRemoveOutput,
+    handler=handle_erasure_suppressions_remove,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    # Later syncs store the person's turns again: a client asks before it runs one.
+    destructive=True,
+    audit_subject=lambda i, r: {"entry_id": i.entry_id, "removed": r["removed"]},
+)
+
+
 OPERATIONS: list[Operation] = [
     erasure_request,
     erasure_status,
     erasure_export,
     erasure_list,
     erasure_speaker_preview,
+    erasure_suppressions_list,
+    erasure_suppressions_remove,
 ]

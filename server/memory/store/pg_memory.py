@@ -32,7 +32,8 @@ import json
 import logging
 import math
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
@@ -46,10 +47,8 @@ from server.core import (
     org_quota,
     org_registry,
     pg,
-    pg_lease,
     unconfirmed,
     usage_counts,
-    write_stamps,
 )
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -78,7 +77,10 @@ from server.memory.domain.pg_followers import (
     UNMARKED_CTE,
     delete_followers_sql,
     evidence_cte,
+    lock_late_sql,
+    lock_markers_sql,
 )
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     Version,
@@ -244,8 +246,87 @@ def decode_row(stored: Mapping[str, Any], key: bytes | None = None) -> dict[str,
 # content key, the select list `decode_head` reads.
 _HEAD_TYPED = ", ".join(f"c.{col}" for col in TYPED_HEAD_FIELDS)
 HEAD_COLUMNS = f"{_HEAD_TYPED}, c.row, {key_sql('c')} AS content_key"
-# The same for revision `r`: its row and its content key.
-_REVISION_ROW = f"r.row, {key_sql('r')} AS content_key"
+# The same for journal row `j`: its typed columns, its payload's row and its content key,
+# which `decode_head` reads as it reads a head's.
+_JOURNAL = (
+    ", ".join(f"j.{col}" for col in TYPED_HEAD_FIELDS)
+    + f", j.payload->'row' AS row, {key_sql('j')} AS content_key"
+)
+# A journal row's columns, in a copy's insert and select (the carry-forward).
+JOURNAL_COLUMNS = (
+    "org, namespace, seq, committed_at, user_id, agent, session_id, memory_key, memory_id, "
+    "version, content_sha256, actor, source_class, request_id, payload"
+)
+# `loom.memory_journal`'s payload's row: its typed columns hold the rest.
+_PAYLOAD_ROW = "(payload->'row')"
+# The journal row `j` that delivery `d` points at: a commit and a carry-forward write the
+# delivery and the row in one statement, at one time.
+_POINTED = (
+    "(j.org, j.namespace, j.seq, j.committed_at) = (d.org, d.namespace, d.seq, d.committed_at)"
+)
+
+
+def _floor(org: str, namespace: str) -> str:
+    """The highest seq of the namespace (`org`, `namespace`: SQL) the journal may lack
+    (`memory_journal_floor`): a dropped partition's, or the upgrade's that started the
+    journal; 0 for none. Every revision above it is in the journal."""
+    return (
+        "coalesce((SELECT f.through_seq FROM loom.memory_journal_floor f "
+        f"WHERE f.org = {org} AND f.namespace = {namespace}), 0)"
+    )
+
+
+def _dropped_through(alias: str, memory_key: str, ids: str) -> str:
+    """The newest version under the key of row `alias` (its agent, user_id and session_id,
+    and `memory_key`; SQL) that the journal of namespace $1, $2 may lack because a drop took
+    it: at or below the key's head, and below every revision of the key the journal holds
+    above the namespace's floor. A key's versions rise one commit at a time under its head's
+    lock, a write over a deleted memory's included, which takes a new id, so the journal
+    holds every version above such a revision. A version above this one that the journal
+    lacks is a commit a failover lost. The journal is read by memory id, which its index
+    leads with: only the revisions of `ids` (SQL, a uuid[]) count."""
+    return (
+        "least(coalesce((SELECT c.version FROM loom.memory_current c "
+        "WHERE c.org = $1 AND c.namespace = $2 "
+        "AND (c.agent, c.user_id, c.session_id, c.memory_key) = "
+        f"({alias}.agent, {alias}.user_id, {alias}.session_id, {memory_key})), 0), "
+        f"(SELECT min(j.version) FROM loom.memory_journal j WHERE j.org = $1 "
+        f"AND j.memory_id = ANY({ids}) AND j.namespace = $2 "
+        "AND (j.agent, j.user_id, j.session_id, j.memory_key) = "
+        f"({alias}.agent, {alias}.user_id, {alias}.session_id, {memory_key}) "
+        f"AND j.seq > {_floor('$1', '$2')}))"
+    )
+
+
+# The journal's rows of namespace $1, $2 with seqs above $3 through $4, one copy each (a
+# carry-forward copies a row to a later hour), in seq order, beside whether the namespace's
+# floor is above $3: a partition holding part of the range was dropped. One statement, so a
+# drop cannot fall between the floor's read and the rows'.
+_GAP = (
+    f"SELECT f.below, j.* FROM (SELECT {_floor('$1', '$2')} > $3 AS below) f "
+    f"LEFT JOIN LATERAL (SELECT DISTINCT ON (j.seq) j.seq, {_JOURNAL} "
+    "FROM loom.memory_journal j WHERE j.org = $1 AND j.namespace = $2 "
+    "AND j.seq > $3 AND j.seq <= $4 ORDER BY j.seq, j.committed_at DESC) j ON NOT f.below "
+    "ORDER BY j.seq"
+)
+
+
+async def _gap_rows(
+    fetch: Callable[..., Awaitable[list[Any]]], org: str, namespace: str, after: int, through: int
+) -> list[dict[str, Any]] | None:
+    """The journal's revisions of seqs `after` (excluded) through `through`, each decoded
+    with its `seq`, or None when the namespace's journal floor is above `after`."""
+    found = await fetch(_GAP, org, namespace, after, through)
+    if found[0]["below"]:
+        log.warning(
+            "pg_memory: a gap of %s/%s from seq %d reaches below its journal floor, so its "
+            "verdict is read again",
+            org,
+            namespace,
+            after,
+        )
+        return None
+    return [{"seq": int(r["seq"]), **decode_head(r)} for r in found if r["seq"] is not None]
 
 
 def decode_head(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -436,6 +517,11 @@ class AdmissionMoved(Exception):
         self.generations = generations
 
 
+class BelowJournalFloor(AdmissionMoved):
+    """The gap a commit judges reaches below its namespace's journal floor: a partition
+    holding part of it was dropped, so the verdict is read again."""
+
+
 class PeerErased(AdmissionMoved):
     """The verdict links a row to a memory an erasure removed since: its peers are read
     anew. An erasure leaves no revision in the gap to show it."""
@@ -622,15 +708,13 @@ async def owed_seqs(
     skip = ""
     if except_version is not None:
         args.append(except_version)
-        skip = f" AND r.version <> ${len(args)}"
+        skip = f" AND j.version <> ${len(args)}"
     rows = await pg.fetch(
-        "SELECT d.seq FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
-        "ON r.org = d.org AND r.namespace = d.namespace AND r.seq = d.seq "
+        f"SELECT d.seq FROM loom.memory_deliveries d JOIN loom.memory_journal j ON {_POINTED} "
         "WHERE d.org = $1 AND d.namespace = $2 AND d.seq <= $3 "
         f"AND {_OWED_DELIVERY} AND d.targets & $4 <> 0 "
-        f"AND {_meta('agent', 'r')} = $5 AND r.user_id = $6 "
-        f"AND {_meta('session_id', 'r')} = $7 AND {_meta('memory_key', 'r')} = $8{skip} "
-        "ORDER BY d.seq",
+        "AND j.agent = $5 AND j.user_id = $6 AND j.session_id = $7 AND j.memory_key = $8"
+        f"{skip} ORDER BY d.seq",
         *args,
     )
     return [int(r["seq"]) for r in rows]
@@ -661,11 +745,11 @@ async def parked_heads(
         args += list(after)
         where += f" AND (d.namespace, d.seq) > (${len(args) - 1}, ${len(args)}::bigint)"
     rows = await pg.fetch(
-        f"SELECT d.namespace, d.seq, r.memory_id, {fields_sql('c', ('value',))} AS content, "
+        f"SELECT d.namespace, d.seq, j.memory_id, {fields_sql('c', ('value',))} AS content, "
         f"{key_sql('c')} AS content_key FROM loom.memory_deliveries d "
-        "JOIN loom.memory_revisions r USING (org, namespace, seq) "
-        "JOIN loom.memory_current c ON c.org = r.org AND c.memory_id = r.memory_id "
-        "AND c.namespace = r.namespace AND c.seq = r.seq "
+        f"JOIN loom.memory_journal j ON {_POINTED} "
+        "JOIN loom.memory_current c ON c.org = j.org AND c.memory_id = j.memory_id "
+        "AND c.namespace = j.namespace AND c.seq = j.seq "
         f"WHERE {where} AND c.row->>'tombstoned_at' IS NULL "
         "ORDER BY d.namespace, d.seq LIMIT $2",
         *args,
@@ -683,25 +767,26 @@ async def parked_heads(
 
 @dataclass(frozen=True)
 class Barrier:
-    """What a search's barrier saw: each namespace holding a revision that still owes
-    ClickHouse a target, with its current generation, whether one holds a parked
-    delivery, and the newest unconfirmed marker one holds (`server.core.unconfirmed`), 0
-    for none."""
+    """What a barrier saw: each namespace holding a revision that still owes ClickHouse a
+    target, with its current generation, whether one holds a parked delivery, and the
+    newest unconfirmed marker one holds (`server.core.unconfirmed`), 0 for none."""
 
     behind: dict[str, int]
     parked: bool = False
     marked: int = 0
 
 
-def _parked_exists(kind: Parked, *, scoped: bool) -> str:
+def _parked_exists(kind: Parked | None, *, scoped: bool) -> str:
     """EXISTS over the parked deliveries of org $1 owing one of the targets $2 (`kind` as
-    `Parked` says), in the namespaces $3 when `scoped`, read through
+    `Parked` says; None: any), in the namespaces $3 when `scoped`, read through
     memory_deliveries_parked, which holds only parked rows."""
-    if kind == "heads":
+    if kind is None:
+        joins, which = "", ""
+    elif kind == "heads":
         joins = (
-            " JOIN loom.memory_revisions r USING (org, namespace, seq)"
-            " JOIN loom.memory_current c ON c.org = r.org AND c.memory_id = r.memory_id"
-            " AND c.namespace = r.namespace AND c.seq = r.seq"
+            f" JOIN loom.memory_journal j ON {_POINTED}"
+            " JOIN loom.memory_current c ON c.org = j.org AND c.memory_id = j.memory_id"
+            " AND c.namespace = j.namespace AND c.seq = j.seq"
         )
         which = " AND c.row->>'tombstoned_at' IS NULL"
     else:
@@ -726,7 +811,9 @@ async def barrier(
     generation (a later commit numbers its revision above it). With `parked`, also whether
     one of them holds a parked delivery owing one of `owed` (`Parked`), which no watermark
     covers; with `marked`, the id of the newest unconfirmed marker they hold, which bounds
-    the markers a wait confirms."""
+    the markers a wait confirms. Whether a parked delivery's revision is still its key's
+    head is read from the journal, every partition of which a statement on it plans: a
+    second statement, sent only once the first found a parked delivery."""
     if pg.unstorable(org):
         return Barrier({})  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
@@ -744,7 +831,9 @@ async def barrier(
         f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)"
     )
     if parked is not None:
-        exists = _parked_exists(parked, scoped=namespaces is not None)
+        exists = _parked_exists(
+            None if parked == "heads" else parked, scoped=namespaces is not None
+        )
         sql += f" UNION ALL SELECT 'parked', NULL, NULL WHERE {exists}"
     if marked:
         # The newest marker of each listed namespace is one probe of the primary key, and
@@ -762,7 +851,11 @@ async def barrier(
     rows = await pg.fetch(sql, *args)
     behind = {r["scope"]: int(r["generation"]) for r in rows if r["kind"] == "behind"}
     kinds = {r["kind"]: r["generation"] for r in rows}
-    return Barrier(behind, parked="parked" in kinds, marked=int(kinds.get("marked") or 0))
+    held = "parked" in kinds
+    if held and parked == "heads":
+        exists = _parked_exists("heads", scoped=namespaces is not None)
+        held = bool(await pg.fetchval(f"SELECT {exists}", *args))
+    return Barrier(behind, parked=held, marked=int(kinds.get("marked") or 0))
 
 
 async def parked_in(org: str, namespaces: Sequence[str], owed: int, kind: Parked) -> bool:
@@ -868,11 +961,10 @@ LEFT JOIN loom.memory_deliveries d
 _KEYS_OWED_DOCUMENT = f"""
 SELECT DISTINCT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key
 {_EXACT_KEYS}
-JOIN loom.memory_revisions r
-  ON r.org = c.org AND r.memory_id = c.memory_id AND r.namespace = c.namespace
- AND r.version <= c.version AND r.content_sha256 = c.content_sha256
-JOIN loom.memory_deliveries d
-  ON d.org = r.org AND d.namespace = r.namespace AND d.seq = r.seq
+JOIN loom.memory_journal j
+  ON j.org = c.org AND j.memory_id = c.memory_id AND j.namespace = c.namespace
+ AND j.version <= c.version AND j.content_sha256 = c.content_sha256
+JOIN loom.memory_deliveries d ON {_POINTED}
 WHERE d.targets & {SEARCH_DOC} <> 0 AND d.lease_until <> 'infinity'
 """
 
@@ -1126,17 +1218,10 @@ async def _gap_cleared(conn: Any, admission: Admission, moved: dict[tuple[str, s
         after = admission.generations[(org, ns)]
         if through - after > settings.pg_admission_gap_rows:
             return False
-        gap = await conn.fetch(
-            f"SELECT {_REVISION_ROW} FROM loom.memory_revisions r "
-            "WHERE org = $1 AND namespace = $2 AND seq > $3 AND seq <= $4",
-            org,
-            ns,
-            after,
-            through,
-        )
-        if any(r["row"] is None for r in gap):
-            return False  # a payload cleared after its delivery: judged on ClickHouse's copy
-        rows += [decode_row(r["row"], r["content_key"]) for r in gap]
+        gap = await _gap_rows(conn.fetch, org, ns, after, through)
+        if gap is None:
+            raise BelowJournalFloor(moved)
+        rows += gap
     return admission.gap_check(rows)
 
 
@@ -1151,11 +1236,13 @@ async def _refuse_moved_sources(
         return
     sources = admission.sources
     [(org, namespace)] = scopes  # a copy commits within its one namespace
+    # A redaction writes a `memory_redactions` row for each version it scrubs, kept for
+    # the journal's horizon, which the copy's read is well within.
     moved = await conn.fetchval(
         "WITH s(memory_id, version) AS (SELECT * FROM unnest($3::uuid[], $4::bigint[])) "
-        "SELECT EXISTS (SELECT 1 FROM loom.memory_revisions r JOIN s "
-        "ON r.memory_id = s.memory_id AND r.version = s.version "
-        f"WHERE r.org = $1 AND r.namespace = $2 AND {_meta('redacted_at', 'r')} IS NOT NULL) "
+        "SELECT EXISTS (SELECT 1 FROM loom.memory_redactions x JOIN s "
+        "ON x.memory_id = s.memory_id AND x.version = s.version "
+        "WHERE x.org = $1 AND x.namespace = $2) "
         "OR ($5 AND EXISTS (SELECT 1 FROM s WHERE NOT EXISTS ("
         "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
         "AND c.memory_id = s.memory_id AND c.version = s.version "
@@ -1506,7 +1593,7 @@ async def commit_versions(
     The deliveries are unsent (`UNSENT_TOKEN`) and due `DUE_AFTER_S` later, for the
     publication lanes. With `follow_ups` the writer makes ClickHouse writes of its own
     under the commit's lease (`Committed.deadline`): it holds the deliveries for
-    LOOM_PG_REQUEST_LEASE_SECONDS as their first holder (`FIRST_TOKEN`), and hands them
+    LOOM_PG_PUBLISH_LEASE_SECONDS as their first holder (`FIRST_TOKEN`), and hands them
     over when it is done (`hand_over`). Raises AdmissionMoved when
     a generation the admission captured has moved over rows its gap check does not clear,
     and AdmissionContendedError when commits keep landing in the rows' namespaces between
@@ -1588,7 +1675,7 @@ async def commit_versions(
                 owed=owed,
                 live_change=_live_change(stored, heads, keys, current),
                 request_id=request_id,
-                due_s=float(settings.pg_request_lease_seconds) if follow_ups else DUE_AFTER_S,
+                due_s=float(settings.pg_publish_lease_seconds) if follow_ups else DUE_AFTER_S,
                 token=FIRST_TOKEN if follow_ups else UNSENT_TOKEN,
                 idempotency=idempotency,
                 staged=staged,
@@ -1614,7 +1701,7 @@ async def commit_versions(
         audits=[dict(a) for a in audits],
         seqs=seqs,
         targets=owed,
-        deadline=lease_deadline(settings.pg_request_lease_seconds, started),
+        deadline=lease_deadline(settings.pg_publish_lease_seconds, started),
     )
 
 
@@ -1769,26 +1856,33 @@ _HELD_MATCH = "(d.org, d.namespace, d.seq, d.lease_token) = (k.org, k.namespace,
 # (`010_revision_delivered_at.sql`).
 # not a setting: unstamped revisions are judged by it, so a change breaks the stored bound
 LATE_DELIVERY_S = 15 * 60.0
-# The `last_error` of a delivery parked because its revision's payload was cleared and
-# the revision is no longer its key's head.
+# The `last_error` of a delivery parked because it points at no journal row: its revision's
+# payload was cleared before the upgrade that started the journal, and the revision was no
+# longer its key's head then (`point_old_deliveries`).
 PAYLOAD_CLEARED = "payload cleared, nothing to send"
-# The row a delivery of revision `r` sends: its own payload, or for a cleared revision
-# that is still its key's head, that head, its typed columns and row as one object for
-# `decode_head` (read only then, through the `memory_current_by_id` index).
-_SENT_ROW = (
-    "coalesce(r.row, (SELECT jsonb_build_object("
-    + ", ".join(f"'{col}', c.{col}" for col in (*TYPED_HEAD_FIELDS, "row"))
-    + ") FROM loom.memory_current c WHERE c.org = r.org AND c.memory_id = r.memory_id "
-    "AND c.namespace = r.namespace AND c.seq = r.seq))"
+# The journal row a claimed delivery `due` points at: the row it sends, its typed columns
+# and payload's row as one object for `decode_head`, and its audit row.
+_SENT = (
+    "SELECT jsonb_build_object("
+    + ", ".join(f"'{col}', j.{col}" for col in TYPED_HEAD_FIELDS)
+    + ", 'row', j.payload->'row') AS sent, j.payload->'audit' AS audit, "
+    f"{key_sql('j')} AS content_key, j.memory_id, j.version, j.content_sha256 "
+    "FROM loom.memory_journal j WHERE (j.org, j.namespace, j.seq, j.committed_at) = "
+    "(due.org, due.namespace, due.seq, due.committed_at)"
 )
-# The staged vectors of the revisions `emptied` (org, namespace, seq), published with
-# them, then those revisions delivered late ($6: LATE_DELIVERY_S) stamped at this
-# statement's time.
+# The staged vectors of the revisions `emptied` (org, namespace, seq, committed_at: the
+# journal row each delivery pointed at), published with them, then those revisions delivered
+# late ($6: LATE_DELIVERY_S) stamped at this statement's time: the journal row, which a
+# republication after a ClickHouse restore finds by its stamp (`restore_backlog`), and the
+# revision, which the payload clearing pass reads.
 _STAMP_LATE = (
-    ", unstaged AS (DELETE FROM loom.memory_vector_stage v USING emptied e "
-    "JOIN loom.memory_revisions r ON (r.org, r.namespace, r.seq) = (e.org, e.namespace, e.seq) "
+    ", unstaged AS (DELETE FROM loom.memory_vector_stage v USING emptied d "
+    f"JOIN loom.memory_journal j ON {_POINTED} "
     "WHERE (v.org, v.namespace, v.memory_id, v.version) = "
-    "(r.org, r.namespace, r.memory_id, r.version)) "
+    "(j.org, j.namespace, j.memory_id, j.version)), "
+    "journal_late AS (UPDATE loom.memory_journal j SET delivered_at = statement_timestamp() "
+    f"FROM emptied d WHERE {_POINTED} "
+    "AND d.committed_at < statement_timestamp() - make_interval(secs => $6)) "
     "UPDATE loom.memory_revisions r SET delivered_at = statement_timestamp() FROM emptied e "
     "WHERE (r.org, r.namespace, r.seq) = (e.org, e.namespace, e.seq) "
     "AND r.committed_at < statement_timestamp() - make_interval(secs => $6)"
@@ -1831,10 +1925,9 @@ async def _complete_in(
     # `_lock_held`'s lock, with what is left of each delivery and the milliseconds since
     # its revision's commit on Postgres's clock.
     locked = await conn.fetch(
-        "SELECT d.org, d.namespace, d.seq, d.targets, d.lease_token, "
-        "extract(epoch FROM clock_timestamp() - r.committed_at) * 1000 AS lag_ms "
-        "FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
-        f"ON (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq), {_HELD_LIST} "
+        "SELECT d.org, d.namespace, d.seq, d.committed_at, d.targets, d.lease_token, "
+        "extract(epoch FROM clock_timestamp() - d.committed_at) * 1000 AS lag_ms "
+        f"FROM loom.memory_deliveries d, {_HELD_LIST} "
         f"WHERE {_HELD_MATCH} ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
         *keys,
     )
@@ -1845,7 +1938,7 @@ async def _complete_in(
         "WITH emptied AS ("
         f"DELETE FROM loom.memory_deliveries d USING {_HELD_LIST} WHERE {_HELD_MATCH} "
         f"AND d.targets & ~$5::smallint = 0 AND d.lease_token <= {FIRST_TOKEN} "
-        f"RETURNING d.org, d.namespace, d.seq) {_STAMP_LATE}",
+        f"RETURNING d.org, d.namespace, d.seq, d.committed_at) {_STAMP_LATE}",
         *keys,
         done,
         LATE_DELIVERY_S,
@@ -1857,17 +1950,13 @@ async def _complete_in(
         f"ELSE d.lease_until END FROM {_HELD_LIST} WHERE {_HELD_MATCH} "
         # No dead row for a delivery that owed none of them.
         "AND d.targets & $5::smallint <> 0 "
-        "RETURNING d.org, d.namespace, d.seq, d.targets), "
-        f"emptied AS (SELECT org, namespace, seq FROM settled WHERE targets = 0) {_STAMP_LATE}",
+        "RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets), "
+        "emptied AS (SELECT org, namespace, seq, committed_at FROM settled WHERE targets = 0) "
+        f"{_STAMP_LATE}",
         *keys,
         done,
         LATE_DELIVERY_S,
     )
-    # A searched target cleared: the namespace's write stamp is raised before the commit,
-    # for the publication lanes' evidence rule (`write_stamps.newest_age`).
-    cleared = {(r["org"], r["namespace"]) for r in locked if int(r["targets"]) & done & SEARCHED}
-    if cleared and not write_stamps.note(cleared):
-        raise RuntimeError("a searched delivery was cleared outside pg.transaction()")
     marked = [r for r in locked if int(r["targets"]) & mark]
     if marked:
         model_of = dict(zip(seqs, models, strict=True)) if models else {}
@@ -1880,6 +1969,7 @@ async def _complete_in(
             [r["org"] for r in marked],
             [r["namespace"] for r in marked],
             [r["seq"] for r in marked],
+            [r["committed_at"] for r in marked],
             [int(r["targets"]) & mark for r in marked],
             named,
         )
@@ -1991,7 +2081,7 @@ async def claim_due(
         f"ELSE {pg.LEASE_LEFT_S} END"
     )
     columns = (
-        f"org, namespace, seq, held, {order} AS claim_order, "
+        f"org, namespace, seq, committed_at, held, {order} AS claim_order, "
         f"{replaced} AS replaced_lease_s, attempts + held::int >= $3 "
         f"AND (targets & {SEARCHED} <> {SEARCH_DOC} OR (held AND attempts >= $3)) AS parks"
     )
@@ -2020,9 +2110,8 @@ async def claim_due(
         SET lease_token = d.lease_token + 1,
             attempts = d.attempts + d.held::int,
             held = false,
-            -- Parked: the last holder's send may still land within its lease. A revision
-            -- whose payload was cleared sends its head's row when it is still the head;
-            -- one superseded has nothing to send: parked, with that reason.
+            -- Parked: the last holder's send may still land within its lease. A delivery
+            -- that points at no journal row has nothing to send: parked, with that reason.
             fenced_until = CASE WHEN due.parks OR s.sent IS NULL
                                 THEN GREATEST(d.fenced_until, d.lease_until)
                                 ELSE d.fenced_until END,
@@ -2031,20 +2120,18 @@ async def claim_due(
                                ELSE now() + make_interval(secs => $2) END,
             last_error = CASE WHEN s.sent IS NULL THEN '{PAYLOAD_CLEARED}'
                               WHEN d.held THEN 'stopped mid-publish' ELSE d.last_error END
-        FROM due, loom.memory_revisions r CROSS JOIN LATERAL (SELECT {_SENT_ROW} AS sent) s
+        FROM due LEFT JOIN LATERAL ({_SENT}) s ON true
         LEFT JOIN LATERAL ({_STAGED}) st ON true
         WHERE (d.org, d.namespace, d.seq) = (due.org, due.namespace, due.seq)
-          AND (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq)
         RETURNING d.org, d.namespace, d.seq, d.targets, d.lease_token, d.attempts,
                   due.parks OR s.sent IS NULL AS parked, due.held AS taken_over,
-                  s.sent AS row, {key_sql("r")} AS content_key,
-                  r.row IS NULL AS from_head, r.audit,
+                  s.sent AS row, s.content_key, s.audit,
                   due.claim_order, due.replaced_lease_s,
                   d.fenced_until IS NOT NULL OR d.attempts > 0 AS suspect, d.isolate,
                   d.silent_sends, st.agent AS staged_agent, st.user_id AS staged_user_id,
                   st.session_id AS staged_session_id, st.embedding_model, st.embedding,
                   st.key_embedding, st.conflict_checked_at,
-                  extract(epoch FROM now() - r.committed_at) AS age_s
+                  extract(epoch FROM now() - d.committed_at) AS age_s
         )
         -- An UPDATE returns its rows in no order: the claims come back in the order taken.
         SELECT * FROM claimed ORDER BY claim_order, org, namespace, seq
@@ -2075,12 +2162,8 @@ async def claim_due(
 
 def _claimed(r: Mapping[str, Any], deadline: float) -> Claimed:
     """One claim of `claim_due` from its returned row."""
-    # `_SENT_ROW`: the revision's stored row, or for a cleared one (`from_head`) its head's
-    # typed columns and row in one object; the head shares the memory's key
-    if r["from_head"]:
-        row = decode_head({**r["row"], "content_key": r["content_key"]})
-    else:
-        row = decode_row(r["row"], r["content_key"])
+    # `_SENT`: the journal row's typed columns and payload row in one object.
+    row = decode_head({**r["row"], "content_key": r["content_key"]})
     return Claimed(
         org=r["org"],
         namespace=r["namespace"],
@@ -2101,12 +2184,13 @@ def _claimed(r: Mapping[str, Any], deadline: float) -> Claimed:
     )
 
 
-# A claimed revision's staged vectors: the stage row of its version and content.
+# A claimed delivery's staged vectors: the stage row of the version and content of the
+# journal row it sends (`_SENT`, aliased `s`).
 _STAGED = (
     "SELECT v.agent, v.user_id, v.session_id, v.embedding_model, v.embedding, v.key_embedding, "
     "v.conflict_checked_at "
     "FROM loom.memory_vector_stage v WHERE (v.org, v.namespace, v.memory_id, v.version) = "
-    "(r.org, r.namespace, r.memory_id, r.version) AND v.content_sha256 = r.content_sha256"
+    "(due.org, due.namespace, s.memory_id, s.version) AND v.content_sha256 = s.content_sha256"
 )
 
 
@@ -2127,6 +2211,201 @@ def _staged(r: Mapping[str, Any], row: Mapping[str, Any]) -> Staged | None:
     )
 
 
+@dataclass(frozen=True)
+class GapRow:
+    """A revision ClickHouse may not hold yet: an unsettled delivery owing a searched
+    target, whether it is parked, the row a lane would send for it, the vectors its writer
+    staged, and its key's head: `row` itself while the revision is the head, the newer
+    head's row otherwise, None when the key has none."""
+
+    seq: int
+    targets: int
+    parked: bool
+    row: dict[str, Any]
+    staged: Staged | None
+    head: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class Gap:
+    """What a search's gap read saw (`gap`): each namespace's gap rows, oldest first; each
+    namespace whose gap is longer than the cap and holds an owed delivery, with its current
+    generation, which a search waits for as at the barrier; each one longer than the cap
+    whose deliveries are all parked, which nothing waits for; and the newest unconfirmed
+    marker the namespaces hold (`server.core.unconfirmed`), 0 for none."""
+
+    rows: dict[str, list[GapRow]]
+    over: dict[str, int]
+    parked: list[str]
+    marked: int
+
+
+def _gap_leg(which: str) -> str:
+    """The deliveries of namespace `g` through its generation owing a target of $3, oldest
+    first, at most $4, of one kind (`which`: `_OWED_DELIVERY` or `_PARKED_DELIVERY`), so the
+    planner reads them through that kind's partial index."""
+    return (
+        "SELECT d.seq, d.committed_at, d.targets, d.lease_until = 'infinity' AS parked "
+        "FROM loom.memory_deliveries d "
+        f"WHERE d.org = $1 AND d.namespace = g.scope AND d.seq <= g.generation AND {which} "
+        "AND d.targets & $3 <> 0 ORDER BY d.seq LIMIT $4"
+    )
+
+
+# Head `c`'s typed columns and row as one object, for `decode_head`.
+_HEAD_OBJECT = (
+    "jsonb_build_object("
+    + ", ".join(f"'{col}', c.{col}" for col in (*TYPED_HEAD_FIELDS, "row"))
+    + ")"
+)
+# Each namespace's gap: its deliveries not settled, the owed ones (memory_deliveries_owed)
+# and the parked ones (memory_deliveries_parked) merged by seq. `owing`, the barrier's test
+# of the namespace: whether the owed leg found a row, read before the merge's bound cuts it.
+# A namespace with none still gives one row, so the marker read (`{marked}`) always returns.
+# The journal is left to `_GAP_SENT`: a statement on it plans and locks every partition, so
+# it would cost every search, most of which find no gap.
+_SEARCH_GAP = f"""
+SELECT n.namespace, g.generation, due.seq, due.committed_at, due.targets, due.parked,
+    due.owing, {{marked}} AS marked
+FROM unnest($2::text[]) AS n(namespace)
+LEFT JOIN loom.scope_generations g ON g.org = $1 AND g.scope = n.namespace
+LEFT JOIN LATERAL (
+    SELECT u.seq, u.committed_at, u.targets, u.parked, bool_or(NOT u.parked) OVER () AS owing
+    FROM (({_gap_leg(_OWED_DELIVERY)}) UNION ALL ({_gap_leg(_PARKED_DELIVERY)})) u
+    ORDER BY u.seq LIMIT $4
+) due ON true
+ORDER BY n.namespace, due.seq
+"""
+# The gap's deliveries ($2..$4: namespace, seq, committed_at), each with where it points
+# now, the journal row a lane would send for it and its staged vectors, read as a claim
+# reads them (`_SENT`, `_STAGED`), and its key's head (one probe of the primary key), whole
+# and with its own content key only when it is another revision. Planned with the values
+# bound, the commit times prune the journal to their partitions.
+_GAP_SENT = f"""
+SELECT due.namespace, due.seq, d.committed_at, s.sent AS row, s.content_key,
+    h.seq AS head_seq,
+    CASE WHEN h.seq <> due.seq THEN h.head END AS head,
+    CASE WHEN h.seq <> due.seq THEN h.content_key END AS head_content_key,
+    st.agent AS staged_agent, st.user_id AS staged_user_id, st.session_id AS staged_session_id,
+    st.embedding_model, st.embedding, st.key_embedding, st.conflict_checked_at,
+    {{marked}} AS marked
+FROM (
+    SELECT $1::text AS org, k.namespace, k.seq, k.committed_at
+    FROM unnest($2::text[], $3::bigint[], $4::timestamptz[]) AS k(namespace, seq, committed_at)
+) due
+LEFT JOIN loom.memory_deliveries d
+    ON (d.org, d.namespace, d.seq) = (due.org, due.namespace, due.seq)
+LEFT JOIN LATERAL ({_SENT} AND j.committed_at = ANY($4::timestamptz[])) s ON true
+LEFT JOIN LATERAL (
+    SELECT c.seq, {_HEAD_OBJECT} AS head, {key_sql("c")} AS content_key
+    FROM loom.memory_current c
+    WHERE c.org = $1 AND c.namespace = due.namespace AND c.agent = s.sent->>'agent'
+    AND c.user_id = s.sent->>'user_id' AND c.session_id = s.sent->>'session_id'
+    AND c.memory_key = s.sent->>'memory_key'
+) h ON true
+LEFT JOIN LATERAL ({_STAGED}) st ON true
+ORDER BY due.namespace, due.seq
+"""
+# The newest unconfirmed marker of the namespaces $2, one probe of the primary key each, as
+# the barrier reads it. Uncorrelated, so it runs once for the whole statement.
+_NEWEST_MARKER = (
+    "(SELECT max(m.id) FROM (SELECT DISTINCT unnest($2::text[])) AS mn(namespace) "
+    f"CROSS JOIN LATERAL (SELECT u.id FROM {unconfirmed.TABLE} u WHERE u.org = $1 "
+    "AND u.namespace = mn.namespace ORDER BY u.id DESC LIMIT 1) m)"
+)
+
+
+async def gap(org: str, namespaces: Sequence[str], cap: int, *, marked: bool = False) -> Gap:
+    """The gap of each of `namespaces`: every revision committed so far that still owes
+    ClickHouse its memory row or search document, parked ones included, with what a lane
+    would send for it and its key's head; one that points at no journal row
+    (`PAYLOAD_CLEARED`) has nothing to send and is left out. A namespace with more than
+    `cap` deliveries owing those targets, the left-out ones counted, is in `over` instead
+    while one of them is owed and not parked (the barrier's test), and in `parked` when all
+    of them are parked. With `marked` (a replicated ClickHouse), also the id of the newest
+    unconfirmed marker the namespaces hold, which bounds the markers a wait confirms, as the
+    barrier's does.
+
+    One statement reads the deliveries and the marker, in one snapshot. The journal, every
+    partition of which a statement on it plans, is read by a second one, sent only when a
+    namespace within the cap has a gap (`_gap_journal`)."""
+    held = [n for n in namespaces if not pg.unstorable(n)]
+    if pg.unstorable(org) or not held:
+        return Gap({}, {}, [], 0)  # Postgres holds no such scope, so none of it is owed
+    newest = _NEWEST_MARKER if marked else "NULL::bigint"
+    records = await pg.fetch(_SEARCH_GAP.format(marked=newest), org, held, SEARCHED, cap + 1)
+    seen: dict[str, list[Mapping[str, Any]]] = {}
+    for r in records:
+        if r["seq"] is not None:
+            seen.setdefault(r["namespace"], []).append(r)
+    within: list[Mapping[str, Any]] = []
+    over: dict[str, int] = {}
+    parked: list[str] = []
+    for namespace, unsettled in seen.items():
+        if len(unsettled) <= cap:
+            within += unsettled
+        elif unsettled[0]["owing"]:
+            over[namespace] = int(unsettled[0]["generation"])
+        else:
+            parked.append(namespace)
+    found = max((int(r["marked"] or 0) for r in records), default=0)
+    if not within:
+        return Gap({}, over, parked, found)
+    rows, again = await _gap_journal(org, within, newest)
+    return Gap(rows, over, parked, max(found, again))
+
+
+async def _gap_journal(
+    org: str, due: Sequence[Mapping[str, Any]], newest: str
+) -> tuple[dict[str, list[GapRow]], int]:
+    """The gap rows of the deliveries `due`, each namespace's oldest first, and the newest
+    marker of their namespaces (`newest`: the marker read, or NULL), 0 for none.
+
+    It reads a later snapshot than `gap`'s first statement, which costs the search nothing
+    it must serve. A journal row changes only by a redaction and leaves only by an erasure
+    or the drop of its partition, and validation judges every hit by a head read later
+    still. A delivery cleared in between takes its staged vectors with it, so ClickHouse
+    serves its row, not the overlay: the marker its clear left in the same transaction is
+    read here too, and confirmed as the first statement's is. One the drop carried forward
+    in between points at a copy of its row in the current hour, which no drop reaches, and
+    is read once more there."""
+    rows: dict[str, list[GapRow]] = {}
+    marked = 0
+    for _ in range(2):  # the second pass only for deliveries carried forward
+        records = await pg.fetch(
+            _GAP_SENT.format(marked=newest),
+            org,
+            [d["namespace"] for d in due],
+            [d["seq"] for d in due],
+            [d["committed_at"] for d in due],
+        )
+        marked = max([marked, *(int(r["marked"] or 0) for r in records)])
+        by_seq = {(d["namespace"], d["seq"]): d for d in due}
+        moved: list[dict[str, Any]] = []
+        for r in records:
+            d = by_seq[r["namespace"], r["seq"]]
+            if r["row"] is not None:
+                rows.setdefault(r["namespace"], []).append(_gap_row(d, r))
+            elif r["committed_at"] not in (None, d["committed_at"]):
+                moved.append({**d, "committed_at": r["committed_at"]})
+        if not moved:
+            break
+        due = moved
+    for unsettled in rows.values():
+        unsettled.sort(key=lambda g: g.seq)
+    return rows, marked
+
+
+def _gap_row(due: Mapping[str, Any], sent: Mapping[str, Any]) -> GapRow:
+    """A gap row of delivery `due`, from what `_GAP_SENT` read for it."""
+    row = decode_head({**sent["row"], "content_key": sent["content_key"]})
+    head = row if sent["head_seq"] is not None else None
+    if sent["head"] is not None:
+        head = decode_head({**sent["head"], "content_key": sent["head_content_key"]})
+    staged = _staged(sent, row)
+    return GapRow(int(due["seq"]), int(due["targets"]), bool(due["parked"]), row, staged, head)
+
+
 async def defer_audits(claims: Sequence[Claimed], bound_s: float) -> None:
     """Move these claims' audit rows to the outbox, each due `bound_s` past the lease its
     claim replaced (until then the replaced holder's own insert of it may still land, which
@@ -2139,12 +2418,12 @@ async def defer_audits(claims: Sequence[Claimed], bound_s: float) -> None:
         await _lock_held(conn, keys)
         await conn.execute(
             "INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
-            "SELECT r.org, r.namespace, r.audit->>'row_hash', r.audit, "
+            "SELECT j.org, j.namespace, j.payload->'audit'->>'row_hash', j.payload->'audit', "
             "  now() + make_interval(secs => greatest(k.wait, 0)) "
             "FROM unnest($1::text[], $2::text[], $3::bigint[], $4::bigint[], $5::float8[]) "
             "  AS k(org, namespace, seq, token, wait) "
-            "JOIN loom.memory_revisions r USING (org, namespace, seq) "
             f"JOIN loom.memory_deliveries d ON {_HELD_MATCH} "
+            f"JOIN loom.memory_journal j ON {_POINTED} "
             "ON CONFLICT DO NOTHING",
             *keys,
             [c.replaced_lease_s + bound_s for c in claims],
@@ -2225,13 +2504,11 @@ async def release_unanswered(
     await pg.execute(
         "WITH mine AS ("
         "  SELECT d.org, d.namespace, d.seq, k.isolate, k.silent, k.counted, "
-        "    extract(epoch FROM now() - r.committed_at) AS age "
+        "    extract(epoch FROM now() - d.committed_at) AS age "
         "  FROM loom.memory_deliveries d "
         "  JOIN unnest($1::text[], $2::text[], $3::bigint[], $4::bigint[], $5::bool[], "
         "    $6::bool[], $7::bool[]) AS k(org, namespace, seq, token, isolate, silent, counted) "
         "    ON (d.org, d.namespace, d.seq, d.lease_token) = (k.org, k.namespace, k.seq, k.token) "
-        "  JOIN loom.memory_revisions r "
-        "    ON (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq) "
         "  WHERE NOT d.settled "
         "  ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d) "
         "UPDATE loom.memory_deliveries d SET held = false, "
@@ -2283,8 +2560,8 @@ async def renew(claims: Sequence[Claimed]) -> list[Claimed]:
 
 
 async def backlog(cap: int) -> pg_pipeline.Backlog:
-    """The memory deliveries owed, for the pipeline gauges: those a search waits for (a
-    memory row or a search document owed, not parked), counted up to `cap`; the parked
+    """The memory deliveries owed, for the pipeline gauges: those owing a searched target
+    (a memory row or a search document, not parked), counted up to `cap`; the parked
     ones; the age of the oldest of the first; and the owed ones sent alone (isolated), up
     to `cap`."""
     row = await pg.fetchrow(
@@ -2295,11 +2572,10 @@ async def backlog(cap: int) -> pg_pipeline.Backlog:
         "  WHERE lease_until = 'infinity' AND NOT settled LIMIT $1) k) AS parked, "
         "(SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
         "  WHERE NOT settled AND lease_until < 'infinity' AND isolate LIMIT $1) i) AS isolated, "
-        "(SELECT extract(epoch FROM clock_timestamp() - min(r.committed_at)) "
-        "  FROM (SELECT org, namespace, seq FROM loom.memory_deliveries "
+        "(SELECT extract(epoch FROM clock_timestamp() - min(committed_at)) "
+        "  FROM (SELECT committed_at FROM loom.memory_deliveries "
         f"    WHERE NOT settled AND lease_until < 'infinity' AND targets & {SEARCHED} <> 0 "
-        "    ORDER BY lease_until LIMIT $1) d "
-        "  JOIN loom.memory_revisions r USING (org, namespace, seq)) AS oldest",
+        "    ORDER BY lease_until LIMIT $1) d) AS oldest",
         cap + 1,  # one past the cap says the count stopped
     )
     return replace(pg_pipeline.backlog_from(row, cap), isolated=min(int(row["isolated"]), cap))
@@ -2324,9 +2600,7 @@ async def parked_count() -> int:
     """Parked deliveries, every one with an endless lease: those past
     LOOM_PG_DELIVERY_MAX_ATTEMPTS (revisions ClickHouse keeps refusing, or, owing only
     DECISION_RECORD or OLD_VECTORS, a retirement), those parked at their claim with
-    PAYLOAD_CLEARED, and those `loom reconcile` holds until it releases them
-    (HELD_BY_RECONCILE); left out of claims and watermarks; an operator reads
-    `last_error`."""
+    PAYLOAD_CLEARED; left out of claims and watermarks; an operator reads `last_error`."""
     return int(
         await pg.fetchval(
             # Parked is an endless lease (`claim_due`, `record_failure`) on a delivery still
@@ -2387,9 +2661,8 @@ STAGE_GRACE_S = 10.0
 _STAGE_LEFT = (
     "v.staged_at < now() - make_interval(secs => $1) "
     "AND v.staged_at >= coalesce($2::timestamptz, '-infinity') "
-    "AND NOT EXISTS (SELECT FROM loom.memory_revisions r JOIN loom.memory_deliveries d "
-    "  ON (d.org, d.namespace, d.seq) = (r.org, r.namespace, r.seq) "
-    "  WHERE (r.org, r.memory_id, r.namespace, r.version) = "
+    "AND NOT EXISTS (SELECT FROM loom.memory_journal j JOIN loom.memory_deliveries d "
+    f"  ON {_POINTED} WHERE (j.org, j.memory_id, j.namespace, j.version) = "
     "  (v.org, v.memory_id, v.namespace, v.version) AND NOT d.settled)"
 )
 
@@ -2520,20 +2793,18 @@ async def parked_audits_count() -> int:
 async def oldest_owed_audit_ts() -> datetime | None:
     """The oldest `ts` of an audit row Postgres owes ClickHouse and will publish, or
     None: those waiting in the outbox, and those of a delivery owing AUDIT_ROW that is
-    leased, held by `loom reconcile` or parked while its last send may still land (the
-    insert bound). One statement, so a row `defer_audits` moves from a delivery to the
-    outbox is read in one place or the other. A migrated revision's audit has no `ts`
-    and is no row."""
+    leased, or parked while its last send may still land (the insert bound). One
+    statement, so a row `defer_audits` moves from a delivery to the outbox is read in one
+    place or the other. A migrated revision's audit has no `ts` and is no row."""
     value = await pg.fetchval(
         "SELECT min((audit->>'ts')::timestamptz) FROM ("
         "  SELECT o.audit FROM loom.audit_outbox o WHERE o.due_at < 'infinity' AND o.audit ? 'ts' "
         "  UNION ALL "
-        "  SELECT r.audit FROM loom.memory_deliveries d "
-        "  JOIN loom.memory_revisions r USING (org, namespace, seq) "
-        f"  WHERE NOT d.settled AND d.targets & {AUDIT_ROW} <> 0 AND r.audit ? 'ts' "
-        "    AND (d.lease_until < 'infinity' OR d.last_error = $1 "
-        "      OR d.fenced_until > now() - make_interval(secs => $2))) owed",
-        pg_lease.HELD_BY_RECONCILE,
+        "  SELECT j.payload->'audit' FROM loom.memory_deliveries d "
+        f"  JOIN loom.memory_journal j ON {_POINTED} "
+        f"  WHERE NOT d.settled AND d.targets & {AUDIT_ROW} <> 0 AND j.payload->'audit' ? 'ts' "
+        "    AND (d.lease_until < 'infinity' "
+        "      OR d.fenced_until > now() - make_interval(secs => $1))) owed",
         pg.insert_bound_s(),
     )
     return value if isinstance(value, datetime) else None
@@ -2545,10 +2816,12 @@ async def oldest_owed_row_commit(refused: Sequence[str]) -> datetime | None:
     too (an operator's retry sends them), except one parked with PAYLOAD_CLEARED, which
     never sends, and those of the `refused` and deleted orgs, which no claim takes. A row
     lands dated near its commit, so a ClickHouse reader that filters on `updated_at` must
-    start no later than this."""
+    start no later than this. A carry-forward stamps a delivery later than its commit, so
+    each counts the earlier of its stamp and its row's `updated_at`."""
     value = await pg.fetchval(
-        "SELECT min(r.committed_at) FROM loom.memory_deliveries d "
-        "JOIN loom.memory_revisions r USING (org, namespace, seq) "
+        "SELECT min(least(d.committed_at, "
+        "(j.payload->'row'->>'updated_at')::timestamp AT TIME ZONE 'UTC')) "
+        f"FROM loom.memory_deliveries d LEFT JOIN loom.memory_journal j ON {_POINTED} "
         f"WHERE NOT d.settled AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> $1 "
         f"AND {org_registry.pg_refused_sql('d.org', 2)}",
         PAYLOAD_CLEARED,
@@ -2909,6 +3182,29 @@ async def heads_by_keys(
     return {identity_key(r): _counted(r) for r in rows}
 
 
+async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
+    """The rows of exact keys still in `memory_current` (a deleted head too) and
+    `memory_revisions`, by table; a table with none is absent. A revision is found by the
+    key its metadata names (`_meta`), within its namespace's rows."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    revisions = (
+        "SELECT count(*) FROM loom.memory_revisions r JOIN unnest($1::text[], $2::text[], "
+        "$3::text[], $4::text[], $5::text[], $6::text[]) "
+        "AS k(org, namespace, agent, user_id, session_id, memory_key) "
+        "ON (r.org, r.namespace, r.user_id) = (k.org, k.namespace, k.user_id) "
+        f"AND {_meta('agent', 'r')} = k.agent AND {_meta('session_id', 'r')} = k.session_id "
+        f"AND {_meta('memory_key', 'r')} = k.memory_key"
+    )
+    args = _key_arrays(keys)
+    counts = {
+        "memory_current": await pg.fetchval("SELECT count(*) " + _EXACT_KEYS, *args),
+        "memory_revisions": await pg.fetchval(revisions, *args),
+    }
+    return {table: int(n) for table, n in counts.items() if n}
+
+
 # Only a head holding one of the two texts can answer, so no other head's row is read.
 _PAIR_HELD = (
     "SELECT 1 FROM loom.memory_current "
@@ -3240,22 +3536,30 @@ async def heads_holding_ids(org: str, memory_ids: Sequence[str]) -> list[dict[st
     return [decode_head(r) for r in rows]
 
 
+_HEADS_HOLDING_IDS_IN = (
+    f"SELECT {HEAD_COLUMNS} FROM unnest($1::text[], $2::text[], $3::uuid[]) "
+    "AS k(org, namespace, memory_id) "
+    # each triple's heads through `memory_current_by_id`; OFFSET 0 keeps the planner
+    # from turning the probe into a join that may hash every head
+    "CROSS JOIN LATERAL (SELECT * FROM loom.memory_current m WHERE m.org = k.org "
+    "AND m.memory_id = k.memory_id AND m.namespace = k.namespace OFFSET 0) c"
+)
+
+
+def _id_triples(ids: Iterable[tuple[str, str, str]]) -> list[list[Any]]:
+    """(org, namespace, memory_id) triples as the three arrays `_HEADS_HOLDING_IDS_IN`
+    binds; [] when Postgres can hold none of them."""
+    keys = sorted({(o, n, UUID(mid)) for o, n, mid in ids if not pg.unstorable([o, n])})
+    return [[k[i] for k in keys] for i in range(3)] if keys else []
+
+
 async def heads_holding_ids_in(ids: Sequence[tuple[str, str, str]]) -> list[dict[str, Any]]:
     """`heads_holding_ids` for (org, namespace, memory_id) triples of any number of orgs,
     in one statement: every head of each triple's namespace that holds its id."""
-    keys = sorted({(o, n, UUID(mid)) for o, n, mid in ids if not pg.unstorable([o, n])})
-    if not keys:
+    args = _id_triples(ids)
+    if not args:
         return []
-    rows = await _read(
-        f"SELECT {HEAD_COLUMNS} FROM unnest($1::text[], $2::text[], $3::uuid[]) "
-        "AS k(org, namespace, memory_id) "
-        # each triple's heads through `memory_current_by_id`; OFFSET 0 keeps the planner
-        # from turning the probe into a join that may hash every head
-        "CROSS JOIN LATERAL (SELECT * FROM loom.memory_current m WHERE m.org = k.org "
-        "AND m.memory_id = k.memory_id AND m.namespace = k.namespace OFFSET 0) c",
-        *[[k[i] for k in keys] for i in range(3)],
-        durable=True,
-    )
+    rows = await _read(_HEADS_HOLDING_IDS_IN, *args, durable=True)
     return [decode_head(r) for r in rows]
 
 
@@ -3279,6 +3583,251 @@ async def linkable_ids(ids: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
         durable=True,
     )
     return {(str(r["org"]), str(r["memory_id"])) for r in rows}
+
+
+# ---- the code-link worker's revisions (`server.memory.app.code_link_cursors`) ---------
+
+# The namespaces whose revisions the link worker reads, on alias `g` of scope_generations:
+# no policy scope ($1), and no deleted org (`org_registry.pg_refused_sql`, $2 empty).
+_LINKED_SCOPES = "g.scope <> ALL($1::text[]) AND " + org_registry.pg_refused_sql("g.org", 2)
+
+
+async def link_generations() -> tuple[dict[tuple[str, str], int], float]:
+    """(org, namespace) -> generation of every namespace but a deleted org's, and Postgres's
+    clock at the read (epoch seconds). Read durably: a link cursor set to a generation is
+    never above what a failover keeps."""
+    async with pg.durable_transaction() as conn:
+        clock = await conn.fetchval("SELECT now()")
+        rows = await conn.fetch(
+            f"SELECT g.org, g.scope, g.generation FROM loom.scope_generations g "
+            f"WHERE {_LINKED_SCOPES}",
+            sorted(POLICY_SCOPE_NAMES),
+            [],
+        )
+    return {(r["org"], r["scope"]): int(r["generation"]) for r in rows}, clock.timestamp()
+
+
+@dataclass(frozen=True)
+class LinkShare:
+    """One namespace's share of a link page: the parked seqs its cursor lists, read first,
+    then up to `share` revisions in all after the cursor's seq (`after`) and at or below
+    its generation (`through`), from the journal rows stamped no earlier than an hour
+    before the cursor's `at` (epoch seconds)."""
+
+    org: str
+    namespace: str
+    after: int
+    through: int
+    share: int
+    parked: tuple[int, ...] = ()
+    at: float = 0.0
+
+
+@dataclass(frozen=True)
+class LinkRevision:
+    org: str
+    namespace: str
+    seq: int
+    memory_id: str
+    committed_at: float  # epoch seconds
+    parked: bool  # one of the cursor's listed parked seqs
+
+
+@dataclass(frozen=True)
+class LinkPage:
+    """A link page: the revisions to link, the heads of their memories, the shares that
+    left revisions unread (`full`), the commit time of each share's first revision after
+    its cursor (`first_at`), and each share's journal floor (`floors`)."""
+
+    revisions: list[LinkRevision]
+    heads: list[dict[str, Any]]
+    full: set[tuple[str, str]]
+    first_at: dict[tuple[str, str], float]
+    floors: dict[tuple[str, str], int]
+
+
+# The journal rows a share reads (alias `x`): stamped no earlier than an hour before its
+# cursor's `at`, since no transaction stays open an hour, and before an hour past this
+# statement's start, so a copy a carry-forward stamped during the pass is read too. The
+# partitions outside the bounds are left out of the read.
+_STAMPED = (
+    "j.committed_at >= to_timestamp(x.at) - interval '1 hour' "
+    "AND j.committed_at < now() + interval '1 hour'"
+)
+# A revision's commit time. A carry-forward copies a row under its seq at its own time, and
+# a seq is read from such a copy alone only at or below its namespace's floor, so there the
+# row's `updated_at`, written with the commit, counts too.
+_LINK_COMMITTED = (
+    "least(j.committed_at, CASE WHEN j.seq <= x.floor "
+    "THEN (j.payload->'row'->>'updated_at')::timestamp AT TIME ZONE 'UTC' END)"
+)
+_LINK_PAGE = (
+    "SELECT x.org, x.namespace, x.floor, v.seq, v.memory_id, v.committed_at, "
+    "false AS parked FROM (SELECT k.*, coalesce(f.through_seq, 0) AS floor "
+    "FROM unnest($1::text[], $2::text[], $3::bigint[], $4::bigint[], $5::int[], "
+    "$6::float8[]) AS k(org, namespace, after, through, n, at) "
+    "LEFT JOIN loom.memory_journal_floor f "
+    "ON (f.org, f.namespace) = (k.org, k.namespace)) x "
+    # the oldest copy of each seq
+    f"LEFT JOIN LATERAL (SELECT DISTINCT ON (j.seq) j.seq, j.memory_id, {_LINK_COMMITTED} "
+    "AS committed_at FROM loom.memory_journal j WHERE j.org = x.org "
+    "AND j.namespace = x.namespace AND j.seq > x.after AND j.seq <= x.through "
+    f"AND {_STAMPED} ORDER BY j.seq, j.committed_at LIMIT x.n) v ON true "
+    "UNION ALL "
+    "SELECT x.org, x.namespace, NULL, v.seq, v.memory_id, v.committed_at, true "
+    "FROM unnest($7::text[], $8::text[], $9::bigint[], $10::float8[]) "
+    "AS x(org, namespace, seq, at) "
+    "CROSS JOIN LATERAL (SELECT j.seq, j.memory_id, j.committed_at "
+    "FROM loom.memory_journal j WHERE j.org = x.org AND j.namespace = x.namespace "
+    f"AND j.seq = x.seq AND {_STAMPED} ORDER BY j.committed_at LIMIT 1) v"
+)
+
+
+async def link_page(shares: Sequence[LinkShare]) -> LinkPage:
+    """A page of revisions of every namespace in `shares` and the heads of their memories,
+    in one durable transaction: two statements, whatever the number of orgs. Each share
+    reads its first `share` listed parked seqs, then its next revisions by seq, one more
+    than it has room for: the share is full when that one came back, or when parked seqs
+    are left. It also reads its namespace's journal floor, in the same statement as its
+    rows, so a drop of the rows it misses has raised the floor it reads."""
+    news: list[tuple[str, str, int, int, int, float]] = []
+    parked: list[tuple[str, str, int, float]] = []
+    room: dict[tuple[str, str], int] = {}
+    full: set[tuple[str, str]] = set()
+    for s in shares:
+        pair = (s.org, s.namespace)
+        parked += [(s.org, s.namespace, seq, s.at) for seq in s.parked[: s.share]]
+        room[pair] = max(0, s.share - len(s.parked))
+        if len(s.parked) > s.share:
+            full.add(pair)  # parked seqs are left: no room for a revision after the cursor
+        n = 0 if pair in full else room[pair] + 1
+        news.append((s.org, s.namespace, s.after, s.through, n, s.at))
+    async with pg.durable_transaction() as conn:
+        rows = await conn.fetch(
+            _LINK_PAGE,
+            *[[n[i] for n in news] for i in range(6)],
+            *[[p[i] for p in parked] for i in range(4)],
+        )
+        # a share's rows carry its floor, a parked seq's none
+        floors = {
+            (r["org"], r["namespace"]): int(r["floor"]) for r in rows if r["floor"] is not None
+        }
+        revisions: list[LinkRevision] = []
+        first_at: dict[tuple[str, str], float] = {}
+        taken: dict[tuple[str, str], int] = defaultdict(int)
+        read = (r for r in rows if r["seq"] is not None)  # a share with none reads its floor
+        for r in sorted(read, key=lambda r: (r["org"], r["namespace"], r["seq"])):
+            pair = (r["org"], r["namespace"])
+            rev = LinkRevision(
+                pair[0], pair[1], int(r["seq"]), str(r["memory_id"]),
+                r["committed_at"].timestamp(), bool(r["parked"]),
+            )  # fmt: skip
+            if not rev.parked:
+                first_at.setdefault(pair, rev.committed_at)
+                if taken[pair] == room[pair]:
+                    full.add(pair)  # the one more: left for the next visit
+                    continue
+                taken[pair] += 1
+            revisions.append(rev)
+        args = _id_triples((r.org, r.namespace, r.memory_id) for r in revisions)
+        heads = await conn.fetch(_HEADS_HOLDING_IDS_IN, *args) if args else []
+    return LinkPage(revisions, [decode_head(h) for h in heads], full, first_at, floors)
+
+
+@dataclass(frozen=True)
+class LinkWatermark:
+    """Where a namespace's link cursor may stand: its generation; its link watermark, the
+    last seq below which every revision's memory row is in ClickHouse or parked; the
+    commit time of the revision just above it when one is owed (`owed_at`); and its
+    parked memory-row seqs at or below it, each with its commit time, in seq order."""
+
+    org: str
+    namespace: str
+    generation: int
+    watermark: int
+    owed_at: float | None
+    parked: tuple[tuple[int, float], ...]
+
+
+def _watermarks_sql(source: str, limit_param: int) -> str:
+    """The link watermarks of the namespaces `source` lists as (org, namespace, through),
+    each capped at its `through`: one probe of memory_deliveries_owed and one of
+    memory_deliveries_parked a namespace, each owing the memory row. Not `capture`'s
+    published watermark, which waits for the search document too. A delivery's commit
+    time is its stamp, or its row's `updated_at` when earlier: a carry-forward stamps a
+    delivery later than its commit (as `oldest_owed_row_commit` counts it)."""
+    deliveries = (
+        "least(d.committed_at, (j.payload->'row'->>'updated_at')::timestamp AT TIME ZONE "
+        f"'UTC') AS committed_at FROM loom.memory_deliveries d "
+        f"LEFT JOIN loom.memory_journal j ON {_POINTED} "
+        f"WHERE d.org = k.org AND d.namespace = k.namespace AND d.targets & {MEMORY_ROW} <> 0 "
+    )
+    return (
+        f"WITH k AS ({source}) "
+        "SELECT k.org, k.namespace, k.through, o.seq AS owed, o.committed_at AS owed_at, "
+        "p.seqs, p.ats FROM k "
+        f"LEFT JOIN LATERAL (SELECT d.seq, {deliveries}"
+        f"AND {_OWED_DELIVERY} AND d.seq <= k.through ORDER BY d.seq LIMIT 1) o ON true "
+        "LEFT JOIN LATERAL (SELECT array_agg(x.seq ORDER BY x.seq) AS seqs, "
+        "array_agg(x.committed_at ORDER BY x.seq) AS ats FROM ("
+        f"SELECT d.seq, {deliveries}AND {_PARKED_DELIVERY} "
+        "AND d.seq <= coalesce(o.seq - 1, k.through) "
+        f"ORDER BY d.seq LIMIT ${limit_param}) x) p ON true"
+    )
+
+
+async def link_watermarks(
+    scopes: Sequence[tuple[str, str, int]] | None, limit: int
+) -> tuple[list[LinkWatermark], float]:
+    """The link watermark (`LinkWatermark`) of each (org, namespace, generation) of
+    `scopes`, or with None of every namespace `link_generations` reads, at its generation
+    now, and Postgres's clock at the read (epoch seconds). Up to `limit` parked seqs a
+    namespace. One durable statement, whatever the number of namespaces."""
+    if scopes is None:
+        source = (
+            "SELECT g.org, g.scope AS namespace, g.generation AS through "
+            f"FROM loom.scope_generations g WHERE {_LINKED_SCOPES}"
+        )
+        args: list[Any] = [sorted(POLICY_SCOPE_NAMES), [], limit]
+    else:
+        source = (
+            "SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[]) "
+            "AS u(org, namespace, through)"
+        )
+        args = [[s[i] for s in scopes] for i in range(3)] + [limit]
+    async with pg.durable_transaction() as conn:
+        clock = await conn.fetchval("SELECT now()")
+        rows = await conn.fetch(_watermarks_sql(source, len(args)), *args)
+    out = []
+    for r in rows:
+        through, owed = int(r["through"]), r["owed"]
+        parked = zip(r["seqs"] or [], r["ats"] or [], strict=True)
+        out.append(
+            LinkWatermark(
+                r["org"],
+                r["namespace"],
+                through,
+                through if owed is None else int(owed) - 1,
+                None if owed is None else r["owed_at"].timestamp(),
+                tuple((int(seq), at.timestamp()) for seq, at in parked),
+            )
+        )
+    return out, clock.timestamp()
+
+
+async def head_seqs(org: str, namespace: str, memory_ids: Sequence[str]) -> dict[str, int]:
+    """memory_id -> the seq of the newest head of `namespace` that holds it: the revision
+    the namespace's link cursor must have passed for the memory to have been read."""
+    if not memory_ids or pg.unstorable([org, namespace]):
+        return {}
+    rows = await pg.fetch(
+        "SELECT memory_id, max(seq) AS seq FROM loom.memory_current "
+        "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3 GROUP BY memory_id",
+        org,
+        sorted({UUID(mid) for mid in memory_ids}),
+        namespace,
+    )
+    return {str(r["memory_id"]): int(r["seq"]) for r in rows}
 
 
 async def high_entities_by_ids(
@@ -3425,9 +3974,9 @@ async def live_kind_writers(
 async def profile_keys_built_from(
     org: str, namespace: str, user_id: str, memory_id: str
 ) -> list[dict[str, Any]]:
-    """The user's profile keys with a revision built from `memory_id`, redacted or not,
-    each with the newest such version: what a redaction of it reaches, delivered to
-    ClickHouse or not (`redaction.profile_keys_built_from`)."""
+    """The user's profile keys with a revision in the journal built from `memory_id`,
+    redacted or not, each with the newest such version: what a redaction of it reaches that
+    ClickHouse may not hold yet (`redaction.profile_keys_built_from` adds ClickHouse's)."""
     try:
         mid = UUID(memory_id)
     except ValueError:
@@ -3435,8 +3984,7 @@ async def profile_keys_built_from(
     if pg.unstorable(org) or pg.unstorable(namespace) or pg.unstorable(user_id):
         return []
     rows = await pg.fetch(
-        "SELECT row->>'agent' AS agent, row->>'session_id' AS session_id, "
-        f"row->>'memory_key' AS memory_key, max(version) AS newest {_PROFILE_REVISIONS} "
+        f"SELECT agent, session_id, memory_key, max(version) AS newest {_PROFILE_ROWS} "
         "GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
         org,
         namespace,
@@ -3468,33 +4016,34 @@ def _meta(col: str, alias: str = "") -> str:
 
 @functools.cache
 def _mark_sql() -> str:
-    """One unconfirmed marker per cleared target ($4, a delivery's MEMORY_ROW and
-    SEARCH_DOC bits) of each revision ($1-$3), witnessed by the revision's key and version
-    (`unconfirmed.spec`); its search document's also by scope 'private' and the model it
-    was built with ($5)."""
+    """One unconfirmed marker per cleared target ($5, a delivery's MEMORY_ROW and
+    SEARCH_DOC bits) of each delivery ($1-$4), witnessed by the key and version of the
+    journal row it points at (`unconfirmed.spec`); its search document's also by scope
+    'private' and the model it was built with ($6)."""
 
     def witness(table: str) -> str:
-        given = {"user_id": "r.user_id", "scope": "'private'::text", "embedding_model": "k.model"}
+        given = {"scope": "'private'::text", "embedding_model": "d.model"}
         columns = unconfirmed.spec(table).columns
-        return f"jsonb_build_array({', '.join(given.get(c) or _meta(c, 'r') for c, _ in columns)})"
+        return f"jsonb_build_array({', '.join(given.get(c) or f'j.{c}' for c, _ in columns)})"
 
     return (
         f"INSERT INTO {unconfirmed.TABLE} (org, namespace, tbl, witness, version, user_id, seq) "
-        f"SELECT r.org, r.namespace, t.tbl, CASE t.bit WHEN {MEMORY_ROW} THEN "
-        f"{witness('memory')} ELSE {witness('memory_embeddings')} END, r.version, r.user_id, "
-        "r.seq FROM unnest($1::text[], $2::text[], $3::bigint[], $4::int[], $5::text[]) "
-        "AS k(org, namespace, seq, bits, model) JOIN loom.memory_revisions r "
-        "ON (r.org, r.namespace, r.seq) = (k.org, k.namespace, k.seq) "
+        f"SELECT j.org, j.namespace, t.tbl, CASE t.bit WHEN {MEMORY_ROW} THEN "
+        f"{witness('memory')} ELSE {witness('memory_embeddings')} END, j.version, j.user_id, "
+        "j.seq FROM unnest($1::text[], $2::text[], $3::bigint[], $4::timestamptz[], "
+        "$5::int[], $6::text[]) AS d(org, namespace, seq, committed_at, bits, model) "
+        f"JOIN loom.memory_journal j ON {_POINTED} "
         f"JOIN (VALUES ({MEMORY_ROW}, 'memory'), ({SEARCH_DOC}, 'memory_embeddings')) "
-        "AS t(bit, tbl) ON k.bits & t.bit <> 0"
+        "AS t(bit, tbl) ON d.bits & t.bit <> 0"
     )
 
 
 async def history_target(org: str, memory_id: str, version: int) -> dict[str, Any] | None:
-    """The revision `(memory_id, version)`, or None: the key a redaction of it acts on,
-    delivered to ClickHouse or not. A namespace restored from another, or into itself
-    under another agent, keeps the id under other keys and fresh versions, so the version
-    names one row."""
+    """The journal's revision `(memory_id, version)`, or None when the journal does not
+    hold it (`history.find_history_target` then reads ClickHouse's): the key a redaction of
+    it acts on, delivered to ClickHouse or not. A namespace restored from another, or into
+    itself under another agent, keeps the id under other keys and fresh versions, so the
+    version names one row."""
     try:
         mid = UUID(memory_id)
     except ValueError:
@@ -3502,12 +4051,12 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
     if pg.unstorable(org):
         return None
     r = await pg.fetchrow(
-        f"SELECT org, memory_id::text AS memory_id, namespace, {_meta('agent')} AS agent, "
-        f"user_id, {_meta('session_id')} AS session_id, {_meta('memory_key')} AS memory_key, "
-        f"version, content_sha256, {_meta('redacted_at')} AS redacted_at, "
-        "row->>'expires_at' AS expires_at, row->'tags' AS tags, "
-        "row->>'source_trace' AS source_trace, row->>'memory_type' AS memory_type "
-        "FROM loom.memory_revisions WHERE org = $1 AND memory_id = $2 AND version = $3 LIMIT 1",
+        "SELECT org, memory_id::text AS memory_id, namespace, agent, user_id, session_id, "
+        f"memory_key, version, content_sha256, {_PAYLOAD_ROW}->>'redacted_at' AS redacted_at, "
+        f"{_PAYLOAD_ROW}->>'expires_at' AS expires_at, {_PAYLOAD_ROW}->'tags' AS tags, "
+        f"{_PAYLOAD_ROW}->>'source_trace' AS source_trace, "
+        f"{_PAYLOAD_ROW}->>'memory_type' AS memory_type "
+        "FROM loom.memory_journal WHERE org = $1 AND memory_id = $2 AND version = $3 LIMIT 1",
         org,
         mid,
         version,
@@ -3517,14 +4066,20 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
     return dict(r)
 
 
-async def status_before(key: IdentityKey, memory_id: str, version: int) -> str:
-    """`history.status_before` on the authority's revisions of `key` holding `memory_id`."""
+async def status_before(
+    key: IdentityKey, memory_id: str, version: int
+) -> tuple[int, str, bool] | None:
+    """The journal's newest revision of `key` holding `memory_id` below `version` whose
+    status is not `superseded`: its version, its status, and whether it answers
+    `history.status_before` alone, which a revision above its namespace's journal floor
+    does (every later revision of the key is in the journal too). None for none."""
     org, namespace, agent, user_id, session_id, memory_key = key
-    status = await pg.fetchval(
-        f"SELECT {_meta('status')} FROM loom.memory_revisions WHERE org = $1 "
-        f"AND namespace = $2 AND {_meta('agent')} = $3 AND user_id = $4 "
-        f"AND {_meta('session_id')} = $5 AND {_meta('memory_key')} = $6 AND memory_id = $7 "
-        f"AND version < $8 AND {_meta('status')} <> 'superseded' ORDER BY version DESC LIMIT 1",
+    status = f"coalesce({_PAYLOAD_ROW}->>'status', 'active')"
+    r = await pg.fetchrow(
+        f"SELECT version, {status} AS status, seq > {_floor('$1', '$2')} AS whole "
+        "FROM loom.memory_journal WHERE org = $1 AND memory_id = $7 AND namespace = $2 "
+        "AND agent = $3 AND user_id = $4 AND session_id = $5 AND memory_key = $6 "
+        f"AND version < $8 AND {status} <> 'superseded' ORDER BY version DESC LIMIT 1",
         org,
         namespace,
         agent,
@@ -3534,56 +4089,74 @@ async def status_before(key: IdentityKey, memory_id: str, version: int) -> str:
         UUID(memory_id),
         version,
     )
-    return status or ""
+    return None if r is None else (int(r["version"]), r["status"], bool(r["whole"]))
 
 
 async def revisions_at(
     org: str, namespace: str, read: Sequence[MemoryRow]
 ) -> dict[tuple[str, int], MemoryRow]:
-    """These versions of `namespace`, read from ClickHouse's history, as the authority
-    holds them, by `(memory_id, version)`: a redaction scrubs the journal before
-    ClickHouse's copies, and an erasure removes the revision. A revision whose payload was
-    cleared after its delivery serves ClickHouse's row of the same key, scrubbed when the
-    journal says it is redacted."""
-    by_version = {(str(r.memory_id), int(r.version)): r for r in read}
-    if not by_version or pg.unstorable([org, namespace]):
+    """These versions of `namespace`, read from ClickHouse's history, as the authority holds
+    them, by `(memory_id, version)`: a redaction scrubs the journal and records itself in
+    `memory_redactions` before it scrubs ClickHouse's copies, and an erasure removes the
+    journal's rows and keeps the memory's id as deletion evidence. A version the journal
+    does not hold because a drop took it (`_dropped_through`) serves ClickHouse's row,
+    scrubbed when a redaction of it is recorded, and nothing while its memory's id is
+    erased; one a failover lost is not served. A rollback reads one version a key, so each
+    version is judged by its own memory's revisions alone: a lost version of a key written
+    over a deleted memory, with no earlier revision of its memory above the floor, is served
+    as one a drop took."""
+    if pg.unstorable([org, namespace]):
         return {}
+    # A key Postgres cannot store has no revision it holds.
+    by_version = {
+        (str(r.memory_id), int(r.version)): r
+        for r in read
+        if not pg.unstorable(key_in_namespace(r))
+    }
+    if not by_version:
+        return {}
+    dropped = _dropped_through("w", "w.memory_key", "ARRAY[w.memory_id]")
     rows = await pg.fetch(
-        f"SELECT r.memory_id::text AS memory_id, r.version, {_REVISION_ROW}, "
-        f"{_meta('agent', 'r')} AS agent, "
-        f"r.user_id, {_meta('session_id', 'r')} AS session_id, "
-        f"{_meta('memory_key', 'r')} AS memory_key, {_meta('redacted_at', 'r')} AS redacted_at, "
-        f"{_meta('redaction_reason', 'r')} AS redaction_reason "
-        "FROM loom.memory_revisions r "
-        "JOIN unnest($3::uuid[], $4::bigint[]) AS w(memory_id, version) "
-        "ON r.memory_id = w.memory_id AND r.version = w.version "
-        "WHERE r.org = $1 AND r.namespace = $2",
+        "SELECT w.memory_id::text AS wanted_id, w.version AS wanted_version, j.*, "
+        "x.redacted_at AS redacted_at, x.reason AS redaction_reason, "
+        "e.memory_id IS NOT NULL AS erased, "
+        # Read only for a version the journal lacks.
+        f"CASE WHEN j.row IS NULL THEN w.version <= {dropped} END AS dropped "
+        "FROM unnest($3::uuid[], $4::bigint[], $6::text[], $7::text[], $8::text[], "
+        "$9::text[]) AS w(memory_id, version, agent, user_id, session_id, memory_key) "
+        f"LEFT JOIN LATERAL (SELECT {_JOURNAL} FROM loom.memory_journal j "
+        "  WHERE j.org = $1 AND j.memory_id = w.memory_id AND j.namespace = $2 "
+        "  AND j.version = w.version LIMIT 1) j ON true "
+        "LEFT JOIN loom.memory_redactions x ON x.org = $1 AND x.memory_id = w.memory_id "
+        "  AND x.version = w.version AND x.namespace = $2 "
+        "LEFT JOIN loom.erased_memories e ON e.org = $1 AND e.namespace = $2 "
+        "  AND e.memory_id = w.memory_id AND e.erased_at > now() - make_interval(hours => $5)",
         org,
         namespace,
         [UUID(m) for m, _v in by_version],
         [v for _m, v in by_version],
+        settings.pg_erasure_evidence_hours,
+        *[[key_in_namespace(r)[k] for r in by_version.values()] for k in range(4)],
     )
     out: dict[tuple[str, int], MemoryRow] = {}
     for r in rows:
-        at = (r["memory_id"], int(r["version"]))
+        at = (r["wanted_id"], int(r["wanted_version"]))
         if r["row"] is not None:
-            out[at] = _hydrate(decode_row(r["row"], r["content_key"]))
-            continue
-        copy = by_version[at]
-        if (copy.agent, copy.user_id, copy.session_id, copy.memory_key) != (
-            r["agent"],
-            r["user_id"],
-            r["session_id"],
-            r["memory_key"],
-        ):
-            continue
-        out[at] = copy if r["redacted_at"] is None else _scrubbed(copy, r)
+            # Served only under the key ClickHouse's row names: a namespace restored into
+            # itself holds the id under another key too.
+            held = _hydrate(decode_head(r))
+            if identity_key(held) == identity_key(by_version[at]):
+                out[at] = held
+        elif r["dropped"] and not r["erased"]:
+            copy = by_version[at]
+            out[at] = copy if r["redacted_at"] is None else _scrubbed(copy, r)
     return out
 
 
-def _scrubbed(row: MemoryRow, journal: Mapping[str, Any]) -> MemoryRow:
-    """`row` with the text a redaction clears (`_SCRUB_VALUES`) cleared, and the
-    redaction's time and reason from its revision's columns."""
+def _scrubbed(row: MemoryRow, redaction: Mapping[str, Any]) -> MemoryRow:
+    """`row` with the text a redaction clears (`_SCRUB_VALUES`) cleared and its set-aside
+    note tag dropped, and the redaction's time and reason from its `memory_redactions`
+    row."""
     return row.model_copy(
         update={
             "value": parse_memory_value(REDACTED_VALUE),
@@ -3593,8 +4166,9 @@ def _scrubbed(row: MemoryRow, journal: Mapping[str, Any]) -> MemoryRow:
             "rejection_reason": "",
             "entities": [],
             "concepts": [],
-            "redacted_at": datetime.fromisoformat(journal["redacted_at"]),
-            "redaction_reason": journal["redaction_reason"],
+            "tags": [t for t in row.tags if not t.startswith(SET_ASIDE_NOTE)],
+            "redacted_at": to_naive_utc_second(redaction["redacted_at"]),
+            "redaction_reason": redaction["redaction_reason"],
         }
     )
 
@@ -3806,42 +4380,53 @@ async def live_versions(
 ) -> set[tuple[str, str, str, str, str, str, int, str]]:
     """Of these (namespace, agent, user_id, session_id, memory_key, memory_type, version,
     content_sha256) of search documents, the ones whose key has a live head of that type
-    ('': any) showing the document's content: the revision a document was built from is
-    the newest at or below its version (a writer lifts a document's version above a
-    delete's), and a change of tags, confidence or expiry writes a revision with the same
-    content. A document that carries its row's content hash ('': none read) is also
+    ('': any) showing the document's content: the head is at or below the document's
+    version (a writer lifts a document's version above a delete's), or the document
+    carries the head's content hash, or the newest revision at or below its version holds
+    that hash (a change of tags, confidence or expiry writes a revision with the same
+    content). A document that carries its row's content hash ('': none read) is also
     refused unless the head holds that hash: the document of a commit a failover lost
     sits above a revision the journal still holds. A version of 0 (a leg that did not
-    read it) matches no revision: refused."""
+    read it) is refused.
+
+    The newest revision below the head is read from the journal, every partition of which
+    a statement on it plans, so only for the documents the heads alone do not decide. One
+    whose revisions at or below its version left the journal is kept, since the journal
+    no longer tells its content: a later content change publishes a document of its own,
+    which replaces it in ClickHouse."""
     if not ids:
         return set()
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_type, "
-        "h.version, h.content_sha256 FROM unnest($2::text[], $3::text[], $4::text[], "
+        "h.version, h.content_sha256, head.memory_id, head.version AS head_version, "
+        "head.content_sha256 AS head_sha FROM unnest($2::text[], $3::text[], $4::text[], "
         "$5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[]) AS h(namespace, agent, "
         "user_id, session_id, memory_key, memory_type, version, content_sha256) "
         # One index probe a document for its head (the six columns are the primary key): a
         # plain join may hash every head of the org, and LIMIT 1 keeps the planner from
         # turning the probe back into that join.
-        "CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_current c "
+        "CROSS JOIN LATERAL (SELECT c.memory_id, c.version, c.content_sha256 "
+        "FROM loom.memory_current c "
         "WHERE c.org = $1 AND c.namespace = h.namespace "
         "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
         "AND c.memory_key = h.memory_key"
         f"{_live_sql(include_tombstoned=False, include_expired=False)}{_SERVABLE} "
         "AND (h.memory_type = '' OR c.row->>'memory_type' = h.memory_type) "
         "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256) "
-        "AND c.content_sha256 = (SELECT r.content_sha256 "
-        "  FROM loom.memory_revisions r WHERE r.org = c.org AND r.memory_id = c.memory_id "
-        "  AND r.namespace = c.namespace AND r.user_id = c.user_id "
-        # The id may sit under another key too (a namespace restored into itself).
-        f"  AND {_meta('agent', 'r')} = c.agent AND {_meta('session_id', 'r')} = c.session_id "
-        f"  AND {_meta('memory_key', 'r')} = c.memory_key "
-        "  AND r.version <= h.version ORDER BY r.version DESC LIMIT 1) LIMIT 1) head",
+        "LIMIT 1) head WHERE h.version > 0",
         org,
         *[[i[k] for i in ids] for k in range(6)],
         [int(i[6]) for i in ids],
         [i[7] for i in ids],
     )
+    live, older = [], []
+    for r in rows:
+        if int(r["head_version"]) <= int(r["version"]) or r["content_sha256"]:
+            live.append(r)  # the head is the newest revision at or below it, or its content
+        else:
+            older.append(r)
+    if older:
+        live += await _same_content_below(org, older)
     return {
         (
             r["namespace"],
@@ -3853,8 +4438,35 @@ async def live_versions(
             int(r["version"]),
             r["content_sha256"],
         )
-        for r in rows
+        for r in live
     }
+
+
+async def _same_content_below(org: str, docs: Sequence[Mapping[str, Any]]) -> list[Any]:
+    """Of `live_versions`' documents below their heads, those whose key's newest revision
+    at or below the document's version holds the head's content hash, read from the
+    journal above the namespace's floor (a revision there has every later one of its key
+    beside it), or that have no such revision there."""
+    found = await pg.fetch(
+        "SELECT w.i FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
+        "$7::uuid[], $8::bigint[], $9::text[]) WITH ORDINALITY AS w(namespace, agent, user_id, "
+        "session_id, memory_key, memory_id, version, head_sha, i) "
+        "WHERE w.head_sha = coalesce((SELECT j.content_sha256 FROM loom.memory_journal j "
+        "  WHERE j.org = $1 AND j.memory_id = w.memory_id AND j.namespace = w.namespace "
+        "  AND j.user_id = w.user_id AND j.agent = w.agent AND j.session_id = w.session_id "
+        "  AND j.memory_key = w.memory_key AND j.version <= w.version "
+        f"  AND j.seq > {_floor('$1', 'w.namespace')} ORDER BY j.version DESC LIMIT 1), "
+        "w.head_sha)",
+        org,
+        *[
+            [d[col] for d in docs]
+            for col in ("namespace", "agent", "user_id", "session_id", "memory_key")
+        ],
+        [d["memory_id"] for d in docs],
+        [int(d["version"]) for d in docs],
+        [d["head_sha"] for d in docs],
+    )
+    return [docs[int(f["i"]) - 1] for f in found]
 
 
 async def duplicate_status(
@@ -4014,18 +4626,17 @@ async def unpublished_keepers(
     scoped = ""
     if scope.narrowed:
         args.append(scope.user_id)
-        scoped += f" AND r.user_id = ${len(args)}"
+        scoped += f" AND j.user_id = ${len(args)}"
         if scope.scope == "own_session":
             args.append(scope.session_id)
-            scoped += f" AND {_meta('session_id', 'r')} = ${len(args)}"
+            scoped += f" AND j.session_id = ${len(args)}"
     rows = await pg.fetch(
-        "SELECT DISTINCT r.content_sha256 AS head_sha, "
-        f"{_meta('session_id', 'r')} AS session_id, {_meta('memory_key', 'r')} AS memory_key, "
-        "r.memory_id::text AS memory_id "
-        "FROM loom.memory_deliveries d JOIN loom.memory_revisions r USING (org, namespace, seq) "
+        "SELECT DISTINCT j.content_sha256 AS head_sha, j.session_id, j.memory_key, "
+        "j.memory_id::text AS memory_id "
+        f"FROM loom.memory_deliveries d JOIN loom.memory_journal j ON {_POINTED} "
         "WHERE d.org = $1 AND d.namespace = $2 "
         f"AND {_OWED_DELIVERY} AND d.targets & $6 <> 0 "
-        f"AND r.user_id = $4 AND {_meta('agent', 'r')} = $3 AND r.content_sha256 = ANY($5::text[])"
+        "AND j.user_id = $4 AND j.agent = $3 AND j.content_sha256 = ANY($5::text[])"
         f"{scoped}",
         *args,
     )
@@ -4205,11 +4816,12 @@ _HEAD_FIELDS = {
     "source_trace": "row->>'source_trace'",
     "redacted_at": "row->>'redacted_at'",
 }
-# The key arm's fields (the profile arm reads `_PROFILE_JOURNAL_FIELDS`).
-_JOURNAL_FIELDS = {f: _meta(f) for f in ("agent", "session_id", "memory_key", "redacted_at")}
-# A profile revision keeps its payload for good, so the journal's profile reach matches
-# on `row`, which `memory_revisions_profile` indexes.
-_PROFILE_JOURNAL_FIELDS = {f: f"row->>'{f}'" for f in _HEAD_FIELDS}
+# The revisions' key arm's fields (the profile arm reads `_PROFILE_REVISION_FIELDS`), for
+# the scrub of `loom.memory_revisions`, which its writers fill until the journal replaces it.
+_REVISION_FIELDS = {f: _meta(f) for f in ("agent", "session_id", "memory_key", "redacted_at")}
+# A profile revision keeps its payload for good, so the revisions' profile reach matches
+# on `row`.
+_PROFILE_REVISION_FIELDS = {f: f"row->>'{f}'" for f in _HEAD_FIELDS}
 
 
 def _profile_built_from(f: Mapping[str, str]) -> str:
@@ -4221,13 +4833,6 @@ def _profile_built_from(f: Mapping[str, str]) -> str:
         f"AND starts_with({f['source_trace']}, 'profile.fold:') "
         f"AND $4::uuid::text = ANY (regexp_split_to_array({body}, '[:,]'))"
     )
-
-
-# The user's profile revisions built from the memory, redacted or not.
-_PROFILE_REVISIONS = (
-    "FROM loom.memory_revisions WHERE org = $1 AND namespace = $2 AND "
-    + _profile_built_from(_PROFILE_JOURNAL_FIELDS)
-)
 
 
 # Every statement of `redact` binds a prefix of one layout: $1 org, $2 namespace, $3
@@ -4260,15 +4865,19 @@ def _redacted_in(
 
 
 _REDACTED_HEADS = _redacted_in(_HEAD_FIELDS, _HEAD_FIELDS)
-_REDACTED = _redacted_in(_JOURNAL_FIELDS, _PROFILE_JOURNAL_FIELDS)
-_REDACTED_EVER = _redacted_in(_JOURNAL_FIELDS, _PROFILE_JOURNAL_FIELDS, scrubbed_too=True)
+_REDACTED_REVISIONS = _redacted_in(_REVISION_FIELDS, _PROFILE_REVISION_FIELDS)
 # `loom.memory_journal`'s rows: typed key columns, the rest in its payload's row.
-_PAYLOAD_ROW = "(payload->'row')"
 _PAYLOAD_FIELDS = {
     **_HEAD_FIELDS,
     **{f: f"{_PAYLOAD_ROW}->>'{f}'" for f in ("memory_type", "source_trace", "redacted_at")},
 }
 _REDACTED_PAYLOADS = _redacted_in(_PAYLOAD_FIELDS, _PAYLOAD_FIELDS, row=_PAYLOAD_ROW)
+_REDACTED_EVER = _redacted_in(_PAYLOAD_FIELDS, _PAYLOAD_FIELDS, row=_PAYLOAD_ROW, scrubbed_too=True)
+# The journal's profile rows of the user built from the memory, redacted or not.
+_PROFILE_ROWS = (
+    "FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND "
+    + _profile_built_from(_PAYLOAD_FIELDS)
+)
 # The cleared value of each column the ClickHouse scrub clears (`redaction._MEMORY_SCRUB`).
 _SCRUB_VALUES = {
     "value": f"'{REDACTED_VALUE}'",
@@ -4282,11 +4891,17 @@ _SCRUB_VALUES = {
 
 def _scrubbed_row(row: str) -> str:
     """`row` with the columns the ClickHouse scrub clears cleared, a sealed row's
-    ciphertext with them, and the redaction's time and reason ($10, $11)."""
+    ciphertext with them, its set-aside note tag dropped (`redaction._NOTE_DROPPED`), and
+    the redaction's time and reason ($10, $11)."""
+    kept = (
+        "coalesce((SELECT jsonb_agg(t.tag ORDER BY t.at) "
+        f"FROM jsonb_array_elements_text({row}->'tags') WITH ORDINALITY AS t(tag, at) "
+        f"WHERE NOT starts_with(t.tag, '{SET_ASIDE_NOTE}')), '[]'::jsonb)"
+    )
     return (
         f"({row} - '{SEALED}' - '{VALUE_LEN}') || jsonb_build_object("
         + "".join(f"'{col}', {value}, " for col, value in _SCRUB_VALUES.items())
-        + "'redacted_at', $10::text, 'redaction_reason', $11::text)"
+        + f"'tags', {kept}, 'redacted_at', $10::text, 'redaction_reason', $11::text)"
     )
 
 
@@ -4309,6 +4924,8 @@ async def redact(
     when: datetime,
     reason_blob: str,
     head: tuple[str, int] | None,
+    delivered: Sequence[Version],
+    profiles: Sequence[tuple[str, str]],
 ) -> tuple[list[float], list[int]]:
     """`memory.redact` on the authority: the same rows' text, in the heads, the revision
     journal and `loom.memory_journal`, their staged vectors, and the memory's content in the
@@ -4316,9 +4933,12 @@ async def redact(
     revision it scrubs, in one transaction. `key` is the redacted
     version's key and `head` the (memory_id, version) of its live head the caller checked,
     None for none: a head written or restored there since answers 503, and the retry checks
-    it again. Returns the seconds left on the leases of the scrubbed revisions' deliveries
-    and jobs, whose holders may still be sending the old text (`pg.wait_out`), and the later
-    copies of the version on the key, redacted now or before."""
+    it again. `delivered` are the key's versions of the memory from the redacted one on
+    and `profiles` the (session_id, memory_key) of the user's profile keys built from the
+    memory, both as ClickHouse holds them: the journal holds only its horizon's. Returns the
+    seconds left on the leases of the scrubbed revisions' deliveries and jobs, whose holders
+    may still be sending the old text (`pg.wait_out`), and the later copies of the version
+    on the key, redacted now or before."""
     org, namespace, agent, user_id, session_id, memory_key = key
     mid = UUID(str(memory_id))
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
@@ -4334,9 +4954,12 @@ async def redact(
             "WHERE c.org = $1 AND c.namespace = $2 "
             "AND ((c.agent, c.user_id, c.session_id, c.memory_key) = ($5, $3, $6, $7) "
             "OR (c.agent = '-' AND c.user_id = $3 AND (c.session_id, c.memory_key) "
-            f"IN (SELECT row->>'session_id', row->>'memory_key' {_PROFILE_REVISIONS}))) "
+            f"IN (SELECT session_id, memory_key {_PROFILE_ROWS} "
+            "UNION ALL SELECT * FROM unnest($8::text[], $9::text[])))) "
             f"{_KEY_ORDER} FOR UPDATE OF c",
             *key_args,
+            [p[0] for p in profiles],
+            [p[1] for p in profiles],
         )
         heads = await _with_keys(conn, locked)
         live = None
@@ -4353,18 +4976,19 @@ async def redact(
         # (`_refuse_moved_sources`). Its seq has no revision, as an erasure's advance has
         # none (`pg_admission._gap`).
         await conn.execute(_ADVANCE, org, namespace)
-        # The key's versions from the redacted one on: a namespace restored into itself
-        # under another agent holds the same id under a second key.
-        history = await conn.fetch(
-            "SELECT version, content_sha256 FROM loom.memory_revisions "
+        # The key's versions from the redacted one on, the journal's and ClickHouse's: a
+        # namespace restored into itself under another agent holds the same id under a
+        # second key.
+        journal = await conn.fetch(
+            "SELECT DISTINCT version, content_sha256 FROM loom.memory_journal "
             "WHERE org = $1 AND namespace = $2 AND user_id = $3 AND memory_id = $4 "
-            f"AND {_meta('agent')} = $5 AND {_meta('session_id')} = $6 "
-            f"AND {_meta('memory_key')} = $7 AND version >= $8 ORDER BY version",
+            "AND agent = $5 AND session_id = $6 AND memory_key = $7 AND version >= $8",
             *key_args,
             int(version),
         )
+        history = [Version(int(r["version"]), r["content_sha256"]) for r in journal]
         copies = later_copies(
-            [Version(int(r["version"]), r["content_sha256"]) for r in history],
+            sorted([*history, *delivered]),
             int(version),
             live=live[1] if live and live[0] == mid else None,
         )
@@ -4376,11 +5000,13 @@ async def redact(
         # Then the deliveries, before the revisions, as an erasure takes them: locked
         # before their leases are read; fenced with a new token, the ended lease kept in
         # `fenced_until` for a retry and an erasure to wait out (storage-authority.md).
+        # Matched by seq, not by the journal row each points at: a carry-forward that
+        # repoints one while this waits for its lock leaves it matched.
         leases = await conn.fetch(
             "WITH locked AS ("
             f"  SELECT d.org, d.namespace, d.seq, {pg.LEASE_LEFT_S} AS left_s "
             "  FROM loom.memory_deliveries d WHERE (d.org, d.namespace, d.seq) IN ("
-            f"    SELECT org, namespace, seq FROM loom.memory_revisions WHERE {_REDACTED_EVER}) "
+            f"    SELECT org, namespace, seq FROM loom.memory_journal WHERE {_REDACTED_EVER}) "
             "  ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d), "
             "fenced AS ("
             "  UPDATE loom.memory_deliveries d SET lease_token = d.lease_token + 1, held = false, "
@@ -4391,14 +5017,25 @@ async def redact(
             "SELECT left_s FROM locked",
             *redacted_args,
         )
+        # Then the markers of its revisions, before the journal, as a drop's carry-forward
+        # takes them: a copy of a marked revision with no delivery left commits before the
+        # journal's scrub below, which then finds it, or waits for this one to commit and
+        # copies the scrubbed row (`pg_journal._lock_marked`).
+        await conn.execute(lock_markers_sql(_REDACTED_EVER), *redacted_args)
+        # Then the journal rows it scrubs that are stamped delivered late, as a drop's late
+        # carry takes them: a copy of one, which may have no delivery or marker left,
+        # commits before the scrub below, which then finds it, or waits for this one to
+        # commit and copies the scrubbed row (`pg_journal._lock_late`).
+        await conn.execute(lock_late_sql(_REDACTED_PAYLOADS), *redacted_args)
         # A payload cleared after its delivery has nothing to scrub here: its columns
         # say it is redacted, and ClickHouse's scrub reaches its text. Each revision it
         # scrubs records the redaction for ClickHouse history reads, with its identity.
         await conn.execute(
             "WITH scrubbed AS ("
             f"UPDATE loom.memory_revisions SET row = {_SCRUBBED}, redacted_at = $10, "
-            f"redaction_reason = $11 WHERE {_REDACTED} RETURNING org, memory_id, version, "
-            f"namespace, {_meta('agent')} AS agent, user_id, {_meta('session_id')} AS session_id) "
+            f"redaction_reason = $11 WHERE {_REDACTED_REVISIONS} "
+            "RETURNING org, memory_id, version, namespace, "
+            f"{_meta('agent')} AS agent, user_id, {_meta('session_id')} AS session_id) "
             "INSERT INTO loom.memory_redactions (org, memory_id, version, namespace, agent, "
             "user_id, session_id, redacted_at, reason) "
             "SELECT org, memory_id, version, namespace, agent, user_id, session_id, "
@@ -4410,7 +5047,7 @@ async def redact(
         # The same rows in the journal, so a later send of one publishes the scrubbed text,
         # and every staged vector of a version it scrubs, now or before: a send never
         # publishes vectors of the redacted text. The revisions hold every version the
-        # journal does.
+        # journal does, so the redaction rows above name every version scrubbed here.
         await conn.execute(
             f"UPDATE loom.memory_journal SET payload = {_SCRUBBED_PAYLOAD} "
             f"WHERE {_REDACTED_PAYLOADS}",
@@ -4419,7 +5056,7 @@ async def redact(
         await conn.execute(
             "DELETE FROM loom.memory_vector_stage WHERE org = $1 AND namespace = $2 "
             "AND (memory_id, version) IN ("
-            f"SELECT memory_id, version FROM loom.memory_revisions WHERE {_REDACTED_EVER})",
+            f"SELECT memory_id, version FROM loom.memory_journal WHERE {_REDACTED_EVER})",
             *redacted_args,
         )
         # The memory's content in the jobs that carry it; their runs may still send the old
@@ -4433,10 +5070,9 @@ async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Vers
     `redaction.key_versions` for the revisions ClickHouse may not hold yet."""
     org, namespace, agent, user_id, session_id, memory_key = key
     rows = await pg.fetch(
-        "SELECT version, content_sha256 FROM loom.memory_revisions "
+        "SELECT DISTINCT version, content_sha256 FROM loom.memory_journal "
         "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3 AND user_id = $4 "
-        f"AND {_meta('agent')} = $5 AND {_meta('session_id')} = $6 "
-        f"AND {_meta('memory_key')} = $7",
+        "AND agent = $5 AND session_id = $6 AND memory_key = $7",
         org,
         [UUID(str(m)) for m in memory_ids],
         namespace,
@@ -4455,9 +5091,11 @@ async def held_revisions(
     versions: Sequence[tuple[str, str, str, str, int]],
 ) -> set[tuple[str, int]]:
     """Of these (memory_id, agent, user_id, session_id, version) of `memory_key`, read
-    from ClickHouse's history, the (memory_id, version) the journal holds under that
-    identity: a commit a failover lost is a version ClickHouse alone holds. An id that is
-    no UUID and a name Postgres cannot store name no revision."""
+    from ClickHouse's history, the (memory_id, version) the authority holds or may have
+    dropped from its journal: a commit a failover lost is a version ClickHouse alone holds.
+    A version is lost when the journal lacks it and no drop can have taken it
+    (`_dropped_through`, over every memory of the page). An id that is no UUID and a name
+    Postgres cannot store name no revision."""
     wanted: list[tuple[UUID, str, str, str, int]] = []
     for memory_id, agent, user_id, session_id, version in versions:
         try:
@@ -4468,14 +5106,22 @@ async def held_revisions(
             wanted.append((mid, agent, user_id, session_id, int(version)))
     if not wanted or pg.unstorable((org, namespace, memory_key)):
         return set()
+    # Whether the journal holds each version is one read of the memories' rows, and the
+    # version a drop may have taken one read for each identity over every memory of the
+    # page, not one for each version. The id may sit under another key too (a namespace
+    # restored into itself).
+    dropped = _dropped_through("k", "$3", "$4::uuid[]")
     rows = await pg.fetch(
-        "SELECT r.memory_id::text AS memory_id, r.version FROM loom.memory_revisions r "
-        "JOIN unnest($4::uuid[], $5::text[], $6::text[], $7::text[], $8::bigint[]) "
-        "AS w(memory_id, agent, user_id, session_id, version) "
-        "ON r.memory_id = w.memory_id AND r.version = w.version AND r.user_id = w.user_id "
-        # The id may sit under another key too (a namespace restored into itself).
-        f"AND {_meta('agent', 'r')} = w.agent AND {_meta('session_id', 'r')} = w.session_id "
-        f"WHERE r.org = $1 AND r.namespace = $2 AND {_meta('memory_key', 'r')} = $3",
+        "WITH w AS (SELECT * FROM unnest($4::uuid[], $5::text[], $6::text[], $7::text[], "
+        "$8::bigint[]) AS w(memory_id, agent, user_id, session_id, version)), "
+        "held AS MATERIALIZED (SELECT j.memory_id, j.version, j.agent, j.user_id, j.session_id "
+        "FROM loom.memory_journal j WHERE j.org = $1 AND j.memory_id = ANY($4::uuid[]) "
+        "AND j.namespace = $2 AND j.memory_key = $3), "
+        f"keys AS MATERIALIZED (SELECT k.agent, k.user_id, k.session_id, {dropped} AS dropped "
+        "FROM (SELECT DISTINCT agent, user_id, session_id FROM w) k) "
+        "SELECT w.memory_id::text AS memory_id, w.version FROM w "
+        "JOIN keys USING (agent, user_id, session_id) WHERE w.version <= keys.dropped "
+        "OR (w.memory_id, w.version, w.agent, w.user_id, w.session_id) IN (SELECT * FROM held)",
         org,
         namespace,
         memory_key,
@@ -4487,161 +5133,88 @@ async def held_revisions(
 async def revisions_since(
     org: str, namespace: str, after: int, through: int
 ) -> list[dict[str, Any]] | None:
-    """The revisions of seqs `after` (excluded) through `through`, or None when one of
-    their payloads was cleared after its delivery: a gap read that cannot see a row."""
-    rows = await pg.fetch(
-        f"SELECT seq, {_REVISION_ROW} FROM loom.memory_revisions r "
-        "WHERE org = $1 AND namespace = $2 AND seq > $3 AND seq <= $4 ORDER BY seq",
-        org,
-        namespace,
-        after,
-        through,
-    )
-    if any(r["row"] is None for r in rows):
-        return None
-    return [{"seq": int(r["seq"]), **decode_row(r["row"], r["content_key"])} for r in rows]
+    """The journal's revisions of seqs `after` (excluded) through `through`, or None when
+    the gap reaches below the namespace's journal floor: a gap read that cannot see a row."""
+    return await _gap_rows(pg.fetch, org, namespace, after, through)
 
 
 # ---- reconcile after a restore ----------------------------------------------------
 
 
-def republish_targets(row: Mapping[str, Any], *, is_head: bool) -> int:
-    """What a revision ClickHouse may have lost owes again (`loom reconcile`): its memory
-    row and audit row; and for the key's head, its search document when it is embedded,
-    else the retirement of whatever vectors ClickHouse holds below it (a delete, a
-    redaction, a sensitivity change), and a deleted kind row's record."""
-    targets = MEMORY_ROW | AUDIT_ROW
-    if is_head:
-        live = row.get("tombstoned_at") is None and embedded(row)
-        targets |= SEARCH_DOC if live else OLD_VECTORS
-        if deleted_kind_record(row):
-            targets |= DECISION_RECORD
-    return targets
+# A row of `loom.memory_revisions` (`r`), or for one whose payload was cleared the head
+# `c` it still is, as the journal stores it (`slim_row`).
+_REVISION_SOURCE = "coalesce(r.row, c.row)"
+_SLIM_REVISION = (
+    f"({_REVISION_SOURCE} - '{{{','.join(TYPED_HEAD_FIELDS)}}}'::text[]) "
+    f"|| jsonb_build_object('tags', coalesce({_REVISION_SOURCE}->'tags', '[]'::jsonb))"
+)
+# Up to $4 deliveries an older build wrote (`committed_at` NULL), after ($1, $2, $3) in key
+# order, locked by a statement of their own: a redaction holding one is waited out, so the
+# copy, read by a later statement on a snapshot taken after that wait, holds the scrubbed
+# text; and a second process booting at once waits, then finds them pointed.
+_LOCK_OLD_DELIVERIES = """
+SELECT d.org, d.namespace, d.seq FROM loom.memory_deliveries d
+WHERE d.committed_at IS NULL AND (d.org, d.namespace, d.seq) > ($1, $2, $3)
+ORDER BY d.org, d.namespace, d.seq LIMIT $4 FOR UPDATE OF d
+"""
+# Then those deliveries ($1, $2, $3: their keys), each pointed at a journal copy of its
+# revision, written now. A revision whose payload was cleared copies its key's head when the
+# head is that revision; one cleared and since superseded has nothing to send, and its
+# delivery points at no row, so its claim parks it (`PAYLOAD_CLEARED`).
+_POINT_AT_JOURNAL = f"""
+WITH due AS (
+    SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[]) AS due(org, namespace, seq)
+), copied AS (
+    INSERT INTO loom.memory_journal ({JOURNAL_COLUMNS})
+    SELECT r.org, r.namespace, r.seq, now(), r.user_id,
+           coalesce(r.agent, r.row->>'agent', c.agent, ''),
+           coalesce(r.session_id, r.row->>'session_id', c.session_id, ''),
+           coalesce(r.memory_key, r.row->>'memory_key', c.memory_key, ''),
+           r.memory_id, r.version, r.content_sha256, r.actor, r.source_class, r.request_id,
+           jsonb_build_object('row', {_SLIM_REVISION}, 'audit', r.audit)
+    FROM due JOIN loom.memory_revisions r USING (org, namespace, seq)
+    LEFT JOIN loom.memory_current c ON c.org = r.org AND c.memory_id = r.memory_id
+        AND c.namespace = r.namespace AND c.seq = r.seq
+    WHERE {_REVISION_SOURCE} IS NOT NULL
+    ON CONFLICT DO NOTHING
+)
+UPDATE loom.memory_deliveries d SET committed_at = now() FROM due
+WHERE (d.org, d.namespace, d.seq) = (due.org, due.namespace, due.seq)
+"""
 
 
-async def hold_for_republish(after: datetime, *, batch: int = 1000) -> int:
-    """Owe again every revision committed after `after`, as deliveries held parked
-    (`lease_until` infinity, `fenced_until` now, so an erasure waits nothing for them) and
-    marked `HELD_BY_RECONCILE`; merged into a delivery the revision still owes. A revision
-    whose payload was cleared is left out (one committed after a backup the restore
-    runbook allows is not cleared yet; a head left out here `hold_heads_behind` holds).
-    Returns how many it held."""
-    marked = 0
+async def point_old_deliveries(*, batch: int = 1000) -> int:
+    """Point every delivery an older build wrote at a journal copy of its revision
+    (`_POINT_AT_JOURNAL`), `batch` at a time, each batch its own transaction, so a large
+    backlog stays within the statement timeout: a server's boot, once the current hour's
+    partition exists (`pg_journal.prepare`), and before its workers claim one. How many
+    it pointed."""
+    pointed = 0
     last: tuple[str, str, int] = ("", "", -1)
     while True:
-        rows = await pg.fetch(
-            f"SELECT org, namespace, seq, {_REVISION_ROW} FROM loom.memory_revisions r "
-            "WHERE committed_at > $1 AND row IS NOT NULL AND (org, namespace, seq) > ($2, $3, $4) "
-            "ORDER BY org, namespace, seq LIMIT $5",
-            after,
-            *last,
-            batch,
-        )
-        if not rows:
-            return marked
-        decoded = [decode_row(r["row"], r["content_key"]) for r in rows]
-        heads = await heads_by_keys([identity_key(d) for d in decoded], include_tombstoned=True)
-        targets = []
-        for d in decoded:
-            head = heads.get(identity_key(d))
-            is_head = head is not None and int(head["version"]) == int(d["version"])
-            targets.append(republish_targets(d, is_head=is_head))
-        marked += await hold([(r["org"], r["namespace"], int(r["seq"])) for r in rows], targets)
-        tail = rows[-1]
+        async with pg.transaction() as conn:
+            due = await conn.fetch(_LOCK_OLD_DELIVERIES, *last, batch)
+            if due:
+                await conn.execute(
+                    _POINT_AT_JOURNAL,
+                    [r["org"] for r in due],
+                    [r["namespace"] for r in due],
+                    [int(r["seq"]) for r in due],
+                )
+        if not due:
+            break
+        pointed += len(due)
+        tail = due[-1]
         last = (tail["org"], tail["namespace"], int(tail["seq"]))
+    if pointed:
+        log.info("pg_memory: %d deliveries pointed at the journal", pointed)
+    return pointed
 
 
-# A revision's row as the journal stores it (`slim_row`): the cleared payload of one that
-# is still its key's head is that head's row.
-_JOURNAL_ROW = (
-    "coalesce(r.row, (SELECT c.row FROM loom.memory_current c WHERE c.org = r.org "
-    "AND c.memory_id = r.memory_id AND c.namespace = r.namespace AND c.seq = r.seq))"
-)
-_SLIM_JOURNAL_ROW = (
-    f"({_JOURNAL_ROW} - '{{{','.join(TYPED_HEAD_FIELDS)}}}'::text[]) "
-    f"|| jsonb_build_object('tags', coalesce({_JOURNAL_ROW}->'tags', '[]'::jsonb))"
-)
-
-
-async def hold(seqs: Sequence[tuple[str, str, int]], targets: Sequence[int]) -> int:
-    """Owe these revisions `targets` again, as deliveries held parked (`lease_until`
-    infinity, `fenced_until` now, so an erasure waits nothing for them) and marked
-    `HELD_BY_RECONCILE`, merged into a delivery a revision still owes, its attempts
-    counted from none again: one parked out of attempts before the restore is sent in
-    full, not as the last attempt's stub. Each held delivery is stamped with this
-    statement's time and its revision copied into the journal at it, so the copy lives in
-    a partition no drop has reached. A revision whose payload was cleared and that is no
-    longer its key's head has nothing to send and is left out, as is one whose revision
-    is gone (erased); returns how many were held."""
-    return int(
-        await pg.fetchval(
-            "WITH h AS (INSERT INTO loom.memory_deliveries AS d (org, namespace, seq, targets, "
-            "lease_token, lease_until, fenced_until, last_error, committed_at) "
-            f"SELECT t.org, t.namespace, t.seq, t.targets, {FIRST_TOKEN}, 'infinity', "
-            "now(), $5, now() "
-            "FROM unnest($1::text[], $2::text[], $3::bigint[], $4::smallint[]) "
-            "AS t(org, namespace, seq, targets) JOIN loom.memory_revisions r "
-            "ON (r.org, r.namespace, r.seq) = (t.org, t.namespace, t.seq) "
-            f"WHERE {_SENT_ROW} IS NOT NULL "
-            "ON CONFLICT (org, namespace, seq) DO UPDATE SET "
-            "targets = d.targets | EXCLUDED.targets, lease_until = 'infinity', "
-            "fenced_until = GREATEST(d.fenced_until, now()), last_error = EXCLUDED.last_error, "
-            "attempts = 0, held = false, committed_at = EXCLUDED.committed_at "
-            "RETURNING d.org, d.namespace, d.seq), "
-            "copied AS (INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, "
-            "user_id, agent, session_id, memory_key, memory_id, version, content_sha256, actor, "
-            "source_class, request_id, payload) "
-            "SELECT r.org, r.namespace, r.seq, now(), r.user_id, "
-            f"{_meta('agent', 'r')}, {_meta('session_id', 'r')}, {_meta('memory_key', 'r')}, "
-            "r.memory_id, r.version, r.content_sha256, r.actor, r.source_class, r.request_id, "
-            f"jsonb_build_object('row', {_SLIM_JOURNAL_ROW}, 'audit', r.audit) "
-            "FROM h JOIN loom.memory_revisions r USING (org, namespace, seq) "
-            "ON CONFLICT DO NOTHING) "
-            "SELECT count(*) FROM h",
-            [s[0] for s in seqs],
-            [s[1] for s in seqs],
-            [s[2] for s in seqs],
-            list(targets),
-            pg_lease.HELD_BY_RECONCILE,
-        )
-    )
-
-
-async def head_page(after: tuple[str, ...] | None, limit: int) -> list[dict[str, Any]]:
-    """Up to `limit` heads, tombstoned ones included, in key order after `after` (an
-    identity key): each decoded row with its `seq`."""
-    args: list[Any] = [limit]
-    where = ""
-    if after is not None:
-        args += list(after)
-        where = (
-            "WHERE (org, namespace, agent, user_id, session_id, memory_key) "
-            "> ($2, $3, $4, $5, $6, $7)"
-        )
-    rows = await pg.fetch(
-        f"SELECT c.seq, {HEAD_COLUMNS} FROM loom.memory_current c {where} "
-        "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $1",
-        *args,
-    )
-    return [{**decode_head(r), "seq": int(r["seq"])} for r in rows]
-
-
-async def release_held() -> int:
-    """Make every delivery marked `HELD_BY_RECONCILE` due now (`hold_for_republish`'s and
-    the heads-behind hold's); returns how many."""
-    done = await pg.execute(
-        "UPDATE loom.memory_deliveries SET lease_until = now(), last_error = '' "
-        "WHERE lease_until = 'infinity' AND last_error = $1",
-        pg_lease.HELD_BY_RECONCILE,
-    )
-    return int(done.split()[-1])
-
-
-# The parked deliveries an operator may release ($1, $2: an org and a namespace, each
-# NULL for any): not those `loom reconcile` holds, nor those whose payload was cleared,
-# which have nothing to send.
+# The parked deliveries an operator may release ($1, $2: an org and a namespace, each NULL
+# for any): not those whose payload was cleared ($3), which have nothing to send.
 _RELEASABLE = (
-    "NOT settled AND lease_until = 'infinity' AND last_error NOT IN ($3, $4) "
+    "NOT settled AND lease_until = 'infinity' AND last_error <> $3 "
     "AND org = coalesce($1, org) AND namespace = coalesce($2, namespace)"
 )
 
@@ -4653,7 +5226,6 @@ async def parked_to_release(org: str | None = None, namespace: str | None = None
             f"SELECT count(*) FROM loom.memory_deliveries WHERE {_RELEASABLE}",
             org,
             namespace,
-            pg_lease.HELD_BY_RECONCILE,
             PAYLOAD_CLEARED,
         )
     )
@@ -4669,19 +5241,19 @@ async def release_parked(org: str | None = None, namespace: str | None = None) -
         f"silent_sends = 0, last_error = '' WHERE {_RELEASABLE}",
         org,
         namespace,
-        pg_lease.HELD_BY_RECONCILE,
         PAYLOAD_CLEARED,
     )
     return int(done.split()[-1])
 
 
 async def redacted_since(after: datetime) -> list[dict[str, Any]]:
-    """The revisions a redaction scrubbed after `after`: (org, memory_id, version,
-    redaction_reason), oldest redaction first."""
+    """The revisions a redaction scrubbed after `after`, from their `memory_redactions`
+    rows, which the journal's horizon keeps: (org, memory_id, version, redaction_reason),
+    oldest redaction first."""
     rows = await pg.fetch(
-        "SELECT org, memory_id, version, redaction_reason FROM loom.memory_revisions "
-        "WHERE redacted_at IS NOT NULL AND redacted_at::timestamp > $1 "
-        "ORDER BY redacted_at::timestamp, org, memory_id, version",
+        "SELECT org, memory_id, version, reason AS redaction_reason "
+        "FROM loom.memory_redactions WHERE redacted_at > $1::timestamp AT TIME ZONE 'UTC' "
+        "ORDER BY redacted_at, org, memory_id, version",
         to_naive_utc(after),
     )
     return [dict(r) for r in rows]
@@ -4732,12 +5304,16 @@ async def delete_pg_memory_keys(
             org,
             sorted({ns for ns, _ in wanted}),
         )
+        # Found by the journal rows they point at, as an erasure page finds them.
         await conn.execute(
-            "SELECT 1 FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
-            f"USING (org, namespace, seq) WHERE {where_r} "
+            "SELECT 1 FROM loom.memory_deliveries d JOIN loom.memory_journal r "
+            "ON (r.org, r.namespace, r.seq, r.committed_at) "
+            f"= (d.org, d.namespace, d.seq, d.committed_at) WHERE {where_r} "
             "ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
             *args,
         )
+        await conn.execute(lock_markers_sql(where_r), *args)
+        await conn.execute(lock_late_sql(where_r), *args)
         follow = await conn.fetchval(delete_followers_sql(where_r), *args)
         await conn.execute(
             "DELETE FROM loom.memory_usage_counters WHERE (org, namespace, memory_id) IN ("

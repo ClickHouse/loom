@@ -3,12 +3,14 @@ and LOOM_EXTRACTOR_PORT (8790), configured by `service.Config.from_env`."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import platform
 import subprocess
 import sys
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
@@ -45,6 +47,8 @@ def refuse_root() -> None:
     """The kernel does not hold root, or a process with CAP_SYS_ADMIN or
     CAP_SYS_RESOURCE, to a child's limit on new processes, so a child of such
     a service could start one that outlives its extraction."""
+    if sys.platform == "win32":
+        return  # The job enforces process limits regardless of the service account.
     if os.getuid() == 0:
         raise SystemExit("the extractor does not run as root; run it as an unprivileged user")
     if sys.platform != "linux":
@@ -58,10 +62,12 @@ def refuse_unfiltered_machine() -> None:
     """Every child confines itself (`child.confine`: on Linux a socket filter for
     its architecture, on macOS a Seatbelt profile) and refuses to run without it;
     a service that could start none should not start at all."""
-    if sys.platform == "darwin":
+    if sys.platform in ("darwin", "win32"):
         return
     if sys.platform != "linux":
-        raise SystemExit(f"no confinement for {sys.platform}: the extractor runs on Linux or macOS")
+        raise SystemExit(
+            f"no confinement for {sys.platform}: the extractor runs on Linux, macOS or Windows"
+        )
     try:
         socket_filter(platform.machine())
     except OSError as e:
@@ -105,6 +111,8 @@ def refuse_unconfinable(config: Config) -> None:
     or under a directory every child reads (`child.LINUX_READS`), nor inside one it
     imports modules from (`child.read_roots` leaves out such a root). Inside a prefix
     alone is fine: no import reads a prefix outside its module directories."""
+    if sys.platform == "win32":
+        return  # The runtime checks each directory it copies and probes the container.
     roots = sorted(import_roots(service._PACKAGE_ROOT))
     if config.private_dir:
         private = os.path.realpath(config.private_dir)
@@ -184,6 +192,20 @@ def main() -> None:
         # refuses the same way, so a supervisor does not restart it.
         print(e.code, file=sys.stderr)
         raise SystemExit(EXIT_REFUSED_TO_START) from None
+    with contextlib.ExitStack() as stack:
+        if sys.platform == "win32":
+            from loom_extractor.windows_runtime import runtime
+
+            try:
+                root = stack.enter_context(runtime(config.private_dir))
+            except (OSError, subprocess.SubprocessError) as e:
+                print(f"Windows parser isolation failed: {e}", file=sys.stderr)
+                raise SystemExit(EXIT_REFUSED_TO_START) from None
+            config = replace(config, windows_runtime=root)
+        _serve(config, port)
+
+
+def _serve(config: Config, port: int) -> None:
     app = create_app(config)
     uvicorn.run(
         app,

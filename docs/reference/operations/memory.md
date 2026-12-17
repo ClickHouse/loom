@@ -1915,7 +1915,7 @@ WHAT: Save a standing fact and protect it.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:`, `copy_rule:` or `correction:` is refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are refused. |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |
@@ -2373,7 +2373,7 @@ Semantic search over the agent's own memory.
 | `session_ids` | `list[str]` | *(computed)* | Restrict to a set of sessions: a caller may pin its own. |
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
 | `kinds_first` | `list[str]` | *(computed)* | The first page's rows whose `kind:<name>` tag names one of these come first, around the rows that keep their places (rows placed by something other than rank, rows the stale-code move placed), each group in rank order; empty = rank order. |
-| `quality_filter` | `bool` | `False` | Drop stored rows that are not facts (trajectory steps, session narration, tool tips, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked fact from the pool before the… |
+| `quality_filter` | `bool` | `False` | Keep one vector-leg session hint note and drop stored rows that are not facts (trajectory steps, session narration, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked… |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far this read may reach inside each namespace: "namespace" — every row the token can access (membership is the read boundary; the default). "own_user" — only rows written under `user_id`, which must be set. "own_session" — only rows… |
 | `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list, or the other names of each name's cluster in the namespace's identity (at most 256), are boosted alongside cosine matches. |
@@ -2514,7 +2514,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `session_ids` | `list[str]` | *(computed)* | Restrict to a set of sessions: a caller may pin its own. |
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
 | `kinds_first` | `list[str]` | *(computed)* | The first page's rows whose `kind:<name>` tag names one of these come first, around the rows that keep their places (rows placed by something other than rank, rows the stale-code move placed), each group in rank order; empty = rank order. |
-| `quality_filter` | `bool` | `False` | Drop stored rows that are not facts (trajectory steps, session narration, tool tips, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked fact from the pool before the… |
+| `quality_filter` | `bool` | `False` | Keep one vector-leg session hint note and drop stored rows that are not facts (trajectory steps, session narration, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked… |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far this read may reach inside each namespace: "namespace" — every row the token can access (membership is the read boundary; the default). "own_user" — only rows written under `user_id`, which must be set. "own_session" — only rows… |
 | `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list, or the other names of each name's cluster in the namespace's identity (at most 256), are boosted alongside cosine matches. |
@@ -2621,7 +2621,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:`, `copy_rule:` or `correction:` is refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are refused. |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |
@@ -2659,6 +2659,31 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), and `review_required: ...` when the namespace's review rule stored the write as… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+
+## `memory.set_aside`
+
+Set aside a requirement, hypothesis, experiment or decision the team no longer pursues, with a reason (priority, constraint, scope, premise, other) and a note.
+
+`POST /v1/memory.set_aside` · MCP `loom_memory_set_aside` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The caller's identity, for which rows it may change: team rows and its own. |
+| `user_id` | `str` | `'-'` | The caller's user: that user's rows at the key are set aside with the team's; `'-'` for team rows only. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `memory_key` | `str` | required | The key of the requirement, hypothesis, experiment or decision to set aside. |
+| `reason` | `Literal['priority', 'constraint', 'scope', 'premise', 'other'] \| None` | `None` | Why: priority, constraint, scope, premise or other; required unless restore. |
+| `note` | `str` | `''` | A note kept on one line and cut to 300 characters; required with reason other. |
+| `restore` | `bool` | `False` | True takes the row back: its set-aside is removed and its status stays. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `memory_key` | `str` | The key sent. |
+| `rows` | `list[SetAsideRow]` | Every row at the key this call wrote or found already as asked: the team's rows and the caller's own. |
+| `kind_state` | `KindState` | The state of the caller's own row at the key as this call left it, else the first team row's. |
+| `notes_settled` | `list[SettledNote]` | Upstream notes on these rows that setting aside or restoring cleared. |
 
 ## `memory.set_from_messages`
 

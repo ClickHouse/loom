@@ -287,19 +287,55 @@ What the pass does with the option:
   `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on. A changed `exclude` list retires the
   documents it refuses at the next pass. The entry's path prefixes do not narrow the
   selection: a README and a docs folder sit outside a source scope.
-- At a commit, option and exclusions it already brought over, the pass reads nothing.
-  Otherwise it lists the tree once, compares the selected files with the stored
-  documents, and reads and writes only the files whose content or link changed. A pass
-  that runs out of time repeats the comparison at its next run and writes nothing twice.
+- At a commit, option, exclusions and repository id it already brought over, the pass
+  reads nothing. Otherwise it lists the tree once, compares the selected files with the
+  stored documents, and reads and writes only the files whose content or link changed. A
+  pass that runs out of time repeats the comparison at its next run and writes nothing
+  twice.
 - A file that left the tree, or that the globs no longer select, has its document
   retired, with a `knowledge.delete` audit row. A document another writer holds at such
   an address is never overwritten or retired.
+- The documents follow the repository's id. When an entry's remote changes so that the
+  id changes (the repository was renamed, or moved to another owner or host), the next
+  pass moves one file at a time: it writes the file at its address under the new id,
+  then retires the document it wrote for that file under any other id, before it
+  writes the next file. Once every file is written it retires the documents it still
+  holds under any other id. Each retirement leaves a `knowledge.delete` audit row.
+  Turning the option off retires them under every id. A document another writer holds
+  at a `repo-doc:` address is kept whatever its id, and a document under legal hold is
+  kept until the first pass that compares again after the hold is released. An entry
+  whose remote names no host, owner and name has no id: the pass writes no document and
+  retires every one it wrote, until the remote names an id again.
+- The document under the new id is a new document. At an address that held none it
+  starts at revision 1, and nothing kept by address carries from the former one: what a
+  person set on it with `knowledge.update_metadata` (`check`, `auto_anchors`), its marks,
+  and the links that name its address. A
+  [protected prefix](../living-documents.md#protected-prefixes) that names the id is set
+  again. A get of the former address answers `found: false`, as for any deleted
+  document, and a former document that `knowledge.restore` brings back is retired again
+  at the next comparison. A file whose address under the new id another writer holds
+  keeps no document of the pass. Under an org's
+  [documents limit](../../architecture/org-quotas.md), a moved file adds no document:
+  its write under the new id is admitted whatever the org holds, and while each former
+  document is retired right after its file's write, the org holds at most one document
+  more than the pass found. A former document that retirement kept (a legal hold placed
+  since the pass read the holds, holds that could not be read, a document at another
+  revision) leaves the org one document higher until a pass can retire it: the same
+  pass tries once more after its writes, and after it the first pass that compares
+  again, which for a held document is the first after its hold is released. Once a
+  retirement kept its document, the pass reads the holds again before each later file.
+  A pass that resumes after one that stopped between a file's write and that retirement
+  holds that file's former document, one more, until it has written every file. A file
+  whose former document is under legal hold counts as a new document, since the held
+  one is kept; so does a file with no former document.
 - At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
   past it, in path order, are left out and counted in `documents.left_out`. A file
   larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a
   document.
 - `code.repo.remove` erases the repository's namespace, these documents and the option
-  included.
+  included. An operator-configured entry taken out of the configuration without it gets
+  no pass: its namespace keeps the documents with the rest of its index until the
+  namespace is erased.
 
 Each row of `code.repos` carries `documents`: the option (`enabled`, `paths`,
 `link_template`), the `namespace` the documents are in, the `repo_id` in their
@@ -393,12 +429,12 @@ removed within a pass or two of the worker, and their open marks close in that p
 name. `code.repos` serves the three in `documents`, and the answer echoes the stored
 values beside the `previous_*` ones.
 
-`loom workers status` lists each repository under the worker with its last pass: the
-commit checked, how far it trails the indexed head, the marks raised and cleared, how
-many anchors were measured from the head because a history rewrite removed the commit
-their section was written against, and an error or the reason it was skipped. A repository
-whose anchors trail the index longer than a pass may take is counted in the
-`document_anchors_behind` health problem. The worker is on by default
+`loom workers status` lists each repository of the orgs that admit the caller under the
+worker with its last pass: the commit checked, how far it trails the indexed head, the
+marks raised and cleared, how many anchors were measured from the head because a history
+rewrite removed the commit their section was written against, and an error or the reason
+it was skipped. A repository whose anchors trail the index longer than a pass may take is
+counted in the `document_anchors_behind` health problem. The worker is on by default
 (`LOOM_CODE_DOC_ANCHORS_ENABLED`); the
 [configuration reference](../../reference/configuration.md) lists its settings, and
 [living documents](../../architecture/living-documents.md#the-anchor-worker) how it works.
@@ -450,21 +486,33 @@ watermark appears in `quality_warnings` with the workers to enable; one the entr
 producer leaves out is noted with how to select it
 ([compiler tier](../../operations/code-index-operations.md#compiler-tier)):
 
-| Candidate             | Preflight in the worker environment                                                                                                                              | Worker                                       |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| C/C++                 | `scip-clang --version` (in the amd64 image); the repository's CMake configures with clang 22                                                                     | `code_scip_full`, then `code_scip_delta`     |
-| TypeScript/JavaScript | Indexer and package managers included in Docker; native servers run `sh scripts/install-code-toolchains.sh`. Repository dependencies are prepared automatically. | `code_scip_ts_delta`                         |
-| Go                    | `scip-go --version`; `go env` succeeds for every module                                                                                                          | `code_scip_go_delta`                         |
-| Python                | `scip-python --version`; project imports resolve in its environment                                                                                              | `code_scip_py_delta`, then `code_scip_apply` |
-| Java/Scala            | `java -version` (a JDK 17 or later with `javac`), `mvn` and `scip-java` (in the image), on Linux; a `pom.xml` at the root                                        | `code_scip_jvm_delta`                        |
+| Candidate             | Preflight in the worker environment                                                                                                                                                                            | Worker                                       |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| C/C++                 | `scip-clang --version` (in the amd64 image); the repository's CMake configures with clang 22                                                                                                                   | `code_scip_full`, then `code_scip_delta`     |
+| TypeScript/JavaScript | Indexer and package managers included in Docker; native servers run `sh scripts/install-code-toolchains.sh`. Repository dependencies are prepared automatically.                                               | `code_scip_ts_delta`                         |
+| Go                    | `scip-go --version`; `go env` succeeds for every module                                                                                                                                                        | `code_scip_go_delta`                         |
+| Python                | `scip-python --version`; project imports resolve in its environment                                                                                                                                            | `code_scip_py_delta`, then `code_scip_apply` |
+| Java/Kotlin/Scala     | `java -version` (a JDK 17 or later with `javac`), `mvn` and `scip-java`, and `sbt` for an sbt build (all in the image), on Linux; a `pom.xml`, a Gradle settings or build script, or a `build.sbt` at the root | `code_scip_jvm_delta`                        |
 
-A `pom.xml` at the repository root infers the JVM tier
-([JVM tier](../../operations/code-index-operations.md#jvm-tier)). For an entry whose
+A `pom.xml`, `settings.gradle`, `settings.gradle.kts`, `build.gradle`, `build.gradle.kts`
+or `build.sbt` at the repository root infers the JVM tier
+([JVM tier](../../operations/code-index-operations.md#jvm-tier)); a Gradle root builds
+through its own wrapper (`gradlew`), Gradle 8.5 or newer, and an sbt root on sbt 1.9.0
+or newer. For an entry whose
 `scip_producer` is `jvm`, `scip_checkout_dir` is the tier's own tree: the worker
 force-checks it out and cleans it, untracked and ignored files removed, on every pass, so
 it must hold nothing else. It refuses an existing tree there that it did not create,
 unless the tree sits at one of the exact paths Loom derives for the entry, and leaves the
 refused tree as it was.
+
+A self-service repository names its compiler tier with `scip_producer` on `code.repo.add`.
+The add dialog offers it as **Compiler tier** under **Advanced**, where **Detect from the
+tree** sends `""` and leaves the tier to the tree's build files (`go.mod` at any depth,
+the others at the root); an SDK or `loom call` sends the value itself. **Java / Kotlin /
+Scala (scip-java)** sends `jvm`, which a repository whose build files sit below its root
+needs, since only root build files infer the JVM tier. `java`, `kotlin` and `scala` are
+not producer names: `code.repo.add` refuses each with 422 `VALIDATION_FAILED`, and the
+error lists the values the field takes.
 
 The fast tier remains usable when compiler preflight fails. `code.index_status` and the
 Health tab expose worker errors, per-language coverage, unresolved edges, embedding
@@ -481,6 +529,33 @@ the compiler tier and other branches are in the
 never starts an operator-configured entry; one without a `git_head` watermark is skipped
 until `loom code backfill` runs. Every setting is in the
 [configuration reference](../../reference/configuration.md#code).
+
+A repository's id is derived from the host, owner and name of the entry's remote: its
+`git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
+entry of the scalar repository and the remote derived from its `repo` for any other.
+Editing that remote to another host, owner or name gives the entry a new id. Two things
+follow the entry: its [Markdown documents](#markdown-files-as-documents), and the
+documents of a synced source on its trunk code namespace, which take the new `repo:<id>`
+tag over the source's next sync turns. The rest stays under the former id: a run's
+`repo_id` with its commit and pull request links, a namespace's `document_repo` and a
+source's `repo` until each is set again, and the address of a document `code.draft_doc`
+drafted outside the trunk (`code-doc:<host/owner/name>/<path>`).
+
+Reads that go by the entry's current id no longer find what was recorded under the
+former one:
+
+- The `code_pr_history` worker resolves a run's pending commits only under the entry's
+  current id, and it writes the marker of a `Loom-Run:` trailer again, under the new id,
+  when the pull request is ingested again.
+- A code answer lists no run for a pull request whose links were recorded under the
+  former id ([runs linked to a PR](history-and-prs.md#runs-linked-to-a-pr)).
+- `run.get`'s `code` answers a run recorded under the former id as it does for a
+  repository the caller does not read: a commit the worker resolved reads as `pending`
+  with cause `repo_not_indexed`, a pull request only a trailer names is left out, and no
+  pull request carries merge facts
+  ([commits and pull requests](../runs.md#commits-and-pull-requests)).
+- A memory outside the entry's code namespaces that is tagged `repo:<former id>` is no
+  longer linked to the code of the entry's trunk.
 
 An entry's `indexer` key says who builds its index: `local` (the default) or `external`.
 An `external` entry is not cloned, fetched or indexed by this deployment's workers, and
@@ -574,6 +649,36 @@ member, and the menu names the members you do not maintain.
 On a server without the group operations the section says that this server does not
 serve repository groups yet. The fields, limits and refusals, and `loom repo-group` for
 the same edits from a terminal, are in [repository groups](repository-groups.md).
+
+## How Loom reads a repository reference
+
+Every operation that takes a repository reference (`repo`, `repos`, `repo_name`,
+`document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
+`--repo` and `--source-repo` options of the `loom` commands the Python SDK serves read
+the value by one rule. Characters that render as nothing are removed wherever they stand
+and the white space around the value is stripped. Then the user info of a URL with a
+scheme is cut, after any remote-helper prefix: the authority up to its last `@` and,
+where a `:` in the authority is followed by anything but a port, the text through the
+next `@`, so `https://user:pass/word@host/owner/name` is read as
+`https://host/owner/name`. A user info that holds a `/`, `?` or `#` with no `:` before
+it, or with digits alone or nothing between the `:` and it, reads as a host and a path
+and is kept as written, and so is one that opens with a `[` that does not close right
+before its `:`. A value is read as a URL only when it starts with its scheme (after any
+remote-helper prefix); any other text, a `user:password@host/owner/name` without a
+scheme included, is kept as written. Nothing else changes: an `owner/name`, a
+`host/owner/name`, a `repo:<id>`, a code namespace and a local path are read as written,
+and `user@host:path` keeps its login, which names an SSH account. In a URL whose port is
+not a number, an `@` after the port ends a user info: `https://host:x/owner/name@v2.git`
+is read as `https://v2.git`, which names no repository.
+
+What Loom stores, matches, answers and quotes in a refusal is the value read, and the
+repository id it derives from a remote is the id of that remote without its user info.
+A reference of more than 1,024 characters is refused. Three kinds of value are not read
+by this rule. Registering a remote is stricter: `code.repo.add` and
+`code.repo.remote_branches` refuse an HTTPS URL with a user name, and any URL with a
+password, a query or a fragment, and take the access token in its own field. A tracker
+source's `repos` and `loom tracker-feed configure|sync|documents --repo` take an
+allowlisted `owner/name`, and `repo` of `conversation.search` takes a repository id.
 
 ## Failure modes
 

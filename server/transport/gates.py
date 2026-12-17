@@ -43,8 +43,14 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   of a caller that reads the namespace ends with the op's `refused_instead`).
 - `admitted`: after the namespace rate tier, the restricted-access audit row and the
   first-write registration, so a call the limiter refuses leaves neither.
+- `handled`: the dispatch, then the restricted-access audit row of the namespace the
+  handler's own check admitted the caller on, where `admitted` wrote none for it: a call
+  addressed by a row's id, and an op whose namespace only its handler checks.
 - `policy`: the history policy gate on the authorized identity (raises
-  PolicyForbiddenError).
+  PolicyForbiddenError): the namespace the role gate checked, and none for an op that
+  skips that check. It keeps the call for the handler that finds the namespace of the
+  row it acts on, or admits the caller on the namespace the call names, which asks
+  the gate for that namespace (`policy_gate.gate_row`).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
   request), resolved once and bound for the handler's store reads.
 - `traffic_class` and `rate_limit`: availability controls. Both FAIL OPEN on
@@ -52,7 +58,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   raises admits the call — and each failure is counted and logged once per
   interval, so a broken limiter is visible without logging every request.
 - `handler_refusal`: after the dispatch, a code handler's own refusal of a call that
-  names no namespace is told the code namespaces its caller reads, as the gate's is.
+  names no namespace is told the code namespaces its caller reads, as the gate's is, and
+  a provider's refused key or unknown model answers PROVIDER_REFUSED.
 - `code_names_rate_limit`: the budget of that lookup, for both refusals. A call that
   names no namespace draws no bucket, so the lookup draws code.repos' from a slot of
   the caller's own. Past it, or when the limiter fails, nothing is read and the refusal
@@ -68,6 +75,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import agents, org_host, tenancy
+from server.clients._http_errors import ConfigurationRefused, provider_refusal
 from server.code.app.common import (
     NoCodeNamespaceError,
     gate_default_refused,
@@ -78,7 +86,7 @@ from server.code.app.common import (
     plane_org_for,
 )
 from server.core import fail_open, request_work
-from server.core.errors import IdentityIncompleteError
+from server.core.errors import IdentityIncompleteError, ProviderRefusedError
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
 
@@ -135,8 +143,7 @@ class Target:
     rate limiter's namespace tier keys on it where the gate authorized it, so a
     call that names none never draws a plane's shared bucket. `register_namespace`:
     the namespace the call acts in, named or the plane's default, authorized or not
-    (the reserved-name refusal and the policy gate read it; a first write registers
-    `namespace`)."""
+    (a first write registers `namespace`, never this one)."""
 
     org: str | None
     namespace: str | None
@@ -511,12 +518,15 @@ async def _naming_readable(
 
 async def handler_refusal[E: BaseException](
     op: Operation, error: E, auth: AuthInfo | None
-) -> E | NoCodeNamespaceError:
-    """A handler's `error` as its caller is answered: itself, but for a code op's refusal
-    of a call that names no namespace (`NoCodeNamespaceError`), which names the code
-    namespaces the caller reads, as `authorize` answers a scoped token's. The handler
-    does not know them, and they are read only once it has refused, within the caller's
-    budget for the lookup."""
+) -> E | NoCodeNamespaceError | ProviderRefusedError:
+    """A handler's `error` as its caller is answered: itself, but for a provider's refused
+    key or unknown model (`ConfigurationRefused`), which answers PROVIDER_REFUSED, and a
+    code op's refusal of a call that names no namespace (`NoCodeNamespaceError`), which
+    names the code namespaces the caller reads, as `authorize` answers a scoped token's.
+    The handler does not know them, and they are read only once it has refused, within
+    the caller's budget for the lookup."""
+    if isinstance(error, ConfigurationRefused):
+        return provider_refusal(error)
     if not (op.name.startswith("code.") and isinstance(error, NoCodeNamespaceError)):
         return error
     return NoCodeNamespaceError(error.org, await _readable_code_namespaces(auth, error.org))
@@ -553,23 +563,80 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
         await maybe_autoregister(op, org=target.org, namespace=target.namespace, auth=auth)
 
 
+async def handled(
+    op: Operation, auth: AuthInfo | None, target: Target | None, input_obj: Any, *, transport: str
+) -> Any:
+    """The handler's answer. Once the handler has answered or failed, the call leaves
+    what its handler's own admission leaves (`_row_admitted`). A call a history rule
+    refuses in its handler, after the handler's check (`policy_gate.gate_row`), leaves it
+    too, as a call `policy` refuses has left what `admitted` wrote."""
+    try:
+        result = await op.handler(input_obj)
+    except Exception:  # raised again: the row is written for a call that failed too
+        await _row_admitted(op, auth, target, transport=transport)
+        raise
+    await _row_admitted(op, auth, target, transport=transport)
+    return result
+
+
+async def _row_admitted(
+    op: Operation, auth: AuthInfo | None, target: Target | None, *, transport: str
+) -> None:
+    """One `namespace.restricted_access` audit row for the namespace a handler's check
+    admitted the caller on as the one that holds the row the call acts on
+    (`request_work.row_namespace`), when it is restricted and `admitted` wrote no row for
+    it. A call answered as for an id no namespace holds kept no namespace and leaves
+    none. Nothing with auth off. A wait the op's budget does not price."""
+    held = request_work.row_namespace()
+    if auth is None or held is None:
+        return
+    if target is not None and held == (target.org, target.namespace):
+        return  # the pair the gate checked: `admitted` wrote its row
+    from server.identity.app.restricted_access import note_restricted_access
+
+    with request_work.gate_wait():
+        await note_restricted_access(
+            auth, op=op.name, org=held[0], namespace=held[1], transport=transport
+        )
+
+
 async def policy(
     op: Operation, target: Target, input_obj: Any, raw_args: dict[str, Any], *, request_id: str
 ) -> None:
     """The history policy gate, after authorization and before the handler, on the identity
-    the handler reads: the authorized org, the namespace the request names, and the
-    validated input's agent / user / session. Raises PolicyForbiddenError when an enforcing
-    rule denies; a no-op with `LOOM_POLICY_MODE=off` or no rule. Its reads are a wait the
-    op's budget does not price (`request_work.gate_wait`)."""
-    from server.identity.app.policy_gate import gate
+    the role gate authorized: the org, the namespace the role gate checked the caller's
+    role on, and the validated input's agent / user / session. Raises PolicyForbiddenError
+    when an enforcing rule denies; a no-op with `LOOM_POLICY_MODE=off` or no rule. Its
+    reads are a wait the op's budget does not price (`request_work.gate_wait`).
+
+    For an op that skips the role gate's namespace check that is no namespace, and no rule
+    is read here: a namespace the call names, or the plane's default, judges the call only
+    once the handler's own check has admitted the caller on it (`policy_gate.gate_row`).
+
+    Unless the mode is `off`, the call is kept with the pair asked here and the agent,
+    user and session its ledger row is filed under (`ledger_identity`): a handler that
+    finds the namespace of the row the call acts on asks the gate for that namespace
+    (`policy_gate.gate_row`)."""
+    from server.identity.app import policy_gate
 
     identity = {
         "org": target.org or "-",
-        "namespace": target.register_namespace or "-",
+        "namespace": target.namespace or "-",
         **{k: str(getattr(input_obj, k, None) or "-") for k in ("agent", "user_id", "session_id")},
     }
+    if policy_gate.keeps_calls():
+        from server.transport._common import ledger_identity
+
+        filed = ledger_identity(op.name, raw_args)
+        policy_gate.keep_call(
+            op,
+            {k: filed[k] for k in ("agent", "user_id", "session_id")},
+            raw_args,
+            request_id=request_id,
+            asked=(identity["org"], identity["namespace"]),
+        )
     with request_work.gate_wait():
-        await gate(op, identity, raw_args, request_id=request_id)
+        await policy_gate.gate(op, identity, raw_args, request_id=request_id)
 
 
 def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
@@ -581,8 +648,8 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     Not obvious: a body user the token is not pinned to, or `*` under a narrowed scope, is
     refused for every op, writes included. A scope that does not resolve is refused here for
     a read op (`SCOPED_OPS`) and for an op that would otherwise write or count as user '-'
-    (`_would_act_as_nobody`); any other op is admitted and its first memory read raises.
-    An op that cannot keep its answer inside a narrowed scope is refused with
+    (`_would_act_as_nobody`); any other op is admitted and its first memory read raises or
+    is not made. An op that cannot keep its answer inside a narrowed scope is refused with
     AuthInsufficientError."""
     from server.core.errors import AuthInsufficientError
     from server.identity.domain.read_scope import (
@@ -616,7 +683,7 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     if isinstance(result, Exception):
         if op.name in SCOPED_OPS or _would_act_as_nobody(op):
             raise _read_scope_error(op, result)
-        # Bound above: a memory read inside this op raises the same refusal.
+        # Bound above: a memory read inside this op raises the same refusal or is not made.
         return input_obj
     return with_read_identity(input_obj, result)
 
@@ -638,7 +705,8 @@ def _would_act_as_nobody(op: Operation) -> bool:
     """An op that, admitted under a scope that did not resolve, would write or count
     as user '-': a write whose body carries a user or session, and cost.summary (its
     counts are filtered by the body's user). Code-index ops carry a user field but
-    reach no user's rows: their memory reads raise the bound refusal on their own."""
+    reach no user's rows: their memory reads raise the bound refusal on their own or are
+    not made."""
     if op.name.startswith("code."):
         return False
     fields = getattr(op.input_model, "model_fields", {})

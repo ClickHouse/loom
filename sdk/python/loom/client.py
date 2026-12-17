@@ -1331,6 +1331,24 @@ class ErasureOps:
             "_ops.ErasureStatusOutput", await self._agent.call("erasure.status", body, **options)
         )
 
+    async def suppressions_list(
+        self, body: _ops.ErasureSuppressionsListBody | None = None, /, **options: Any
+    ) -> _ops.ErasureSuppressionsListOutput:
+        """`erasure.suppressions_list`."""
+        return cast(
+            "_ops.ErasureSuppressionsListOutput",
+            await self._agent.call("erasure.suppressions_list", body, **options),
+        )
+
+    async def suppressions_remove(
+        self, body: _ops.ErasureSuppressionsRemoveBody | None = None, /, **options: Any
+    ) -> _ops.ErasureSuppressionsRemoveOutput:
+        """`erasure.suppressions_remove`."""
+        return cast(
+            "_ops.ErasureSuppressionsRemoveOutput",
+            await self._agent.call("erasure.suppressions_remove", body, **options),
+        )
+
 
 class ExtractionPolicyOps:
     """The `extraction_policy.*` operations."""
@@ -2096,6 +2114,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeReportsListOutput",
             await self._agent.call("knowledge.reports.list", body, **options),
+        )
+
+    async def reports_request_removal(
+        self, body: _ops.KnowledgeReportsRequestRemovalBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeReportsRequestRemovalOutput:
+        """`knowledge.reports.request_removal`."""
+        return cast(
+            "_ops.KnowledgeReportsRequestRemovalOutput",
+            await self._agent.call("knowledge.reports.request_removal", body, **options),
         )
 
     async def reports_submit(
@@ -3284,6 +3311,14 @@ class MemoryOps:
     ) -> _ops.MemorySetOutput:
         """`memory.set`."""
         return cast("_ops.MemorySetOutput", await self._agent.call("memory.set", body, **options))
+
+    async def set_aside(
+        self, body: _ops.MemorySetAsideBody | None = None, /, **options: Any
+    ) -> _ops.MemorySetAsideOutput:
+        """`memory.set_aside`."""
+        return cast(
+            "_ops.MemorySetAsideOutput", await self._agent.call("memory.set_aside", body, **options)
+        )
 
     async def set_from_messages(
         self, body: _ops.MemorySetFromMessagesBody | None = None, /, **options: Any

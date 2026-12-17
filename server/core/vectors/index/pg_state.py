@@ -1,6 +1,7 @@
-"""The document vector index's state under the Postgres authority: every statement on
+"""The document vector index's state under the Postgres authority: the statements on
 `loom.chunk_vector_state` in Postgres (schemas/pg_migrations/064_chunk_vector_state.sql),
-for the index's slots and the postings' slots. The memory index's state stays in
+for the index's slots and the postings' slots, but for an erasure's delete of a
+namespace's rows (`server/erasure/store/steps_pg.py`). The memory index's state stays in
 ClickHouse in both modes.
 
 A slot of a namespace is one row, updated in place. Each write is one autocommit
@@ -23,6 +24,9 @@ no state, a reset leaves it out and a write of one writes nothing.
 
 The reads return the rows and Postgres's clock; `domain`'s functions compute from them
 what ClickHouse's statements compute in SQL, so every decision on the state is shared.
+
+Last, the module holds the Postgres side of the boot's copy of the ClickHouse table
+(`server/knowledge/app/vector_state_boot.py`): the insert of the copied rows.
 """
 
 from __future__ import annotations
@@ -63,9 +67,10 @@ _REPLACE = (
     "ON CONFLICT (org, namespace, slot) DO UPDATE SET value = EXCLUDED.value, "
     f"detail = EXCLUDED.detail, actor = EXCLUDED.actor, written_at = {_VERSION}"
 )
-# Only an erasure's own reset (it carries `drop`) is written over an erasure's reset whose
-# partition drop is still to come: its resume finds the namespace by that row. Neither side
-# is ever NULL: a missing key is simply not contained.
+# Only an erasure's own reset (it carries `drop`) and the restore reset
+# (`WRITE_RESTORE_RESET`, which says why) are written over an erasure's reset whose
+# partition drop is still to come: the erasure's resume finds the namespace by that row.
+# Neither side is ever NULL: a missing key is simply not contained.
 _PENDING = f"'{json.dumps(PENDING_DETAIL, sort_keys=True)}'::jsonb"
 _UNLESS_PENDING = f" WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> {_PENDING}"
 
@@ -79,14 +84,17 @@ WRITE_RESET = (
     + _REPLACE
     + _UNLESS_PENDING
 )
-WRITE_RESET_EVERY_INDEX = (
+# `loom reconcile`'s reset after a restore is written over a pending drop too. Every server
+# and worker is stopped, and the build it begins drops every partition of the namespace
+# before it copies the chunks again, which is what that drop was to do.
+WRITE_RESTORE_RESET = (
     _INSERT
     + f"SELECT m.org, m.namespace, '{RESET}', '', $1::jsonb, $2, {_NOW} "
     + f"FROM loom.chunk_vector_state m WHERE m.slot = '{METHOD}' AND m.value = '{HNSW}' "
     + 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C" '
     + _REPLACE
-    + _UNLESS_PENDING
 )
+WRITE_RESET_EVERY_INDEX = WRITE_RESTORE_RESET + _UNLESS_PENDING
 
 
 # A UTC time as text, in the form ClickHouse's `toString` gives a DateTime64(3), which
@@ -181,6 +189,10 @@ GRAPH_BYTES = (
     "AND EXISTS (SELECT 1 FROM loom.chunk_vector_state m WHERE m.org = b.org "
     f"AND m.namespace = b.namespace AND m.slot = '{METHOD}' AND m.value = '{HNSW}')"
 )
+# A namespace's `build` row alone: a `method` or a `reset` row written meanwhile stays.
+DELETE_BUILD = (
+    f"DELETE FROM loom.chunk_vector_state WHERE org = $1 AND namespace = $2 AND slot = '{BUILD}'"
+)
 # Raw rows of the slots `$1`, a list in each detail under the key `$2` cut to its first
 # element: whether it is empty is read, not its length in bytes.
 _SAMPLED = (
@@ -252,10 +264,17 @@ async def read_state(org: str) -> list[dict[str, Any]]:
     return [dict(r) for r in await pg.fetch(STATE, org)]
 
 
-async def build_states() -> list[IndexState]:
+async def build_states_at() -> tuple[list[IndexState], int]:
     """Every namespace of the deployment that holds a row of the index's slots, as the
-    index build reads it."""
-    return [index_state(row) for row in build_rows(*_raw(await pg.fetch(BUILD_STATES)))]
+    index build reads it, and Postgres's clock when it read them in epoch milliseconds
+    (0 with no row)."""
+    rows, now_ms = _raw(await pg.fetch(BUILD_STATES))
+    return [index_state(row) for row in build_rows(rows, now_ms)], now_ms
+
+
+async def build_states() -> list[IndexState]:
+    """The states of `build_states_at`."""
+    return (await build_states_at())[0]
 
 
 async def org_build_states(org: str) -> list[IndexState]:
@@ -377,6 +396,12 @@ async def write_reset_every_index(*, detail: str, actor: str) -> None:
     await pg.execute(WRITE_RESET_EVERY_INDEX, encoded(detail), _actor(actor))
 
 
+async def write_restore_reset(*, detail: str, actor: str) -> None:
+    """One `reset` row for every namespace of the deployment whose method is `hnsw`, over
+    an erasure's pending drop too."""
+    await pg.execute(WRITE_RESTORE_RESET, encoded(detail), _actor(actor))
+
+
 async def _write_layered(
     statement: str,
     org: str,
@@ -433,3 +458,56 @@ async def write_terms_reset(org: str, namespace: str, *, actor: str) -> None:
     await _write_layered(
         WRITE_TERMS_RESET, org, namespace, "", detail="{}", keep=(), stamp=(), actor=actor
     )
+
+
+async def delete_build_row(org: str, namespace: str) -> None:
+    """The namespace's `build` row, which a build wrote after an erasure deleted the
+    namespace's state."""
+    if pg.unstorable(org) or pg.unstorable(namespace):
+        return
+    await pg.execute(DELETE_BUILD, org, namespace)
+
+
+# --- The boot copy of the ClickHouse table ---
+
+# A page's rows, each version exactly the millisecond ClickHouse held. A row a stopped walk
+# committed before is not inserted twice.
+COPY_ROWS = (
+    _INSERT + "SELECT org, namespace, slot, value, detail::jsonb, actor, "
+    "'epoch'::timestamptz + written_ms * interval '1 millisecond' "
+    "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
+    "$7::bigint[]) AS r(org, namespace, slot, value, detail, actor, written_ms) "
+    "ON CONFLICT (org, namespace, slot) DO NOTHING"
+)
+
+
+def copied_row(row: dict[str, Any]) -> tuple[str, str, str, str, str, str, int] | None:
+    """A ClickHouse row as the copy writes it, or None for one whose org, namespace or
+    slot Postgres cannot store. A detail is kept exactly (`encoded`); one that is not a
+    JSON object, or has a key Postgres cannot store, becomes `{}`, which reads as a bad
+    detail does. A value or an actor Postgres cannot store becomes ''."""
+    org, namespace, slot = str(row["org"]), str(row["namespace"]), str(row["slot"])
+    if pg.unstorable(org) or pg.unstorable(namespace) or pg.unstorable(slot):
+        return None
+    try:
+        detail = json.dumps(encoded(str(row["detail"] or "{}")))
+    except ValueError:
+        detail = "{}"
+    value = str(row["value"])
+    return (
+        org,
+        namespace,
+        slot,
+        "" if pg.unstorable(value) else value,
+        detail,
+        _actor(str(row["actor"])),
+        int(row["written_ms"]),
+    )
+
+
+async def copy_rows(conn: Any, rows: Sequence[tuple[Any, ...]]) -> int:
+    """Insert `copied_row`'s rows in the caller's transaction; the rows new."""
+    if not rows:
+        return 0
+    status = await conn.execute(COPY_ROWS, *(list(col) for col in zip(*rows, strict=True)))
+    return int(str(status).split()[-1])

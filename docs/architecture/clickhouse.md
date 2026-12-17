@@ -68,17 +68,18 @@ originals are rows of `document_blobs`, addressed per namespace by SHA-256
 the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 ([knowledge](../features/knowledge.md#where-originals-are-stored)). The token signing
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
-settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
-marks (`graph_projections`: the projections in flight and each namespace's last graph
-write, kept in Postgres instead under the Postgres authority), the write keys
-(`namespace_write_keys`: when a namespace's identity decisions last changed, and on
-ClickHouse alone its last write) and, on ClickHouse alone, the supervisor lease are in
-ClickHouse too, so a new Loom pointed at this ClickHouse (and its Postgres, under the
-Postgres memory authority), and the document bucket while rows name objects in it, gets
-every feature back. On the filesystem: the code plane's git mirrors under
-`var/code_repos`, a cache of the remotes ClickHouse records that a host without them
-re-clones. The root secret `LOOM_JWT_SECRET`, which seals the signing keys and stored
-credentials, is in the env. Process caches and file locks are listed in
+settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`, kept in
+Postgres instead under the Postgres authority), graph-walk marks (`graph_projections`:
+the projections in flight and each namespace's last graph write, kept in Postgres
+instead under the Postgres authority), the write keys (`namespace_write_keys`: when a
+namespace's identity decisions last changed, and on ClickHouse alone its last write) and,
+on ClickHouse alone, the supervisor lease are in ClickHouse too, so a new Loom pointed at
+this ClickHouse (and its Postgres, under the Postgres memory authority), and the document
+bucket while rows name objects in it, gets every feature back. On the filesystem: the
+code plane's git mirrors under `var/code_repos`, a cache of the remotes ClickHouse
+records that a host without them re-clones. The root secret `LOOM_JWT_SECRET`, which
+seals the signing keys and stored credentials, is in the env. Process caches and file
+locks are listed in
 [system overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
@@ -289,7 +290,7 @@ These tables stay committed:
 | `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
 | `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
 | `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | `task_leases`, `oauth_signin_state` and the migration lock `loom._migration_lock` (and, outside the Postgres authority, `agent_run_claims`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                 | Linearizable compare-and-swap across processes.                                       |
+| `KeeperMap`                                        | `task_leases` and the migration lock `loom._migration_lock` (and, outside the Postgres authority, `agent_run_claims`, `oauth_signin_state`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                 | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
@@ -626,7 +627,8 @@ and `chunks` where a patch part turns off the codes-first vector read, it is a t
 `ALTER … UPDATE` looked for at the next pass. `ch.insert`
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
-holds each table's recorded default, run times and fold.
+holds each table's recorded default, run times and fold. `BACKUP` copies no patch part,
+so the patch parts are [folded before a native backup](../operations/backup-and-recovery.md#patch-parts-and-a-native-backup).
 
 A metadata-only `MODIFY TTL` leaves each part's recorded expiry as it was, so a namespace
 whose window was shortened keeps rows that automatic TTL merges do not pick.
@@ -1036,16 +1038,18 @@ width than the configured one, a write takes no index row until an embedding reb
 declares the index for the active width.
 
 **The state table.** `chunk_vector_state` (`ReplacingMergeTree(written_at)`, sorted by
-`(org, namespace, slot)`) holds at most five rows per namespace, three for the vector
+`(org, namespace, slot)`) holds at most seven rows per namespace, five for the vector
 index and two for the [postings](#postings):
 
-| Slot          | Says                                                                                                                                                                                                | Written by                                                                                               |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `method`      | `brute_force` or `hnsw`                                                                                                                                                                             | `knowledge.vector_search_set`                                                                            |
-| `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
-| `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                               |
-| `terms`       | whether the namespace's postings are complete (`filling` or `complete`), with the reset it answered, the sweep's cursor, the start of its last fill statement, and its last check's time and counts | the postings fill (`knowledge_chunk_terms`)                                                              |
-| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | `loom lexical-postings-reset`; the postings fill reads it                                                |
+| Slot          | Says                                                                                                                                                                                                | Written by                                                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `method`      | `brute_force` or `hnsw`                                                                                                                                                                             | `knowledge.vector_search_set`                                                                                              |
+| `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication, `loom reconcile` |
+| `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                                                 |
+| `purge`       | the index must be built again at its next audit: a writer deleted chunks whose vector copies it holds                                                                                               | the document purge, when its caller asks for the copies to go now                                                          |
+| `purge_due`   | the index must be built again at the first audit after the purge window's close, `due_at`                                                                                                           | the document purge, which joins the window                                                                                 |
+| `terms`       | whether the namespace's postings are complete (`filling` or `complete`), with the reset it answered, the sweep's cursor, the start of its last fill statement, and its last check's time and counts | the postings fill (`knowledge_chunk_terms`)                                                                                |
+| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | `loom lexical-postings-reset`; the postings fill reads it                                                                  |
 
 Each slot has one kind of writer, so no writer overwrites another's fact, and
 `tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is the
@@ -1081,6 +1085,28 @@ rebuild declares the index for another width. So can a chunk written while its p
 could not read the state, and a chunk whose index row went in before a partition drop
 and whose chunk row after it. An index is whole only once those chunks have been copied
 into it.
+
+Under the Postgres authority the state is a row of Postgres's `loom.chunk_vector_state`
+instead, one row per slot updated in place (`server/core/vectors/index/pg_state.py`), and no
+process reads or writes the ClickHouse table but a namespace erasure's delete and the boot's
+one-time step `state_copied:chunk_vector_state`, which copies the rows a ClickHouse-only
+deployment left. A write is one `INSERT … ON CONFLICT DO UPDATE`: Postgres locks the slot's
+row and decides the version, a reset's condition, the times a build row keeps and a purge
+window's close on its latest committed version, and a version is a whole millisecond of
+Postgres's clock, at least one after the held row's. The read an org's writes and searches
+keep 30 s holds each row's namespace, slot and value alone. A state Postgres cannot answer
+is a state that cannot be read: no index, never a read of the ClickHouse table. The memory
+index's state, `memory_vector_state`, stays in ClickHouse in both modes.
+
+The state then sits in one store and the partitions it describes in the other, and a restore
+rewinds only one of them. So after a restore of either store, once the erasures ran again,
+`loom reconcile` resets every document index in one statement, with the reason `restore`: no
+restored `ready` row vouches for partitions that changed after the point, and searches scan
+until each index is built again. The reset is written over an erasure's `drop: pending`
+reset too, which a Postgres restore between a user erasure's two resets brings back while
+ClickHouse records the step as done. Every server and worker is stopped, and the build
+drops every partition of the namespace before it copies the chunks again, as that drop
+would ([backup and recovery](../operations/backup-and-recovery.md)).
 
 **Setting the method.** `knowledge.vector_search_set`
 (`server/knowledge/app/vector_search_option.py`) writes the `method` row, for a
@@ -1127,17 +1153,17 @@ fill statement that commits after the drop holds no vector of the user, and a bu
 overlapped the drop names an older `reset` than the newest, so it starts again from an
 empty partition. The first `reset` says the drop is to come and
 the second that it is done: a saga that stopped between them finds the namespace by the
-first when it resumes. No other request is written over a drop that is to come: the
-statement leaves the namespace out, since the erasure's second `reset` is later than
-any it would have written. A namespace erasure waits what is left of 120 s since the
-last fill start of its own namespaces, drops their partitions and then
-deletes the namespace's state rows. A write, a move or a restore that an erasure
-overtook deletes or retires its chunks and then reads the state again, not from its
-cache, because its index rows went in first. Where the namespace's method is `hnsw` it
-writes a `reset`. Where the namespace has no index, because the erasure deleted its
-state rows or its method was turned off and the build has written `off`, it drops the
-namespace's partitions of `chunk_vectors`, which no search reads and no build would
-empty. It then
+first when it resumes. No other request but `loom reconcile`'s restore reset (above) is
+written over a drop that is to come: the others leave the namespace out, since the
+erasure's second `reset` is later than any they would have written. A namespace erasure
+waits what is left of 120 s since the last fill start of its own namespaces, drops their
+partitions and then deletes the namespace's state rows. A write, a move or a restore
+that an erasure overtook deletes or retires its chunks and then reads the state again,
+not from its cache, because its index rows went in first. Where the namespace's method
+is `hnsw` it writes a `reset`. Where the namespace has no index, because the erasure
+deleted its state rows or its method was turned off and the build has written `off`, it
+drops the namespace's partitions of `chunk_vectors`, which no search reads and no build
+would empty. It then
 reads the state once more and writes a `reset` when the method was turned on while the
 drop ran, or when the state cannot be read: the drop removed rows of that index. Where
 the method was turned off and the build has not written `off` yet, it drops nothing: a
@@ -1403,15 +1429,16 @@ and each org's rows once beside it, and keeps them 30 s
 (`state.verified_states`): the rows are dropped with the beat, so no
 search decides on a state older than that. The rows are read with sequential
 consistency, so a `building` row or a `reset` another replica took before the read is
-in it, which is what the 31 s wait before a drop relies on. The read is only for an org
-that has a namespace whose method is `hnsw`: any other search costs the state read a
-write already shares. The rule is one function, `IndexState.refusal`
-(`server/core/vectors/index/domain.py`): the method is `hnsw`; the `build` row says
-`ready` and names the newest reset, the request's model and the query vector's width,
-with no erasure's drop to come; and the row was written in the last ten minutes and
-after that beat. The ages grow with the time since the read, so a stamp that goes stale
-inside the cache period stops being trusted then. A state or a fleet that the search
-cannot read is no index.
+in it, which is what the 31 s wait before a drop relies on. Under the Postgres authority
+the rows and their ages are Postgres's, and a read sees every write committed before it.
+The read is only for an org that has a namespace whose method is `hnsw`: any other
+search costs the state read a write already shares. The rule is one function,
+`IndexState.refusal` (`server/core/vectors/index/domain.py`): the method is `hnsw`; the
+`build` row says `ready` and names the newest reset, the request's model and the query
+vector's width, with no erasure's drop to come; and the row was written in the last ten
+minutes and after that beat. The ages grow with the time since the read, so a stamp that
+goes stale inside the cache period stops being trusted then. A state or a fleet that the
+search cannot read is no index.
 
 **Which request reads one.** A request with a filter does not: `tags`,
 `since_seconds`, the document's date, `uri_prefix`, `session_ids`, `source_classes`,
@@ -1639,7 +1666,8 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   moved later. The first audit after `due_at` builds the index again, once for every
   purge of the window, so a copy leaves at worst about 13.5 hours after its request: the
   window, an audit period and the rebuild. The document purge joins the window of
-  `chunk_vector_state` the same way.
+  `chunk_vector_state` the same way; under the Postgres authority its `purge` and
+  `purge_due` rows are Postgres's, which the build's audit reads.
 - The retention TTL of `memory_embeddings` has a twin on `memory_vectors`, with the same
   window, the same namespace overrides and no warm tier, so the graphs stay on the hot
   volume. An index row carries its source row's retention stamps. Under the Postgres
@@ -2121,20 +2149,21 @@ A part of `chunks` written before `doc_len` computes the length at each read. Wh
 active part stores no `doc_len` and the table has no unfinished mutation, a pass sends
 `ALTER TABLE loom.chunks MATERIALIZE COLUMN doc_len` once and does not wait for it.
 
-**The fill and an erasure.** A fill statement that read a chunk before
-`chunks.supersede` stamped or deleted it could write the chunk's postings after the
-erasure deleted them. The `chunk_terms.erase` step therefore reads the newest fill
-start in the `terms` rows of its scope, the named namespaces or every namespace of the
-org for a user, and waits what is left of 130 s since then before it deletes: the
-statement's 120 s limit, 5 s between the row's write and the statement's start, and 5 s
-for ClickHouse to stop the statement. The statement holds itself to that start: it
-carries ClickHouse's clock as the worker read it before it wrote the row, plus 5 s, and
-refuses to start later. One that would start later, sent again after a network error or
-held behind other statements, writes nothing, and the next pass fills the batch from the
-cursor. A fill
-statement that starts after `chunks.supersede` ended reads no erased chunk: its select
-skips a stamped chunk as the view does. `tests/integration/test_chunk_terms_worker_ch.py`
-runs an erasure against a fill whose rows land late.
+**The fill and an erasure.** A fill statement that read a chunk before `chunks.supersede`
+stamped or deleted it could write the chunk's postings after the erasure deleted them. The
+`chunk_terms.erase` step therefore reads the newest fill start in the `terms` rows of its
+scope, the named namespaces or every namespace of the org for a user, and waits what is left
+of 130 s since then before it deletes: the statement's 120 s limit, 5 s between the row's
+write and the statement's start, and 5 s for ClickHouse to stop the statement. The statement
+holds itself to that start: it carries ClickHouse's clock as the worker read it before it
+wrote the row, plus 5 s, and refuses to start later. One that would start later, sent again
+after a network error or held behind other statements, writes nothing, and the next pass
+fills the batch from the cursor. Under the Postgres authority the row's fill start is
+Postgres's clock and the step reads its age by Postgres's clock, so each bound compares
+times of one clock, and the row is written after the read that bounds the statement. A fill
+statement that starts after `chunks.supersede` ended reads no erased chunk: its select skips
+a stamped chunk as the view does. `tests/integration/test_chunk_terms_worker_ch.py` runs an
+erasure against a fill whose rows land late.
 
 Filling 300,000 chunks of one namespace, 439 MB of text, took 15 fill statements that
 wrote 65.0 million rows in 149 s and 166 CPU-seconds, the longest 11 s, with a peak of
@@ -2314,12 +2343,14 @@ versions.
   (50 GB by default) is dropped all the same. A namespace erasure then removes the
   namespace's rows of `chunk_vector_state` with a lightweight `DELETE FROM` under
   `(org, namespace)`, tagged and waited on as the saga's other deletes are
-  (`delete_chunk_vector_state_by_namespace`): the rows leave every read at once, and a
-  method row written for the namespace afterwards is read
-  ([the index row is written first](#the-index-row-is-written-first)). The index build
-  drops partitions with the same statement, and deletes a `build` row that has no
-  `method` row beside it with a lightweight `DELETE FROM` whose predicate names the
-  slot (`delete_chunk_vector_build_row`).
+  (`delete_index_state_by_namespace`), once a count finds any: the rows leave every read
+  at once, and a method row written for the namespace afterwards is read
+  ([the index row is written first](#the-index-row-is-written-first)). Under the Postgres
+  authority the next step, `pg_vector_state.delete`, deletes the namespace's rows of
+  Postgres's table in one transaction with the step's mark. The index build drops
+  partitions with the same statement, and deletes a `build` row that has no `method` row
+  beside it, with a lightweight `DELETE FROM` whose predicate names the slot or, under
+  the Postgres authority, a delete of the row (`delete_chunk_vector_build_row`).
 
 - **`skill.delete`** removes the text an administrator asked to remove with one
   `ALTER TABLE loom.skills DELETE`, scoped to one org, namespace and name, for the rows
@@ -2543,7 +2574,8 @@ versions.
   authority (`server/core/mode_steps.py`): once the step's copy of the rows still owed
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
   `mutations_sync = 0` and does not wait for it, since no path of that authority reads
-  the table again (`loom.knowledge_uploads`, step `queue_carried:knowledge_uploads`).
+  the table again (`loom.knowledge_uploads`, step `queue_carried:knowledge_uploads`;
+  `loom.memory_extraction_queue`, step `queue_carried:memory_extraction_queue`).
 - **Provider lock recovery** takes over one `loom._migration_lock` Keeper key with a
   conditional `UPDATE` under strict mode, once the key expired and the previous
   owner's participant counts as stopped (retired, or no heartbeat for its
@@ -2568,7 +2600,9 @@ versions.
   `ALTER … UPDATE` conditioned on the value the writer read. Keys carry their
   credential's expiry, and a sweep every five minutes deletes the expired ones 500 keys
   to a strict `ALTER … DELETE`, so a key changed meanwhile delays only its own batch; all
-  are Keeper key operations, not MergeTree mutations.
+  are Keeper key operations, not MergeTree mutations. Under the Postgres authority the keys
+  are Postgres rows: the upgrade's boot copies them and drops each copied page's keys from
+  Keeper, 500 to an `ALTER … DELETE`, and no sweep runs on the KeeperMap.
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`, or `loom.leases` rows under the Postgres authority. A grant
   change holds the grant's claim from its read to its write, so a concurrent change of
@@ -2610,12 +2644,12 @@ versions.
 `schemas/schema.sql` in the lists below, and `tests/unit/test_every_table_is_classified.py`
 fails on a table in none:
 
-| List                     | Holds                                                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(...)` per table that can hold content in scope: live predicate, user predicate, owner step. |
-| `STEP_ONLY_TABLES`       | Tables a saga step clears but the census does not count, with the reason.                                  |
-| `CANONICAL_OWNER_TABLES` | Authentication registries with an explicit canonical sign-in owner erasure lifecycle.                      |
-| `NO_MEMORY_CONTENT`      | Tables with no memory content, each with its documented reason.                                            |
+| List                     | Holds                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `_CENSUS`                | One `Substrate(...)` per table that can hold content in scope: user predicate, owner step per scope. |
+| `STEP_ONLY_TABLES`       | Tables a saga step clears but the census does not count, with the reason.                            |
+| `CANONICAL_OWNER_TABLES` | Authentication registries with an explicit canonical sign-in owner erasure lifecycle.                |
+| `NO_MEMORY_CONTENT`      | Tables with no memory content, each with its documented reason.                                      |
 
 The owner lifecycle for `loom.connected_accounts` physically erases provider identity
 and credential history, including sealed personal data. Its canonical sign-in subject
@@ -2791,10 +2825,10 @@ adds `select_sequential_consistency = 1` where it matters:
   re-runs the search that way while the wall budget has time left
   (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
   `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under the
-  Postgres authority the search barrier's statement decides instead: the search reads
-  sequentially when a delivery of a namespace it reads is owed or an unconfirmed marker of
-  one stands ([storage authority](storage-authority.md#search)), and only an empty pool
-  re-runs it that way.
+  Postgres authority the search's gap read decides instead: the search scores the revisions
+  still owed from Postgres, and reads sequentially when an unconfirmed marker of a namespace
+  it reads stands or it waited for a namespace past the gap's cap ([storage
+  authority](storage-authority.md#search)); only an empty pool re-runs it that way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
 
@@ -2813,8 +2847,10 @@ per-namespace bounds ([skill packages](skills.md#a-save)), the archive gate of a
 fetch (an archive or a newer publish another replica acknowledged decides what
 `skill.get` serves; [skill packages](skills.md#reading-team-skills)), the order of a
 namespace's vector index resets and the state read of a write an erasure overtook
-([the state table](#the-index-row-is-written-first)), the audit verifier's walk (a
-window it closes holds every row Postgres published before the pass;
+([the state table](#the-index-row-is-written-first); under the Postgres authority that
+state is Postgres's, and the boot's copy is the one sequential read of the ClickHouse
+table left), the audit verifier's walk (a window it closes holds every row Postgres
+published before the pass;
 [audit](../features/observability/audit.md#the-verifier-worker)), a knowledge delete's
 read after a restore and, under the Postgres authority, three more: the read that drops
 a knowledge head ClickHouse no longer holds, the erasure's read of the document ids it
@@ -2823,9 +2859,9 @@ the originals sweep's ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)). They hold
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
-`loom.auth_attempts`, `loom.signing_keys`, `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
-`loom.chunk_vector_state` or `loom.audit_log` has more than one.
+`loom.signing_keys`, `loom.tasks`, `loom.task_events`, `loom.document_blobs`,
+`loom.blob_uploads`, `loom.documents`, `loom.skills` or `loom.audit_log`, and under the
+ClickHouse authority `loom.auth_attempts` or `loom.chunk_vector_state`, has more than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own
@@ -2943,10 +2979,12 @@ Supported server versions are in
 | Keeper                             | Required: the bundled stack runs an embedded one (`deploy/clickhouse-config/keeper.xml`). | Keeper is available.                                                                                                                                                                                                                   |
 | Durability                         | A single node has no replication or backups unless you add them.                          | Replication and backups are managed by the service.                                                                                                                                                                                    |
 
-Before 26.8, a vector-search read with a `WHERE` clause can record wrong entries in the
-query condition cache, and a later plain `SELECT` with the same condition can return fewer
-rows. When any replica is older, every Loom session turns the cache off when it connects
-(`server/core/ch.py`, `condition_cache_unsafe`).
+A statement can record wrong entries in the query condition cache, and a later plain
+`SELECT` with the same condition can then return fewer rows: before 26.8 a vector-search
+read with a `WHERE` clause, and before 26.12 a statement with a `JOIN`, or with a filter
+above `LIMIT` or `LIMIT BY` on a join side. When any replica is older than 26.12, every
+Loom connection turns the cache off when it connects (`server/core/ch.py`,
+`condition_cache_unsafe`).
 
 ## Invariants
 

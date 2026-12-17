@@ -38,7 +38,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
     base |= {"meeting_id": [], "recording_links": False}
-    base |= {"retention_days": None, "retention_scope": None}
+    base |= {"retention_days": None, "retention_scope": None, "follow_store": False}
     return SimpleNamespace(**(base | kw))
 
 
@@ -1602,3 +1602,56 @@ def test_the_server_cli_takes_no_rules_and_exclude_keeps_its_flags() -> None:
     flags = set(commands["exclude"]._option_string_actions)
     assert {"--name", "--id", "--remove"} <= flags
     assert not {"--confirm", "--let-back-in"} & flags
+
+
+@pytest.mark.parametrize("flag", ["--optout-reaction", "--confirm"])
+def test_update_takes_no_opt_out_reaction_and_no_confirm(
+    calls: list[Any], capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    """The opt-out reaction is the SDK CLI's `loom sources optout-reaction`: no command
+    sets it from both packages."""
+    with pytest.raises(SystemExit) as refused:
+        _run(["update", "--namespace", "eng", "--name", "board", flag, "x"])
+    assert refused.value.code == 2 and calls == []
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_an_add_with_follow_store_reads_the_source_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    following = {"name": "weekly", "kind": "recording", "follow_store": True}
+    sent = _answers(monkeypatch, 200, following)
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path)]
+    assert _run([*argv, "--follow-store"]) == 0
+    add, inspect = sent[-2:]
+    assert add["retention"] == {"follow_store": True}
+    assert (inspect["op"], inspect["name"]) == ("knowledge.source.inspect", "weekly")
+    assert _run(argv) == 0 and "retention" not in sent[-1]  # no flag: no read-back
+    assert sent[-1]["op"] == "knowledge.source.add"
+
+
+def test_an_add_whose_follow_store_was_dropped_ends_with_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A replica a release behind drops the nested field without naming it.
+    _answers(monkeypatch, 200, {"name": "weekly", "kind": "recording"})
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path), "--follow-store"]
+    assert _run(argv) == 1
+    assert capsys.readouterr().err.strip() == cli._FOLLOW_NOT_ADDED
+    assert _run([*argv, "--dry-run"]) == 0  # a dry run stores nothing to read back
+
+
+def test_inspect_prints_the_switch_and_the_store_check_block(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    check = {"state": "done", "checked": 1030, "total": 1030, "missing_at_store": 412}
+    answer = {"name": "weekly", "kind": "recording", "follow_store": False, "store_check": check}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["inspect", "--namespace", "calls", "--org", "acme", "--name", "weekly"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "follow_store: no" in out
+    at = out.index("store_check:")
+    assert "  state: done" in out[at:] and "  missing_at_store: 412" in out[at:]
+    _answers(monkeypatch, 200, {"name": "decks", "kind": "gdrive", "follow_store": False})
+    assert _run(["inspect", "--namespace", "docs", "--org", "acme", "--name", "decks"]) == 0
+    assert not any("follow_store" in x for x in capsys.readouterr().out.splitlines())

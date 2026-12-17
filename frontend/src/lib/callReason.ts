@@ -44,6 +44,9 @@ export const PAGE_OP_MIN_ROLE = {
   // The speaker erasure page's preview: the registry's writer; the handler asks admin on
   // each namespace it names.
   "erasure.speaker_preview": "writer",
+  // The Erasures tab's Words kept out after erasures panel and its Remove: namespace admins.
+  "erasure.suppressions_list": "admin",
+  "erasure.suppressions_remove": "admin",
   // A legal hold's panel and its writes: namespace admins only.
   "knowledge.legal_hold.get": "admin",
   "knowledge.legal_hold.place": "admin",
@@ -232,6 +235,9 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.reports.get": "viewer",
   "knowledge.reports.update": "admin",
   "knowledge.reports.evidence": "writer",
+  // Ask to remove… on a meeting, a thread or a decision from one: any reader of the item
+  // asks its namespace's admins.
+  "knowledge.reports.request_removal": "viewer",
   // The Review queue's Corrections tab reads the list on open and one correction when it is
   // opened; its opener or an administrator cancels an open one.
   "knowledge.corrections.list": "writer",

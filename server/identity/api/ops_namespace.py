@@ -149,8 +149,11 @@ namespace_list = Operation(
     output_model=NamespaceListOutput,
     handler=handle_namespace_list,
     idempotent=True,
-    # Org-wide enumeration (incl. private namespaces) — operator-only.
-    # Regular users use namespace.list_mine.
+    # No replay: the answer depends on what the calling token may read.
+    replays=False,
+    # The org's namespaces, private ones included, for an org admin; the handler leaves
+    # out the collections and the restricted namespaces the caller cannot read. A
+    # member uses namespace.list_mine.
     required_role=Role.ORG_ADMIN,
     skip_namespace_authz=True,
     audit=False,

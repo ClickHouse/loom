@@ -234,6 +234,9 @@ def test_healthy_client_passes_every_line(tmp_path: Path) -> None:
 
 # ---- each way the first hour goes silent ----
 
+# The auth line after a failed server line, whether the address gave no answer or a redirect.
+_AUTH_SKIPPED = "skipped: the `client:server` check failed"
+
 
 def test_unreachable_server_fails_and_skips_auth(tmp_path: Path) -> None:
     get_json, post_json, _ = _http(health=(0, {"detail": "ConnectionRefusedError"}))
@@ -248,7 +251,49 @@ def test_unreachable_server_fails_and_skips_auth(tmp_path: Path) -> None:
     )
     g = _grades(checks)
     assert g["client:server"] == "FAIL" and "loom up" in _detail(checks, "client:server")
-    assert g["client:auth"] == "WARN" and "not reachable" in _detail(checks, "client:auth")
+    assert g["client:auth"] == "WARN"
+    assert _detail(checks, "client:auth") == _AUTH_SKIPPED
+
+
+@pytest.mark.parametrize("status", [300, 301, 308, 399])
+def test_a_server_that_answers_a_redirect_fails_and_is_sent_no_token(
+    tmp_path: Path, status: int
+) -> None:
+    """Fails when the doctor passes the server line of an address that answers a
+    redirect, ends that line without the sentence that says which address to give, says
+    in the auth line that the address did not answer, or sends that address a request of
+    its own that carries the token."""
+    presented: list[str] = []
+
+    def get_json(url: str, token: str, timeout: float) -> tuple[int, dict[str, Any]]:
+        presented.append(token)
+        return status, {"detail": _client.REDIRECT_NOT_FOLLOWED}
+
+    def post_json(
+        base_url: str, op: str, body: dict[str, Any], token: str, timeout: float
+    ) -> tuple[int, dict[str, Any]]:
+        presented.append(token)
+        return status, {"detail": _client.REDIRECT_NOT_FOLLOWED}
+
+    checks = dc.client_checks(
+        _args(),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env={"LOOM_BASE_URL": "http://loom.example", "LOOM_API_KEY": TOKEN},
+        tmp=tmp_path,
+        now=NOW,
+    )
+    assert _grades(checks)["client:server"] == "FAIL"
+    assert _detail(checks, "client:server") == (
+        f"http://loom.example (from LOOM_BASE_URL) answers HTTP {status}. Fix: the address "
+        "answers a redirect, which loom commands do not follow: give the address it "
+        "redirects to (LOOM_BASE_URL, or `url` in ~/.loom/config.json)."
+    )
+    assert _grades(checks)["client:auth"] == "WARN"
+    assert _detail(checks, "client:auth") == _AUTH_SKIPPED
+    # The health read carries no token, and no request of the doctor's own follows it.
+    assert presented == [""]
 
 
 def test_rejected_token_is_the_named_cause_of_vanishing_captures(tmp_path: Path) -> None:

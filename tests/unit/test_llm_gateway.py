@@ -477,12 +477,13 @@ def wire(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
 def test_with_the_gateway_required_no_redirect_takes_a_call_off_its_hosts(
     required: None, wire: list[str]
 ) -> None:
-    async def follow() -> None:
-        await _http.get_model_client().post("https://gateway.example/v1/moved", json={})
+    async def send() -> httpx.Response:
+        return await _http.get_model_client().post("https://gateway.example/v1/moved", json={})
 
-    with pytest.raises(GatewayRequiredError):
-        asyncio.run(follow())
-    assert wire == ["https://gateway.example/v1/moved"]  # the other host's hop never left
+    answer = asyncio.run(send())
+    # The redirect to a host the gateway does not list is the answer: no request left for it.
+    assert answer.status_code == 307 and answer.next_request is None
+    assert wire == ["https://gateway.example/v1/moved"]
 
 
 def test_only_the_model_client_refuses_a_host_off_the_gateway(

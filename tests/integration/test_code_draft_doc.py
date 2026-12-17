@@ -5,11 +5,8 @@ from a docstring, a README or nothing; a tree that drafts ten modules a call and
 the author's drafts cap; two repositories drafted into one namespace; a rejection, a
 redraft anyway, a person's edit and its replacement; the trunk's decisions as a public
 document may show them, with the undecided ones counted; and a published draft marked
-when its code changes.
-
-The halves that rest on later behaviour are written after a named skip, which goes once
-that behaviour exists: the decision marks a change to a published draft's decisions
-opens. Skips without LOOM_CH_HOST (house rule)."""
+when its code changes, and again when a decision it lists is superseded. Skips without
+LOOM_CH_HOST (house rule)."""
 
 from __future__ import annotations
 
@@ -99,7 +96,7 @@ async def space(
     from server.code.app.index import repo_registry
     from server.code.domain.index.repos import set_registry_repos
     from server.core.ch import get_client
-    from server.knowledge.app import document_rules
+    from server.knowledge.app import decision_gate, decision_link_pass, document_rules
     from server.settings import settings
 
     await get_client().connect()
@@ -114,6 +111,9 @@ async def space(
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(document_rules, "fleet_at", fleet_at)
+    monkeypatch.setattr(decision_gate, "links_open", lambda: fleet_at(None, 0))
+    # the decision-link pass reads the orgs holding rests_on edges again, this test's too
+    monkeypatch.setattr(decision_link_pass, "_ORGS", None)
     monkeypatch.setattr(repo_registry, "refresh_db_repos", no_refresh)
     monkeypatch.setattr(repo_registry, "registry_read", lambda: True)
     monkeypatch.setattr(draft_doc, "_model", lambda: None)
@@ -511,7 +511,6 @@ async def test_undecided_then_decided_is_listed_on_redraft(space: _Space) -> Non
         f"- `{key}`: How uploads are named. Decided: By content hash"
     ]
     assert other not in second and "1 undecided decision touches these files" in second
-    pytest.skip("decision marks are not opened yet")
     from server.knowledge.app import decision_link_pass
 
     with acting(MAINTAINER, r.trunk):
@@ -567,7 +566,6 @@ async def test_after_publication_marks_follow_code_and_decisions(space: _Space) 
         marked = await _marks(r.trunk, row.source_uri)
     assert _frontmatter_decisions(text) == [key]
     assert marked and {m.cause for m in marked} == {"code"}
-    pytest.skip("decision marks are not opened yet")
     from server.knowledge.app import decision_link_pass
 
     await _record(r.trunk, "How uploads retry with backoff", supersedes=[key])

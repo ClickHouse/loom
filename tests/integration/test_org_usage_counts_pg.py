@@ -271,7 +271,12 @@ async def test_the_knowledge_head_sites_apply_their_deltas(
     assert await _sum("o", DOCUMENTS) == 1
     assert await pg_documents.committed_revision("o", "ns", "c", "x") is None
     assert org_quota._state()["hints"] == [("o", DOCUMENTS)]
-    # An erasure takes the live source out of the count, not the deleted ones.
+    # The same commit by a write that retires a live source right after (a repository
+    # file under its repository's new id) is admitted at the limit, and counted.
+    with org_quota.retiring(1):
+        await _commit([_doc("c", 1)], {})
+    assert await _sum("o", DOCUMENTS) == 2
+    # An erasure takes the live sources out of the count, not the deleted ones.
     from server.erasure.store import steps_pg
 
     async def _no_clickhouse_documents(*_a: Any, **_k: Any) -> AsyncIterator[Any]:

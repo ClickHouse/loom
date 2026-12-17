@@ -29,7 +29,7 @@ from server.core.pg_lease import PublicationPending
 from server.core.repo_base import _default_client
 from server.core.shielded import to_its_end
 from server.erasure.app import ledger_reads
-from server.erasure.domain.scopes import may_cover
+from server.erasure.domain.scopes import may_cover_documents
 from server.identity.app.namespace_autoregister import maybe_autoregister
 from server.knowledge.api.models_knowledge import (
     KnowledgeMoveInput,
@@ -49,12 +49,20 @@ from server.knowledge.app import (
     link_effects,
     protection,
     source_claims,
+    suppression,
     writes,
 )
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain import document_review
-from server.knowledge.domain.discussion import TurnMap, discussion_kind
+from server.knowledge.domain.discussion import (
+    DiscussionItem,
+    ItemMeta,
+    TurnMap,
+    discussion_kind,
+    section_map,
+)
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 from server.knowledge.store import blobs, discussion_turns
 from server.knowledge.store import chunks as chunks_repo
@@ -64,6 +72,7 @@ from server.knowledge.store import restore as restore_repo
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.lineage import item_time_of, item_type_of
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +90,11 @@ class _ServesMore(Exception):
 
 # A source whose move raised one of these answers busy; the others still move. An original
 # the object store did not take is one of them.
-_BUSY = (LeaseUnavailable, HeadMoved, ObjectStoreError, _TakenBack)
+class _SuppressionUnread(Exception):
+    """The target's speaker suppression or holds could not be read: the move is busy."""
+
+
+_BUSY = (LeaseUnavailable, HeadMoved, ObjectStoreError, _TakenBack, _SuppressionUnread)
 _CLAIM_WAIT_S = 0.0  # not a setting: a held source answers busy at once, never waited for
 
 _AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
@@ -168,6 +181,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         slots = asyncio.Semaphore(_AT_ONCE)
 
         reasons: dict[str, MoveReason] = {}
+        # The entry that kept each document refused `suppressed` out of the target.
+        suppressed: dict[str, str] = {}
         failures: list[tuple[str, Exception]] = []
         # Each source is added the moment its tombstone is in, under its claims: what
         # follows (their release, the table cleanup) may be cancelled.
@@ -176,7 +191,9 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         async def one(uri: str) -> None:
             async with slots:
                 try:
-                    reasons[uri] = await _move(docs.get(uri), to, started, moved, admission)
+                    reasons[uri] = await _move(
+                        docs.get(uri), to, started, moved, admission, suppressed
+                    )
                 except Exception as e:  # noqa: BLE001 — raised below, after the others
                     failures.append((uri, e))
 
@@ -195,7 +212,9 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
             # made `_move` answer busy.
             _KnowledgeMoveResult(source_uri=u, moved=True, reason="")
             if u in moved
-            else _KnowledgeMoveResult(source_uri=u, reason=reasons[u])
+            else _KnowledgeMoveResult(
+                source_uri=u, reason=reasons[u], suppression_entry=suppressed.get(u, "")
+            )
             for u in uris
         ],
     )
@@ -278,6 +297,7 @@ async def _move(
     started: int,
     moved: set[str],
     admission: DocumentAdmission,
+    suppressed: dict[str, str],
 ) -> MoveReason:
     """One document: its reason, "" once moved, and its source added to `moved` once its
     tombstone is in. Its originals are stored first, outside the claims, once no whole copy
@@ -318,7 +338,16 @@ async def _move(
                 ) as held_second:
                     if held_second:
                         reason = await _claimed(
-                            doc, there, copying, dst, originals, arrived, started, moved, admission
+                            doc,
+                            there,
+                            copying,
+                            dst,
+                            originals,
+                            arrived,
+                            started,
+                            moved,
+                            admission,
+                            suppressed,
                         )
     except _BUSY:
         reason = "busy"
@@ -350,9 +379,12 @@ async def _claimed(
     started: int,
     moved: set[str],
     admission: DocumentAdmission,
+    suppressed: dict[str, str],
 ) -> MoveReason:
     """The move under the claims, of `doc` over `there`, both as read before them; with
-    `copying` false, `there` is an earlier move's whole copy and only the delete is left."""
+    `copying` false, `there` is an earlier move's whole copy and only the delete is left.
+    A meeting or chat whose text or title the target's speaker suppression would change
+    is refused `suppressed` (a copy cannot re-chunk), its entry named in `suppressed`."""
     # not served: a move copies rows; it serves no text
     org, src, uri = doc.org, doc.namespace, doc.source_uri
     # Written since they were read: the originals or the copy found may be others.
@@ -379,6 +411,14 @@ async def _claimed(
         await legal_holds.assert_tags_kept(org, dst, {uri: (now_there, doc.tags)}, verb="move_over")
     earlier = None if copying else now_there  # an earlier move's whole copy
     moved_map = await _moved_map(doc, dst, earlier)
+    kept_out = await _target_suppression(doc, dst, moved_map) if copying else None
+    if kept_out is not None:
+        result, _hold_ids = kept_out
+        if (result.item.text, result.item.title) != (doc.content, doc.title):
+            suppressed[uri] = result.entries[0]
+            return "suppressed"
+        if moved_map is not None:
+            moved_map = result.item.turn_map
     copy = (
         await _copy(doc, dst, there, originals, admission, turn_map=moved_map) if copying else None
     )
@@ -409,9 +449,58 @@ async def _claimed(
         _delete_and_record(doc, moved, copy, _arrival(copy, now_there)),
         name=f"knowledge.move delete {uri}",
     )
+    if kept_out is not None:
+        await suppression.after_write(
+            org,
+            dst,
+            uri,
+            kept_out[0],
+            hold_ids=kept_out[1],
+            source_name="",
+            actor=writer_actor(),
+        )
     # Any other failure of the delete may follow its tombstone: the document is left in
     # both places, and a retry finds the copy and only deletes the source.
     return ""
+
+
+async def _target_suppression(
+    doc: DocumentRow, dst: str, moved_map: TurnMap | None
+) -> tuple[suppression.SuppressionResult, tuple[int, ...]] | None:
+    """What the target namespace's speaker suppression does to a meeting or chat moved
+    into it, with the holds there that keep its turns; None for another document or one
+    no entry names. An unreadable entry list or hold list raises `_BUSY`."""
+    metadata = json_object(doc.metadata)
+    kind = discussion_kind(metadata)
+    if not kind:
+        return None
+    try:
+        suppress = await suppression.suppressor(doc.org, dst)
+        if not suppress.entries:
+            return None
+        held = await legal_holds.held_set(doc.org, dst)
+    except (suppression.SuppressionUnreadable, HoldsUnreadable) as e:
+        raise _SuppressionUnread from e
+    item_time = item_time_of(metadata)
+    turn_map = moved_map or section_map(
+        kind=kind, item_type=item_type_of(metadata), item_time=item_time
+    )
+    meta = ItemMeta(
+        item_id=doc.source_uri,
+        address=doc.source_uri,
+        item_type=item_type_of(metadata),
+        item_time=item_time,
+        title=doc.title,
+        topic=turn_map.topic,
+    )
+    item = DiscussionItem(meta, doc.title, doc.content, turn_map, {})
+    try:
+        result, hold_ids = await suppression.apply_held(
+            suppress, item, org=doc.org, namespace=dst, held=held
+        )
+    except HoldsUnreadable as e:
+        raise _SuppressionUnread from e
+    return (result, hold_ids) if result.entries else None
 
 
 async def _moved_map(doc: DocumentRow, dst: str, earlier: DocumentRow | None) -> TurnMap | None:
@@ -759,6 +848,6 @@ async def _erasing(doc: DocumentRow, arrived: int, dst: str, started: int) -> bo
         rows = await ledger_reads.unfinished_reaching(
             doc.org, ns, doc.user_id, since, ledger_reads.LEDGER_CLOCK_MARGIN_S
         )
-        if any(may_cover(str(r["scope_type"]), str(r["scope_value"]), ns) for r in rows):
+        if any(may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), ns) for r in rows):
             return True
     return False

@@ -4096,6 +4096,40 @@ async def test_a_run_with_another_repo_refuses_over_rows_linked_to_the_first(mon
 
 
 @pytest.mark.asyncio
+async def test_a_run_with_the_repo_refuses_over_rows_tagged_with_another_id_of_it(
+    monkeypatch,
+) -> None:
+    """Fails when a run with `--repo` reads, tags again or rewrites the document's rows
+    that carry a `repo:` tag other than the one the repository's remote gives, or when a
+    run after a person deleted them writes again a decision the document states in the
+    same words."""
+    other_id = "repo:fedcba9876"
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), files=[HEADER], tags=["decision", other_id])
+    _link_repo(monkeypatch, world)
+    report = await _run(repo="acme/widgets", into="source")
+    assert report.error == (
+        f"this document's decisions are linked to a repository ({other_id}); run with its "
+        "--repo and --into source, or delete them first"
+    )
+    assert world.prompts == [] and world.recorded == [] and world.updates == []
+    # Deleted by a person: the run is read, and the person's delete stands.
+    (row,) = world.rows
+    quote = lineage.Quote(
+        "We spill into sorted runs like ORDER BY.", None, "", None, None, None, ""
+    )
+    world.rows = []
+    world.edges = [_edge(row, quotes=(quote,))]
+    world.last[_key(c)] = _gone(row.memory_id)
+    world.history[_key(c)] = _history(c)
+    report = await _run(repo="acme/widgets", into="source")
+    assert report.error == ""
+    assert [(r.memory_key, r.action) for r in report.records] == [(_key(c), "deleted_by_person")]
+    assert world.recorded == [] and world.updates == []
+
+
+@pytest.mark.asyncio
 async def test_a_dry_run_needs_only_read_where_the_rows_go(monkeypatch) -> None:
     world = _World(monkeypatch, [_candidate()])
     _link_repo(monkeypatch, world, refused=frozenset({(TRUNK, "writer")}))
@@ -6374,6 +6408,32 @@ async def test_a_pr_edge_holds_unlocated_quotes(monkeypatch) -> None:
         (q.char_start, q.char_end, q.turn_id, q.said_at) == (None, None, None, None)
         for q in edge.quotes
     )
+
+
+@pytest.mark.asyncio
+async def test_a_pr_read_under_another_repo_id_is_refused_over_the_rows_of_the_first(
+    monkeypatch,
+) -> None:
+    """Fails when a read of a PR under one repository id reads or writes over the decisions
+    a read of it under another id wrote, or when the read-back worker takes that refusal
+    for a read: the worker tries a failed read again and, 7 days after the row was
+    queued, skips it `retries_over`."""
+    from server.code.workers import pr_decisions
+
+    world = _pr_world(monkeypatch, [_pr_candidate()])
+    await _pr_run()
+    ((inp,), (row,)) = world.recorded, world.rows
+    assert "repo:r1" in inp.tags
+    row.tags = list(inp.tags)  # the stand-in stores the row without the tags it was sent
+    world.prompts.clear()
+    world.recorded.clear()
+    report = await _pr_run(repo_id="r2")
+    assert report.error == (
+        "this document's decisions are linked to a repository (repo:r1); run with its "
+        "--repo and --into source, or delete them first"
+    )
+    assert world.prompts == [] and world.recorded == [] and world.deletes == []
+    assert pr_decisions._failure(report) == report.error
 
 
 @pytest.mark.asyncio

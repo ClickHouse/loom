@@ -11,6 +11,7 @@ from pathlib import Path
 from server.erasure.store.census import namespace_tables
 from server.erasure.store.steps_pg import PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
+from tests.unit._pg_tables import migrated_sql
 
 ROOT = Path(__file__).resolve().parents[2]
 _CREATE = re.compile(r"CREATE\s+(?:\w+\s+)*TABLE\s+(?:IF NOT EXISTS\s+)?([\w.]+)\s*\(", re.I)
@@ -56,6 +57,11 @@ EXEMPT: dict[str, str] = {
         "addresses an erasure waits on, no content; each row finishes when the release runs "
         "the erasure's remaining steps, and a waiting row's document is a live row of the "
         "name, which the check reads"
+    ),
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
+        "content; read only by the saga of the erasure id they were written for, which a "
+        "later owner of the name does not carry, and aged out by their TTL"
     ),
     # derived
     "loom.chunk_supersessions": _DERIVED,
@@ -179,13 +185,13 @@ PG_EXEMPT: dict[str, str] = {
     "loom.erased_documents": "evidence that documents were erased; holds no content",
     "loom.audit_outbox": _REQUEST,
     "loom.scope_generations": "a counter per scope; no content",
-    "loom.namespace_write_stamps": "a namespace's last write time; no content",
     "loom.graph_inflight": "the graph projections in flight; ids and start times, no content",
     "loom.graph_writes": "a graph-write counter per namespace; no content",
     "loom.suite_sends": "written by no build; tokens and deadlines, no content",
     "loom.summary_deliveries": (
         "a digest's send in flight; a user id, a random token and a lease end, no content"
     ),
+    "loom.content_deliveries": "a content send in flight; a random token and a lease end",
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (
         "the method, reset requests and build state of the name's document vector index, "
@@ -194,9 +200,16 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
+        "content; read only by the saga of the erasure id they were written for, and "
+        "deleted with its loom.erasure_ledger row"
+    ),
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",
+    "loom.task_counts": "counts of loom.tasks rows, which the in-use check reads; no content",
+    "loom.task_outbox": "task events not yet sent, each beside its task in loom.tasks",
 }
 
 
@@ -233,10 +246,7 @@ def test_the_in_use_check_reads_no_org_admin_row() -> None:
 
 
 def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:
-    sql = "\n".join(
-        p.read_text() for p in sorted((ROOT / "schemas" / "pg_migrations").glob("*.sql"))
-    )
-    keyed = _keyed_by_name(sql)
+    keyed = _keyed_by_name(migrated_sql())
     read = set(PG_IN_USE_TABLES)
     missing = keyed - read - set(PG_EXEMPT)
     assert not (read & set(PG_EXEMPT)), "a table is both read and exempt"

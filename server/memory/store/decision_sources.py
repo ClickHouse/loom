@@ -25,6 +25,7 @@ from typing import Any, Final
 from server.core import ch_params
 from server.core.ch import own_write_reads
 from server.core.ch_writes import committed_insert_settings
+from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
@@ -228,6 +229,16 @@ async def edges_of_decisions(
         edge = _decode(org, r)
         out[edge.key].append(edge)
     return dict(out)
+
+
+async def clock(*, ch: _CHClient | None = None) -> datetime:
+    """The store's clock, which stamps an edge's `changed_at`, as naive UTC to the
+    millisecond."""
+    row = await (ch or _default_client()).query_one("SELECT now64(3, 'UTC') AS now")
+    now = row["now"] if row else None
+    if not isinstance(now, datetime):
+        raise RuntimeError("ClickHouse answered no clock")
+    return to_naive_utc(now)
 
 
 async def edges_of_documents(
@@ -1133,6 +1144,7 @@ __all__ = [
     "LastVersion",
     "candidates",
     "cascade_counts",
+    "clock",
     "content_authors",
     "document_fingerprints",
     "drop_edges",

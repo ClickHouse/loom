@@ -11,6 +11,7 @@ from server.auth.context import set_current_auth
 from server.core.errors import ValidationError
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import provenance as prov
+from server.memory.domain.delete_marks import amend_trace, move_trace, set_aside_trace
 
 
 def test_writer_actor_kind_comes_from_the_token() -> None:
@@ -219,6 +220,17 @@ def test_trace_conventions_imply_a_class() -> None:
     assert prov.class_from_trace("okf:root/path.md") == "imported"
     assert prov.class_from_trace("clickgap://finding/detected") == ""
     assert prov.class_from_trace("") == ""
+
+
+def test_a_set_aside_or_moved_trace_implies_its_writers_class() -> None:
+    """memory.move writes a set-aside decision's destination with memory.set_aside's prefix
+    and maybe a move marker; the class is the one the writer's trace implies."""
+    moved = move_trace("conversation:t1", "11111111-1111-1111-1111-111111111111", "old")
+    assert prov.class_from_trace(set_aside_trace("conversation:t1")) == "extracted"
+    assert prov.class_from_trace(set_aside_trace(moved)) == "extracted"
+    assert prov.class_from_trace(set_aside_trace("observe.record")) == "observed"
+    assert prov.class_from_trace(amend_trace("observe.record")) == "observed"
+    assert prov.class_from_trace(set_aside_trace("clickgap://finding")) == ""
 
 
 def test_server_default_applies_when_trace_says_nothing() -> None:

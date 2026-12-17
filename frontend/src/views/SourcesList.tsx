@@ -33,6 +33,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import {
   listKnowledgeSources,
   listWorkerAccounts,
+  setSourceRetention,
   syncKnowledgeSourceNow,
   type WorkerAccountIds,
 } from "../api/knowledgeSources";
@@ -77,6 +78,8 @@ import {
   syncBadge,
   syncCounts,
   syncRequestWords,
+  STORE_WORDS,
+  storeCheckRowLine,
   unconvertedDetail,
   withheldSourcesWords,
   workerKind,
@@ -87,6 +90,7 @@ import {
   type SourceCaller,
   type SyncTone,
 } from "../lib/knowledgeSources";
+import { notApplied } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
 import { hasPlatformAdminClaim } from "../lib/role";
@@ -237,6 +241,7 @@ function SourceRow({
   onSaveRetention,
   onSaveRules,
   onCheckAgain,
+  onCheckStore,
 }: {
   s: KnowledgeSource;
   namespace: string;
@@ -256,6 +261,8 @@ function SourceRow({
   /** Opens Privacy and retention… at its exclusion rules. */
   onSaveRules: () => void;
   onCheckAgain: () => void;
+  /** Starts a Zoom check of a recording source again. */
+  onCheckStore: () => void;
 }) {
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, an assigned source's to every reader of
@@ -313,8 +320,10 @@ function SourceRow({
   // Its sync stopped because Loom couldn't read what governs its documents.
   const reason = s.sync.status === "blocked" ? (s.sync.reason ?? "") : "";
   const stopped = BLOCKED_ACTION.get(reason);
-  // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
+  // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
+  // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
+  const storeLine = admin && s.kind === "recording" ? storeCheckRowLine(s.store_check, s.follow_store === true) : null;
   return (
     <li className="flex items-start gap-2 text-sm min-w-0" data-source={s.name}>
       <div className="min-w-0 flex-1">
@@ -460,6 +469,25 @@ function SourceRow({
                     : stopped === "rules"
                       ? RULE_WORDS.saveAgain
                       : "Check again"}
+                </Link>
+              </>
+            )}
+          </div>
+        )}
+        {storeLine && (
+          <div className="text-xs text-text-muted break-words">
+            {storeLine.text}
+            {storeLine.action && (
+              <>
+                {" "}
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  disabled={!idle}
+                  onClick={storeLine.action === "review" ? onSaveRetention : onCheckStore}
+                >
+                  {storeLine.action === "review" ? STORE_WORDS.review : STORE_WORDS.checkAgain}
                 </Link>
               </>
             )}
@@ -846,6 +874,21 @@ function ScopedSourcesList({
     reload();
   };
 
+  // A recording source's Zoom check that failed or went stale: another one starts.
+  const checkStore = (name: string) => {
+    setSourceRetention(id, name, { start_store_check: true }).then(
+      (out) => {
+        if (notApplied(out, ["start_store_check"]).length || !out.store_check) {
+          toast(STORE_WORDS.unsupported, "info");
+          return;
+        }
+        toast(`Loom is checking Zoom for ${name}. The row shows when the check is done.`, "ok");
+        reload();
+      },
+      (e: unknown) => toastError(`Couldn't start the Zoom check of ${name}`, e),
+    );
+  };
+
   // A source whose sync stopped because Loom couldn't read its legal holds or the words
   // kept out after erasures: a sync request checks again at the next turn.
   const checkAgain = (name: string) => {
@@ -977,6 +1020,7 @@ function ScopedSourcesList({
               onSaveRetention={() => setActing({ verb: "privacy", source: s })}
               onSaveRules={() => setActing({ verb: "privacy", source: s, rules: true })}
               onCheckAgain={() => checkAgain(s.name)}
+              onCheckStore={() => checkStore(s.name)}
             />
           ))}
         </ul>

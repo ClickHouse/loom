@@ -14,7 +14,7 @@ def _capture_reads(monkeypatch) -> tuple[list[tuple[str, str, str]], list[list[s
     its text and its query tag, and the names of each fence they take."""
     from contextlib import asynccontextmanager
 
-    from server.core import lease_writes
+    from server.core import lease_writes, pg
     from server.core.ch import current_query_tag
     from server.erasure.store import refusals
 
@@ -32,8 +32,12 @@ def _capture_reads(monkeypatch) -> tuple[list[tuple[str, str, str]], list[list[s
         fences.append(names)
         yield lambda uncertain: None
 
+    async def no_jobs(sql, *args):
+        return []  # the scope holds no extraction job (`refusals._record_jobs`)
+
     monkeypatch.setattr(refusals, "_default_client", CH)
     monkeypatch.setattr(lease_writes, "fenced_many", fenced)
+    monkeypatch.setattr(pg, "fetch", no_jobs)
     return read, fences
 
 
@@ -43,8 +47,8 @@ def _paged(read: list[tuple[str, str, str]]) -> list[str]:
 
 async def test_the_refusal_step_reads_history_but_not_the_delivered_tables(monkeypatch):
     """Under Postgres the refusal step drains the scope's fences and pages every source
-    but what a delivery writes: `memory.refusals.delivered` reads those, once nothing a
-    removed delivery sent can still land."""
+    but what a delivery or a content send writes: `memory.refusals.delivered` reads those,
+    once nothing a removed delivery or a content send in flight sent can still land."""
     from server.core import pg
     from server.erasure.store import refusals
 
@@ -55,6 +59,7 @@ async def test_the_refusal_step_reads_history_but_not_the_delivered_tables(monke
     assert len(fences) == 2  # each capture's drain
     others = {table for table, _ in refusals._sources()} - set(refusals._DELIVERED)
     assert set(_paged(read)) == others
+    assert not {"loom.memory_evidence", "loom.memory_chunks"} & set(_paged(read))
     assert {tag for *_, tag in read} == {"erasure.memory_refusals"}
 
 
@@ -87,7 +92,7 @@ async def test_the_delivered_capture_reads_only_the_delivered_tables_under_its_o
     monkeypatch,
 ):
     """The capture after `pg_memory.delete`'s wait takes no fence and reads only what a
-    delivery writes, tagged apart from the refusal step."""
+    delivery or a content send writes, tagged apart from the refusal step."""
     from server.erasure.store import refusals
 
     read, fences = _capture_reads(monkeypatch)
@@ -98,6 +103,8 @@ async def test_the_delivered_capture_reads_only_the_delivered_tables_under_its_o
         "loom.memory_versions",
         "loom.memory_embeddings",
         "loom.session_summaries",
+        "loom.memory_evidence",
+        "loom.memory_chunks",
     }
     assert {tag for *_, tag in read} == {"erasure.memory_refusals_delivered"}
 

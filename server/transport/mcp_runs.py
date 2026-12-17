@@ -9,13 +9,16 @@ import math
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core.background import TaskSet
 from server.core.ch import quota_key_var, set_query_tag, set_quota_key
 from server.core.naming import present
 from server.core.ttl_cache import TtlCache
 from server.tasks.domain.session_runs import ledger_subject, session_run_id
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 log = logging.getLogger(__name__)
 
@@ -104,6 +107,28 @@ class Caller:
 def subject_of(auth: Any) -> str:
     """The token's subject; "-" with no auth."""
     return str(getattr(auth, "subject", "") or "-")
+
+
+class CallerSession(NamedTuple):
+    """The key of a session's kept agent, its reading-rule mark and its claimed run's
+    check: the caller and the session id together. A session id is the client's choice,
+    so the same id under a token of another org claim or subject is another key."""
+
+    # The token's own org claim ("*" for a token of every org, "" for a token with none)
+    # and subject, as the token carries them. Both are "" with no verified token, so every
+    # such request is one caller, and no token is that caller: a token's subject is never
+    # empty (`verify_token` refuses one).
+    org: str
+    subject: str
+    # The `Mcp-Session-Id`; "" when the request names none.
+    session_id: str
+
+
+def caller_session(auth: AuthInfo | None, session_id: str | None) -> CallerSession:
+    """The caller's session a request names: the one place a `CallerSession` is built.
+    `auth` is the request's verified token, None when it has none."""
+    org, subject = ("", "") if auth is None else (auth.org, auth.subject)
+    return CallerSession(org, subject, session_id or "")
 
 
 @dataclass
@@ -386,8 +411,10 @@ __all__ = [
     "CHECK_INTERVAL_S",
     "SESSION_RUN_CAP",
     "Caller",
+    "CallerSession",
     "SessionRun",
     "addressed_home",
+    "caller_session",
     "close_session",
     "current",
     "drain_ledger_writes",

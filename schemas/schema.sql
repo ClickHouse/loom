@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 267 tables + 6 views + 26 materialized views.
+-- Counts: 269 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (267)
+-- Tables (269)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2967,7 +2967,8 @@ CREATE TABLE IF NOT EXISTS loom.erasure_hold_waits
     `state` LowCardinality(String),
     `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `finished_at` Nullable(DateTime64(3, 'UTC')),
-    `version` UInt64
+    `version` UInt64,
+    `decision_keys` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, erasure_id, source_uri)
@@ -2999,6 +3000,8 @@ CREATE TABLE IF NOT EXISTS loom.erasure_requests
     `census` String DEFAULT '',
     `mirror_marked` Bool DEFAULT false,
     `storage_clear_at` Nullable(DateTime) DEFAULT NULL,
+    `reference` String DEFAULT '',
+    `detail` String DEFAULT '',
     PROJECTION by_scope
     (
         SELECT
@@ -3369,7 +3372,9 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
     `resolution_kind` LowCardinality(String) DEFAULT '',
     `resolution_key` String DEFAULT '',
     `resolution_agent` LowCardinality(String) DEFAULT '',
-    `search` String DEFAULT ''
+    `search` String DEFAULT '',
+    `resolution_action` String DEFAULT '',
+    `remove_what` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, report_id)
@@ -6303,6 +6308,55 @@ CREATE TABLE IF NOT EXISTS loom.skills
 ENGINE = MergeTree
 ORDER BY (org, namespace, name, seq)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.speaker_erasure_items
+CREATE TABLE IF NOT EXISTS loom.speaker_erasure_items
+(
+    `org` LowCardinality(String),
+    `erasure_id` UUID,
+    `kind` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `key` String,
+    `value` String DEFAULT '',
+    `requested_at` DateTime,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, erasure_id, kind, namespace, key)
+TTL requested_at + toIntervalDay(90)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.speaker_suppressions
+CREATE TABLE IF NOT EXISTS loom.speaker_suppressions
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `entry_id` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `erasure_id` UUID,
+    `reference` String DEFAULT '',
+    `email_sha256` Array(String),
+    `slack_id_sha256` Array(String),
+    `name_sha256` Array(String),
+    `title_token_sha256` Array(String),
+    `retitled_sha256` Array(String) DEFAULT [],
+    `selected` Map(String, Array(String)) DEFAULT map(),
+    `kept_titles` Array(String) DEFAULT [],
+    `decision_reach` Array(String) DEFAULT [],
+    `include_naming_decisions` UInt8 DEFAULT 0,
+    `retitle_later` UInt8 DEFAULT 0,
+    `counts` String DEFAULT '{}',
+    `state` LowCardinality(String),
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `removed_by` String DEFAULT '',
+    `removed_at` Nullable(DateTime64(3, 'UTC')),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, entry_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.sql_access
 CREATE TABLE IF NOT EXISTS loom.sql_access

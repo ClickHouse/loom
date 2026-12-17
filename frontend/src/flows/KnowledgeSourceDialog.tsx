@@ -59,6 +59,7 @@ import {
   credentialLabel,
   emptyAssignmentDraft,
   emptySourceForm,
+  formFollowStore,
   KIND_FORM,
   KIND_OPTIONS,
   MEMBERS_NOTIFIED_NOT_APPLIED,
@@ -72,6 +73,7 @@ import {
   retireRetentionLines,
   sharedOnlyKind,
   slackFormChange,
+  STORE_WORDS,
   slackRefusalLines,
   sourceFormFingerprint,
   sourceFormProblems,
@@ -438,6 +440,17 @@ function SourceRegistration({
   const slack = form.kind === "slack";
   const attested = !slack || (form.membersNotified && !!checked?.notice);
 
+  // After an add that asked to delete what Zoom deleted: the source read back, and a note
+  // when it does not, after the dialog closed. A failed read says nothing.
+  const followStoreRead = async (name: string) => {
+    try {
+      const d = await inspectKnowledgeSource({ org, namespace }, name);
+      if (d.follow_store !== true) toast(STORE_WORDS.notApplied, "info");
+    } catch {
+      // the row shows the source as it is
+    }
+  };
+
   const run = async (dryRun: boolean) => {
     // An add reads every account but the connected one as a shared credential: nothing of
     // a worker subject's connection is sent as one.
@@ -514,6 +527,9 @@ function SourceRegistration({
         // A server a release behind adds the source without the retention it was sent: it
         // keeps every document, and nothing says the retention was saved.
         if (notApplied(out, ["retention"]).length) toast(RETENTION_NOT_APPLIED, "info");
+        // A server a release behind drops `retention.follow_store` without naming it (it is
+        // nested): the reloaded source says whether it follows Zoom's deletions.
+        else if (formFollowStore(form)) void followStoreRead(out.name);
         onOpenChange(false);
       }
     } catch (e) {

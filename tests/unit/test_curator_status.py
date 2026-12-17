@@ -463,15 +463,17 @@ def _store(
     citing: list[dict[str, Any]] | None = None,
     heads: dict[str, HeadState] | Exception | None = None,
     open_reports: tuple[int, int, int] | Exception = (0, 0, 0),
+    open_removals: int = 0,
     oldest: datetime | None = None,
     targets: list[ReportedTarget] | Exception | None = None,
     kept: list[Any] | Exception | None = None,
 ) -> list[str]:
     """Answer the handler's reads from lists: `open_reports` as the namespace's open
-    reports that are missing knowledge, incorrect and outdated, filed since `oldest`, or
-    the error the count read raises, and `targets` as the memory rows and documents the
-    open incorrect and outdated reports are about, most reports first (`_reported`), or
-    the error the target read raises. Returns the report reads made, in the order they
+    reports that are missing knowledge, incorrect and outdated, and `open_removals` as its
+    open removal requests, filed since `oldest`, or the error the count read raises, and
+    `targets` as the memory rows and documents the open incorrect and outdated reports
+    are about, most reports first (`_reported`), or the error the target read raises.
+    Returns the report reads made, in the order they
     started. `decided` as the proposals accepted and rejected in the last 7 days, then
     in the last 30; `passes` and `requests` as the pass rows and the request rows the
     lookback of the stored opinions reads, each newest first (`_opined`), and
@@ -643,7 +645,7 @@ def _store(
         report_reads.append("counts")
         if isinstance(open_reports, Exception):
             raise open_reports
-        return OpenReportCounts(*open_reports, oldest)
+        return OpenReportCounts(*open_reports, open_removals, oldest)
 
     async def reported_targets(org: str, ns: str, cap: int) -> ReportedTargets:
         assert (org, ns, cap) == (ORG, NS, store.SCAN_CAP)
@@ -886,6 +888,7 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
                 "missing": 0,
                 "incorrect": 0,
                 "outdated": 0,
+                "remove": 0,
                 "oldest_at": None,
                 "documents": [],
                 "not_listed": 0,
@@ -2381,6 +2384,7 @@ NO_REPORTS = {
     "missing": 0,
     "incorrect": 0,
     "outdated": 0,
+    "remove": 0,
     "oldest_at": None,
     "documents": [],
     "not_listed": 0,
@@ -2396,12 +2400,14 @@ async def test_a_memory_with_an_open_report_is_flagged_problem_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the code, the title, the newest report's id, the count of open
-    reports or the guarded write is missing from the finding, or when the open reports
-    are not counted by kind with the time the oldest was filed."""
+    reports or the guarded write is missing from the finding, or when the open reports,
+    removal requests included, are not counted by kind with the time the oldest was
+    filed."""
     _store(
         monkeypatch,
         rows=[_row(1, "refund-window")],
         open_reports=(0, 1, 1),
+        open_removals=2,
         oldest=FILED,
         targets=[_reported("refund-window", 2, "r-9")],
     )
@@ -2425,6 +2431,7 @@ async def test_a_memory_with_an_open_report_is_flagged_problem_reported(
     assert flagged.reports.model_dump() == NO_REPORTS | {
         "incorrect": 1,
         "outdated": 1,
+        "remove": 2,
         "oldest_at": "2026-01-05T09:30:00.123Z",
     }
 

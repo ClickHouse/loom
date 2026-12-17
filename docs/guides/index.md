@@ -12,6 +12,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 ## Connect and grant access
 
 - [Connect an agent](../getting-started/connect-a-coding-agent.md) through a plugin or MCP.
+- [Best memory MCP server for coding agents in 2026](best-memory-mcp-server-for-coding-agents.md).
+- [Share memory across Claude Code, Codex and Cursor](shared-memory-claude-code-codex-cursor.md) on one self-hosted MCP server.
 - [Add ClickHouse Loom to AGENTS.md and CLAUDE.md](../features/integrations/agent-instructions.md).
   Paste the block a repository's instruction file should carry.
 - [Set up tokens and grants](tokens-and-grants.md) for the namespaces each client needs.
@@ -95,6 +97,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   Differences, where the other tool fits, and the sources.
 - [Mem0 alternatives for coding agents](mem0-alternatives.md).
   Tools a coding agent can use instead of Mem0, and where Mem0 still fits.
+- [claude-mem alternatives for coding agents](claude-mem-alternatives.md).
+  Tools to use when memory must be shared by a team or checked against the code, and when claude-mem still fits.
 - The [measured fixture](self-hosted-memory-setups.md)
   runs one handoff, source change and audit across Git instructions, a file-backed MCP server and ClickHouse Loom.
 - [Choose AI software factory tools](software-factory-tools.md). Run a pilot on one

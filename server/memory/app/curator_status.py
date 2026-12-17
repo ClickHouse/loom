@@ -552,6 +552,7 @@ async def _reported(org: str, ns: str, limit: int) -> tuple[list[_Listed], Curat
         missing=counts.missing,
         incorrect=counts.incorrect,
         outdated=counts.outdated,
+        remove=counts.remove,
         oldest_at=None if counts.oldest_at is None else _at(counts.oldest_at),
     )
     if found.filled:

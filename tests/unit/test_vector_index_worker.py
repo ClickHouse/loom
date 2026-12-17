@@ -1527,6 +1527,21 @@ def _counted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return reasons
 
 
+async def test_a_build_begun_on_a_restore_reset_is_counted_as_a_restore(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom reconcile` asks every document index to be built again with the reason
+    `restore`: the build that answers counts itself under it."""
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(reset=5)
+    ch._row(SCOPE).update(reset=9, reset_reason=vi.RESET_RESTORE)
+    await build.run_once()
+    assert ch.written()[0] == vi.BUILDING
+    assert reasons == [vi.RESET_RESTORE]
+
+
 async def test_a_purge_request_newer_than_the_build_rebuilds_at_the_audit(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

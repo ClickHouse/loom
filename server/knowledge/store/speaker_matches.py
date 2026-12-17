@@ -406,6 +406,72 @@ async def titles_naming_org(
     return out
 
 
+# S6: heads, live or deleted, whose map at the head's revision names one of a person's
+# hashed keys (`person_hash`): what a speaker saga finds beyond the preview's selection.
+# The kind is inside the hashed string, so a name key never matches an email hash. Under
+# the Postgres authority a head ClickHouse is still owed matches no `d` row: the caller adds
+# it from `owed_heads`. (revision, version): a map rewritten at the same revision leaves two
+# unmerged rows of one revision until the merge; the later version is the map, as FINAL
+# would read it.
+MATCHING_BY_HASH = """SELECT t.source_uri AS source_uri, t.revision AS revision,
+       arrayExists((k, h) -> startsWith(k, 'email:') AND has({emails:Array(String)}, h),
+                   t.keys, t.hashes) AS by_email,
+       arrayExists((k, h) -> startsWith(k, 'slack_id:') AND has({slack:Array(String)}, h),
+                   t.keys, t.hashes) AS by_slack,
+       arrayExists((k, h) -> startsWith(k, 'name:') AND has({names:Array(String)}, h),
+                   t.keys, t.hashes) AS by_name
+FROM (
+    SELECT source_uri, head_revision AS revision, keys,
+           arrayMap(k -> lower(hex(SHA256(concat({p:String}, k)))), keys) AS hashes
+    FROM (
+        SELECT source_uri, max(revision) AS head_revision,
+               argMax(speaker_keys, (revision, version)) AS keys
+        FROM loom.discussion_turns
+        WHERE org = {org:String} AND namespace = {ns:String}
+        GROUP BY source_uri
+    )
+) AS t
+INNER JOIN (
+    SELECT source_uri, revision FROM loom.documents FINAL
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND (superseded_at IS NOT NULL) = {deleted:Bool}
+) AS d ON d.source_uri = t.source_uri AND d.revision = t.revision
+WHERE if({name_only:Bool}, by_name AND NOT by_email AND NOT by_slack, by_email OR by_slack)
+ORDER BY t.source_uri LIMIT {limit:UInt32}"""
+
+
+async def matching_by_hash(
+    org: str,
+    ns: str,
+    *,
+    prefix: str,
+    emails: Collection[str],
+    slack_ids: Collection[str],
+    names: Collection[str],
+    name_only: bool,
+    deleted: bool,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, int]]:
+    """S6: (source_uri, revision) of the heads whose map names the person by email or
+    Slack id, or (`name_only`) by a name alone. `prefix` is `person_hash.key_prefix`."""
+    if not (emails or slack_ids or names):
+        return []
+    params = {
+        "org": org,
+        "ns": ns,
+        "p": prefix,
+        "emails": sorted(emails),
+        "slack": sorted(slack_ids),
+        "names": sorted(names),
+        "name_only": name_only,
+        "deleted": deleted,
+        "limit": limit,
+    }
+    rows = await _client(ch).query_all(MATCHING_BY_HASH, params)
+    return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
+
+
 async def owed_map_keys(
     org: str, ns: str, pairs: Sequence[tuple[str, int]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, int], tuple[str, ...]]:
@@ -428,6 +494,7 @@ __all__ = [
     "DELETED_CANDIDATE_URIS",
     "DISCUSSION_NAMESPACES",
     "LABEL_COUNTS",
+    "MATCHING_BY_HASH",
     "NAMESPACES_MATCHING",
     "OWED_MAP_KEYS",
     "PENDING_URIS",
@@ -443,6 +510,7 @@ __all__ = [
     "deleted_candidate_uris",
     "discussion_namespaces",
     "label_counts",
+    "matching_by_hash",
     "namespaces_matching",
     "owed_map_keys",
     "pending_uris",

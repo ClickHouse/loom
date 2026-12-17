@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core.invisible_chars import json_literal
 from server.memory.api.models_loom_search import SearchOutput
 from server.memory.domain.use_guidance import guidance_for_row
 from server.operations import read_projection
@@ -23,6 +24,7 @@ from server.transport.lean_results import (
     lean_result,
     lean_search_result,
 )
+from server.transport.mcp_runs import caller_session
 
 # A representative loom_search payload, cut down: two fact hits, one episodic chunk, the reader paragraph, the
 # retrieval accounting. The answer is one word.
@@ -260,6 +262,28 @@ def test_both_return_sites_go_through_the_trim() -> None:
     )
 
 
+def _served(
+    monkeypatch: pytest.MonkeyPatch, op_name: str, arguments: dict[str, Any], result: Any
+) -> dict[str, Any]:
+    """The `tools/call` result an admitted call of `op_name` answers with for `result`,
+    its post-handler rows not written."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates, post_rows
+
+    async def no_rows(op: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(post_rows, "post_handler_rows", no_rows)
+    op = OPERATIONS_BY_NAME[op_name]
+    org, namespace = arguments["org"], arguments["namespace"]
+    target = gates.authz_target(op, org=org, namespace=namespace, auth=None)
+    call = mcp_call._AdmittedCall(
+        1, op, op.input_model(**arguments), arguments, None, "req-1", "", namespace, org, target
+    )
+    reply = asyncio.run(mcp_outcome._success_response(call, result, 0, (None, None), None))
+    return reply["result"]
+
+
 def test_a_by_name_search_that_found_nothing_carries_no_request_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -268,23 +292,10 @@ def test_a_by_name_search_that_found_nothing_carries_no_request_id(
     output as HTTP returns it and files no report, so the id would reach no client that
     can name it. A `knowledge.search` called by name on another listing gets the lean
     shape of every by-name op, which carries none."""
-    from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport import gates, post_rows
-
-    async def no_rows(op: Any, **kw: Any) -> None:
-        return None
-
-    monkeypatch.setattr(post_rows, "post_handler_rows", no_rows)
 
     def served(op_name: str, result: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        op = OPERATIONS_BY_NAME[op_name]
         arguments = {"org": "acme", "namespace": "team", "query": "freeze"}
-        target = gates.authz_target(op, org="acme", namespace="team", auth=None)
-        call = mcp_call._AdmittedCall(
-            1, op, op.input_model(**arguments), arguments, None, "req-1", "", "team", "acme", target
-        )
-        reply = asyncio.run(mcp_outcome._success_response(call, result, 0, (None, None), None))
-        answer = reply["result"]
+        answer = _served(monkeypatch, op_name, arguments, result)
         return json.loads(answer["content"][0]["text"]), answer["structuredContent"]
 
     hit = {"memory_key": "k", "content_excerpt": "text", "rank_score": 0.9}
@@ -481,7 +492,59 @@ def test_tool_text_starts_with_the_coverage_sentence() -> None:
     assert summary == full["coverage"]["summary"] and summary
     assert json.loads(body) == full
     today = {"found": True, "value": "v"}
-    assert tool_text(MemoryGetOutput, today) == json.dumps(today)
+    assert tool_text(MemoryGetOutput, today) == json_literal(today)
+
+
+def test_tool_text_writes_non_ascii_text_as_itself() -> None:
+    """Fails when the text block writes a non-ASCII character as a `\\uXXXX` escape (six
+    characters for one, twelve past U+FFFF), when a character that renders as nothing or
+    breaks a line (U+007F, U+0085, U+2028) reaches the model raw, or when a value JSON has
+    no type for stops the answer."""
+    from server.transport.lean_results import tool_text
+
+    assert tool_text(None, {"value": "デプロイ"}) == '{"value": "デプロイ"}'
+    hidden = {"value": "a\u202eb\U000e0041c\u2028d\x7fe\x85f"}
+    assert tool_text(None, hidden) == (
+        '{"value": "a\\u202eb\\udb40\\udc41c\\u2028d\\u007fe\\u0085f"}'
+    )
+    at = datetime(2030, 3, 1, tzinfo=UTC)
+    assert tool_text(None, {"at": at}) == '{"at": "2030-03-01 00:00:00+00:00"}'
+
+
+def test_a_memory_get_answer_over_mcp_writes_its_value_as_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the text block of a `tools/call` answer escapes the non-ASCII text that
+    `structuredContent` carries as itself, or no longer parses to it."""
+    from server.memory.api.models_crud import MemoryGetOutput
+
+    value = "デプロイは火曜と木曜のみ"
+    arguments = {
+        "org": "acme",
+        "namespace": "acme",
+        "agent": "deployer",
+        "memory_key": "deploy_window",
+    }
+    result = MemoryGetOutput(found=True, memory_key="deploy_window", value=value)
+    answer = _served(monkeypatch, "memory.get", arguments, result)
+    text = answer["content"][0]["text"]
+    assert value in text and "\\u" not in text
+    assert answer["structuredContent"]["value"] == value
+    assert json.loads(text) == answer["structuredContent"]
+
+
+def test_a_loom_op_answer_writes_non_ascii_text_as_itself() -> None:
+    """Fails when the text block of a `loom_op` answer or refusal escapes non-ASCII text."""
+    from server.transport.mcp_op import _result
+
+    refused = {"error": "no op 'mémoire.get' reachable here", "code": "UNKNOWN_OP"}
+    for out, said in (
+        (_result(1, {"value": "デプロイ"}), "デプロイ"),
+        (_result(1, refused, error=True), "mémoire.get"),
+    ):
+        text = out["result"]["content"][0]["text"]
+        assert said in text and "\\u" not in text
+        assert json.loads(text) == out["result"]["structuredContent"]
 
 
 def test_lean_keeps_item_times_on_list_entries() -> None:
@@ -587,7 +650,9 @@ def test_search_text_starts_with_coverage_sentence() -> None:
     sentence, which names the namespace and that only it was searched; with no time
     field the text starts as before."""
     full = _past_search()
-    answer = mcp_tools.search_answer(copy.deepcopy(full), {"query": "plan"}, "team", "")
+    answer = mcp_tools.search_answer(
+        copy.deepcopy(full), {"query": "plan"}, "team", caller_session(None, "")
+    )
     text = answer["content"][0]["text"]
     summary = full["coverage"]["summary"]
     assert text.startswith(summary) and "namespace team" in summary
@@ -595,7 +660,8 @@ def test_search_text_starts_with_coverage_sentence() -> None:
     assert answer["structuredContent"]["coverage"] == full["coverage"]
     today = SearchOutput().model_dump(mode="json")
     assert "coverage" not in today
-    text = mcp_tools.search_answer(today, {"query": "plan"}, "team", "")["content"][0]["text"]
+    answer = mcp_tools.search_answer(today, {"query": "plan"}, "team", caller_session(None, ""))
+    text = answer["content"][0]["text"]
     assert text.startswith("loom_search 'plan':")
 
 

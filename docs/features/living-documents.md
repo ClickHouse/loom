@@ -588,11 +588,21 @@ follows marks it.
 ## Resting on decisions
 
 A document rests on a decision of Loom's memory (a `decision:<hex>` key) through a
-`rests_on` link. A change to such a decision marks the document: a document-level mark
-with `cause: "decision"`, one part per changed decision, which the stale list counts as
-`possibly_stale`. A stale list with `cause: "decision"` keeps the documents with such a
-mark, and `rests_on` lists the documents that rest on one decision
+`rests_on` link. A change to such a decision marks the document within a minute: a
+document-level mark with `cause: "decision"`, one part per changed decision, which the
+stale list counts as `possibly_stale`. A stale list with `cause: "decision"` keeps the
+documents with such a mark, and `rests_on` lists the documents that rest on one decision
 ([the stale list](#the-stale-list)).
+
+A decision is changed for a document when it is superseded (by `decision.record`
+`supersedes` or by a resolved conflict), withdrawn, expired (its `valid_to` passed, with no write), revised (its
+outcome, reasoning or alternatives changed) or given an outcome
+(`decision.outcome`). A tag edit, a pin, a verification, the same text recorded again and
+a proposal decided with the same text change nothing a document says, and mark nothing.
+The `doc_decision_links` worker writes these marks, every
+`LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` (20 by default) while
+`LOOM_CODE_DOC_ANCHORS_ENABLED` is on; a change that reaches the store more than ten
+minutes after it was made marks at the worker's daily sweep.
 
 ### Naming the decisions
 
@@ -772,7 +782,11 @@ A part also closes `decision_dropped` when the document no longer names its deci
 `rests_on` links; one whose frontmatter Loom cannot read keeps the links, the marks
 and the warnings of its keys), `decision_returned` when the decision is back as the
 document last saw it, and `decision_gone` when the decision holds no row: erased or
-removed for privacy. The stale history words the last two in the part's `note`:
+removed for privacy. An erasure of the decision's namespace, or of its only writer, and a
+privacy removal also take the decision's address out of the marks of every document that
+rested on it, open or closed: the part's key reads `erased:<n>`. A document keeps it when
+its link to a user's only decision ended more than seven days before that user's erasure.
+The stale history words the last two in the part's `note`:
 `Decision removed: it was erased or removed for privacy; the part closed.` and
 `Decision back: "<scenario>" is again as this document last saw it; the part closed.`
 
@@ -1071,7 +1085,16 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   from other documents has one callout for the document level, with the server's note on
   its sources and **View source**, which opens its first changed source the caller reads.
   A link with `?doc=<source_uri>&mark=<mark_id>` opens the document with focus on that
-  mark's callout.
+  mark's callout. A decision mark's callout lists each changed decision the caller reads
+  as its scenario and change (`· superseded by <scenario>`, `· revised`,
+  `· outcome recorded: it worked`, `· withdrawn`, `· expired`), cut at 40 characters with
+  the whole line as its tooltip and its screen-reader text, and **Open decision:
+  <scenario>**, which opens the decision in the Memories drawer. It shows two and **Show
+  all** for the rest, and counts the decisions the caller cannot read
+  (`1 decision you can't read changed.`) with the mark's `cannot_check_note`, naming none
+  of them or how they changed.
+  When the decisions could not be read just now, it says so with **Retry**, which reads
+  the document again, and moves the focus back to the callout once they are read.
 - **Still accurate.** The dialog lists every open part the confirm closes, with its
   state and kind of change, and requires a note. It sends `knowledge.update_metadata`
   with `confirm` at the mark's `latest_commit`, the revision read and
@@ -1083,11 +1106,28 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   **Reload**, as a Library write does. When every open part is missing or unresolved,
   **Ignore the missing anchors** takes its place and lists the anchors it mutes. A caller
   who cannot read the change sees the mark's `cannot_check_note` instead. A known viewer
-  of the namespace sees these controls disabled with the writer role they need.
+  of the namespace sees these controls disabled with the writer role they need. On a
+  decision mark, **Still accurate** shows while one of its decisions is readable, and is
+  disabled while the decisions could not be read. Its dialog lists each readable decision
+  with its whole scenario and change, says what the document keeps resting on for a
+  superseded or withdrawn one, counts the decisions it leaves open (one the caller cannot
+  read, or one that could not be read just now), and sends one `seen_decision` per
+  readable decision at its `version_now`. When a decision changed again since, the dialog
+  shows the server's line as sent with **Reload the document**, and any close reads the
+  mark again. While the mark read again still names the older version, the callout says
+  it is still being updated to the decision's latest version, with **Retry** in place of
+  **Still accurate**.
 - **Panels.** Under the text, **Open outdated reports (n)** lists the first 20 of the
   document's open `outdated` reports, each linking to the Review queue, and counts them
   as 20+ when more are open (**Your open outdated reports** for someone who does not
-  administer the namespace, who sees only their own). **Covers** lists each anchor with
+  administer the namespace, who sees only their own). **Rests on**, read-only, lists each
+  decision the frontmatter names with its key, its scenario when the caller reads it,
+  **Undecided** for one not yet chosen, and its state as
+  [the Rests on list](#the-rests-on-list) words it; a changed one ends with **see Possibly
+  stale**, which moves the focus to the decision mark's callout, and a decision the caller
+  cannot read shows no key. A document Loom holds the text of adds
+  `Set by decisions: in this document's frontmatter.`, and when the decisions could not be
+  read just now the panel offers **Retry**. **Covers** lists each anchor with
   its channel, what it resolved to, its state and whether it tracks code changes, then
   the anchor warnings. When the document's scope names a repository, the caller reads
   every repository of that scope, and no wider switch (the repository, an excluded path,
@@ -1115,9 +1155,12 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   the server refuses is marked in the list. A list holding a document the person cannot
   read is shown read-only and not saved, as sending it without that document would end
   its link.
-- **Writes.** After a text write through **Add document**, the anchor warnings and the
-  link warnings the write answered are shown as served, and so are the frontmatter values
-  not served as properties.
+- **Writes.** After a text write through **Add document** or **Replace…**, the anchor,
+  link and decision warnings the write answered are shown as served, and so are the
+  frontmatter values not served as properties. In **Upload a file**, one Markdown file
+  whose frontmatter names `decisions:` gets a line saying an upload stores frontmatter as
+  text and links no decision, with **Paste its text instead**, which moves the file's text
+  to **Paste text** so the write links its decisions.
 
 ### Elsewhere in the dashboard
 
@@ -1141,13 +1184,17 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
 ### Repositories
 
 On a repository whose Markdown files are documents, the card's **Documents** panel lists
-each file with its trust word and its anchor warnings. A file opens with its callouts,
-and **Fix in** opens the file. Above the files are the repository's check state as the
-server words it and its open marks over the last 30 days, drawn as a line with a table
-of the days. **Possibly stale, by commit** groups the marks on this repository's code by
+each file with its trust word and its anchor and decision warnings. A file opens with its
+callouts, and **Fix in** opens the file. Above the files are the repository's check state
+as the server words it and its open marks over the last 30 days, drawn as a line with a
+table of the days. **Possibly stale** groups the marks on this repository's code by
 the commit that changed it, oldest mark first. A mark served with no commit, as one
 whose change the caller cannot read is, is listed under **Commit not shown**, with its
-`cannot_check_note`. The documents' built-from marks follow under **Built from a source**.
+`cannot_check_note`. Decision marks follow under **A decision it rests on changed**, each
+document with its note, its decisions as its callout lists them and its own **Still
+accurate**, which confirms the versions that document's mark shows; a confirm or a
+**Retry** reads the list again and moves the focus to the heading. The documents'
+built-from marks come last under **Built from a source**.
 A commit's group offers **Still accurate for every moved section of this commit** and
 **Confirm all back to anchored text (n)** for the sections whose code came back, each
 confirming every section at that commit; the other groups offer no action. A group

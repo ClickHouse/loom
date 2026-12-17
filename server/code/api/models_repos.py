@@ -8,7 +8,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.api.models_status import CodeTierHealth
+from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.repo_documents import BodyMarks
+from server.code.domain.pr_decisions import ReadBackCause
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.erasure.api.erasure import NAMESPACE_LIST_MAX
 from server.operations.read_projection import ProjectedRow
@@ -35,7 +37,7 @@ class CodeReposInput(_CodeIdentity):
     # read instead of one per configured repository. Matched as owner/name,
     # case-insensitive, with a URL, `.git` or trailing slash tolerated. Empty keeps the
     # full listing.
-    repo: str = Field(default="", max_length=256)
+    repo: RepoReference = Field(default="", max_length=256)
     # The checkout's remotes as ordered candidates (origin, upstream, then the rest;
     # each owner/name or a URL, as `repo`). The first candidate with an indexed entry
     # the caller reads wins; when none has one, a candidate that is a GitHub fork is
@@ -43,7 +45,7 @@ class CodeReposInput(_CodeIdentity):
     # that names it (a github.com URL or `github.com/owner/name`, not a bare owner/name),
     # and only with LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED on. The answer rows then say
     # how they matched (`matched_via`).
-    repos: list[str] = Field(default_factory=list, max_length=8)
+    repos: list[RepoReference] = Field(default_factory=list, max_length=8)
     # The output fields the caller reads (a whitelist resolved against the row model; an
     # unknown name is a 422); unset, every field. `namespace`, `tier_health`, `groups`,
     # `default_branch`, `documents` and `pr_decisions` are always returned. Every list
@@ -104,6 +106,8 @@ class CodeRepoDocuments(BaseModel):
 class CodeRepoPrDecisionsEffects(BaseModel):
     # What decision offers do for this repository when on, and what off changes, one sentence.
     offers: str = ""
+    # What read-back does for this repository when on, with its daily limits, one sentence.
+    read_back: str = ""
 
 
 class CodeRepoPrDecisions(BaseModel):
@@ -113,8 +117,18 @@ class CodeRepoPrDecisions(BaseModel):
     namespace: str
     # Whether coding agents are offered decisions blocks and `loom pr decisions` prints one.
     offers: bool = True
+    # Whether the descriptions of merged PRs are read for decisions.
+    read_back: bool = False
+    # When read-back was last turned on, ISO-8601 UTC to the millisecond; the PRs merged
+    # since are read. Empty while it is off.
+    read_back_since: str = ""
     # Each switch's effect sentence, worded for the repository's forge.
     effects: CodeRepoPrDecisionsEffects = Field(default_factory=CodeRepoPrDecisionsEffects)
+    # Why read-back cannot take effect, on or off: every cause that holds, in the order
+    # forge_unsupported, pr_history_off, awaiting_first_index, no_model.
+    inactive_because: list[ReadBackCause] = Field(default_factory=list)
+    # The sentence for each of `inactive_because`, index for index.
+    inactive_lines: list[str] = Field(default_factory=list)
     # Live undecided trunk decisions read back from merged PRs; null when the count could
     # not be read.
     undecided: int | None = None
@@ -286,8 +300,8 @@ class CodeRepoAddInput(BaseModel):
     exclude_generated: bool = True
     # The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go,
     # tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject →
-    # python, a root pom.xml → jvm)
-    scip_producer: Literal["", "go", "typescript", "clang", "python"] = ""
+    # python, a root pom.xml, Gradle build or settings file, or build.sbt → jvm)
+    scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] = ""
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity and paths; per-branch refusals come
     # back in `skipped`, never undoing the ones registered.
@@ -512,15 +526,19 @@ class CodeRepoSetDocumentsOutput(BaseModel):
 
 
 class CodeRepoSetPrDecisionsInput(BaseModel):
-    """A maintainer turns decision offers on or off for one repository. `namespace` is the
-    repository's trunk code namespace; `code.repos` names it in `pr_decisions.namespace`.
-    Off, `decision.pr_block` answers no block for the repository's PRs."""
+    """A maintainer turns decision offers or read-back on or off for one repository.
+    `namespace` is the repository's trunk code namespace; `code.repos` names it in
+    `pr_decisions.namespace`. Offers off, `decision.pr_block` answers no block for the
+    repository's PRs; read-back on, each PR merged from then on is read for decisions."""
 
     org: str
     namespace: str
     # True offers decisions blocks for this repository's PRs; false stops; null keeps the
     # stored value.
     offers: bool | None = None
+    # True reads the description of each PR merged from now on for decisions; false stops;
+    # null keeps the stored value.
+    read_back: bool | None = None
 
 
 class CodeRepoSetPrDecisionsOutput(BaseModel):
@@ -530,8 +548,19 @@ class CodeRepoSetPrDecisionsOutput(BaseModel):
     offers: bool
     # Whether offers were on before this call.
     previous_offers: bool
+    # Whether read-back is on, as stored.
+    read_back: bool
+    # Whether read-back was on before this call.
+    previous_read_back: bool
+    # When read-back was last turned on, ISO-8601 UTC to the millisecond; empty while it
+    # is off.
+    read_back_since: str = ""
     # Each switch's effect sentence.
     effects: CodeRepoPrDecisionsEffects
+    # Why read-back cannot take effect while it is on; empty while it is off.
+    inactive_because: list[ReadBackCause] = Field(default_factory=list)
+    # The sentence for each of `inactive_because`, index for index.
+    inactive_lines: list[str] = Field(default_factory=list)
     # When the switches were last set, ISO-8601 UTC to the millisecond: this call's time
     # when it changed them, else the stored one (empty before the first set).
     set_at: str = ""

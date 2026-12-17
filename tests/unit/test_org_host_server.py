@@ -886,6 +886,7 @@ CENSUS = {
     "server/core/cell.py:fingerprint_for": "d",
     "server/core/cell.py:settings_problem": "d",
     "server/transport/mcp_auth.py:_oauth_challenge_header": "b",
+    "server/transport/mcp_server_card.py:server_card_route": "b",
     "server/cli/sso.py:_run": "c",
     "server/clients/connected_oauth.py:__post_init__": "d",
     "server/clients/connected_oauth.py:redirect_uri": "c",

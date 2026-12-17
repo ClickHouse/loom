@@ -183,6 +183,8 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "erasure.status",
         "erasure.list",
         "erasure.speaker_preview",  # a speaker's words in every user's meetings and chats
+        "erasure.suppressions_list",  # an entry keeps a person out of every user's writes
+        "erasure.suppressions_remove",
         "audit.list",
         "cost.agent_summary",
         "agents.connected",
@@ -318,6 +320,8 @@ _ACTS_AS_A_USER = [
     "memory.outcome",
     "memory.pin",
     "memory.set",
+    # A set-aside changes the caller's own rows: unresolved, it would act as user '-'.
+    "memory.set_aside",
     "memory.set_from_messages",
     "memory.touch",
     "memory.unlock",
@@ -386,16 +390,23 @@ def test_the_gate_refuses_an_unpinned_own_user_token_on_an_unscoped_op() -> None
 def _readers() -> list[Any]:
     from server.memory.app import curation, profile_search
     from server.memory.store import (
+        code_links,
         conflicts,
         definition_claims,
+        event_refs,
         history,
         reads,
+        scope_ended,
         session_briefs,
         worklist,
     )
     from server.tasks.store import runs
 
     return [
+        code_links.heads_by_identity,
+        code_links.served_heads,
+        event_refs.cued_in_namespace,
+        event_refs.has_cued_refs,
         worklist.ranked,
         reads.live_tally,
         reads.identity_tally,
@@ -417,6 +428,9 @@ def _readers() -> list[Any]:
         session_briefs.listing,
         curation.fetch_timeline,
         profile_search.search_profile,
+        scope_ended.session_runs,
+        scope_ended.scoped_lines,
+        scope_ended.own_scoped_rows,
     ]
 
 
@@ -526,6 +540,62 @@ async def test_the_worklist_ranking_bounds_both_reads_of_memory() -> None:
     ch = _CH()
     await worklist.ranked("o", "n", date(2026, 1, 1), 5, scope=WHOLE_NAMESPACE, ch=ch)
     assert "scope_uid" not in ch.calls[0][0]
+
+
+async def test_the_out_of_date_reads_carry_the_scope() -> None:
+    """The refs of a namespace, whether it holds one, and the heads they name: each binds
+    the user under `own_user`, the session too under `own_session`, and neither over the
+    whole namespace."""
+    from server.memory.store import code_links, event_refs
+
+    memory = ("n", "a", "u1", "s1", "k", "00000000-0000-0000-0000-000000000001")
+
+    async def reads(scope: ReadFilters) -> _CH:
+        ch = _CH()
+        await event_refs.cued_in_namespace("o", "n", scope=scope, cns="code-w", ch=ch)
+        await event_refs.cued_in_namespace("o", "n", scope=scope, keys=["k"], ch=ch)
+        await event_refs.has_cued_refs("o", "n", ["code-w"], scope=scope, ch=ch)
+        await code_links.heads_by_identity("o", [memory], scope=scope, ch=ch)
+        assert len(ch.calls) == 4
+        return ch
+
+    own_user = await reads(U1)
+    _bound_to_u1(own_user)
+    assert not any("scope_sid" in sql or "scope_sid" in p for sql, p in own_user.calls)
+    own_session = await reads(S1)
+    _bound_to_u1(own_session)
+    assert all(
+        "session_id = {scope_sid:String}" in sql and p["scope_sid"] == "s1"
+        for sql, p in own_session.calls
+    )
+    whole = await reads(WHOLE_NAMESPACE)
+    assert not any("scope_" in sql or "scope_uid" in p for sql, p in whole.calls)
+
+
+async def test_the_heads_read_by_key_carries_the_scope() -> None:
+    """The served heads stored under a (namespace, key) pair: the read binds the user
+    under `own_user`, the session too under `own_session`, and over the whole namespace
+    its statement ends with the status predicate and takes the org and the keys alone."""
+    from server.memory.store import code_links
+
+    async def read(scope: ReadFilters) -> tuple[str, dict[str, Any]]:
+        ch = _CH()
+        await code_links.served_heads("o", [("n", "k")], scope=scope, ch=ch)
+        ((sql, params),) = ch.calls
+        return sql, params
+
+    served = "AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')"
+    sql, params = await read(U1)
+    assert sql.endswith(served + " AND user_id = {scope_uid:String}")
+    assert params["scope_uid"] == "u1" and "scope_sid" not in params
+    sql, params = await read(S1)
+    assert sql.endswith(
+        served + " AND user_id = {scope_uid:String} AND session_id = {scope_sid:String}"
+    )
+    assert (params["scope_uid"], params["scope_sid"]) == ("u1", "s1")
+    sql, params = await read(WHOLE_NAMESPACE)
+    assert sql.endswith(served) and "scope_" not in sql
+    assert params == {"org": "o", "keys": [("n", "k")]}
 
 
 async def test_policy_decisions_carry_the_scope() -> None:
@@ -929,6 +999,16 @@ def test_a_bounded_token_may_lift_its_own_lock_and_pin() -> None:
         gates.read_scope(OPERATIONS_BY_NAME[name], PINNED, SimpleNamespace(user_id="-"))
 
 
+def test_a_bounded_token_lists_draft_targets_and_cannot_draft_a_document() -> None:
+    """code.draft_doc writes the trunk's decisions, which no user filter bounds, into a
+    document every reader of the namespace reads: a bounded token is refused before the
+    handler. code.draft_targets reads the code index and the trunk's waiting drafts only."""
+    body = SimpleNamespace(user_id="-")
+    with pytest.raises(AuthInsufficientError):
+        gates.read_scope(OPERATIONS_BY_NAME["code.draft_doc"], PINNED, body)
+    gates.read_scope(OPERATIONS_BY_NAME["code.draft_targets"], PINNED, body)
+
+
 def test_every_code_op_is_classified_by_name() -> None:
     # Some code ops read memory, so a new one must be classified on its own: served as it
     # is, served under the scope, or refused.
@@ -983,7 +1063,7 @@ def test_code_ops_under_an_unresolved_scope_are_admitted_and_their_memory_reads_
 ) -> None:
     """A code-index op has a user field and no session field, so under an own_session
     ceiling its scope never resolves; it is admitted (it reaches no user's rows) and a
-    memory read inside it raises the bound refusal."""
+    memory read inside it raises the bound refusal or is not made."""
     token = _auth(read_scope="own_session", read_user_id="u1")
     gates.read_scope(OPERATIONS_BY_NAME[name], token, SimpleNamespace(user_id="u1"))
     with pytest.raises(IdentityIncompleteError):

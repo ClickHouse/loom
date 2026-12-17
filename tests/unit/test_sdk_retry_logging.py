@@ -25,7 +25,7 @@ from loom._logging import (
     redact_headers,
     redact_text,
 )
-from loom.errors import BackendUnavailable, NotFound, Overloaded
+from loom.errors import BackendUnavailable, LoomError, NotFound, Overloaded
 from loom.retry import DEFAULT_RETRY_POLICY, RetryPolicy, coerce_policy
 from loom.transport import Transport
 
@@ -447,6 +447,8 @@ SHOWN = [
     ("X-API-KEY", "made-up-first made-up-second", "…cond"),
     ("X-Api-Key", "a b", "…"),
     ("X-Api-Key", "k1 abcd5678", "…"),
+    ("X-Api-Key", "Basic bWFkZTp1cC1wYXNzd29yZA==", "…"),
+    ("X-Api-Key", "basic bWFkZTp1cC1wYXNzd29yZA==", "…"),
     ("Cookie", "sid=made-up-1", "…up-1"),
     ("Cookie", "sid=ab=cd=made-up-0001", "…0001"),
     ("Cookie", "sid=made-up-1; t=made-up-2", "…up-2"),
@@ -479,6 +481,82 @@ SHOWN = [
 
 @pytest.mark.parametrize(("name", "value", "shown"), SHOWN)
 def test_a_log_line_shows_a_header_as_its_row_says(name: str, value: str, shown: str) -> None:
+    assert redact_header_value(name, value) == shown
+
+
+# A header name at its edges: the case's label, the name, its value and the text a log
+# line shows for it. The TypeScript and Ruby clients' suites hold the same rows. A name is
+# written with escapes, and the label is the case's id: a name can hold a character that
+# does not print.
+NAME_ROWS = [
+    ("a colon at its end", "X-Api-Key:", "made-up-key-0001", "…0001"),
+    ("a space inside, before another word", "X-Api-Key x", "made-up-key-0001", "…0001"),
+    ("a no-break space at its end", "X-Api-Key\u00a0", "made-up-key-0001", "…0001"),
+    ("an em space at its end", "X-Api-Key\u2003", "made-up-key-0001", "…0001"),
+    ("a zero width space at its end", "X-Api-Key\u200b", "made-up-key-0001", "…0001"),
+    ("a byte order mark at its end", "X-Api-Key\ufeff", "made-up-key-0001", "…0001"),
+    ("a next line character at its end", "X-Api-Key\u0085", "made-up-key-0001", "…0001"),
+    ("a unit separator at its end", "X-Api-Key\u001f", "made-up-key-0001", "…0001"),
+    ("a null character at its end", "X-Api-Key\u0000", "made-up-key-0001", "…0001"),
+    ("a control character at its end", "X-Api-Key\u0001", "made-up-key-0001", "…0001"),
+    ("the empty name", "", "made-up-key-0001", "…0001"),
+    ("another name with a space at its end", "X-Team ", "made-up-team", "…team"),
+    ("another name with a line break at its end", "X-Team\n", "made-up-team", "…team"),
+    ("another name with a colon", "X-Team:", "made-up-team", "…team"),
+    ("another name with a space inside", "X Team", "made-up-team", "…team"),
+    ("another name with a letter outside ASCII", "X-Cl\u00e9", "made-up-team", "…team"),
+    ("a cookie name with a dotted capital I", "COOK\u0130E", "sid=made-up-1", "…up-1"),
+    (
+        "the replay label with a space before it",
+        " Idempotency-Key",
+        "made-up-idem-0001",
+        "…0001",
+    ),
+    (
+        "the replay label with a no-break space",
+        "Idempotency-Key\u00a0",
+        "made-up-idem-0001",
+        "…0001",
+    ),
+    (
+        "an authorization name with a colon",
+        "Authorization:",
+        "Bearer made-up-token-0001",
+        "…0001",
+    ),
+    (
+        "an authorization name with a space at its end",
+        "Authorization ",
+        "Bearer made-up-token-0001",
+        "…0001",
+    ),
+    (
+        "an authorization name with a space inside",
+        "Proxy Authorization",
+        "Bearer made-up-token-0001",
+        "Bearer …0001",
+    ),
+    (
+        "a Basic credential under Authorization and a space",
+        "Authorization ",
+        "Basic bWFkZTp1cC1wYXNzd29yZA==",
+        "…",
+    ),
+    ("a Kelvin sign for the K", "X-Api-\u212aey", "made-up-key-0001", "…0001"),
+    ("an underscore name", "x_api_key", "made-up-key-0001", "…0001"),
+    ("every token character", "!#$%&'*+-.^_`|~0aZ", "made-up-team", "made-up-team"),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "shown"),
+    [row[1:] for row in NAME_ROWS],
+    ids=[row[0] for row in NAME_ROWS],
+)
+def test_a_log_line_reads_a_header_name_as_given(name: str, value: str, shown: str) -> None:
+    """Fails when a name is trimmed before it is read, when a header whose name is not an
+    HTTP token shows more than a credential header does, or when the rule lacks a token
+    character."""
     assert redact_header_value(name, value) == shown
 
 
@@ -519,6 +597,7 @@ def test_a_log_line_shows_any_other_header_as_given_whatever_its_value() -> None
     type of its value."""
     team: Any = 5
     assert redact_header_value("X-Team", team) == 5
+    assert redact_header_value("X-Team:", team) == "…"
     assert redact_headers({"X-Team": team, "X-Api-Key": team}) == {"X-Team": 5, "X-Api-Key": "…"}
 
 
@@ -586,18 +665,22 @@ async def test_the_header_copy_of_the_debug_line_is_built_only_for_a_line_that_i
     assert [c["X-Loom-Retry-Count"] for c in copies] == ["0", "1"]
 
 
-async def test_a_header_value_the_http_library_does_not_carry_raises_that_library_s_error(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Fails when a value that is neither `str` nor `bytes` fails in the redactor for a
-    credential header, where any other header raises the HTTP library's `TypeError`."""
+async def test_a_header_value_that_is_not_text_is_refused_alike_for_a_credential_header_and_another() -> (
+    None
+):
+    """Fails when a value that is not text is refused in another class or text for a
+    credential header than for another."""
     t = Transport("http://x", api_key=KEY)
     _mock(t, lambda req: httpx.Response(200, json={}))
     for name in ("X-Api-Key", "X-Team"):
         extra: Any = {name: 12345678901}
-        with caplog.at_level(logging.WARNING, logger="loom"), pytest.raises(TypeError) as refused:
+        with pytest.raises(LoomError) as refused:
             await t.post_with_meta("/v1/memory.get", {}, extra_headers=extra)
-        assert "Header value must be str or bytes" in str(refused.value)
+        assert type(refused.value) is LoomError
+        assert str(refused.value) == (
+            "/v1/memory.get: not sent: a header value of extra_headers must be printable "
+            "ASCII text with no space at either end"
+        )
     await t.close()
 
 

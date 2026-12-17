@@ -22,6 +22,7 @@ import type {
   RuleOut,
   RulePreview,
   SourceForm,
+  StoreCheck,
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
@@ -56,7 +57,11 @@ export interface KnowledgeSourceUpdateChanges {
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
   recording_links?: boolean;
-  /** The source's name, confirming a change that exposes content. */
+  /** A slack source: the emoji name whose reaction on a thread's first message keeps the
+   *  thread out; "" clears it. A new name needs `confirm`; without it the server answers
+   *  CONFIRM_REQUIRED with the source's `documents`. */
+  optout_reaction?: string;
+  /** The source's name, confirming a change that exposes or removes content. */
   confirm?: string;
 }
 
@@ -183,6 +188,10 @@ export async function syncKnowledgeSourceNow(
 export interface SetRetentionBody {
   retention_days?: number;
   retention_scope?: "discussions" | "all";
+  /** A recording source: delete copies of transcripts Zoom deleted; on needs a done check. */
+  follow_store?: boolean;
+  /** A recording source: start a Zoom check, or answer the one running; sent alone. */
+  start_store_check?: boolean;
   cancel_pending?: string;
   dry_run?: boolean;
   confirm?: string;
@@ -197,10 +206,13 @@ export interface SetRetentionResult {
   changed: boolean;
   would_delete: WouldDelete | null;
   pending_change: PendingChange | null;
-  previous: { retention_days: number; retention_scope: string } | null;
+  previous: { retention_days: number; retention_scope: string; follow_store?: boolean } | null;
   /** What a cancel kept, as a sentence. */
   restored: string;
   retention_unreadable: boolean;
+  /** Absent from an older server. */
+  follow_store?: boolean;
+  store_check?: StoreCheck | null;
   ignored_args?: string[];
 }
 

@@ -55,6 +55,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A person adds or removes a source's exclusion rules, which delete stored
         # documents for good; an agent reads the counts with knowledge.source.inspect.
         "knowledge.source.set_rules",
+        # A namespace admin lets an erased person's words back into later syncs: a person
+        # decides it, with the entry's erasure and date in front of them.
+        "erasure.suppressions_remove",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
