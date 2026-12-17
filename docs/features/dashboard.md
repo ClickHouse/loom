@@ -3117,10 +3117,11 @@ while an accept runs sends nothing.
 
 A stale plan is one whose target or source moved under it. When the row an unpublished
 item changes moved, or a document it cites changed, is gone or is too large to check, a
-warning above the button says that accepting marks the plan stale and publishes none of
-its items that are not published yet. The button still works: the server stores the plan
-stale, the page reads it again and shows why for each item, and neither button is
-offered. The next open of the same inputs starts a new attempt.
+warning above the button says that accepting checks every item again first, and that if a
+target or a source still differs, the plan is marked stale and none of its items that are
+not published yet is published. The button still works: where one differs the server
+stores the plan stale, the page reads it again and shows why for each item, and neither
+button is offered. The next open of the same inputs starts a new attempt.
 
 After an accept the page shows one line for each item ("Published and promoted to every
 reader" for a definition the shared layer serves, "Published as revision 4, under test"
@@ -3305,8 +3306,9 @@ and says how many hold it. While rows are selected the toolbar holds **Reject…
   toast after a proposal's review does: it puts each rejected fact back in the queue under
   the hash it was rejected with (`memory.proposal_decide` with `decision` `reopen`, see
   [proposals](memory/writing.md#proposals)), says how many came back ("Back in the queue: 3
-  of 5") and why each other did not. A failure that may pass offers **Undo** again; a
-  server a release behind, which does not reopen, is said to be unavailable.
+  of 5"), names why for up to three of the others, then counts the rest. A failure that
+  may pass offers **Undo** again; a server a release behind, which does not reopen, is
+  said to be unavailable.
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
   and bidirectional control characters drawn as code points (`U+202E`), marks a proposal
   that lands in Conflicts when accepted, and leaves out, by name, a text it could not read

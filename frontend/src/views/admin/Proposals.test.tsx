@@ -1717,9 +1717,9 @@ describe("a batch of proposals", () => {
     expect(document.activeElement?.textContent).toBe("Close");
   });
 
-  // Fails if a key a lost answer already brought back reads as not reopened, or the count
-  // of the reasons not shown is not after the last one.
-  it("a batch Undo counts a key already waiting as back, and names three reasons then the rest", async () => {
+  // Fails if, on a retry after a lost answer, a key that answer already brought back reads
+  // as not reopened, or the count of the reasons not shown is not after the last one.
+  it("a retried batch Undo counts a key already waiting as back, and names three reasons then the rest", async () => {
     const rows = ["k1", "k2", "k3", "k4", "k5", "k6"].map((key, n) => ({
       ...P,
       memory_id: `m${n}`,
@@ -1731,6 +1731,7 @@ describe("a batch of proposals", () => {
         decided: 6,
         results: rows.map((row) => ({ memory_key: row.memory_key, decided: true, status: "rejected", reason: "" })),
       })
+      .mockRejectedValueOnce(new Error("Failed to fetch"))
       .mockResolvedValueOnce({
         decided: 1,
         results: [
@@ -1750,9 +1751,12 @@ describe("a batch of proposals", () => {
     const dialog = await plan("Reject");
     await userEvent.click(within(dialog).getByRole("button", { name: "Reject 6 proposals" }));
     await userEvent.click(await within(dialog).findByRole("button", { name: "Undo" }));
+    await within(dialog).findByText(/^Undo failed: /);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+    const gone = "The rejected text has changed since; there is nothing to bring back";
     expect(
       await within(dialog).findByText(
-        "Back in the queue: 2 of 6. Not reopened: k3: Changed since you read it. Read it again; k4: Changed since you read it. Read it again; k5: Changed since you read it. Read it again; and 1 more.",
+        `Back in the queue: 2 of 6. Not reopened: k3: ${gone}; k4: ${gone}; k5: ${gone}; and 1 more.`,
       ),
     ).toBeInTheDocument();
   });
@@ -1791,7 +1795,7 @@ describe("a batch of proposals", () => {
     undo?.run();
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(
-        "Not reopened: deploy_window: Changed since you read it. Read it again.",
+        "Not reopened: deploy_window: The rejected text has changed since; there is nothing to bring back.",
         "info",
       ),
     );
@@ -4105,6 +4109,41 @@ describe("the session memories waiting for the caller's review", () => {
     });
     await userEvent.click(within(dialog).getByRole("button", { name: "Keep 1 memory" }));
     expect(await within(dialog).findByText("Kept 1 of 1")).toBeInTheDocument();
+  });
+
+  // Fails if a drop's Undo under Mine speaks of rejecting, or a first Undo counts as back a
+  // key that waits again under a proposal written since the drop.
+  it("a writer's Undo of a drop under Mine speaks of memories and leaves a newer proposal out", async () => {
+    signIn("writer");
+    ownIs(true);
+    const other = { ...CAPTURE, memory_id: "c2", memory_key: "lint_rule", content_sha256: "e".repeat(64) };
+    await show([CAPTURE, other]);
+    await pick(CAPTURE.memory_key, other.memory_key);
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 2,
+        results: [
+          { memory_key: "test_runner", decided: true, status: "rejected", reason: "" },
+          { memory_key: "lint_rule", decided: true, status: "rejected", reason: "" },
+        ],
+      })
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [
+          { memory_key: "test_runner", decided: true, status: "proposed", reason: "" },
+          { memory_key: "lint_rule", decided: false, status: "proposed", reason: "", code: "not_rejected" },
+        ],
+      });
+    await userEvent.click(screen.getByRole("button", { name: "Drop…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Drop memories" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Drop 2 memories" }));
+    expect(await within(dialog).findByText("Dropped 2 of 2")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+    expect(
+      await within(dialog).findByText(
+        "Back in the queue: 1 of 2. Not reopened: lint_rule: Not dropped, so there is nothing to bring back.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("an empty Mine says so in the words of memories and keeps the switch", async () => {

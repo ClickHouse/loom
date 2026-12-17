@@ -86,19 +86,26 @@ const HASH_NOT_LISTED =
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
 /** What a reopen of the rejected `keys` answered: how many came back, and why each other
- *  did not, in the words of its code; `rejected` is the panel's word for a rejection. A key
- *  already waiting (`not_rejected` on a proposed row, after an Undo whose answer was lost)
- *  is back too. */
-function reopenedLine(keys: string[], r: { decided: number; results: ProposalDecision[] }, rejected: string) {
+ *  did not, in the words of its code; `rejected` is the panel's word for a rejection. On a
+ *  `retry` after a failed Undo, a key already waiting (`not_rejected` on a proposed row) is
+ *  one the lost answer brought back; on a first Undo it is a proposal written since, whose
+ *  text the reviewer has not seen. */
+function reopenedLine(
+  keys: string[],
+  r: { decided: number; results: ProposalDecision[] },
+  rejected: string,
+  retry: boolean,
+) {
   const undecided = r.results.filter((one) => !one.decided);
-  const left = undecided.filter((one) => !(one.code === "not_rejected" && one.status === "proposed"));
+  const left = undecided.filter((one) => !(retry && one.code === "not_rejected" && one.status === "proposed"));
   const back = r.decided + undecided.length - left.length;
-  const why = left
-    .slice(0, 3)
-    .map(
-      (one) =>
-        `${one.memory_key}: ${(codeWords(one.code, rejected) ?? (one.reason || "not reopened")).replace(/\.$/, "")}`,
-    );
+  const why = left.slice(0, 3).map((one) => {
+    const said =
+      one.code === "changed"
+        ? "The rejected text has changed since; there is nothing to bring back"
+        : (codeWords(one.code, rejected) ?? (one.reason || "not reopened"));
+    return `${one.memory_key}: ${said.replace(/\.$/, "")}`;
+  });
   if (left.length > 3) why.push(`and ${left.length - 3} more`);
   const notReopened = why.length > 0 ? `Not reopened: ${why.join("; ")}.` : "Not reopened.";
   const all = back === keys.length;
@@ -113,31 +120,40 @@ function reopenedLine(keys: string[], r: { decided: number; results: ProposalDec
 
 /** Why a reopen failed, and what follows: a server a release behind refuses `reopen` as a
  *  value its `decision` does not take, which no later Undo changes (`unavailable`); a
- *  failure the server marks retryable, a 429, a 503, a sign-in in another tab, a lost
- *  connection or a timeout may pass, so the Undo is offered again (`retry`); any other is
- *  an error. */
+ *  failure the server marks retryable, a 429, 502, 503 or 504, an answer that could not be
+ *  read, a sign-in in another tab, a lost connection or a timeout may pass, so the Undo is
+ *  offered again (`retry`); any other is an error. */
 function reopenFailure(e: unknown): { line: string; kind: "unavailable" | "retry" | "error" } {
   if (refusedField(e, ["decision"]))
     return { line: "Not reopened: this deployment does not undo a rejection yet.", kind: "unavailable" };
   const name = typeof e === "object" && e !== null && "name" in e ? String(e.name) : "";
   const retry =
     e instanceof ApiError
-      ? e.detail.retryable === true || e.status === 429 || e.status === 503 || e.code === "SIGNED_IN_ELSEWHERE"
+      ? e.detail.retryable === true ||
+        [429, 502, 503, 504].includes(e.status) ||
+        e.code === "ANSWER_UNREADABLE" ||
+        e.code === "SIGNED_IN_ELSEWHERE"
       : name === "TimeoutError" || isLostConnection(e instanceof Error ? e.message : String(e));
   return { line: `Undo failed: ${errorLine(e)}`, kind: retry ? "retry" : "error" };
 }
 
 /** The toast's Undo of a rejection: each key waits again at the hash it was rejected with
  *  (`reopen`), and `after` follows the answer, so the list is read again. A failure that
- *  may pass comes back with its Undo, as a delete's does. */
-function undoRejection(scope: Scope, hashes: Record<string, string>, rejected: string, after: () => void): ToastAction {
+ *  may pass comes back with its Undo, as a delete's does, marked as a `retry`. */
+function undoRejection(
+  scope: Scope,
+  hashes: Record<string, string>,
+  rejected: string,
+  after: () => void,
+  retry = false,
+): ToastAction {
   const keys = Object.keys(hashes);
   return {
     label: "Undo",
     run: () => {
       decideProposals(scope, keys, "reopen", hashes)
         .then((r) => {
-          const said = reopenedLine(keys, r, rejected);
+          const said = reopenedLine(keys, r, rejected, retry);
           toast(said.line, said.all ? "ok" : "info");
         })
         .catch((e) => {
@@ -148,7 +164,7 @@ function undoRejection(scope: Scope, hashes: Record<string, string>, rejected: s
               failed.line,
               "info",
               e,
-              failed.kind === "retry" ? { action: undoRejection(scope, hashes, rejected, after) } : {},
+              failed.kind === "retry" ? { action: undoRejection(scope, hashes, rejected, after, true) } : {},
             );
         })
         .finally(after);
@@ -1616,10 +1632,12 @@ function BatchDialog({
   const undoRejected = async () => {
     if (!result || undo.busy) return;
     const keys = Object.keys(result.rejected);
+    // Undo is offered after a line only when that line is a failure that may pass.
+    const retry = undo.line !== "";
     setUndo((last) => ({ ...last, busy: true }));
     try {
       const r = await decideProposals(scope, keys, "reopen", result.rejected);
-      setUndo({ busy: false, line: reopenedLine(keys, r, rejectedWord).line, again: false });
+      setUndo({ busy: false, line: reopenedLine(keys, r, rejectedWord, retry).line, again: false });
     } catch (e) {
       const failed = reopenFailure(e);
       setUndo({ busy: false, line: failed.line, again: failed.kind === "retry" });

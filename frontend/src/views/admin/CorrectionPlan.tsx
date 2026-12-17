@@ -70,7 +70,7 @@ const SOURCE_CHANGED = new Set(["superseded", "missing", "too_large"]);
 const DECIDABLE = new Set(["awaiting_review", "partly_applied"]);
 
 export const PLAN_STALE_WARNING =
-  "A target or a source changed since this plan was prepared. Accepting will mark it stale and publish none of its items that are not published yet.";
+  "A target or a source changed since this plan was prepared. Accepting checks every item again first: if a target or a source still differs, the plan is marked stale and none of its items that are not published yet is published.";
 export const PLAN_CHANGED = "The plan changed since you opened it. Read it again before accepting.";
 
 /** What the accept's confirm says: of a plan an accept would mark stale, that; of one with
@@ -162,8 +162,9 @@ export interface CorrectionPlanProps {
  * Accept sends the hash of the plan that is shown, so a plan that changed since is refused
  * and not published. The server decides who may accept: the button works only where its
  * `actions` names the call, and stays in view with the reason where they do not. A plan
- * whose target or source changed can still be sent: the server stores it stale and
- * publishes nothing. Every value, passage and reference is drawn as text; a report and a
+ * whose target or source changed can still be sent: the server checks every item again
+ * and, where one still differs, stores the plan stale and publishes none of the items not
+ * published yet. Every value, passage and reference is drawn as text; a report and a
  * run's reference are the link to that record's page, a report's named by what it is about.
  */
 export function CorrectionPlan({ org, namespace, correction, state, onChanged }: CorrectionPlanProps) {
