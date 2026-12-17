@@ -10,20 +10,61 @@ document: it is counted `deferred`, and the document reads `section`.
 
 from __future__ import annotations
 
+import contextlib
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, MutableMapping, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
+from server.knowledge.app import legal_holds, suppression
 from server.knowledge.domain import access_list
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap, discussion_kind
-from server.knowledge.domain.sources import KnowledgeSource, json_object
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    home,
+    json_object,
+)
 from server.knowledge.store import discussion_turns
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
 from server.observability.metrics import record_turn_map_write
 
 log = logging.getLogger(__name__)
+
+# The suppressors an ungated turn of a pass has read, by (org, namespace, source name):
+# one read per source turn (`source_sync.Pass.suppressors`).
+_PASS_SUPPRESSORS: ContextVar[
+    MutableMapping[tuple[str, str, str], suppression.Suppressor] | None
+] = ContextVar("pass_suppressors", default=None)
+
+
+@contextlib.contextmanager
+def pass_suppressors(
+    memo: MutableMapping[tuple[str, str, str], suppression.Suppressor],
+) -> Iterator[None]:
+    """The block's ungated `write_item` calls read each source's suppressor once, into
+    `memo`."""
+    token = _PASS_SUPPRESSORS.set(memo)
+    try:
+        yield
+    finally:
+        _PASS_SUPPRESSORS.reset(token)
+
+
+async def _turn_suppressor(src: KnowledgeSource) -> suppression.Suppressor:
+    """An ungated turn's suppressor of `src.namespace`, read once per source a pass.
+    SuppressionUnreadable fails the turn."""
+    memo = _PASS_SUPPRESSORS.get()
+    key = (src.org, src.namespace, src.name)
+    if memo is not None and key in memo:
+        return memo[key]
+    found = await suppression.suppressor(src.org, src.namespace)
+    if memo is not None:
+        memo[key] = found
+    return found
 
 
 class TurnMapDeferred(Exception):
@@ -50,14 +91,35 @@ async def write_item(
     stays the listing item, so its revision key is kept byte for byte. `description`, when
     given, is stored instead of one taken from the text. False, writing nothing, as
     `write_document` answers; its exceptions go on."""
-    # source_sync imports writes, which imports this module
-    from server.knowledge.app import source_sync
+    # source_sync imports writes, which imports this module; source_gate reaches writes
+    from server.knowledge.app import source_gate, source_sync
 
+    gate = source_gate.current()
+    if gate is not None:
+        assert gate.suppressor is not None  # open_gate reads it
+        suppress = gate.suppressor
+    else:
+        suppress = await _turn_suppressor(src)
+    address = item.meta.address
+    result = suppress.apply(item, held=False)
+    hold_ids: list[int] = []
+    # A mirrored source's document is not in its namespace, and no hold covers it.
+    if (
+        result.entries
+        and src.access != MIRRORED_ACCESS
+        and gate is not None
+        and not gate.held.empty()
+    ):
+        stored = await legal_holds.held_documents(src.org, src.namespace, [address], held=gate.held)
+        hold_ids = sorted({*gate.held.covers({src.name}, address), *stored.get(address, ())})
+        if hold_ids:
+            result = suppress.apply(item, held=True)
+    item = result.item
     when = item.meta.item_time
-    return await source_sync.write_document(
+    written = await source_sync.write_document(
         src,
         {**f, "name": item.title},
-        item.meta.address,
+        address,
         item.text,
         ingested_format=ingested_format,
         extra_metadata=dict(item.metadata) or None,
@@ -67,6 +129,17 @@ async def write_item(
         description=description,
         item_meta=item.meta,
     )
+    if written:
+        await suppression.after_write(
+            src.org,
+            home(src)[0],
+            address,
+            result,
+            hold_ids=hold_ids,
+            source_name=src.name,
+            actor=SYNC_WORKER_ACTOR,
+        )
+    return written
 
 
 def _doc(row: DocumentInsertRow | DocumentRow) -> DocumentRow:

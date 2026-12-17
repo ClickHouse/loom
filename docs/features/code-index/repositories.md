@@ -639,6 +639,36 @@ On a server without the group operations the section says that this server does 
 serve repository groups yet. The fields, limits and refusals, and `loom repo-group` for
 the same edits from a terminal, are in [repository groups](repository-groups.md).
 
+## How Loom reads a repository reference
+
+Every operation that takes a repository reference (`repo`, `repos`, `repo_name`,
+`document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
+`--repo` and `--source-repo` options of the `loom` commands the Python SDK serves read
+the value by one rule. Characters that render as nothing are removed wherever they stand
+and the white space around the value is stripped. Then the user info of a URL with a
+scheme is cut, after any remote-helper prefix: the authority up to its last `@` and,
+where a `:` in the authority is followed by anything but a port, the text through the
+next `@`, so `https://user:pass/word@host/owner/name` is read as
+`https://host/owner/name`. A user info that holds a `/`, `?` or `#` with no `:` before
+it, or with digits alone or nothing between the `:` and it, reads as a host and a path
+and is kept as written, and so is one that opens with a `[` that does not close right
+before its `:`. A value is read as a URL only when it starts with its scheme (after any
+remote-helper prefix); any other text, a `user:password@host/owner/name` without a
+scheme included, is kept as written. Nothing else changes: an `owner/name`, a
+`host/owner/name`, a `repo:<id>`, a code namespace and a local path are read as written,
+and `user@host:path` keeps its login, which names an SSH account. In a URL whose port is
+not a number, an `@` after the port ends a user info: `https://host:x/owner/name@v2.git`
+is read as `https://v2.git`, which names no repository.
+
+What Loom stores, matches, answers and quotes in a refusal is the value read, and the
+repository id it derives from a remote is the id of that remote without its user info.
+A reference of more than 1,024 characters is refused. Three kinds of value are not read
+by this rule. Registering a remote is stricter: `code.repo.add` and
+`code.repo.remote_branches` refuse an HTTPS URL with a user name, and any URL with a
+password, a query or a fragment, and take the access token in its own field. A tracker
+source's `repos` and `loom tracker-feed --repo` take an allowlisted `owner/name`, and
+`repo` of `conversation.search` takes a repository id.
+
 ## Failure modes
 
 | Symptom                                                  | Cause and fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |

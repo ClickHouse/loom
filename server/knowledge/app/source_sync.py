@@ -148,6 +148,7 @@ from server.knowledge.app import (
     source_gate,
     source_retag,
     suite_checks,
+    suppression,
     writes,
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
@@ -550,6 +551,9 @@ class Pass:
     formats: dict[str, bool | None] = field(default_factory=dict)
     # Names the removal records the pass's retirements a legal hold keeps back write.
     pass_id: str = field(default_factory=lambda: "p_" + uuid.uuid4().hex[:12])
+    # The speaker suppressors ungated turns read, one per source a pass
+    # (`discussion_writes.pass_suppressors`).
+    suppressors: dict[tuple[str, str, str], suppression.Suppressor] = field(default_factory=dict)
     # The source workers that gave a watch call no answer in this pass, by the channel's
     # deadline or for a failed connection: no later turn of the pass sends them one, so a
     # worker that hangs costs the pass one deadline and not one a source.
@@ -968,7 +972,7 @@ async def _sync_turn(
                     await ensure_current(src)
                 if served(src):  # retention and holds read first: unread, nothing is listed
                     gate = await source_gate.open_gate(src, state)
-                with source_gate.bound(gate):
+                with source_gate.bound(gate), discussion_writes.pass_suppressors(run.suppressors):
                     turn = await _turn_of(src)(src, await _read_held(src, state), run)
                 if src.credential_mode == "connected":
                     await ensure_current(src)
@@ -3078,8 +3082,11 @@ async def _mine(
 ) -> ExtractReport:
     """`extract_document` on one document, its spend billed to the source's namespace,
     which the cap reads. Run as its own task, so the cost accumulator it binds leaves
-    the pass's own (the sync's embedding spend) as it was."""
+    the pass's own (the sync's embedding spend) as it was. Once its writes finished, the
+    decisions it recorded from a held document that quote a person a speaker erasure
+    keeps out go (`speaker_saga.after_mined`): memory is not held."""
     from server.core.background import TaskSet
+    from server.erasure.app import speaker_saga  # it imports this plane's app modules
     from server.memory.app.decision_extract import extract_document, finish_writes
     from server.observability import cost_accumulator
     from server.workers.cost_event import emit_worker_cost_event_for
@@ -3088,7 +3095,7 @@ async def _mine(
     cost_accumulator.begin_op()
     writes = TaskSet()
     try:
-        return await extract_document(
+        report = await extract_document(
             src.org,
             src.namespace,
             uri,
@@ -3109,6 +3116,8 @@ async def _mine(
                 operation=f"worker.{WORKER}",
                 started=started,
             )
+    await speaker_saga.after_mined(src.org, src.namespace, uri)
+    return report
 
 
 def _give_up_mining(mined: _Mined, uri: str, revision: str, reason: str) -> None:

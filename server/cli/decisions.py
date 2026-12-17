@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import dry_run_orgs, run_connected
+from server.code.domain.index.remote import without_user_info
 
 if TYPE_CHECKING:
     from server.code.app.prose_candidates import CodeDiscovery
@@ -95,6 +96,7 @@ def register_decisions_cli(sub: Any) -> None:
     p_ext.add_argument(
         "--repo",
         default="",
+        type=without_user_info,
         help="The repository (owner/name or a remote URL) whose trunk code index resolves "
         "the document's code names; --into says where the rows go",
     )
@@ -149,19 +151,29 @@ def register_decisions_cli(sub: Any) -> None:
 
 
 def _cmd_extract(args: argparse.Namespace) -> int:
-    from server.memory.app.decision_extract import extract_document
+    from server.core.background import TaskSet
+    from server.erasure.app import speaker_saga
+    from server.memory.app.decision_extract import extract_document, finish_writes
 
     async def _run(_ch: Any) -> int:
-        report = await extract_document(
-            args.org,
-            args.namespace,
-            args.source_uri,
-            dry_run=bool(args.dry_run),
-            repo=args.repo,
-            into=args.into,
-            max_per_section=args.max_per_section,
-            window_chars=args.window_chars,
-        )
+        writes = TaskSet()
+        try:
+            report = await extract_document(
+                args.org,
+                args.namespace,
+                args.source_uri,
+                dry_run=bool(args.dry_run),
+                repo=args.repo,
+                into=args.into,
+                max_per_section=args.max_per_section,
+                window_chars=args.window_chars,
+                writes=writes,
+            )
+        finally:
+            await finish_writes(writes)
+        if not args.dry_run:
+            # A decision quoting a person a speaker erasure keeps out goes once written.
+            await speaker_saga.after_mined(args.org, args.namespace, args.source_uri)
         print_report(report)
         return exit_code(report)
 

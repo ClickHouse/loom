@@ -416,7 +416,7 @@ def sbt_skip(root: Root, paths: Sequence[str], read: Callable[[str], str | None]
     if v is not None and (skip := sbt_pin_skip(v)):
         return skip
     if any(map(is_source, paths)) and not any(sbt_compiles(root, path) for path in paths):
-        return "no Scala source outside project/; Java under sbt is not indexed"
+        return "no Scala source outside project/ and resources; Java under sbt is not indexed"
     return ""
 
 

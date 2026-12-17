@@ -1040,15 +1040,15 @@ declares the index for the active width.
 `(org, namespace, slot)`) holds at most seven rows per namespace, five for the vector
 index and two for the [postings](#postings):
 
-| Slot          | Says                                                                                                                                                                                                | Written by                                                                                               |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `method`      | `brute_force` or `hnsw`                                                                                                                                                                             | `knowledge.vector_search_set`                                                                            |
-| `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
-| `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                               |
-| `purge`       | the index must be built again at its next audit: a writer deleted chunks whose vector copies it holds                                                                                               | the document purge, when its caller asks for the copies to go now                                        |
-| `purge_due`   | the index must be built again at the first audit after the purge window's close, `due_at`                                                                                                           | the document purge, which joins the window                                                               |
-| `terms`       | whether the namespace's postings are complete (`filling` or `complete`), with the reset it answered, the sweep's cursor, the start of its last fill statement, and its last check's time and counts | the postings fill (`knowledge_chunk_terms`)                                                              |
-| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | `loom lexical-postings-reset`; the postings fill reads it                                                |
+| Slot          | Says                                                                                                                                                                                                | Written by                                                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `method`      | `brute_force` or `hnsw`                                                                                                                                                                             | `knowledge.vector_search_set`                                                                                              |
+| `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication, `loom reconcile` |
+| `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                                                 |
+| `purge`       | the index must be built again at its next audit: a writer deleted chunks whose vector copies it holds                                                                                               | the document purge, when its caller asks for the copies to go now                                                          |
+| `purge_due`   | the index must be built again at the first audit after the purge window's close, `due_at`                                                                                                           | the document purge, which joins the window                                                                                 |
+| `terms`       | whether the namespace's postings are complete (`filling` or `complete`), with the reset it answered, the sweep's cursor, the start of its last fill statement, and its last check's time and counts | the postings fill (`knowledge_chunk_terms`)                                                                                |
+| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | `loom lexical-postings-reset`; the postings fill reads it                                                                  |
 
 Each slot has one kind of writer, so no writer overwrites another's fact, and
 `tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is the
@@ -1097,6 +1097,16 @@ keep 30 s holds each row's namespace, slot and value alone. A state Postgres can
 is a state that cannot be read: no index, never a read of the ClickHouse table. The memory
 index's state, `memory_vector_state`, stays in ClickHouse in both modes.
 
+The state then sits in one store and the partitions it describes in the other, and a restore
+rewinds only one of them. So after a restore of either store, once the erasures ran again,
+`loom reconcile` resets every document index in one statement, with the reason `restore`: no
+restored `ready` row vouches for partitions that changed after the point, and searches scan
+until each index is built again. The reset is written over an erasure's `drop: pending`
+reset too, which a Postgres restore between a user erasure's two resets brings back while
+ClickHouse records the step as done. Every server and worker is stopped, and the build
+drops every partition of the namespace before it copies the chunks again, as that drop
+would ([backup and recovery](../operations/backup-and-recovery.md)).
+
 **Setting the method.** `knowledge.vector_search_set`
 (`server/knowledge/app/vector_search_option.py`) writes the `method` row, for a
 namespace admin. For `hnsw` it first checks that the deployment can serve the index and
@@ -1142,17 +1152,17 @@ fill statement that commits after the drop holds no vector of the user, and a bu
 overlapped the drop names an older `reset` than the newest, so it starts again from an
 empty partition. The first `reset` says the drop is to come and
 the second that it is done: a saga that stopped between them finds the namespace by the
-first when it resumes. No other request is written over a drop that is to come: the
-statement leaves the namespace out, since the erasure's second `reset` is later than
-any it would have written. A namespace erasure waits what is left of 120 s since the
-last fill start of its own namespaces, drops their partitions and then
-deletes the namespace's state rows. A write, a move or a restore that an erasure
-overtook deletes or retires its chunks and then reads the state again, not from its
-cache, because its index rows went in first. Where the namespace's method is `hnsw` it
-writes a `reset`. Where the namespace has no index, because the erasure deleted its
-state rows or its method was turned off and the build has written `off`, it drops the
-namespace's partitions of `chunk_vectors`, which no search reads and no build would
-empty. It then
+first when it resumes. No other request but `loom reconcile`'s restore reset (above) is
+written over a drop that is to come: the others leave the namespace out, since the
+erasure's second `reset` is later than any they would have written. A namespace erasure
+waits what is left of 120 s since the last fill start of its own namespaces, drops their
+partitions and then deletes the namespace's state rows. A write, a move or a restore
+that an erasure overtook deletes or retires its chunks and then reads the state again,
+not from its cache, because its index rows went in first. Where the namespace's method
+is `hnsw` it writes a `reset`. Where the namespace has no index, because the erasure
+deleted its state rows or its method was turned off and the build has written `off`, it
+drops the namespace's partitions of `chunk_vectors`, which no search reads and no build
+would empty. It then
 reads the state once more and writes a `reset` when the method was turned on while the
 drop ran, or when the state cannot be read: the drop removed rows of that index. Where
 the method was turned off and the build has not written `off` yet, it drops nothing: a
@@ -2811,10 +2821,10 @@ adds `select_sequential_consistency = 1` where it matters:
   re-runs the search that way while the wall budget has time left
   (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
   `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under the
-  Postgres authority the search barrier's statement decides instead: the search reads
-  sequentially when a delivery of a namespace it reads is owed or an unconfirmed marker of
-  one stands ([storage authority](storage-authority.md#search)), and only an empty pool
-  re-runs it that way.
+  Postgres authority the search's gap read decides instead: the search scores the revisions
+  still owed from Postgres, and reads sequentially when an unconfirmed marker of a namespace
+  it reads stands or it waited for a namespace past the gap's cap ([storage
+  authority](storage-authority.md#search)); only an empty pool re-runs it that way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
 

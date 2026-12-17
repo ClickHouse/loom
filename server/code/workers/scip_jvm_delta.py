@@ -290,16 +290,14 @@ def _tools() -> tuple[_Tools | None, str]:
     # the job looks sbt up by name on its PATH, and the launcher script finds its jar from
     # its own resolved path, sbt/bin/sbt: it counts as found only with both directories
     # mounted, so the note's key agrees with the harness's --missing
-    sbt = shutil.which("sbt", path=path)
-    sbt_home, sbt_dir = (
-        (tool_mounts(Path(sbt).resolve().parent.parent), tool_mounts(Path(sbt).parent))
-        if sbt is not None
-        else ([], [])
-    )
     build_tools: tuple[str, ...] = ("mvn",)
-    if sbt_home and sbt_dir:
-        mounts += [*sbt_home, *sbt_dir]
-        build_tools = ("mvn", "sbt")
+    sbt = shutil.which("sbt", path=path)
+    if sbt is not None:
+        home = tool_mounts(Path(sbt).resolve().parent.parent)
+        found_in = tool_mounts(Path(sbt).parent)
+        if home and found_in:
+            mounts += [*home, *found_in]
+            build_tools = ("mvn", "sbt")
     return _Tools(scip_java, java_home, path, list(dict.fromkeys(mounts)), build_tools), ""
 
 

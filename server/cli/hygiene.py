@@ -603,9 +603,9 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     from server.erasure.store import mutations as erasure_mutations
 
     org = str(row["org"])
-    if row["scope_type"] == "session":
-        # Its checks are of tables a session saga never reaches.
-        print(f"  {row['id']} {org}/session completed: nothing to re-check")
+    if row["scope_type"] in ("session", "speaker"):
+        # Its checks are of tables a session or speaker saga never reaches.
+        print(f"  {row['id']} {org}/{row['scope_type']} completed: nothing to re-check")
         return 0
     scope_type, scope_value, _external = _re_verify_scope(row)
     # The orphan links and a namespace's receipts stop at the census time: what the scope
@@ -1063,6 +1063,53 @@ async def _late_read_receipts_left(
     return left
 
 
+async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
+    """A failed speaker saga: its residue now (its own census, never the evidence
+    census), and with `resume` a run again of the steps that census or the last one
+    reopens. 1 while residue is left, else 0."""
+    from server.erasure.app import speaker_saga
+    from server.erasure.app.saga import input_from_ledger_row, request_row_template, run_saga
+    from server.erasure.store import census as erasure_census
+
+    org, erasure_id = str(row["org"]), str(row["id"])
+    run = await speaker_saga.start_run(org, erasure_id, str(row["scope_value"]), row)
+    residue = await speaker_saga.speaker_residue(run)
+    done = set(row.get("steps_completed") or [])
+    print(f"  {erasure_id} {org}/speaker attempts={row['attempts']} steps_done={len(done)}")
+    print(f"    last: {str(row.get('failure_reason') or '')[:160]}")
+    print(f"    residue now: {sum(residue.values())} {json.dumps(residue, sort_keys=True)}")
+    if not resume:
+        return 1 if residue else 0
+    last = erasure_census.parse_residue(row.get("residue"))
+    reopen = (
+        erasure_census.steps_to_reopen(residue, "speaker")
+        | erasure_census.steps_to_reopen(last, "speaker")
+    ) & done
+    input_obj = input_from_ledger_row(row)
+    out = await run_saga(
+        input=input_obj,
+        row=request_row_template(
+            erasure_id=erasure_id,
+            input=input_obj,
+            actor=row["actor"],
+            requested_at=row["requested_at"],
+            attempts=int(row["attempts"]) + 1,
+            mirror_marked=bool(row.get("mirror_marked")),
+            reference=str(row.get("reference") or ""),
+            detail=str(row.get("detail") or ""),
+        ),
+        erasure_id=erasure_id,
+        requested_at=row["requested_at"],
+        previously_completed=done - reopen,
+        resumes_abandoned=str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX),
+    )
+    print(
+        f"    resumed → {out.status}: residue={out.residue_count} "
+        f"{json.dumps(out.residue or {}, sort_keys=True)}"
+    )
+    return 0 if out.status == "completed" else 1
+
+
 async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import census as erasure_census
@@ -1113,6 +1160,9 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
             print(f"  {row['id']} {row['org']}/{row['scope_type']}: {REPLAY_PENDING_REASON}")
             rc = 1
             continue
+        if row["scope_type"] == "speaker":
+            rc = max(rc, await _re_verify_speaker(row, resume=bool(args.resume)))
+            continue
         scope_type, scope_value, _external = _re_verify_scope(row)
         spellings = await _spellings_or_none(row, scope_type, scope_value)
         if spellings is None:
@@ -1156,6 +1206,8 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                     requested_at=row["requested_at"],
                     attempts=int(row["attempts"]) + 1,
                     mirror_marked=bool(row.get("mirror_marked")),
+                    reference=str(row.get("reference") or ""),
+                    detail=str(row.get("detail") or ""),
                 ),
                 erasure_id=str(row["id"]),
                 requested_at=row["requested_at"],

@@ -360,8 +360,9 @@ configuration matches the deployment's, and the sandbox runs where it is require
 SIGTERM it answers 503 there and keeps serving for `LOOM_SHUTDOWN_READY_DELAY_S` before
 its port closes. Read-your-writes across processes is handled by the stores, not process
 affinity: by ClickHouse's waited inserts, committed or batched, and sequential re-reads, and
-under the Postgres authority by the search barrier's one statement over the deliveries still
-owed and the unconfirmed markers ([storage authority](storage-authority.md#search)).
+under the Postgres authority by a search's gap read of the deliveries not yet settled, which
+it scores from Postgres, and the unconfirmed markers ([storage
+authority](storage-authority.md#search)).
 
 ### ClickHouse client
 

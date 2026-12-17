@@ -413,8 +413,9 @@ long for a socket's name. A build that sets `semanticdbVersion` keeps it. Every
 (the meta-build), converts with `--prefix <dir>`, since sbt's source root is the root,
 and `--package-name sbt/<project> --package-version 0`, where `<project>` is the
 directory of the sbt project that wrote it (the payload's path before its last
-`target/`) joined to the root's, `.` for the root's own, percent-encoded (`pkg_token`):
-`a/target/…` under the root `svc` converts as `sbt/svc/a`. Each project has its own
+`target/`) joined to the root's directory, the root's directory alone for its own
+`target/` (`.` at the repository root), percent-encoded (`pkg_token`): `a/target/…`
+under the root `svc` converts as `sbt/svc/a`. Each project has its own
 package, as each Maven module has its coordinate, so two projects that define one name
 keep a symbol each; the name depends on directories alone, so it holds from pass to
 pass. The root's `project/build.properties` decides whether it builds: sbt 1.9.0 to

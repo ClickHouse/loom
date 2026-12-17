@@ -1,7 +1,8 @@
 """The knowledge plane's part of `loom reconcile` (`server/cli/restore.py`): after a
 ClickHouse restore, every document head ClickHouse lost is owed again, held parked until
 the erasures ran, then released for publication. After a Postgres restore, each source a
-person changed past the point is asked for a full listing."""
+person changed past the point is asked for a full listing. After a restore of either
+store, every document vector index is built again."""
 
 from __future__ import annotations
 
@@ -10,8 +11,11 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import sequential_reads
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import is_assigned, is_worker_source
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import pg_datasets, pg_documents
 from server.knowledge.store import sources as source_store
 
@@ -46,6 +50,23 @@ async def hold_documents_behind(ch: Any, *, page: int = 2000) -> int:
         ]
         held += await pg_documents.hold_heads(behind)
         after = keys[-1]
+
+
+async def count_document_indexes() -> int:
+    """How many document vector indexes `reset_document_indexes` asks to be built again: the
+    namespaces whose method is `hnsw`."""
+    states = await index_state.build_states(DOCUMENT_INDEX)
+    return sum(state.method == vi.HNSW for state in states)
+
+
+async def reset_document_indexes() -> None:
+    """Ask every document vector index to be built again, once the erasures ran again. Under
+    the Postgres authority the index's state is in Postgres and its partitions in
+    ClickHouse, so a restore of either leaves `ready` rows that vouch for partitions they no
+    longer describe. The reset is written over an erasure's pending drop too
+    (`pg_state.WRITE_RESTORE_RESET` says why); an open erasure's resumed drop still finds
+    the user's namespaces by the user's rows in `loom.chunk_vectors`."""
+    await index_state.request_restore_reset(DOCUMENT_INDEX, actor="process:reconcile")
 
 
 async def held_sources() -> list[dict[str, Any]]:

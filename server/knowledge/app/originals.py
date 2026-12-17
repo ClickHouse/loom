@@ -18,7 +18,7 @@ from server.core.ch import sequential_reads, set_query_tag
 from server.core.errors import ValidationError
 from server.core.repo_base import _CHClient
 from server.erasure.app import ledger_reads
-from server.erasure.domain.scopes import may_cover, names_namespace
+from server.erasure.domain.scopes import may_cover_documents, names_namespace
 from server.knowledge.store import blobs
 from server.settings import DOCUMENT_UPLOAD_BUDGET_S
 
@@ -101,7 +101,7 @@ async def _erasures_since(org: str, namespace: str, since_s: int) -> list[_Erasu
     return [
         _Erasure(str(r["erasure_id"]), str(r["scope_type"]), str(r["scope_value"]), str(r["state"]))
         for r in rows
-        if may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace)
+        if may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), namespace)
     ]
 
 
