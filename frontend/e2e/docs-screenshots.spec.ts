@@ -1156,6 +1156,9 @@ async function installDemoApi(page: Page): Promise<void> {
           epistemic: "exact",
           truncated: false,
         });
+      // A deployment that checks history policies, so the admin drawer lists Policies.
+      case "/v1/health":
+        return json({ status: "ok", policy_mode: "shadow" });
       case "/v1/health/ready":
         return json({ ready: true, checks: { assistant: { ok: true, required: false } } });
       case "/v1/assistant/chat/completions":

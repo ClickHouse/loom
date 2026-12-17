@@ -849,6 +849,7 @@ class AuthSettings(BaseModel):
     # "shadow" records verdicts in loom.policy_decisions without blocking;
     # "enforce" denies (403 POLICY_FORBIDDEN) and records them too. In
     # enforce, writes fail closed on evaluation errors; reads never do.
+    # Advertised in GET /v1/health as policy_mode.
     policy_mode: Literal["off", "shadow", "enforce"] = "off"
     # Cap on any rule's look-back window, in seconds.
     policy_max_window_seconds: int = 86_400
