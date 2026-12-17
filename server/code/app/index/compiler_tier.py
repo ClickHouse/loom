@@ -163,9 +163,9 @@ async def run_tier[R: TierResult](
     async def run_entry(repo: CodeRepo, cfg: RepoConfig) -> None:
         # The watermark reset is one of the entry's writes: under its lock too.
         skips = len(result.skipped)
-        building = _BUILDING.set((producer, cfg.org, cfg.namespace))
         try:
-            ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
+            # False: leave the record
+            ran = await _built(producer, run_repo, repo, cfg, result) is not False
         except TierNotCalledFor as e:
             # The tip moved after the pass took the entry: nothing built, no record moves
             result.skipped.append(f"{cfg.namespace}: {e}")
@@ -176,8 +176,6 @@ async def run_tier[R: TierResult](
             await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
         else:
             await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
-        finally:
-            _BUILDING.reset(building)
         if gc_checkout:
             await gc_tier_checkout(cfg, producer)
 
@@ -339,6 +337,22 @@ def _publish_sweep(tier: str) -> None:
         all_s=sum(seconds for seconds, _ in runs),
         active_s=sum(seconds for seconds, at in runs if now - at <= _ACTIVE_S),
     )
+
+
+async def _built[R: TierResult](
+    producer: str,
+    run_repo: Callable[[CodeRepo, RepoConfig, R], Awaitable[bool | None]],
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    result: R,
+) -> bool | None:
+    """`run_repo(repo, cfg, result)` with `compiler_target` judging the commit it reads
+    for the `producer` tier (`_BUILDING`)."""
+    building = _BUILDING.set((producer, cfg.org, cfg.namespace))
+    try:
+        return await run_repo(repo, cfg, result)
+    finally:
+        _BUILDING.reset(building)
 
 
 async def _record_success(
