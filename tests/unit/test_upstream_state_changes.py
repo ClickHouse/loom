@@ -103,7 +103,7 @@ def judge(e: Edge, dependent: list[Version], upstream: list[Version]) -> list[Ch
     run = content_run(own, SameClaims(), dependent=True)
     assert run is not None
     start = state_run_start(own)
-    own_start = start.at if start else EPOCH
+    own_start = start.stamped_at if start else EPOCH
     rows = {"up": states_of(*upstream)}
     found = changes(e, reference_time(e, run, own_start), rows, SameClaims(), NOW)
     assert found is not None
@@ -237,6 +237,17 @@ def test_a_tag_only_edit_that_keeps_the_state_raises_nothing() -> None:
 def test_a_settled_state_note_is_raised_again_by_a_new_run() -> None:
     upstream = [hyp(-20), refuted(30), hyp(40), refuted(50)]
     assert kinds(judge(edge(35, declared=0), [dep(-10)], upstream)) == [("refuted", at(50))]
+
+
+def test_a_redaction_of_an_older_version_raises_no_settled_state_note_again() -> None:
+    # Revised at 10, refuted at 30, re-affirmed at 45; memory.redact then stamps the first
+    # version's redacted_at at 90 in place, which moves every later event time.
+    upstream = [
+        hyp(-20, redacted_at=at(90)),
+        hyp(10, sha="h2"),
+        hyp(30, "refuted", "exp:latency-run", sha="h2"),
+    ]
+    assert judge(edge(45, declared=0), [dep(-10)], upstream) == []
 
 
 def test_rows_of_no_kind_have_no_state_run() -> None:

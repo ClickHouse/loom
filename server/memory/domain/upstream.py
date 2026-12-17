@@ -17,13 +17,15 @@ declared does not, nor do a row's state changes before the dependent's claim, at
 or own state run began, each counted only from the edge's declaration on. Setting the
 dependent aside starts its own state run, which settles its notes of both kinds.
 
-Every time is an event time (`event_times`): the running maximum, over a row's versions in
-version order, of the version stamp's time, `invalid_at`, `tombstoned_at` and
+Every claim time is an event time (`event_times`): the running maximum, over a row's
+versions in version order, of the version stamp's time, `invalid_at`, `tombstoned_at` and
 `redacted_at`. A status change copies the old version forward with its `updated_at`, and a
 judged supersede is stamped one above the version it retires, so neither dates a
 departure; the stamp, the retirement time, the delete time and the redaction time do. A
 `memory.amend` correction never held the key at a record time, so it is set aside before
-anything else; an upstream correction stamped after `T` still reads `revised`.
+anything else; an upstream correction stamped after `T` still reads `revised`. A state run
+is dated by its first version's stamp: `memory.redact` stamps `redacted_at` on an older
+version in place, which would move every later event time.
 
 A claim is a row's content (its hash, then the whitespace-collapsed decoded value) and
 whether it is live (`live`). A redaction or an anonymize marker is no new claim. On a
@@ -482,13 +484,13 @@ def state_changes(
 ) -> list[Change]:
     """The upstream rows in `rows` (memory id → its states in version order) live, and
     refuted or set aside now, whose run of that state started after `since`: each a change
-    dated by and naming the writer of the run's first version, with its cause. A row whose
-    list was `cut` and whose run reaches its oldest version read raises nothing: the run
-    may have started before it."""
+    dated by the stamp of, and naming the writer of, the run's first version, with its
+    cause. A row whose list was `cut` and whose run reaches its oldest version read raises
+    nothing: the run may have started before it."""
     out: list[Change] = []
     for mid, states in rows.items():
         start = state_run_start(states, cut=mid in cut)
-        if start is None or not alive(states[-1], now) or start.at <= since:
+        if start is None or not alive(states[-1], now) or start.stamped_at <= since:
             continue
         head = states[-1]
         out.append(
@@ -496,7 +498,7 @@ def state_changes(
                 edge,
                 head,
                 cast(ChangeKind, head.state),
-                start.at,
+                start.stamped_at,
                 start.actor or None,
                 None,
                 cause=parse_cause(head.state, head.state_cause),

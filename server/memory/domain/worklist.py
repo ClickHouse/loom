@@ -119,9 +119,9 @@ KINDS: tuple[Kind, ...] = (
             "key, point the edge at the replacement instead, since an edge left on the old "
             "key never raises a note again. Revising the memory (memory.update_by_id), "
             "verifying it (memory.verify) or, for a requirement, hypothesis, experiment or "
-            "decision, setting it aside (memory.set_aside) also settles its note and leaves "
-            "its edges where they are. The settle applies to the memory that rests on the "
-            "change, never to the upstream."
+            "decision not already set aside or refuted, setting it aside (memory.set_aside) "
+            "also settles its note and leaves its edges where they are. The settle applies "
+            "to the memory that rests on the change, never to the upstream."
         ),
         settle_op="memory.link",
         settle_role="writer",

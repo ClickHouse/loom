@@ -171,7 +171,7 @@ def test_other_needs_a_note(world: _World) -> None:
 
 
 def test_a_blacklisted_note_is_refused_before_any_write(world: _World) -> None:
-    world.add("m-1")
+    world.add("m-1", tags=())
     world.blacklisted = True
     with pytest.raises(HTTPException) as e:
         _set_aside(reason="constraint", note="project Bluebird budget")
@@ -299,9 +299,11 @@ def test_setting_aside_answers_the_notes_it_settles(world: _World) -> None:
     [settled] = out.notes_settled
     assert (settled.upstream_key, settled.change) == ("fact:sla", "revised")
     assert [r.memory_id for r in settled.rows] == ["m-req"]
-    # The same reason and note again write nothing and settle nothing.
-    assert _set_aside(reason="premise", note="fact:sla").notes_settled == []
+    # The same reason and note again write nothing and settle nothing; with no row left to
+    # start a state run (set aside, or refuted), the notes are not read.
     world.events.clear()
+    assert _set_aside(reason="premise", note="fact:sla").notes_settled == []
+    assert _set_aside(reason="scope").notes_settled == []
     assert _set_aside(restore=True).notes_settled == []
     assert "notes" not in world.events
 

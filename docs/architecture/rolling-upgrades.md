@@ -6486,10 +6486,10 @@ before.
      the whole answer. The dashboard and `loom worklist` print any change kind as words
      (`set_aside` reads "set aside") with its Still holds settle, which the worklist
      prints as the `settle:` line, and the dashboard offers Compare only for a revision,
-     a supersession or a retirement. N sends `refuted` and `set_aside` from rule 431 on,
-     and a Rust SDK client from a release before these readers fails on them. Nothing is
-     stored, so a rollback changes nothing. The mixed-version gate does not check this
-     rule.
+     a supersession or a retirement. A server sends `refuted` and `set_aside` from rule
+     431 on, and upstream notes first ship in a release with these readers, so no released
+     client reads a change kind as a closed enum. Nothing is stored, so a rollback changes
+     nothing. The mixed-version gate does not check this rule.
 
 332. **Decision review corrections, marks and reopen** (`decision.review` `correct` and
      `reject`; no migration): N accepts `correct` and `reject` and a `withdraw` that
@@ -9578,14 +9578,13 @@ before.
      `upstream_changed` entry gains `dependent_kind` and `dependent_state`, each left out
      unless set, so a namespace without these kinds reads N-1's JSON, but for the
      `dependent_kind` of an entry whose resting row is a decision. Clients of the same
-     release read them. A Rust SDK client from an earlier release rejects the two change
-     kinds, since its enum was closed, and fails to read the whole answer: upgrade Rust SDK
-     clients together with the server. An N-1 dashboard tab words them with its fallback
-     until it reloads. N-1 computes no state notes, so a read N-1 serves shows none until
-     N-1 drains, and an entry N-1 lists carries no `dependent_kind`. N's
-     `memory.set_aside` lists the notes it settles in `notes_settled`, which N-1 answers
-     empty. Nothing is stored, so a rollback leaves nothing behind: N-1 serves the notes it
-     served before. The mixed-version gate does not check this rule.
+     release read them (rule 331), and no earlier release reads upstream notes. An N-1
+     dashboard tab words them with its fallback until it reloads. N-1 computes no state
+     notes, so a read N-1 serves shows none until N-1 drains, and an entry N-1 lists
+     carries no `dependent_kind`. N's `memory.set_aside` lists the notes it settles in
+     `notes_settled`, which N-1 answers empty. Nothing is stored, so a rollback leaves
+     nothing behind: N-1 serves the notes it served before. The mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

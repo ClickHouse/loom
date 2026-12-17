@@ -500,7 +500,7 @@ def _row_notes(
         return _UNKNOWN
     # Setting the row aside, or its refutation, starts a state run that settles its notes.
     started = state_run_start(own)
-    own_start = started.at if started else EPOCH
+    own_start = started.stamped_at if started else EPOCH
     lagging_keys = {key_id[3] for key_id in lagging}
     notes = []
     for edge in edges:

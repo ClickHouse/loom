@@ -711,7 +711,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--scenario", choices=SCENARIOS, default=FACTS, help="what the rows are")
     p.add_argument("--edges", type=int, default=1_000_000, help="edges in a namespace")
     p.add_argument(
-        "--dependents", type=int, default=1_000, help="memories resting on up/policy (--build)"
+        "--dependents",
+        type=int,
+        default=1_000,
+        help="memories resting on the scenario's upstream (--build)",
     )
     p.add_argument("--months", type=int, default=12, help="month partitions the edges span")
     p.add_argument("--other-edges", type=int, default=0, help="edges in other namespaces")

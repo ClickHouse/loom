@@ -223,7 +223,7 @@ async def _windows(
                 since,
                 scope=scope,
                 limit=SCAN_UPSTREAMS,
-                states=await gate,
+                states=bool(since) and await gate,
                 declared=declared,
             )
         capped |= len(changed) >= SCAN_UPSTREAMS
@@ -293,7 +293,8 @@ def _entry(f: Flagged, flagged_in_group: int) -> Entry:
         user_id=f.row.user_id,
         session_id=f.row.session_id,
         upstream=upstream.change_entry(f.note, change, f.others, call).model_dump(),
-        upstream_changed_rows=len(f.note.changes),
+        # A row revised and refuted holds two changes on the note.
+        upstream_changed_rows=len({c.row.memory_id for c in f.note.changes}),
         upstream_dependents_flagged=flagged_in_group,
         dependent_kind=dependent.memory_type if dependent.memory_type in KIND_TYPES else None,
         dependent_state=dependent.state or None,

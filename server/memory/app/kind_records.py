@@ -24,8 +24,8 @@ supports or refutes nothing.
 `memory.set_aside` writes the set-aside tags, or with `restore` removes them, on every live
 row at a key that the caller may change (`may_write`): a team row or one of the caller's
 own user. The row stays served with its status; only the set-aside family of its tags
-changes. Setting a row aside settles its upstream notes, which the answer lists; a restore
-brings them back.
+changes. Setting a row aside settles its upstream notes, which the answer lists, unless it
+is already set aside or a refuted hypothesis (refuted wins); a restore brings them back.
 
 An accepted kind suggestion retypes its row in one write for every row (`adopt_kinds`):
 the kind, and an experiment's status tag. It writes no record and states no status, so a
@@ -552,8 +552,8 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     `source_class`: the claim is unchanged. Refused before any read when the note is
     blacklisted or reads as high sensitivity; a key with no row the caller can read
     answers as missing, one with no kind row `not_a_kind`, and one whose kind rows are all
-    another person's `not_permitted`. The answer lists the upstream notes on the rows it
-    set aside, which setting them aside settled."""
+    another person's `not_permitted`. The answer lists the upstream notes it settled: those
+    on the rows it set aside that were neither set aside nor refuted before."""
     await require_kinds_open()
     org, namespace, key = input.org, input.namespace, input.memory_key
     reason, note = await _set_aside_reason(input)
@@ -578,10 +578,10 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
             f"{key} belongs to another person; ask them to set it aside", reason="not_permitted"
         )
     # Read before the write, which settles them: a row's new state run starts after each. A
-    # restore starts none.
+    # restore starts none, nor does a row already set aside or refuted (refuted wins).
     notes = (
         {}
-        if input.restore
+        if input.restore or all(state_value(h.memory_type, h.tags) for h in permitted)
         else await notes_for_rows(
             org,
             [RowRef(namespace, h.agent, h.user_id, h.session_id, key) for h in permitted],
@@ -665,8 +665,8 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         kind_state=KindState.of(state),
         notes_settled=upstream_settle.settled_notes(
             n
-            for found in notes.values()
-            for n in found.notes
+            for row_notes in notes.values()
+            for n in row_notes.notes
             if n.dependent.memory_id in started & written
         ),
     )

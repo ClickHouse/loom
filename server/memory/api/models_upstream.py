@@ -87,7 +87,8 @@ class UpstreamChange(BaseModel):
     successor: SuccessorRef | None = None
     # The note's reference time: when the served row last stood behind its upstream (the
     # edge's write or declaration, the first write of its current text, its attestation,
-    # or when it was set aside).
+    # or when it was set aside). Under refuted and set_aside, the epoch when the state
+    # counts however long before the edge it began.
     since: datetime
     # The upstream version the served row stood behind, its write time and writer; null
     # for a row that was not live then. For a history read, never to print.

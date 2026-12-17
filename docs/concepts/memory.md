@@ -1210,8 +1210,9 @@ A note is settled per edge or per row:
   in whitespace only settles nothing. Setting a requirement, hypothesis, experiment or
   decision aside (`memory.set_aside`) settles every note on it and lists them in its
   `notes_settled`; its own dependents then get a `set_aside` note, so the change moves one
-  hop each time a row is set aside. Restoring the row brings back the notes the set-aside
-  settled.
+  hop each time a row is set aside. A row already set aside, or a refuted hypothesis, which
+  stays refuted, settles nothing more that way and raises no new note. Restoring the row
+  brings back the notes the set-aside settled.
 
 Every edge write that settles a note lists it in `notes_settled`, with each row it cleared.
 A read in the next few seconds may still show the note while replicas catch up:
