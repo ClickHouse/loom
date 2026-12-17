@@ -39,7 +39,7 @@ from server.erasure.api.models_speaker import (
     SpeakerTitle,
     SpeakerUnchecked,
 )
-from server.erasure.app.speaker_authz import admits_org_wide, org_wide_view
+from server.erasure.app.speaker_authz import ACROSS_NAMESPACES, admits_org_wide, org_wide_view
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import (
     SPEAKER_KINDS,
@@ -90,8 +90,9 @@ async def _authorized_namespaces(
 ) -> tuple[list[str], list[str]]:
     """(the namespaces searched, those of `["*"]` past MAX_SPEAKER_NAMESPACES), both
     sorted. An org admin admitted by the org-wide view alone is refused a named
-    restricted namespace hidden from it, or a collection it may not read, with the text
-    of a missing grant; under `["*"]` such namespaces are left out."""
+    restricted namespace hidden from it, a repository its reach does not cover, or a
+    collection it may not read, with the text of a missing grant; under `["*"]` such
+    namespaces are left out."""
     org, named = input.org, sorted(set(input.namespaces))
     star = named == ["*"]
     if not star and any(is_reserved_name(ns) for ns in named):
@@ -100,7 +101,7 @@ async def _authorized_namespaces(
     if caller is not None:
         if star or len(named) > 1:
             if not authz.org_wide_admin(caller, org):
-                raise AuthInsufficientError("Erasing across namespaces needs an org admin.")
+                raise AuthInsufficientError(ACROSS_NAMESPACES)
             view_needed = True
         elif not await authz.row_in_scope(org, named[0], Role.ADMIN):
             if not authz.org_wide_admin(caller, org):

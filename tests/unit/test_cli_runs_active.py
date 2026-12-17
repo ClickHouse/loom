@@ -428,13 +428,17 @@ def test_state_takes_the_words_a_person_types_and_sends_the_servers(
     assert code == 0
     body = server.sent("run.active")[-1]
     assert (body["states"], body["closed_within_seconds"]) == (list(CLOSED), 3600)
-    assert "r-closed  ~/wt/api  Completed: ended 20 min ago" in out
+    assert "r-closed  ~/wt/api  Ended 20 min ago" in out
     # A run of yours closed in the last hour opens with `show` by the id printed.
     with pytest.raises(SystemExit) as refused:
         cli.main(["runs", "--state", "paused"])
     assert refused.value.code == 2
     assert "invalid choice: 'paused'" in capsys.readouterr().err
     assert len(server.sent("run.active")) == 2
+    # "ended", the word a completed run reads, asks for the completed ones of the last hour.
+    code, out, _ = _loom(capsys, "--state", "ended")
+    body = server.sent("run.active")[-1]
+    assert (code, body["states"], body["closed_within_seconds"]) == (0, ["completed"], 3600)
 
 
 def test_a_terminal_cuts_the_rows_to_its_width_and_a_pipe_never_does(
@@ -630,7 +634,7 @@ def test_pr_lists_every_run_linked_to_the_pull_request(
         "acme/api",
         "RUN          PERSON  WORKTREE  STATE                            CLIENT       BRANCH  CHECKS",
         "cc-1a2b3c4d  you     ~/wt/api  Working: last activity just now  claude-code  main    -",
-        "cc-77665544  maya    -         Completed: ended 1 d ago         claude-code  main    -",
+        "cc-77665544  maya    -         Ended 1 d ago                    claude-code  main    -",
         "",
     ]
     # No run: the sentence the dashboard and `loom why` print.

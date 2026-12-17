@@ -88,7 +88,8 @@ class HealthState:
     repo_sandbox: bool | None = None
     # Why the host layout refuses sandboxed jobs ('' = it does not).
     repo_sandbox_refusal: str = ""
-    # Whether ClickHouse answered `/v1/health`'s ping: None = not asked (`loom doctor`).
+    # Whether ClickHouse answered `/v1/health`'s ping: None = not pinged (`loom doctor`,
+    # the `loom.health.problems` gauge).
     ch_ok: bool | None = None
     # The ping's error kind when it failed ('' when it named none).
     ch_error: str = ""
@@ -1011,8 +1012,11 @@ def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 
 def _clickhouse_problems(state: HealthState) -> list[Problem]:
-    """The outage a 503 reports, so a degraded `status` never lists only the warnings
-    it does not cause."""
+    """The failed ping a 503 reports, so a degraded `status` never lists only the
+    warnings it does not cause. ClickHouse may be up and busy: the ping is refused
+    OVERLOADED or BACKEND_TIMEOUT like any statement. ClickHouse's query limit (202)
+    reaches it as a DatabaseError: the client leaves 202 unmapped, since a user's own
+    limit answers it too (`insights.query` reads the analyst's as a rate limit)."""
     if state.ch_ok is not False:
         return []
     kind = f" ({state.ch_error})" if state.ch_error else ""
@@ -1020,9 +1024,16 @@ def _clickhouse_problems(state: HealthState) -> list[Problem]:
         Problem(
             "clickhouse_unreachable",
             "error",
-            f"ClickHouse does not answer{kind}: every read and write fails until it does.",
+            f"ClickHouse did not answer this server's ping{kind}: reads and writes that "
+            "need it fail until it does.",
             "Check that ClickHouse at LOOM_CH_HOST and LOOM_CH_PORT is running and accepts "
-            "LOOM_CH_USER; this server's log names the error.",
+            "LOOM_CH_USER. OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy: "
+            "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE), or "
+            "ClickHouse is slow or short of memory; a DatabaseError whose log line has "
+            "code 202 means ClickHouse is at one of its concurrent-query limits, and "
+            "ClickHouse's line names which ('Requests fail with BACKEND_TIMEOUT or "
+            "OVERLOADED' in docs/operations/troubleshooting.md). This server's log names "
+            "the error.",
             source="runtime",
         )
     ]
@@ -1468,8 +1479,8 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _out_of_date_problems(st)
         + _audit_problems(st)
     )
-    # An outage leads, since every read and write fails behind it; within a severity, the
-    # deployment's own problems first.
+    # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
+    # the deployment's own problems first.
     return _clickhouse_problems(st) + sorted(
         problems,
         key=lambda p: (SEVERITY_RANK.get(p.severity, 9), p.code in NOT_DEPLOYMENT_FAULTS, p.code),

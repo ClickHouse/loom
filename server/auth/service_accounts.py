@@ -5,9 +5,10 @@ A service-account token (`sa:` subject) carries no grants of its own. Its
 `loom.service_accounts` row names who created it and whether it inherits
 that creator's live grants (`inherit_creator_grants`: true for a token
 minted from the dashboard's Settings, false for an agent-signup token). The gate
-and every namespace listing read this one row through `inheriting_creator`, so
-they agree on what the token may read. A revoked row is written through
-`revoked_row`, here so the SCIM deactivation can write one too.
+and every namespace listing read this one row through `inheriting_creator` or its
+raising form `read_inheriting_creator`, so they agree on what the token may read.
+A revoked row is written through `revoked_row`, here so the SCIM deactivation can
+write one too.
 """
 
 from __future__ import annotations
@@ -199,7 +200,7 @@ async def read_inheriting_creator(
     org: str, sa_subject: str, *, ch: Any | None = None
 ) -> str | None:
     """`inheriting_creator`, raising `RegistryUnreadable` where the read fails, for a
-    caller that writes on the answer."""
+    caller that writes on the answer or notes the lost read."""
     sa = await read_sa_creator(org, sa_subject, ch=ch)
     if sa is None or not sa.inherits or sa.subject == sa_subject:
         return None

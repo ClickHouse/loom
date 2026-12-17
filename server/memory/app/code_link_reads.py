@@ -478,10 +478,6 @@ def _heads_of(
     return [out.get(i) if i else None for i in idents]
 
 
-def _linked_keys(links: dict[Ident, list[LinkRow]]) -> list[tuple[str, str]]:
-    return sorted({(i[0], i[4]) for i in links})
-
-
 async def hit_memories(input: Any, hits: list[Any]) -> list[dict[str, Any] | None]:
     """Each search hit's stored memory head, with its live links as `links`: the memory
     the hit was read from; None when that is not known, or when it holds no links (no
@@ -491,8 +487,7 @@ async def hit_memories(input: Any, hits: list[Any]) -> list[dict[str, Any] | Non
     # whether a repository is indexed, then each hit's memory is asked for its trunk
     with derived_once():
         idents, links = await _hit_links(input, hits)
-        keys = _linked_keys(links)
-        heads = await store.served_heads(input.org, keys, scope=scope) if links else []
+        heads = await store.served_heads(input.org, sorted(links), scope=scope) if links else []
         return _heads_of(input.org, idents, links, heads)
 
 
@@ -506,7 +501,7 @@ async def _annotation_reads(
     if not links:
         return [None] * len(hits), set(), {}
     heads, seen, policies = await asyncio.gather(
-        store.served_heads(input.org, _linked_keys(links), scope=scope),
+        store.served_heads(input.org, sorted(links), scope=scope),
         readable_namespaces(input.org, {a["code_namespace"] for v in links.values() for a in v}),
         store.code_change_policies(input.org, sorted({i[0] for i in links})),
     )
