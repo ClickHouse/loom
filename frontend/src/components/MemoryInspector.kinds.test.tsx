@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
 import type { MemoryChain } from "../api/chain";
+import { ApiError } from "../lib/errors";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { MemoryInspector } from "./MemoryInspector";
@@ -54,6 +55,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(async () => ROW),
+    restoreMemory: vi.fn(async () => ({ restored: true, from_status: "superseded" })),
     memoryHistory: vi.fn(async () => ({ rows: [] })),
     memoryRelated: vi.fn(async () => ({ results: [] })),
     memoryLineage: vi.fn(async () => ({ steps: [] })),
@@ -65,7 +67,7 @@ vi.mock("../api", async (importOriginal) => {
 });
 const readChain = vi.hoisted(() => vi.fn());
 vi.mock("../api/chain", () => ({ readChain }));
-import { getMemory } from "../api";
+import { getMemory, restoreMemory } from "../api";
 
 const member: MyNamespaceEntry = {
   namespace: "team",
@@ -153,5 +155,22 @@ describe("MemoryInspector kinds", () => {
       "hyp:ledger-latency",
       expect.objectContaining({ direction: "why", depth: 3 }),
     );
+  });
+
+  it("reads the chain again after a row with no live row is restored in place", async () => {
+    useStore.setState({ myNamespaces: [{ ...member, role: "writer" }] });
+    // A row retired into another key: its own key serves no row, so the op answers 404.
+    readChain.mockRejectedValueOnce(new ApiError({ status: 404, code: "NOT_FOUND", message: "no live row" }));
+    await open({ ...ROW, status: "superseded" });
+    await userEvent.click(screen.getByRole("button", { name: "Why" }));
+    const none = "This memory has no live row, so it has no chain.";
+    expect(await screen.findByText(none)).toBeVisible();
+
+    vi.mocked(getMemory).mockResolvedValue(ROW);
+    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(restoreMemory).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(SENTENCE)).toBeVisible();
+    expect(readChain).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(none)).toBeNull();
   });
 });

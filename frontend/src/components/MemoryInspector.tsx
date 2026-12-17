@@ -2707,8 +2707,9 @@ export function MemoryInspector({
 
                 <Disclosure id="why" title="Why" icon="tree-structure" open={sections.why} onToggle={toggleSection}>
                   <WhyPanel
-                    // Keyed by the memory: another one opened reads its own chain, why first.
-                    key={`${identity.namespace}/${memoryKey}`}
+                    // Keyed by the memory, so another one opened reads its own chain, why first, and by
+                    // its status, as only a live row has a chain: a row restored in place reads it again.
+                    key={`${identity.namespace}/${memoryKey}/${detail.status ?? ""}`}
                     scope={identity}
                     memoryKey={memoryKey}
                     onOpen={openRow}
