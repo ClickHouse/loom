@@ -240,9 +240,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     matches its vector row by the distiller's tags and the `observed` class). An event
     joins no cluster (`_LIVE_VECTORS`, `_PEER_ROWS_SQL`), so the resolver never judges,
     flags or retires one. A release makes no model call but runs on the resolver's passes,
-    so it waits where a judgement waits: a deployment with no resolver model runs no pass,
-    and a namespace over its cost cap is left out of the queue read until the cap allows
-    it.
+    so it waits where a judgement waits: with the resolver off or its model's key missing,
+    and for a namespace the queue reads leave out
+    ([the conflict resolver](#the-conflict-resolver)).
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))
