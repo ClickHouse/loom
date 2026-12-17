@@ -119,6 +119,33 @@ class _Env:
 
         return await address_copies.held(ORG, self.trunk, uri)
 
+    async def edit(self, uri: str, **switches: bool) -> None:
+        """`knowledge.update_metadata` on the trunk's document at `uri`, by a writer of
+        the namespace."""
+        from server.auth.context import set_current_auth
+        from server.auth.jwt import AuthInfo
+        from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
+        from server.knowledge.app.writes import handle_knowledge_update_metadata
+        from server.operations.base import Role
+
+        set_current_auth(
+            AuthInfo(
+                subject="writer@example.com",
+                org=ORG,
+                namespaces=(self.trunk,),
+                roles=(Role.WRITER,),
+                is_service_account=False,
+            )
+        )
+        try:
+            await handle_knowledge_update_metadata(
+                KnowledgeUpdateMetadataInput(
+                    org=ORG, namespace=self.trunk, source_uri=uri, **switches
+                )
+            )
+        finally:
+            set_current_auth(None)
+
     async def add(self, namespace: str, uri: str, content: str) -> None:
         """A document a caller of the API writes, not the leg."""
         from server.knowledge.api.models_knowledge import KnowledgeAddInput
@@ -339,6 +366,50 @@ async def test_a_changed_remote_leaves_one_document_a_file(env: Any) -> None:
     await env.run_leg(changed)
     assert await runbooks("drain the queue") == [(current[1], True)]
     assert await address_copies.outside(ORG, env.trunk, root, "", leg.ACTOR, "", 10) == current
+
+
+async def test_a_changed_remote_keeps_what_was_set_on_a_files_document(env: Any) -> None:
+    """Fails when the document a file gets under the entry's new id loses the `check`
+    and `auto_anchors` switches set on its former document, when a file nobody set
+    anything on gets one, or when a later pass sets a switch back that was changed on
+    the new document."""
+    from server.code.domain.index import repo_documents as docs
+    from server.code.domain.index.repos import set_registry_repos
+    from server.knowledge.store.documents import STICKY_COLUMNS
+
+    def settings_of(doc: Any) -> dict[str, Any]:
+        return {c: getattr(doc, c) for c in STICKY_COLUMNS}
+
+    first = docs.repo_id(REMOTE, "acme/handbook")
+    head = env.repository.commit({"README.md": README, "docs/runbook.md": RUNBOOK})
+    await env.set_documents(enabled=True)
+    await env.run_leg(head)
+    former = docs.address(first, "docs/runbook.md")
+    unset = settings_of(await env.document(former))
+    await env.edit(former, check=False, auto_anchors=False)
+    held = settings_of(await env.document(former))
+    assert held == {**unset, "check_off": 1, "auto_anchors_off": 1}
+
+    env.cfg = dataclasses.replace(env.cfg, git_remote=MOVED)
+    set_registry_repos([env.cfg], frozenset())
+    rid = docs.repo_id(MOVED, "acme/handbook")
+    await env.run_leg(head)  # the same commit
+
+    uri = docs.address(rid, "docs/runbook.md")
+    moved = await env.document(uri)
+    assert moved is not None and moved.revision == 1 and moved.content == RUNBOOK
+    assert settings_of(moved) == held
+    assert settings_of(await env.document(docs.address(rid, "README.md"))) == unset
+    assert await env.document(former) is None
+
+    # The check is turned on again on the new document, then the file changes: the
+    # pass keeps the document's own switches.
+    await env.edit(uri, check=True)
+    changed = env.repository.commit({"docs/runbook.md": RUNBOOK + "\nThen drain the queue.\n"})
+    await env.run_leg(changed)
+    again = await env.document(uri)
+    assert again is not None and "drain the queue" in again.content
+    assert settings_of(again) == {**unset, "auto_anchors_off": 1}
 
 
 @pytest.fixture

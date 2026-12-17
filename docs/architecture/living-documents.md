@@ -916,7 +916,9 @@ Only the judge reads that list; the parse still links them.
 text write carries them from the row it replaces (`carry_sticky`), a metadata edit
 rewrites the whole row, and a delete keeps them on the deleted version, so a restore or a
 new document at the address is judged as protected. A move carries the moved document's,
-or, when it has none, those of the deleted document it lands on. Only `update_metadata`
+or, when it has none, those of the deleted document it lands on. A repository file
+written under a new repository id carries its former document's sticky columns the same
+way, unless a legal hold covers the former document. Only `update_metadata`
 `protected` changes them (`protection.protection_fields`), as a person over HTTP;
 removing takes the protector or an administrator of the namespace.
 
@@ -1585,7 +1587,8 @@ statement binds is cut to what one form field carries.
 
 **Keeping a document out.** `knowledge.update_metadata check: false` stores
 `loom.documents.check_off`, a sticky column every text write, mirror pass and sync
-carries from the row it replaces (`documents.carry_sticky`); `loom-check: false`
+carries from the row it replaces (`documents.carry_sticky`), and a repository file
+written under a new repository id from its former document; `loom-check: false`
 frontmatter is the record's `fm_check = 0`. The three content rules leave out a document
 with either; the anchor and link rules never do.
 

@@ -7870,6 +7870,22 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_repo_documents.py` checks N's side, and the mixed-version gate
      does not check this rule.
 
+404. **A repository file moved to a new id keeps what was set on its former document**
+     (no migration, no stored form): when an entry's id changes, N's ingest pass writes
+     each file's document under the new id with the protection, the hidden-text choice
+     and the `check` and `auto_anchors` switches of the document it wrote for the same
+     path under the former id, unless a legal hold covers that document or the
+     namespace's holds cannot be read. An N-1 pass writes that document with none of
+     them and retires the former one, whose settings stay on its deleted version. N
+     copies nothing onto a document that is already live, so a file an N-1 pass moved
+     keeps none until they are set again. After a comparison an N-1 replica completed
+     under a head row it wrote without the id (rule 379), N's next comparison that
+     writes a file reads the addresses under other ids once more before its writes.
+     Nothing is stored in a new shape, and a rollback needs no step.
+     `tests/unit/test_repo_documents.py` and
+     `tests/unit/test_knowledge_upsert_moved_from.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

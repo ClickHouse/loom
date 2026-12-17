@@ -1,8 +1,8 @@
 """The stored documents a pipeline that keeps one document a file compares with its
 source: the documents of one address range, the pipeline's own documents under a
-wider range outside the prefix it keeps, and which of them no legal hold covers. Its
-caller is the code plane's repository documents leg
-(`server.code.app.index.repo_documents`).
+wider range outside the prefix it keeps, which of them no legal hold covers, and the
+live documents at a file's addresses. Its caller is the code plane's repository
+documents leg (`server.code.app.index.repo_documents`).
 
 Every read is sequentially consistent: a replica behind the pipeline's own write would
 answer that the address is free, and the pipeline would write the document again.
@@ -46,6 +46,16 @@ async def held(org: str, namespace: str, uri: str) -> DocumentRow | None:
     # not served: whether the address is held
     with sequential_reads():
         return await documents.get_one(org, namespace, uri)
+
+
+async def held_at(org: str, namespace: str, uris: Sequence[str]) -> dict[str, DocumentRow]:
+    """The live documents at `uris`, by address, in one statement; a free address has
+    none. Under the Postgres authority a source's head answers for a commit ClickHouse
+    does not hold yet."""
+    # not served: whether each address is held, and the settings its document holds
+    with sequential_reads():
+        found = await documents.get_many_by_uris(org, namespace, list(uris))
+    return {doc.source_uri: doc for doc in found}
 
 
 async def unheld(org: str, namespace: str, uris: Sequence[str]) -> list[str]:

@@ -323,6 +323,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "health._backlog": "count",
     "health._postgres_block": "count",
     "knowledge.app.address_copies.held": "retirement and sync",
+    "knowledge.app.address_copies.held_at": "retirement and sync",
     "knowledge.app.address_copies.outside": "retirement and sync",
     "knowledge.app.address_copies.owed": "retirement and sync",
     "knowledge.app.address_copies.page": "retirement and sync",

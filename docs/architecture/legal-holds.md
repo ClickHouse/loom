@@ -267,7 +267,9 @@ A user's documents are those with a row of the user in any document table: rows 
 wrote, drafts the user wrote, decided or authorized, and document versions of any writer
 that name the user as publisher, protector or hidden-passage reviewer. A held document of
 another writer that names the user keeps the name until its hold is released, and the
-release blanks it.
+release blanks it. The code ingest pass copies no setting from a repository's document
+under legal hold to the document its file gets under a new repository id, so a name the
+hold keeps stays at the held address, where the release blanks it.
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by

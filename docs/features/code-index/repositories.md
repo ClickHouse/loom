@@ -306,10 +306,21 @@ What the pass does with the option:
   kept until the first pass that compares again after the hold is released. An entry
   whose remote names no host, owner and name has no id: the pass writes no document and
   retires every one it wrote, until the remote names an id again.
-- The document under the new id is a new document. At an address that held none it
-  starts at revision 1, and nothing kept by address carries from the former one: what a
-  person set on it with `knowledge.update_metadata` (`check`, `auto_anchors`), its marks,
-  and the links that name its address. A
+- The document under the new id is a new document: at an address that held none it
+  starts at revision 1. It keeps what was set on the former one, in the same write: its
+  protection, the hidden-text choice and the `check` and `auto_anchors` switches of
+  `knowledge.update_metadata`, with the names and times they were set with. Its marks,
+  the links that name its address, readers' reports, read receipts and a legal hold
+  stay with the former address. A former document under legal hold keeps its settings
+  and gives none to the document under the new id, and while the namespace's holds
+  cannot be read no former document gives any. A document that is already live under
+  the new id keeps its own settings, so a setting changed there after the move stays.
+  Not kept either: a setting changed on the former document while the pass writes its
+  file; the settings of documents the pass retired before the id changed; and those of
+  a former document that is live when a pass first writes its file once the move has
+  ended (a path the globs select only since, or a file that was empty, whose former
+  document a hold kept through the move or `knowledge.restore` brought back), since
+  such a pass reads no former address. A
   [protected prefix](../living-documents.md#protected-prefixes) that names the id is set
   again. A get of the former address answers `found: false`, as for any deleted
   document, and a former document that `knowledge.restore` brings back is retired again
