@@ -3740,7 +3740,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "server.code.domain.index.remote:without_user_info",
            "required": false,
            "help": "The repository (owner/name or a remote URL) whose trunk code index resolves the document's code names; --into says where the rows go",
            "metavar": null
@@ -21455,7 +21455,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "run the erasures and redactions again and publish (default: dry run)",
+       "help": "run the erasures and redactions again, ask every document vector index to be built again and publish (default: dry run)",
        "metavar": null
       },
       {
@@ -53090,7 +53090,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "the repository: its code namespace, owner/name, host/owner/name, remote URL or id (default: the repository of this checkout's origin)",
            "metavar": null
@@ -65736,7 +65736,7 @@
     },
     {
      "dest": "reconcile",
-     "help": "After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) publish again every revision committed after it. Stop every server and worker first. Dry run by default.",
+     "help": "After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) publish again every revision committed after it. Every document vector index is then built again, and searches scan until each is ready. Stop every server and worker first. Dry run by default.",
      "metavar": "reconcile"
     },
     {

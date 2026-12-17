@@ -1984,6 +1984,16 @@ classified by store. The wave that moves a table:
   version's text the layout adds;
 - adds its moved steps to the replay tests of both restore directions.
 
+A move that puts a ledger in Postgres and leaves its output in ClickHouse parts what one
+restore used to rewind together, so the ledger rule then applies after a restore of either
+store. The document vector index's state (`chunk_vector_state`) is such a move: under the
+Postgres authority `loom reconcile` resets every document index once the erasures ran again,
+so each is built again from its chunks. The reset is written over an erasure's pending
+drop too: a user erasure's resets are Postgres rows that no mark in
+`erasure_ledger.pg_steps` records, so a Postgres restore can bring the pending one back.
+A ClickHouse-only restore rewinds the state and the partitions together and needs no
+reset.
+
 Which record a restore re-applies revocations and the other narrowing changes from, how
 that record is written durably before the change answers, and how long it is kept, are
 the backup and restore work's design, reviewed on these promises. They bind that work:
