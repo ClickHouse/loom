@@ -369,7 +369,7 @@ describe("a removal request opened by an administrator", () => {
       requester: "ana@acme.com",
       reportId: "rep-1",
     });
-    expect(window.location.pathname).toContain("/admin/activity");
+    expect(window.location.pathname).toContain("/admin/legal-holds");
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("erasures");
     expect(window.location.href).not.toContain("ana");
   });

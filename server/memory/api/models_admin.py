@@ -434,8 +434,9 @@ class MemoryHealthOutput(BaseModel):
     # Summed value length of the live rows and its chars/4 token estimate.
     footprint: MemoryHealthFootprint = Field(default_factory=MemoryHealthFootprint)
     # Live conflicted rows in the caller's read scope, restatements of a replaced value
-    # included: the count the session primer's conflicts line and the Review queue badge
-    # read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the
+    # included: the count the session primer's conflicts line reads, and `total` beside the
+    # Review queue badge's `open_conflicts`, cached per read scope for
+    # `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the
     # count could not be read, or from a server that does not report it.
     conflicted: int | None = None
     # Where the coding agents saved, over the sessions closed in the last

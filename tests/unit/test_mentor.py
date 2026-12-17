@@ -1039,6 +1039,13 @@ def test_the_dashboard_and_the_assistant_get_no_call_hint() -> None:
     assert _call("memory.get", {"memory_key": "deploy_window"}, miss, session="loud") is not None
 
 
+def test_get_miss_says_nothing_when_the_answer_names_the_user_that_holds_the_key() -> None:
+    """A miss whose answer names the user the key is live under is no "no row at that
+    key": the answer's own `next` says how to read it."""
+    held = {"found": False, "next": "No row of this key without a user_id; ..."}
+    assert _call("memory.get", {"memory_key": "deploy_window"}, held, session="held") is None
+
+
 def test_get_miss_fires_once_per_session() -> None:
     hint = _call("memory.get", {"memory_key": "deploy_window"}, {"found": False})
     # the hint points at the call's own key, never a copy the clip could change

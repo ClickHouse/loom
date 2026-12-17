@@ -6537,7 +6537,7 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names fourteen steps:
+     the start runs them first. N names fifteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
@@ -6552,13 +6552,14 @@ those tables in ClickHouse as before.
      the root's record into Postgres and deletes the copied rows from ClickHouse,
      `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
-     compiler-tier batches still to apply (rule 408), and `heads_copied:document_catalog`
-     and `heads_copied:document_uploaders`, the document catalog's and upload records'
-     copies (rule 417). A step may be added only by a release whose upgrade is a full stop:
-     a process of the build before it would run sagas while the step copies. N is the first
-     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
-     first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     compiler-tier batches still to apply (rule 408), `heads_copied:document_catalog` and
+     `heads_copied:document_uploaders`, the document catalog's and upload records' copies
+     (rule 417), and `queue_carried:memory_projection_failures`, which copies the active and
+     abandoned projection failures (rule 423). A step may be added only by a release whose
+     upgrade is a full stop: a process of the build before it would run sagas while the step
+     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N's first boot. Under the ClickHouse authority N runs no step and
+     reads no record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -8279,6 +8280,51 @@ those tables in ClickHouse as before.
      rollback leaves nothing behind. `tests/unit/test_mcp_session_state_by_caller.py`
      and `tests/unit/test_mcp_session_runs.py` check N's side. The mixed-version gate
      does not check this rule.
+
+423. **Projection failures are jobs under the Postgres authority** (no migration): N records
+     a projection failure as a job of kind `projection_repair` in `loom.jobs`, its id the
+     failure id and its payload under each user it names (its writer, or the user of each
+     row a retirement names), an intent due 20 seconds later (a follow or owed-facts intent
+     10 minutes later), which its writer's flush withdraws first; the `projection_repair`
+     worker claims one due failure a statement, renews its lease while the replay runs, ends
+     the job by the outcome and sweeps the resolved jobs 30 days after they were resolved;
+     `ops.projection_failures.list`, `ops.projection_failures.resolve` and
+     `ops.projection_failures.retry` read and write the jobs, and a namespace's erasure
+     deletes them and a user's erasure takes out what names that user (the step
+     `pg_cell_jobs.delete`). N's first boot runs the step
+     `queue_carried:memory_projection_failures`, which copies the active and abandoned
+     failures from `loom.memory_projection_failures` at their ids and creation times, an
+     abandoned one failed with its reason, and then deletes every row of the ClickHouse
+     table but those in the namespace or naming a user of an unfinished erasure, which it
+     does not copy and that erasure's ClickHouse step deletes. The step refuses to run while
+     an unfinished erasure's scope cannot be read. N-1 records and replays in ClickHouse
+     alone, where N neither reads nor claims: N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse authority
+     N records and replays in ClickHouse with the statements N-1 runs. A rollback is the
+     full stop's restore; N-1 ignores the jobs, so a failure recorded on N is not replayed
+     by N-1. `tests/unit/test_projection_repair_jobs.py` and
+     `tests/integration/test_projection_repairs_pg.py` check the paths; the mixed-version
+     gate does not check this rule.
+
+424. **The open conflicts a count answers in `open_conflicts`** (no migration): N answers
+     `conflicts.list` with `count_only`, and `conflicts.resolve`, with `open_conflicts`
+     beside `total`. `total` stays the conflicted rows; `open_conflicts` counts two
+     conflicted rows that name each other once, and a conflicted row that no conflicted row
+     names back once. N-1 answers no `open_conflicts`. N's dashboard counts its Conflicts
+     tab and the rail's badge from `open_conflicts`, and from `total` on an answer without
+     it, so while both builds serve, a count an N-1 replica answers shows conflicted rows,
+     up to twice the conflicts, until a later read reaches N. N-1's dashboard reads `total`
+     alone and shows rows. Nothing is written, so a rollback leaves nothing behind.
+     `tests/unit/test_conflict_pair_count_sql.py` checks N's count; the mixed-version gate
+     does not check this rule.
+425. **`/v1/health` says the deployment's policy mode** (`GET /v1/health`; no migration):
+     N answers `policy_mode` (`off`, `shadow` or `enforce`, from `LOOM_POLICY_MODE`), and
+     N's dashboard lists its Policies page only while the mode is `shadow` or `enforce`.
+     N-1 answers no such key, and N's dashboard reads a missing key as `off`: while both
+     builds serve, a dashboard whose health read reaches N-1 leaves Policies out of the
+     admin drawer, and its address still opens it. Nothing is stored, so a rollback
+     needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

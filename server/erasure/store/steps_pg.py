@@ -2020,15 +2020,17 @@ async def delete_pg_task_outbox_by_namespace(org: str, namespace: str | Sequence
     raise RuntimeError("the task event send pass still holds this namespace's events; retry")
 
 
-# A session erasure's fence: the session's extraction jobs (the one kind whose `session_id`
-# names a session, whose raw turns its request holds; `jobs_by_session`) locked in id order
-# and cancelled, each with the seconds a run of it may still send. One whose turn came under
-# its run's token (`turn`, `pg_extraction_jobs.take_turn`) may be calling a model until its
-# lease ends, as may one an earlier fence cancelled after its turn came, and a finished one
-# sent until its end. A ready job, or a claimed one still waiting its turn in its pass,
-# which its turn finds fenced, has only its last failed run's `fenced_until`, if any. The
-# cancel copies `jobs._CANCEL_SET` and the delete below `jobs._DELETE_IDS` with its kind
-# written in: keep them in step.
+# A session erasure's fence: the session's extraction jobs (whose requests hold its raw
+# turns; `jobs_by_session`) locked in id order and cancelled, each with the seconds a run of
+# it may still send. One whose turn came under its run's token (`turn`,
+# `pg_extraction_jobs.take_turn`) may be calling a model until its lease ends, as may one an
+# earlier fence cancelled after its turn came, and a finished one sent until its end. A
+# ready job, or a claimed one still waiting its turn in its pass, which its turn finds
+# fenced, has only its last failed run's `fenced_until`, if any. A projection_repair job
+# names its writer's session too and is left to the user and namespace scopes on purpose, as
+# a session erasure leaves the ClickHouse authority's projection failures. The cancel copies
+# `jobs._CANCEL_SET` and the delete below `jobs._DELETE_IDS` with its kind written in: keep
+# them in step.
 _FENCE_SESSION = """
 WITH locked AS (
     SELECT j.id, extract(epoch FROM CASE
@@ -2173,7 +2175,8 @@ PG_NAMESPACE_ONLY = frozenset(
     "pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES, "loom.task_outbox", _CATALOG)
 )
 # The substrates of PG_CENSUS a session scope counts: its thread head and its extraction
-# jobs, since its other rows are ClickHouse's under either authority.
+# jobs, since its other rows are ClickHouse's under either authority, and its
+# projection_repair jobs are the user and namespace scopes' (`_FENCE_SESSION`).
 PG_SESSION = frozenset({"pg:loom.conversation_threads", "pg:loom.jobs"})
 
 

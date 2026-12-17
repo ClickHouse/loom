@@ -19,7 +19,6 @@ import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { autoResolveReasonText, listAuditLog, type AuditEntry } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
-import { ErasuresPanel } from "./Erasures";
 import { ExposurePanel } from "./Exposure";
 import { setViewParam, useStore, useIdentity } from "../../lib/state";
 import { useUrlParam } from "../../lib/useUrlParam";
@@ -405,11 +404,11 @@ function useSourceKinds(org: string, namespace: string): { kinds: SourceKinds; s
   return { kinds, sources };
 }
 
-type ActivityTab = "events" | "erasures" | "exposure";
-// One name per tab, for its trigger and the document title.
-const ACTIVITY_TABS: Record<ActivityTab, string> = { events: "Events", erasures: "Erasures", exposure: "Exposure" };
-const activityTab = (v: string | null): ActivityTab | null =>
-  v !== null && Object.hasOwn(ACTIVITY_TABS, v) ? (v as ActivityTab) : null;
+type ActivityTab = "events" | "exposure";
+// One name per tab, for its trigger and the document title. Erasures sit with the legal
+// holds they wait on, on Holds and erasures.
+const ACTIVITY_TABS: Record<ActivityTab, string> = { events: "Events", exposure: "Exposure" };
+const activityTab = (v: string): ActivityTab | null => (Object.hasOwn(ACTIVITY_TABS, v) ? (v as ActivityTab) : null);
 
 /** The period the address names: 30 or 90 days, and 7 for anything else. */
 function periodOf(raw: string | null): words.AuditPeriodDays {
@@ -425,13 +424,7 @@ interface SentFilters {
 
 export function Audit() {
   const identity = useIdentity();
-  // `?tab=erasures` opens a tab, as a legal hold's waiting erasure links to it.
-  const askedTab = useUrlParam("tab");
-  const [tab, setTab] = useState<ActivityTab>(() => activityTab(askedTab) ?? "events");
-  useEffect(() => {
-    const asked = activityTab(askedTab);
-    if (asked) setTab(asked);
-  }, [askedTab]);
+  const [tab, setTab] = useState<ActivityTab>("events");
   const whoami = useStore((s) => s.whoami);
   const [rows, setRows] = useState<AuditEntry[] | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -800,13 +793,10 @@ export function Audit() {
         </div>
       </div>
 
-      <Tabs value={tab} onValueChange={(v) => setTab(v as ActivityTab)}>
+      <Tabs value={tab} onValueChange={(v) => setTab(activityTab(v) ?? "events")}>
         <Tabs.TriggersList className="mb-5" aria-label="Audit log">
           <TabTrigger value="events" icon="history">
             {ACTIVITY_TABS.events}
-          </TabTrigger>
-          <TabTrigger value="erasures" icon="trash">
-            {ACTIVITY_TABS.erasures}
           </TabTrigger>
           <TabTrigger value="exposure" icon="eye">
             {ACTIVITY_TABS.exposure}
@@ -939,9 +929,6 @@ export function Audit() {
               </BusyButton>
             </div>
           )}
-        </Tabs.Content>
-        <Tabs.Content value="erasures">
-          <ErasuresPanel />
         </Tabs.Content>
         <Tabs.Content value="exposure">
           {exposureReason ? <p className="m-0 text-sm text-text-muted">{exposureReason}</p> : <ExposurePanel />}
