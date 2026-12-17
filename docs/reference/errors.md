@@ -88,12 +88,15 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   namespace, `namespace.join`, `skill.usage`, the token mint routes, `code.coverage.watch`,
   `code.coverage.unwatch`, `code.repo.set_access`, `erasure.speaker_preview`,
   `erasure.request` for a speaker, `conversation.delete` and the assistant word themselves,
-  after their own check on a namespace the call names, write the org and namespace of that
-  check, a namespace alone and the caller by the same rule; the refusal of a code search
-  over several namespaces lists the refused ones between brackets, each quoted, or gives
-  their count when they cannot be listed together. A name that is not valid UTF-8, that is
-  more than 2,046 bytes as an answer lists it (the bound of
-  [unknown fields](./http-api.md#unknown-and-removed-fields)), or whose quoted form is
+  after their own check on a namespace the call names, or for `memory.copy_rule.run` the
+  source its rule stores, write the org and namespace of that check, a namespace alone and
+  the caller by the same rule, and `conversation.delete` the session id. The refusal of a
+  code operation that checks several namespaces at once, such as a code search, symbol
+  presence or grep presence over a `namespaces` list, lists the refused ones between
+  brackets, each quoted, or gives their count when they cannot be listed together: when
+  one of them would read `(name not shown)` or the list is more than 2,046 bytes. A name
+  that is not valid UTF-8, that is more than 2,046 bytes as an answer lists it (the bound
+  of [unknown fields](./http-api.md#unknown-and-removed-fields)), or whose quoted form is
   more than 2,046 bytes, is written `(name not shown)` and is never cut.
   `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH` and the refusal of branches that
   could not be checked write the name they quote by the same rule, `(name not shown)`
