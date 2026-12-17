@@ -385,6 +385,28 @@ def test_a_moved_document_is_not_restored_and_says_where_it_went(
     assert _restore().restored
 
 
+def test_a_move_row_that_lands_while_the_restore_waits_for_the_claim_answers_moved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the restore reads the move row only before it takes the source's claim: a
+    move holds that claim from its tombstone until its row is written, so a restore that
+    read the tombstone in between would write the document back beside the moved copy."""
+    from server.knowledge.app.document_state import RemovalEvent
+
+    w = _World(monkeypatch, _doc())
+    w.readable = {"col-q3"}
+    moved = RemovalEvent("knowledge.move", "human:bo", _AT.replace(tzinfo=UTC), "col-q3")
+    reads: list[dict[str, Any]] = [{}, {"doc://a": moved}]
+
+    async def removal_events(*_a: Any) -> dict[str, Any]:
+        return reads.pop(0)
+
+    monkeypatch.setattr(document_state, "removal_events", removal_events)
+    out = _restore()
+    assert (out.restored, out.reason, out.moved_to) == (False, "moved", "col-q3")
+    assert (w.inserted, w.unretired, w.records, reads) == ([], [], [], [])
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_a_delete_that_found_a_moved_document_gone_leaves_it_moved(
     monkeypatch: pytest.MonkeyPatch,

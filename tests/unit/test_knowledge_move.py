@@ -335,6 +335,11 @@ async def test_one_source_failing_leaves_the_others_answered(store: dict[str, An
         ("doc://4", True, ""),
     ]
     assert store["deleted"] == ["doc://1", "doc://4"]
+    # One row for each document that moved, naming only itself.
+    assert sorted(r["subject"]["source_uris"] for r in store["audited"]) == [
+        ["doc://1"],
+        ["doc://4"],
+    ]
 
 
 async def test_a_failure_of_the_request_answers_as_itself_after_the_others_moved(

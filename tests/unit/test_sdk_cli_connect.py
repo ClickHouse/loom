@@ -127,8 +127,8 @@ def test_connect_uses_the_normal_profile_credentials(wire, monkeypatch, capsys) 
             request.headers["Authorization"] = "Bearer private-profile-bearer"
             yield request
 
-    monkeypatch.setattr("loom.agent.StoredLogin", Login)
-    monkeypatch.setattr("loom.agent.signed_in_server", lambda _profile: "https://profile.test")
+    monkeypatch.setattr("loom.transport.StoredLogin", Login)
+    monkeypatch.setattr("loom.transport.signed_in_server", lambda _profile: "https://profile.test")
     wire.body = {
         "connections": [
             {

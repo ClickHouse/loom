@@ -464,8 +464,8 @@ running it.
 `parked_audits`, `parked_knowledge_deliveries`, `parked_mirror_deliveries` and `backlog`
 (each source's pending and parked deliveries, `task_outbox`'s task events among them,
 counted up to `LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the oldest one's age and the
-reading's, [pipeline SLOs](monitoring.md#pipeline-slos)), statements the default answer
-leaves out of a liveness probe. `pg_ok` is false when a query on the request pool got no
+reading's, [pipeline SLOs](monitoring.md#pipeline-slos)), statements left out of the
+default answer. `pg_ok` is false when a query on the request pool got no
 answer within two seconds, every pooled connection busy included. `/v1/health/ready` does
 not wait for Postgres: a replica that cannot reach it still serves the planes that do not
 use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op that
