@@ -8166,6 +8166,20 @@ those tables in ClickHouse as before.
      the hypothesis versions it writes hold an experiment key in a tag and no text. The
      mixed-version gate does not check this rule.
 
+419. **A document stays at an address an erasure waits on** (`knowledge.move`; no
+     migration, no stored form): N's move reads the `waiting` rows of
+     `loom.erasure_hold_waits` at the document's address and at the address it would take,
+     where it reads the erasure ledger, and answers `erased` for a document either names
+     (503 `HOLDS_UNREADABLE` for one whose waiting rows cannot be read): the release leg
+     runs a waiting erasure at the waiting address alone. An N-1 server does not read the
+     waiting rows and moves such a document. No migration marks the build, so no gate
+     waits for it: release a hold whose dry-run release names erasures
+     (`would_run.erasures`) once every server runs N. Nothing is stored in a new shape,
+     and a rollback needs no step. `tests/unit/test_knowledge_move.py`,
+     `tests/unit/test_knowledge_move_erasure_waits.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

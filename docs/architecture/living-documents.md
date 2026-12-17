@@ -916,7 +916,10 @@ Only the judge reads that list; the parse still links them.
 text write carries them from the row it replaces (`carry_sticky`), a metadata edit
 rewrites the whole row, and a delete keeps them on the deleted version, so a restore or a
 new document at the address is judged as protected. A move carries the moved document's,
-or, when it has none, those of the deleted document it lands on. A repository file
+or, when it has none, those of the deleted document it lands on. No document moves from
+or to an address an erasure waits on
+([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)), so a move carries
+no name the release leg still rewrites. A repository file
 written under a new repository id carries its former document's sticky columns the same
 way, unless the former document was under legal hold when the pass read the
 namespace's holds, or an erasure still waits on it. Only `update_metadata`

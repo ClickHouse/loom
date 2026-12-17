@@ -271,7 +271,14 @@ release blanks it. The code ingest pass copies no setting to the document a file
 under a new repository id from a repository's document that was under legal hold when
 the pass read the namespace's holds, or from one whose erasure a released hold still
 owes (a `waiting` row of `loom.erasure_hold_waits`), so a name the hold keeps stays at
-the held address, where the release blanks it.
+the held address, where the release blanks it. `knowledge.move` leaves a document where
+it is, answering `erased`, while a `waiting` row names its address or the address it
+would take in the namespace it goes to: the release leg runs the erasure at the waiting
+address alone, so a copy moved away would keep what the leg rewrites there, and a
+document moved in would be deleted with what the leg deletes. The move reads the waiting
+rows where it reads the erasure ledger
+([knowledge move](failure-and-recovery.md#knowledge-move)), and goes through once the leg
+has written the row `done`.
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by
@@ -402,7 +409,8 @@ store's own copies) before an org is deleted.
   leave unset.
 - Only a namespace admin learns a hold's id or matter.
 - An erasure skips every document a hold covers and finishes for it once no hold does; a
-  namespace with an active hold is never removed.
+  namespace with an active hold is never removed. No document moves from an address an
+  erasure waits on, or to one, until the release leg has run for it.
 
 ## Related
 
