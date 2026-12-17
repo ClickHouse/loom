@@ -70,11 +70,7 @@ async def test_list_undecided_only_where(kept: KeptCH) -> None:
     assert sorted(r.memory_key for r in others) == ["adopted", "direct", "pinned_idea"]
 
 
-@needs_clickhouse
-async def test_the_stack_serves_no_undecided_row(
-    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from server.memory.api.models_lifecycle import MemoryStackInput
+def _stub_stack_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app import stack
 
     async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
@@ -87,6 +83,16 @@ async def test_the_stack_serves_no_undecided_row(
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
     monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)
+
+
+@needs_clickhouse
+async def test_the_stack_serves_no_undecided_row(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+
+    _stub_stack_reads(monkeypatch)
     fill = stack._StackFill(budget=4000)
     await stack._stack_recent(kept, MemoryStackInput(org="o", namespace="ns", agent="x"), fill)
     served = {e.memory_key: e.value for e in fill.entries}
@@ -128,14 +134,7 @@ async def test_session_start_and_the_stack_leave_refuted_and_set_aside_rows_out(
     listed = await reads.list_by_namespace(ident, scope=WHOLE_NAMESPACE, ch=kept)
     assert {"hyp_refuted", "exp_aside", "hyp_refuted_pinned"} <= {r.memory_key for r in listed}
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
-        return rows, 0
-
-    async def no_guidance(_org: str, rows: list[Any]) -> tuple[list[Any], list[Any], list[Any]]:
-        return [None] * len(rows), [None] * len(rows), [None] * len(rows)
-
-    monkeypatch.setattr(stack, "current_file_rows", same_rows)
-    monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)
+    _stub_stack_reads(monkeypatch)
     request = MemoryStackInput(org="o", namespace="ns", agent="x")
     recent = stack._StackFill(budget=4000)
     await stack._stack_recent(kept, request, recent)
