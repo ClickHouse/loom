@@ -16,6 +16,7 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.app import scan_ceiling, serve_line
 from server.memory.app.search import (
     date_window,
+    overlay,
     past_time,
     pg_validation,
     review_filter,
@@ -305,13 +306,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         ) = await _resolve_rerank_endpoint(input, search_plan, run, actual_work)
 
         search_plan, pool_top_k, retrieval_cost_estimate = _size_candidate_pool(
-            input,
-            search_plan,
-            run,
-            query_shape,
-            sub_queries,
-            endpoint,
-            actual_work,
+            input, search_plan, run, query_shape, sub_queries, endpoint, actual_work
         )
 
         # Assemble the shared pipeline state. From here on the stages read and mutate `ctx`
@@ -337,6 +332,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             query_vec=query_vec,
             search_plan=search_plan,
             namespaces=run.namespaces,
+            overlays=run.overlays,
             namespace_order_authoritative=run.order_authoritative,
             effective_entity_filter=run.effective_entity_filter,
             identity_by_ns=run.identity_by_ns,
@@ -470,13 +466,14 @@ async def _admit(
     query_vec: list[float] | None,
     model: str,
 ) -> None:
-    """The Postgres barrier (`pg_validation.admit`), then the term leg's launch. A
-    re-entrant pass (a fallback, a re-read) waits no longer than its parent's time left, a
-    first pass the barrier's own bound. The rest of the pass reads sequentially when the
-    barrier's statement found a delivery owed or an unconfirmed marker; a parked delivery
-    it found is named in `degraded`."""
+    """The search overlay's gap read (`overlay.admit`), then the term leg's launch. The
+    rest of the pass reads sequentially when the read found an unconfirmed marker or
+    waited. A namespace past the cap and holding an owed delivery waits as at the barrier
+    instead, a re-entrant pass (a fallback, a re-read) no longer than its parent's time
+    left, a first pass the barrier's own bound; a parked delivery is named in `degraded`."""
     cap_s = search_budget.wall_left_s() if getattr(input, "_pass_depth", 0) else None
-    if await pg_validation.admit(input.org, run.namespaces, cap_s, parked="heads"):
+    run.overlays, sequential = await overlay.admit(input.org, run.namespaces, cap_s)
+    if sequential:
         run.sequential_scope.enter_context(sequential_reads())
-    # Launched here, so its reads are sequential when the barrier says so.
+    # Launched here, so its reads are sequential when the gap read says so.
     run.term_task = term_leg.launch(input, query_vec, model)

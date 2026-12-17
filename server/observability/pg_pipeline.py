@@ -2,7 +2,7 @@
 "Pipeline SLOs").
 
 - `loom.pg.search_wait_ms`: what a read paid at the barrier when ClickHouse was behind
-  (`pg_validation.admit`), by op, outcome and traffic class: the user-visible time
+  (`pg_validation.admit_seen`), by op, outcome and traffic class: the user-visible time
   from a write to its being searchable. It stops at the read's deadline
   (`outcome=deadline`: LOOM_PG_PROJECTION_WAIT_MS, or what a re-entrant pass has left):
   the op answers 503 PROJECTION_BEHIND, a report that may skip the projection reads on.

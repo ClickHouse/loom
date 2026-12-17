@@ -8,11 +8,13 @@ name and never searches one under `["*"]`, as `handle_erasure_export` does.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
+from server.operations.base import Role
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,4 +42,22 @@ def admits_org_wide(ns: str, view: OrgWideView) -> bool:
     return not (sharing.is_collection(ns) and view.readable is not None and ns not in view.readable)
 
 
-__all__ = ["OrgWideView", "admits_org_wide", "org_wide_view"]
+async def saga_visible(auth: AuthInfo, org: str, namespaces: Sequence[str] | None) -> bool:
+    """Whether the caller may read a speaker saga whose stored scope names `namespaces`
+    (None: unparsable), in `erasure.status` and `erasure.list` alike: an org-wide admin, or
+    an admin of one of its namespaces, whose view reaches every one of them. An org-wide
+    admin is decided by its view alone: its org role passes `row_in_scope` on every
+    ordinary namespace, which would serve a scope that also names a hidden one."""
+    if namespaces is None:
+        return authz.org_wide_admin(auth, org)
+    if not authz.org_wide_admin(auth, org):
+        for ns in namespaces:
+            if await authz.row_in_scope(org, ns, Role.ADMIN):
+                break
+        else:
+            return False
+    view = await org_wide_view(auth, org)
+    return view is not None and all(admits_org_wide(ns, view) for ns in namespaces)
+
+
+__all__ = ["OrgWideView", "admits_org_wide", "org_wide_view", "saga_visible"]

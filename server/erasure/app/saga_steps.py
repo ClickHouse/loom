@@ -22,6 +22,7 @@ from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import (
     DROP_DONE,
@@ -32,6 +33,7 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import speaker_suppressions
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
@@ -557,7 +559,9 @@ async def _drop_index_by_user(spec: IndexSpec, org: str, user_id: str, sleep: _S
 
 async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _Sleep) -> int:
     """The namespace's whole index, after the same wait, then its index state: no
-    method row is left to say the erased namespace has an index."""
+    method row is left to say the erased namespace has an index. Where the state is
+    Postgres's, the rows left in the ClickHouse table (a copy's source, or a restore's)
+    are deleted here and the state by the step `pg_vector_state.delete`."""
     await _wait_out_fill(spec, org, namespaces_of(namespace), sleep)
     dropped = await index_vector_steps.drop_partitions_by_namespace(
         org, namespace, table=spec.index_table
@@ -802,7 +806,12 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
 async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
     """The `build` row of a namespace that holds no `method` row: what an index build
     left that wrote it after an erasure deleted the namespace's state."""
-    await ledger_steps.delete_index_build_row(org, namespace)
+    from server.core import pg
+
+    if pg.enabled():
+        await pg_state.delete_build_row(org, namespace)
+    else:
+        await ledger_steps.delete_index_build_row(org, namespace)
 
 
 async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
@@ -859,6 +868,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
+    ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
     ("events.delete", ledger_steps.delete_events_by_namespace),
     ("memory_drops.delete", ledger_steps.delete_memory_drops_by_namespace),
@@ -926,6 +936,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_learnings.delete",
         "pg_run_claims.delete",
         "pg_schema_checks.erase",
+        "pg_vector_state.delete",
     }
 )
 
@@ -1130,6 +1141,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # The postings of the namespace's chunks: the words of the text the step above deleted.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_ns),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
+    # After the drop, as on ClickHouse: the index's state under the Postgres authority.
+    ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     ("documents.tombstone", _step_delete_documents_by_ns),
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
@@ -1179,10 +1192,16 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
 
 
 def steps_for(scope_type: str) -> tuple[tuple[str, Any], ...]:
-    """The Loom steps of a scope's saga, in saga order: a user's, a session's, and a
-    namespace's for every namespace scope (one name or a list)."""
+    """The Loom steps of a scope's saga, in saga order: a user's, a session's, a speaker's
+    (each takes the run, `speaker_saga.SpeakerRun`), and a namespace's for every namespace
+    scope (one name or a list)."""
     if scope_type == "user_id":
         return USER_STEPS
     if scope_type == "session":
         return SESSION_STEPS
+    if scope_type == "speaker":
+        # It reaches the knowledge plane's writers, some of which import this module.
+        from server.erasure.app import speaker_saga
+
+        return speaker_saga.SPEAKER_STEPS
     return NAMESPACE_STEPS

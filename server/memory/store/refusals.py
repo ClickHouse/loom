@@ -556,7 +556,7 @@ def _size_legs(in_scope: str) -> str:
 # the same org and scope, so filtering them before FINAL keeps each id's newest version.
 _CH_OPEN_ERASURES = (
     "SELECT toInt64(-1) AS units, scope_type, scope_value FROM loom.erasure_requests FINAL "
-    "PREWHERE org={org:String} AND (scope_type NOT IN ('namespace', 'session') "
+    "PREWHERE org={org:String} AND (scope_type NOT IN ('namespace', 'session', 'speaker') "
     "OR (scope_type = 'namespace' AND scope_value = {ns:String}) "
     "OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String})) "
     "WHERE status IN ('queued', 'in_progress', 'failed') "
@@ -1331,7 +1331,8 @@ _PG_POLICY = (
     "AND abandoned_at IS NULL "
     # A CASE: Postgres orders no AND/OR operands, and only a session's value is JSON.
     "AND CASE scope_type WHEN 'namespace' THEN scope_value = $2 "
-    "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2 ELSE true END LIMIT $6)"
+    "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2 WHEN 'speaker' THEN false "
+    "ELSE true END LIMIT $6)"
 )
 
 

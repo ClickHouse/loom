@@ -166,26 +166,26 @@ async def wait_confirmed(
     *,
     deadline: float,
 ) -> None:
-    """Return once every replica shows the rows of the unconfirmed markers a search's
-    barrier captured in these namespaces (all the org's when None; `unconfirmed.captured`):
-    a self-managed replica may not show yet what another acknowledged. The wait confirms
-    them itself, deleting what every replica shows (`visibility.settle`), as
-    `wait_searchable` publishes what it waits for; searches of one scope share one confirm
-    at a time, run outside the starter's best-effort block and scan slots
-    (`shared_context`). At `deadline` (monotonic) it raises ProjectionBehindError. When the
-    last confirm it saw end failed, the error names an unanswered replica and the wait logs
-    one warning: a listed replica that is down holds every search of a namespace with
-    markers until it answers or leaves the cluster."""
+    """Return once every replica shows the rows of the unconfirmed markers a barrier or a
+    search's gap read captured in these namespaces (all the org's when None;
+    `unconfirmed.captured`): a self-managed replica may not show yet what another
+    acknowledged. The wait confirms them itself, deleting what every replica shows
+    (`visibility.settle`), as `wait_searchable` publishes what it waits for; searches of one
+    scope share one confirm at a time, run outside the starter's best-effort block and scan
+    slots (`shared_context`). At `deadline` (monotonic) it raises ProjectionBehindError.
+    When the last confirm it saw end failed, the error names an unanswered replica and the
+    wait logs one warning: a listed replica that is down holds every search of a namespace
+    with markers until it answers or leaves the cluster."""
     scope = (org, None if namespaces is None else tuple(sorted(namespaces)))
     pause = 0.005
     failed: str | None = None
     while stored := await unconfirmed.captured(
         org, namespaces, marked, behind, visibility.SETTLE_ROWS
     ):
-        settle = functools.partial(visibility.settle, stored, listing)
+        confirm = functools.partial(visibility.settle, stored, listing)
         try:
             async with asyncio.timeout(max(0.0, deadline - time.monotonic())) as budget:
-                left = await _confirms.run(scope, settle, context=shared_context())
+                left = await _confirms.run(scope, confirm, context=shared_context())
             failed = None
         except Exception as e:  # noqa: BLE001 — a failed or cut confirm keeps the markers
             left = stored

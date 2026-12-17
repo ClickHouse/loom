@@ -24,6 +24,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
+from server.code.domain.index.remote import RepoReference
 from server.memory.api.models_common import IdentityName
 from server.memory.domain.instruction_lines import parse_marker
 
@@ -54,7 +55,7 @@ class InstructionsPlanInput(BaseModel):
     # than 4 are listed. Never for a token narrowed to one user or session.
     include_taken_up: bool = True
     # The repository: its "repo:<10 hex>" tag, or a remote URL the tag is computed from.
-    repo: str = Field(min_length=1, max_length=512)
+    repo: RepoReference = Field(min_length=1, max_length=512)
     # The repository's instruction files the client loads at session start, the target
     # among them when it exists.
     files: list[InstructionFile] = Field(default_factory=list, max_length=8)
@@ -276,9 +277,9 @@ class InstructionsSyncInput(BaseModel):
 
     org: str
     # The repository: its "repo:<10 hex>" tag, or a remote URL the tag is computed from.
-    repo: str = Field(min_length=1, max_length=512)
+    repo: RepoReference = Field(min_length=1, max_length=512)
     # The repository's "owner/name", shown beside a memory's refs; '' keeps the stored one.
-    repo_name: str = Field(default="", max_length=200)
+    repo_name: RepoReference = Field(default="", max_length=200)
     # The default-branch commit the markers were read at; '' when `markers` is empty.
     commit: str = Field(default="", pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})?$")
     # The commit's time, in epoch seconds; with `commit`. More than a day ahead of the

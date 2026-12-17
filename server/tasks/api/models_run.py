@@ -27,6 +27,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.code.domain.index.remote import READ_REFERENCE, OptionalRepoReference, RepoReference
 from server.code.domain.run_links import COMMITS_PER_CALL, PR_NUMBER_MAX, SUBJECT_CHARS
 from server.core.naming import SENTINEL, named, names_session
 from server.core.past_time import Coverage
@@ -371,7 +372,7 @@ class RunBeginInput(BaseModel):
     # 10-hex id, `owner/name` or a code namespace; stored only while the run has none, as
     # run.progress takes it. Hidden over MCP with the four fields below: a run's caller
     # sets them from its checkout, not the agent it runs.
-    repo: str = Field(default="", max_length=REF_MAX, json_schema_extra=MCP_HIDDEN)
+    repo: RepoReference = Field(default="", max_length=REF_MAX, json_schema_extra=MCP_HIDDEN)
     # The branch the run works on; "" keeps the stored one.
     branch: str = Field(default="", max_length=BRANCH_CHARS, json_schema_extra=MCP_HIDDEN)
     # The commit the run's checkout is at, hex; "" keeps the stored one.
@@ -621,7 +622,7 @@ class RunProgressInput(BaseModel):
     # The last action, a few words ("ran pytest"); null keeps.
     last_action: str | None = Field(default=None, max_length=LAST_ACTION_CHARS)
     # The repository, as run.begin takes it; stored only while the run has none.
-    repo: str | None = Field(default=None, max_length=REF_MAX)
+    repo: OptionalRepoReference = Field(default=None, max_length=REF_MAX)
     # The branch the run works on now; null keeps.
     branch: str | None = Field(default=None, max_length=BRANCH_CHARS)
     # The commit the run's checkout is at now, hex; null keeps.
@@ -684,7 +685,7 @@ class RunIntentInput(BaseModel):
     # it), which must be active in this namespace.
     run_id: str = Field(default="", max_length=128)
     # The repository: owner/name, a remote URL or `repo:<id>`; "" is the run's.
-    repo: str = Field(default="", max_length=REF_MAX)
+    repo: RepoReference = Field(default="", max_length=REF_MAX)
     # The branch the change is on; "" is the run's.
     branch: str = Field(default="", max_length=BRANCH_CHARS)
     # Repository-relative paths of the files being changed. Lockfiles, generated and
@@ -1118,7 +1119,7 @@ class RunActiveInput(BaseModel):
     # presence of the active runs of other namespaces in them, for each one whose
     # presence you may see: one you maintain, or, under `LOOM_RUN_PRESENCE_SCOPE=readers`,
     # one whose code index you read (`repos_read` says why not).
-    repos: list[Annotated[str, Field(min_length=1, max_length=REF_MAX)]] = Field(
+    repos: list[Annotated[str, Field(min_length=1, max_length=REF_MAX), READ_REFERENCE]] = Field(
         default_factory=list, max_length=10
     )
     # Also list the presence of the active runs of other namespaces in the repositories of

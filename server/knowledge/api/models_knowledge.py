@@ -21,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
 from server.knowledge.api.models_anchors import (
@@ -1531,7 +1532,7 @@ class KnowledgeListInput(BaseModel):
     # namespace), in its trunk code namespace and every namespace you can read, in place of
     # `namespace` and `namespaces`; an unknown repository lists nothing. '' for no
     # repository filter.
-    repo: str = Field(default="", max_length=256)
+    repo: RepoReference = Field(default="", max_length=256)
     # With stale: only documents whose open mark has this cause: code (their code changed),
     # source (a document they are built from changed) or decision (a decision they rest on
     # changed). 422 cause_needs_stale without stale. Not with `delimiter` or `deleted_only`.
@@ -1772,15 +1773,18 @@ class KnowledgeMoveInput(BaseModel):
 
 
 # Why a document did not move; "" once it moved.
-MoveReason = Literal["", "not_found", "exists", "synced", "busy", "erased"]
+MoveReason = Literal["", "not_found", "exists", "synced", "busy", "erased", "suppressed"]
 
 
 class _KnowledgeMoveResult(BaseModel):
     source_uri: str
     moved: bool = False
-    # Why it did not move: not_found, exists, synced, busy (call again shortly) or erased;
-    # each is described in docs/features/knowledge.md#moving-documents.
+    # Why it did not move: not_found, exists, synced, busy (call again shortly), erased or
+    # suppressed; each is described in docs/features/knowledge.md#moving-documents.
     reason: MoveReason = ""
+    # The id of the speaker suppression entry that kept this document out of the target
+    # namespace; '' otherwise.
+    suppression_entry: str = ""
 
 
 class KnowledgeMoveOutput(BaseModel):

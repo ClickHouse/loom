@@ -91,8 +91,10 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
 Two settings decide how the namespace's documents anchor code. `document_repo` names the
 repository its documents describe when they name none themselves (no `repo:` tag, no
 `loom-repo:` frontmatter): a repository id, `owner/name` or a remote URL the
-administrator reads; one they cannot read is refused as an unknown one is, and `''`
-clears it. `document_auto_anchors: false` turns off the
+administrator reads,
+[read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference);
+one they cannot read is refused as an unknown one is, and `''` clears it.
+`document_auto_anchors: false` turns off the
 [automatic anchors](knowledge.md#automatic-anchors) of every document here; the anchors
 it removes close their open marks in the administrator's name. Each is kept when left
 out, and the answer carries the stored rules in `document_rules`, which `namespace.get`
@@ -718,7 +720,8 @@ member's own namespace starts with the team's standing rules without asking for 
 - **Its size.** 400 tokens (1,600 characters) in every mode, split evenly between the
   namespaces served. A guide takes at most half of its namespace's share; a cut one ends
   with `(full text: namespace.guide_get namespace=<namespace>)`. A pinned row that does
-  not fit in what is left of the share is not served, nor are the rows after it, and
+  not fit in what is left of the share is not served, nor are the rows after it, except
+  after a session's hint note (`hint:<session>`), which is left out alone, and
   `section_meta.other_namespaces.pins_cut` names the namespace. One namespace's share
   holds five rows of a line each beside its guide; with three namespaces that each have
   a guide, a share holds about two. `section_token_budgets` changes the size:
@@ -1938,6 +1941,10 @@ session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside
 fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
 in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP handshake and is refused
 `mentor.brief`.
+Of the hints its own arguments and result fire, a narrowed call is not told one that points at an operation the read
+scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
+`set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and
+`memory.record.write`, and at `memory.link`. The next hint that applies takes its place.
 `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
 

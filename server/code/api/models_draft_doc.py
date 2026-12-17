@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _KeepsNamedNamespace
 from server.code.domain.draft_doc import DraftTargetKind
+from server.code.domain.index.remote import RepoReference
 
 # Why a tree call stopped before its bound: a drafts cap; '' none.
 Stopped = Literal["", "author_drafts_max", "namespace_drafts_max"]
@@ -30,7 +31,7 @@ class CodeDraftDocInput(_KeepsNamedNamespace):
         description="The namespace written to; '' (default) is the repository's trunk, where "
         "a maintainer publishes them; an SDK Agent sends its own namespace unless you send ''.",
     )
-    repo: str = Field(
+    repo: RepoReference = Field(
         default="",
         max_length=512,
         description="The repository: owner/name, host/owner/name, repo:<id>, a git remote or "
@@ -154,7 +155,7 @@ class CodeDraftTargetsInput(BaseModel):
         max_length=128,
         description="Your org; '' takes the deployment's code org (LOOM_CODE_ORG).",
     )
-    repo: str = Field(
+    repo: RepoReference = Field(
         min_length=1,
         max_length=512,
         description="The repository: owner/name, host/owner/name, repo:<id>, a git remote or "

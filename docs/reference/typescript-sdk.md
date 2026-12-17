@@ -537,7 +537,9 @@ the `X-RateLimit-*` headers are read so a client at the floor waits for the
 refill instead of taking a 429. A per-call timeout is retried only for
 idempotent ops that are not read-only (`retryTimeouts: "idempotent"`), since
 the server may still be processing it and deduplicates only their
-`Idempotency-Key`.
+`Idempotency-Key`. An op of kind `idempotent, no replay` in the
+[operations reference](./operations.md#reading-the-table) is resent by the same
+rules and runs again, since the server stores no answer of it.
 
 | `retry` field                                | Default        | Meaning                                                                                                                        |
 | -------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------ |

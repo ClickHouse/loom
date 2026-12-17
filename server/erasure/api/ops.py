@@ -27,6 +27,7 @@ from server.erasure.app.speaker_preview import (
     preview_audit_namespace,
     preview_audit_subject,
 )
+from server.erasure.app.speaker_saga import request_audit_subject
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 # ============================================================
@@ -47,6 +48,8 @@ erasure_request = Operation(
     required_role=Role.WRITER,
     skip_namespace_authz=True,
     audit=True,
+    # A speaker scope is audited as its summary and the person's hashes, never clear.
+    audit_subject=request_audit_subject,
     client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,
 )
 

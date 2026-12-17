@@ -42,6 +42,9 @@ publishers.
 `loom.learning_supporters`) after the ClickHouse step `learnings_queue.delete`, a page of
 rows per transaction under the org's definition lock (docs/architecture/storage-layout.md,
 the Postgres tables).
+
+`pg_vector_state.delete` deletes a namespace's document vector index and postings state
+(`loom.chunk_vector_state`), after `chunk_vectors.drop` has dropped the index.
 """
 
 from __future__ import annotations
@@ -880,6 +883,28 @@ async def delete_pg_knowledge_by_namespace(org: str, namespace: str | Sequence[s
     return await _erase_knowledge(org, names, None)
 
 
+async def delete_pg_vector_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespace's document vector index and postings state: no method row is left
+    to say the erased namespace has an index."""
+    names = [
+        n
+        for n in ([namespace] if isinstance(namespace, str) else namespace)
+        if not pg.unstorable(n)
+    ]
+    if pg.unstorable(org) or not names:
+        return 0
+    async with pg.transaction() as conn:
+        n = await conn.fetchval(
+            "WITH gone AS (DELETE FROM loom.chunk_vector_state "
+            "WHERE org = $1 AND namespace = ANY($2::text[]) RETURNING 1) "
+            "SELECT count(*) FROM gone",
+            org,
+            sorted(set(names)),
+        )
+        await _mark_step(conn, org)
+    return int(n or 0)
+
+
 async def delete_pg_knowledge_by_user(org: str, user_id: str) -> int:
     """The knowledge the user wrote, in any namespace of the org."""
     if pg.unstorable((org, user_id)):
@@ -888,12 +913,16 @@ async def delete_pg_knowledge_by_user(org: str, user_id: str) -> int:
 
 
 async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
-    """The scope's jobs out of `loom.jobs` (`server/core/jobs.py`) in two transactions. The
+    """The scope's jobs out of `loom.jobs` (`server/core/jobs.py`). First the finished jobs
+    the step deletes whole and no run can still send under go, in batches
+    (`jobs.erase_finished`), so the fence's transaction locks only what is left, however
+    many finished jobs the scope keeps for its status reads. Then two transactions. The
     first cancels the jobs the step deletes and scrubs the scope's part from the others,
     raising each token, so no run starts on what the step erases and a run in flight writes
     nothing more. Once those runs' leases have passed, the second deletes the cancelled jobs
     and the scrubbed jobs' index rows of what their payloads no longer hold. A run of the
-    step after a crash between the two finds the same jobs and waits again."""
+    step after a crash between any two finds the rest and waits again."""
+    finished = await jobs.erase_finished(org, namespaces=namespaces, user_id=user_id)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         if user_id is None:
             fenced = await jobs.fence_namespaces(conn, org, namespaces or [])
@@ -903,7 +932,7 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         removed = await jobs.erase_fenced(conn, org, fenced, namespaces=namespaces, user_id=user_id)
         await _mark_step(conn, org)
-    return removed
+    return finished + removed
 
 
 async def delete_pg_cell_jobs_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -1680,6 +1709,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.erased_memories": (
         "deletion evidence: the namespace and id of each erased memory, when, and when "
         "its publishers are quiet; no content; swept after LOOM_PG_ERASURE_EVIDENCE_HOURS."
+    ),
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists (addresses, decision keys), which a restore's "
+        "replay reads; deleted with its loom.erasure_ledger row."
     ),
     "loom.erasure_ledger": (
         "the erasures requested of the deployment (the scope each matched, no content), "

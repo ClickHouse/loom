@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.api.models_status import CodeTierHealth
+from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.repo_documents import BodyMarks
 from server.code.domain.pr_decisions import ReadBackCause
 from server.core.naming import NAMESPACE_MAX_LEN
@@ -36,7 +37,7 @@ class CodeReposInput(_CodeIdentity):
     # read instead of one per configured repository. Matched as owner/name,
     # case-insensitive, with a URL, `.git` or trailing slash tolerated. Empty keeps the
     # full listing.
-    repo: str = Field(default="", max_length=256)
+    repo: RepoReference = Field(default="", max_length=256)
     # The checkout's remotes as ordered candidates (origin, upstream, then the rest;
     # each owner/name or a URL, as `repo`). The first candidate with an indexed entry
     # the caller reads wins; when none has one, a candidate that is a GitHub fork is
@@ -44,7 +45,7 @@ class CodeReposInput(_CodeIdentity):
     # that names it (a github.com URL or `github.com/owner/name`, not a bare owner/name),
     # and only with LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED on. The answer rows then say
     # how they matched (`matched_via`).
-    repos: list[str] = Field(default_factory=list, max_length=8)
+    repos: list[RepoReference] = Field(default_factory=list, max_length=8)
     # The output fields the caller reads (a whitelist resolved against the row model; an
     # unknown name is a 422); unset, every field. `namespace`, `tier_health`, `groups`,
     # `default_branch`, `documents` and `pr_decisions` are always returned. Every list

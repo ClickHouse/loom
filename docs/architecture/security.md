@@ -827,6 +827,16 @@ exist:
 - `admin.users` leaves the namespace's memberships out of its listing and its counts
   (its grants, its requests and its owner row), and answers a call that names it as a
   call that names a namespace with no members.
+- The platform-admin diagnostics that name a namespace, an agent or a request
+  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` grouped
+  by namespace or agent) leave the namespace's rows out in their statements for each
+  caller the gate refuses at viewer, before a group, a sum or a limit, and `events.tail`
+  naming it answers as for a namespace with no events. A number keyed by nothing inside
+  a namespace is whole: `fleet.cost` grouped by org and the counts of `audit.summary`
+  include its rows, while `audit.summary` naming it counts none of them. When the
+  restricted set of an org they read cannot be read, the reads that leave rows out, and
+  `audit.summary` naming a namespace, answer 503; `fleet.cost` grouped by org and
+  `audit.summary` naming no namespace do not ask for it.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near
   name resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
@@ -850,12 +860,13 @@ that does not exist, so for it the refusal itself sets a restricted namespace ap
 so can the note above.
 
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
-token that wields `platform_admin`, and `loom bot list`, for an operator on the host, show
-every bot with each namespace and role it is registered with, in every org the deployment
-holds, a restricted namespace's included. Where `admin.users` leaves a restricted
-namespace's memberships out, the registry is listed whole, because a registration is the
-operator's configuration and not membership: only those two callers register one, and they
-replace or disable a bot from what the listing shows. A registration on a restricted
+token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
+`loom bot list`, for an operator on the host, the bots of every org. A listed bot is whole:
+each namespace and role it is registered with, a restricted namespace's included. Where
+`admin.users` leaves a restricted namespace's memberships out, a listed registration is
+shown whole, because a registration is the operator's configuration and not membership:
+only those two callers register one, and they replace or disable a bot from what the
+listing shows. A registration on a restricted
 namespace admits no bot. A bot's token names the namespace with the registered role; an
 agent's token names it with the higher of that role and the agent's own grant, which
 counts as writer at most. The gate still asks for a live direct grant on the token's own
@@ -1310,7 +1321,13 @@ That boundary decides in the token's own org. A platform-admin read that names n
 org it would read, through `authz.check_acted_for`, and leaves out the rows of every org
 that refuses the person, as if that org held none. `fleet.cost` drops those rows before
 it groups by org, agent or namespace, since an agent's or a namespace's name and cost are
-that org's data too. A decision it cannot read in one org answers 503 for the whole read.
+that org's data too. Three listings keep to the same orgs: `bots.list` lists the bots of
+those orgs, `revocations` leaves out the rows that name another org (an org admin
+removal there, or a revocation of one of its end users, `<org>/user:<id>`) before its
+limit and lists every row that names no org, and `workers.status` lists the repositories
+of those orgs. A decision it cannot read in one org answers 503 for the whole read, and
+so does a restricted set a diagnostic cannot read in an org it reads; `workers.status`
+leaves its repositories out instead and answers the rest.
 `verify_token` remains synchronous; OAuth revoke uses it only to end an existing credential,
 so provisioning refusal or outage cannot prevent logout or grant read/write authority.
 
