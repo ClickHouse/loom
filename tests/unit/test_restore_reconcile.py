@@ -27,7 +27,7 @@ from server.erasure.app.saga_steps import (
     USER_STEPS,
 )
 from server.erasure.store.ledger import trusted_row as _trusted_row
-from server.knowledge.app import latch_boot, source_states_boot
+from server.knowledge.app import latch_boot, source_states_boot, thread_rebuild
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
@@ -187,6 +187,97 @@ def test_each_restore_replays_its_own_half_of_the_suites_erasure() -> None:
     on_clickhouse = _names(replay._replayed("namespace", "clickhouse"))
     assert "pg_suites.delete" in on_postgres and "knowledge_suites.delete" not in on_postgres
     assert "knowledge_suites.delete" in on_clickhouse and "pg_suites.delete" not in on_clickhouse
+
+
+@pytest.mark.parametrize(
+    "scope_type, steps", [("user_id", USER_STEPS), ("namespace", NAMESPACE_STEPS)]
+)
+def test_each_restore_replays_its_own_half_of_the_working_memory_erasure(
+    scope_type: str, steps: Any
+) -> None:
+    """The blocks' Postgres rows go by a Postgres step before the ClickHouse working-memory
+    step: a Postgres restore runs it alone, and a ClickHouse restore runs the ClickHouse
+    step alone, never deleting a block written after the erasure."""
+    from server.erasure.store import steps_pg
+
+    names = [n for n, _ in steps]
+    at = names.index("pg_working_memory.delete")
+    assert "pg_working_memory.delete" in PG_ONLY_STEPS
+    assert names.index("working_memory.tombstone") > at
+    assert steps_pg.PG_CENSUS["pg:loom.working_memory"] == "pg_working_memory.delete"
+    assert "pg:loom.working_memory" in steps_pg.pg_census(scope_type)
+    on_postgres = _names(replay._replayed(scope_type, "postgres"))
+    on_clickhouse = _names(replay._replayed(scope_type, "clickhouse"))
+    assert "pg_working_memory.delete" in on_postgres
+    assert "working_memory.tombstone" not in on_postgres
+    assert "working_memory.tombstone" in on_clickhouse
+    assert "pg_working_memory.delete" not in on_clickhouse
+
+
+def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each page is its own transaction under the erasure's refusal locks, and only the
+    page that found the scope's last blocks marks the step; a user's page holds the user's
+    locks, a namespace's page each namespace's own."""
+    from server.core import pg
+    from server.erasure.store import consent, steps_pg
+
+    events: list[tuple[Any, ...]] = []
+    left = {"ns-a": 3, "ns-b": 1, "u1": 3}
+
+    class _Conn:
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> Any:
+            events.append(("begin",))
+            yield
+            events.append(("commit",))
+
+        async def fetchval(self, sql: str, org: str, arg: str, limit: int) -> int:
+            assert "DELETE FROM loom.working_memory" in sql and org == "o"
+            deleted = min(left[arg], limit)
+            left[arg] -= deleted
+            events.append(("delete", arg, deleted))
+            return deleted
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        assert k == {"session_class": "long"}
+        yield _Conn()
+
+    async def lock_erasure(conn: Any, org: str, user_id: str | None = None) -> None:
+        events.append(("lock_erasure", user_id))
+
+    async def lock_namespaces(conn: Any, org: str, names: Any) -> None:
+        events.append(("lock_namespaces", list(names)))
+
+    async def mark(conn: Any, org: str) -> None:
+        events.append(("mark",))
+
+    policy = type("Policy", (), {"lock_erasure": lock_erasure, "lock_namespaces": lock_namespaces})
+    monkeypatch.setattr(consent, "current_policy", lambda: policy)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_mark_step", mark)
+    monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
+
+    removed = asyncio.run(steps_pg.delete_pg_working_memory_by_namespace("o", ["ns-b", "ns-a"]))
+    assert removed == 4
+    page_a = [("lock_erasure", None), ("lock_namespaces", ["ns-a"])]
+    assert events == [
+        ("begin",), *page_a, ("delete", "ns-a", 2), ("commit",),
+        ("begin",), *page_a, ("delete", "ns-a", 1), ("commit",),
+        ("begin",), ("lock_erasure", None), ("lock_namespaces", ["ns-b"]),
+        ("delete", "ns-b", 1), ("mark",), ("commit",),
+    ]  # fmt: skip
+    events.clear()
+    assert asyncio.run(steps_pg.delete_pg_working_memory_by_user("o", "u1")) == 3
+    assert events == [
+        ("begin",), ("lock_erasure", "u1"), ("delete", "u1", 2), ("commit",),
+        ("begin",), ("lock_erasure", "u1"), ("delete", "u1", 1), ("mark",), ("commit",),
+    ]  # fmt: skip
+    events.clear()
+    assert asyncio.run(steps_pg.delete_pg_working_memory_by_user("o", "u\x00")) == 0
+    assert events == []
 
 
 class _CH:
@@ -447,6 +538,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert "loom.knowledge_uploads t WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
     assert "loom.knowledge_datasets t WHERE org = $1 AND user_id = $2" in sql
     assert "mcp_worker" not in sql and "loom.jobs" not in sql and "suite" not in sql
+    assert "loom.working_memory" not in sql
     # A commit writes the journal alone; a copy of a revision with an older row is no write.
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_memory.delete"})) == 2
     sql, _ = asked.pop()
@@ -464,6 +556,12 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_memory.delete"})) is None
     asked.pop()
     _Conn.value = 2
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_working_memory.delete"})) == 2
+    sql, _ = asked.pop()
+    assert sql == (
+        "SELECT (SELECT count(*) FROM loom.working_memory t "
+        "WHERE org = $1 AND user_id = $2 AND updated_at > $3)"
+    )
     assert asyncio.run(count("o", "namespace", ["a", "b\x00"], after, set(PG_ONLY_STEPS))) == 2
     sql, args = asked.pop()
     assert args == ("o", ["a"], after) and "namespace = ANY($2::text[])" in sql
@@ -479,6 +577,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
         "loom.suite_drafts": "drafted_at",
         "loom.learning_candidates": "greatest(proposed_at, decided_at)",
         "loom.learning_supporters": "created_at",
+        "loom.working_memory": "updated_at",
     }
     for table, at in namespace_rows.items():
         assert f"{table} t WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
@@ -722,7 +821,12 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
         order.append("reset")
         await _RESTORE_RESET(*a, **k)
 
+    async def no_projection(*a: Any, **k: Any) -> int:
+        return 0
+
     monkeypatch.setattr(index_state, "request_restore_reset", reset)
+    # The thread projection step rebuilds from Postgres heads; it has tests of its own.
+    monkeypatch.setattr(cli_restore, "_thread_projection", no_projection)
     rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=[]))
     assert rc == 0
     assert [n for n in order if n in ("erase", "requeue", "reset")] == ["erase", "requeue", "reset"]
@@ -918,6 +1022,8 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(leases, "forget_rows_after_restore", taking(0, None))
     monkeypatch.setattr(latch_boot, "reassert_after_restore", taking(0, False))
     monkeypatch.setattr(code_link_cursors, "rewind_after_restore", taking(0, 0))
+    rebuilt = thread_rebuild.Rebuilt(4, "loom.conversation_threads: rebuilt from 4 heads")
+    monkeypatch.setattr(thread_rebuild, "rebuild", taking(2, rebuilt))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -1197,6 +1303,23 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
         "open_erasures",
         "index_reset",
     ]
+
+
+def test_the_thread_projection_is_rebuilt_last_once_everything_else_completed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A rebuild after a failed erasure would copy a head it left back into the projection,
+    so a run with any failure leaves the rebuild to the run again."""
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    assert _reconcile_json(monkeypatch, apply=True) == 0
+    steps = json.loads(capsys.readouterr().out)["steps"]
+    assert [s["step"] for s in steps][-2:] == ["redactions", "thread_projection"]
+    assert steps[-1]["rows"] == 4
+
+    monkeypatch.setattr(replay, "replay", AsyncMock(return_value="failed"))
+    assert _reconcile_json(monkeypatch, apply=True) == 1
+    steps = json.loads(capsys.readouterr().out)["steps"]
+    assert "thread_projection" not in [s["step"] for s in steps]
 
 
 def test_a_failed_entry_prints_its_type_and_code_never_its_message(

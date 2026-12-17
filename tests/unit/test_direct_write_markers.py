@@ -642,6 +642,28 @@ async def test_a_clear_marks_each_searched_target_it_clears_unless_confirmed(
         )
 
 
+@pytest.mark.usefixtures("replicated")
+async def test_a_clear_marks_its_targets_before_it_deletes_their_staged_vectors(
+    conn: _Conn, log: list[tuple[str, Any]]
+) -> None:
+    """A completion inserts its markers before it clears the deliveries, so the clear's
+    delete of the revisions' staged vectors skips one whose search document's marker
+    stands, this clear's or an earlier one's: a search scores it from them until the
+    marker goes (`pg_memory._STAMP_LATE`, its delete and its update each)."""
+    conn.locked = [_locked("n", pg_memory.SEARCHED)]
+    await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), pg_memory.SEARCHED, model="m")])
+    steps = [
+        "mark" if kind == "mark" else "clear"
+        for kind, sql in log
+        if kind == "mark" or (kind == "sql" and "unstaged AS" in sql)
+    ]
+    assert steps == ["mark", "clear", "clear"]
+    assert (
+        "AND NOT EXISTS (SELECT FROM loom.memory_unconfirmed u WHERE (u.org, u.namespace, "
+        "u.seq) = (d.org, d.namespace, d.seq) AND u.tbl = 'memory_embeddings')"
+    ) in pg_memory._STAMP_LATE
+
+
 def test_a_markers_witness_is_its_tables_key_as_rmt_carry_holds_it() -> None:
     """The witness of a delivery's search document is the table's ORDER BY after org and
     namespace (scope and model included), as the confirm looks it up."""

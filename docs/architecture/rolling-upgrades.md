@@ -46,8 +46,10 @@ KeeperMap `oauth_signin_state` is read by one streamed statement cut into pages,
 read of it lists the whole table in Keeper, and each page's keys are dropped from Keeper
 once Postgres holds them, so a step cut short reads only the keys not yet moved. Once the
 signing keys are copied, their ClickHouse rows are deleted, so no key sealed under a root a
-later reseal retires stays where the reseal no longer reaches. ClickHouse-only reads and
-writes those tables in ClickHouse as before.
+later reseal retires stays where the reseal no longer reaches. The conversation threads are
+copied once too, by `loom migrate` or that boot, into Postgres heads that ClickHouse's table
+then projects (`server/knowledge/app/threads_boot.py`). ClickHouse-only reads and writes
+those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6531,11 +6533,11 @@ writes those tables in ClickHouse as before.
      the switch. The mixed-version gate does not check this rule.
 
 335. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
-     Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
-     a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
+     Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before a
+     process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names ten steps: `queue_carried:delete_version_checks`,
+     the start runs them first. N names twelve steps: `queue_carried:delete_version_checks`,
      which carries the owed delete_version checks into Postgres jobs (rule 323),
      `run_claims_copied`, which copies the run id claims (rule 343),
      `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
@@ -6546,15 +6548,17 @@ writes those tables in ClickHouse as before.
      counts into Postgres `auth_attempts`, `table_copied:oauth_signin_state`, which copies
      the KeeperMap's unexpired sign-in keys into Postgres and drops every key from Keeper,
      `queue_carried:memory_extraction_queue`, which copies the deferred extraction requests
-     (rule 402), and `table_copied:signing_keys`, which copies every signing key, retirement
-     and the root's record into Postgres and deletes the copied rows from ClickHouse. A step
-     may be added only by a release whose upgrade is a full stop: a process of the build
-     before it would run sagas while the step copies. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
-     ClickHouse authority N runs no step and reads no record. A rollback is the full stop's
-     restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
-     `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
-     mixed-version gate does not check this rule.
+     (rule 402), `table_copied:signing_keys`, which copies every signing key, retirement and
+     the root's record into Postgres and deletes the copied rows from ClickHouse,
+     `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
+     the ClickHouse table (rule 410), and `queue_carried:code_scip_batches`, which carries
+     the compiler-tier batches still to apply (rule 408). A step may be added only by a
+     release whose upgrade is a full stop: a process of the build before it would run sagas
+     while the step copies. N is the first release after 1.4, whose upgrade is a full stop,
+     so no N-1 process runs beside N's first boot. Under the ClickHouse authority N runs no
+     step and reads no record. A rollback is the full stop's restore; N-1 ignores the table.
+     `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
+     steps and the gate; the mixed-version gate does not check this rule.
 
 336. **Decision marks and `rests_on` links are read before they are written** (migration
      `255_decision_mark_cause.sql`): the migration appends `decision` to the mark `cause`
@@ -7949,12 +7953,15 @@ writes those tables in ClickHouse as before.
      `code_scip_batches` and applies it from there. Side by side, a batch whose parts
      reached both builds would complete on neither, and two applies could run in one
      namespace, so the full stop the first release after 1.4 needs covers this change: no
-     N-1 process serves beside N. N reads no `code_scip_batches` row under the Postgres
-     authority: a batch an earlier build staged and did not apply is not applied, and
-     `code.scip_status` answers 404 for it, as for a batch past its 30 days; upload it
-     again. Under the ClickHouse authority the tables, the statements and the worker are
-     N-1's. A rollback leaves the jobs, which N-1 does not read: batches uploaded to N are
-     uploaded again.
+     N-1 process serves beside N. Before a process of N serves under the Postgres authority,
+     its first boot's one-time step `queue_carried:code_scip_batches` (rule 335) makes a job
+     of each batch an earlier build left pending, with a hash row for each part it holds,
+     and of each batch that failed, which `loom code scip-retry` can still apply; their
+     parts stay in `code_scip_parts`. An applied batch is not carried, and
+     `code.scip_status` answers 404 for it, as for a batch past its 30 days. After the step
+     N reads no `code_scip_batches` row. Under the ClickHouse authority the tables, the
+     statements and the worker are N-1's. A rollback leaves the jobs, which N-1 does not
+     read: batches uploaded to N are uploaded again.
 
 409. **A namespace's release keeps a bot's claim until its save of that bot has landed
      or stopped** (no migration, no stored form): N's release holds the claim of each
@@ -7975,14 +7982,123 @@ writes those tables in ClickHouse as before.
      `tests/unit/test_grant_claims.py` and `tests/unit/test_bot_save_census.py` check
      N's side; the mixed-version gate does not check this rule.
 
-410. **A Go module the tier moved past without building** (no migration): N's
+410. **Working-memory blocks live in Postgres under the Postgres authority**
+     (`loom.working_memory`, Postgres migration `083_working_memory.sql`; the one-time step
+     `heads_copied:working_memory`): N's working-memory writes, reads and renders, and the
+     run and session blocks a scratchpad reads, use the blocks' Postgres rows. A write is
+     one transaction that locks the row from its read to its commit, with no lease and no
+     ClickHouse statement, and a delete removes the row. No working-memory op or scratchpad
+     read of N touches ClickHouse's `loom.working_memory`, which N keeps: N's erasure
+     deletes a user's or a namespace's Postgres blocks with the step
+     `pg_working_memory.delete` and still tombstones their ClickHouse rows, and an org's
+     deletion deletes both. N's first boot copies each live ClickHouse block into Postgres
+     with its version and keeps the ClickHouse rows. N-1 writes and reads blocks in
+     ClickHouse alone, so beside N each build would miss the other's writes: N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N. Under
+     the ClickHouse authority N writes and reads `loom.working_memory` in ClickHouse with
+     the statements N-1 runs, and runs no step. A rollback is the full stop's restore; N-1
+     ignores the Postgres table. Since the ClickHouse table is kept, an N-1 started without
+     the restore serves the blocks as they stood at the upgrade: N's writes are missing, and
+     a block N erased stays erased. `tests/unit/test_working_memory_pg.py`,
+     `tests/unit/test_working_memory_boot_copy.py` and
+     `tests/unit/test_working_memory_heads_model.py` check the writes, the copy and its
+     order, and `tests/integration/test_working_memory_pg.py` and
+     `tests/integration/test_boot_copies_ch.py` check them on live stores; the
+     mixed-version gate does not check this rule.
+
+411. **The namespace a stored answer records** (migrations
+     `263_idempotency_row_namespace.sql` and, under the Postgres authority,
+     `084_idempotency_row_namespace.sql`: one `row_namespace` column on
+     `loom.idempotency` in each store, `''` or null for none): N stores, with the answer
+     of a keyed call to an op addressed by a row's id, the namespace its handler admitted
+     the caller on as the one that holds the row, and serves an answer that records one
+     only to a caller who holds the op's role on it. N does not serve an answer of such
+     an op that records none, which is every such answer a build that does not know the
+     column stored: the call runs as one sent with no key, so for the 24 hours such an
+     answer is kept a retry of `memory.update_by_id`, `memory.apply_everywhere`,
+     `memory.verify`, `memory.redact`, `blacklist.remove` or `decision.review` whose
+     first call that build answered runs its handler again. A build that does not know
+     the column neither reads nor writes it, and the column is part of neither the key
+     nor the request hash, so for every other op an answer one build stored is served by
+     the other as it is without the column. `memory.instructions_sync` keeps no stored
+     answer on N. A call is answered by the build of the replica it reaches, so this
+     holds for every call once every replica runs N. The column stays on a rollback,
+     which needs no step. `tests/unit/test_replay_by_id_row_namespace.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
+412. **The mentor's code facts are the calling token's** (no migration, no stored form):
+     for a call's hint, the `mentor` section of `context.pack`, the mentor line of the
+     MCP handshake and `mentor.brief`, N's mentor counts the repositories `code.repos`
+     lists as readable to the calling token and the `code.*` calls made in those code
+     namespaces (with authentication off, every repository of the org and the `code.*`
+     calls made over MCP in their namespaces), and keeps a profile per token and host. A
+     call is answered by the build of the replica it reaches, so this holds for every
+     call once every replica runs N. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_mentor_code_reach.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+413. **The agent, user and session a history rule's leaves over the event trace read**
+     (no migration, no stored form, no statement): on N, for every call a rule applies
+     to, judged before its handler or in it, the `formerly`, `count_within` and
+     `not_since` leaves are bound to the agent, user and session the call's ledger row is
+     filed under, and the decision row carries the same three: the ones the call sent,
+     an empty one as it is, whether or not the op's input declares the field, `-` for
+     one it did not send, and the user a token is pinned to. N-1 judges a call whose
+     ledger row is filed under an empty agent, user or session on the `-` slice. N binds
+     a `breadth_within` leaf keyed by agent, user or session to the three of the judged
+     call's validated input, which the exposure rows it counts carry, and in a handler's
+     ask to the ones the call's ledger row is filed under. `policy.check` on N binds
+     its leaves over the event trace to the agent, user and session it is sent, an
+     empty one as it is; N-1 reads the `-` slice for an empty one. A call is judged by
+     the build of the replica it reaches, so this holds for every call once every
+     replica runs N.
+     `loom.policy_decisions` keeps its columns and a row either build wrote is read by
+     both, so a rollback needs no step. `tests/unit/test_policy_row_namespace.py`,
+     `tests/unit/test_policy_breadth.py` and `tests/unit/test_policy_gate.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+414. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
+     stored form, no statement): on N `blacklist.sweep` with a namespace's pattern is
+     judged in its handler by the rules of the pattern's namespace, once the handler has
+     admitted the caller as a writer there and before a row is tombstoned, beside the
+     rules of the namespace the call names, which the transports' gate asks. N files the
+     call's ledger row in the namespace the call names and leaves the
+     `namespace.restricted_access` row of a restricted pattern's namespace where the call
+     names another. On N the ledger row of a call that fails after its handler's check
+     noted another namespace than the one the row is filed in keeps the error's code and
+     class without its message: a sweep that names another namespace than its pattern's
+     is such a call, and so is a `knowledge.reports.request_removal` that names a
+     decision another namespace holds. N asks the rules of the namespace the call names
+     alone for a sweep with an org or a global pattern. A call is judged, and its ledger
+     row written, by the build of the replica it reaches, so this holds for every call
+     once every replica runs N. Nothing is stored in a new shape, and a rollback needs no
+     step. `tests/unit/test_policy_row_namespace.py` and
+     `tests/unit/test_restricted_access_row_by_id.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+415. **History rules of an erasure's namespace judge its status read sent with no
+     token** (no migration, no stored form, no statement): on N, on a server that
+     verifies no token, `erasure.status` of the erasure of a namespace or of a session
+     makes the row check a read with a token makes: the handler notes the erasure's
+     namespace, that namespace's rules judge the read before anything of the erasure is
+     served, and on a single-user server the call's ledger row is filed in that
+     namespace. N asks no rule for a status read sent with no token of any other
+     erasure. A call is judged and filed by the build of the replica it reaches, so this
+     holds for every status read once every replica runs N, and of the status reads sent
+     with no token a leaf of the erasure's namespace over `erasure.status` reads only
+     those N recorded, for at most its window after the upgrade. Nothing is stored in a
+     new shape, and a rollback needs no step. `tests/unit/test_policy_row_namespace.py`
+     and `tests/unit/test_erasure_authz_matrix.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+416. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 411), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 417), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -7991,7 +8107,7 @@ writes those tables in ClickHouse as before.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 411)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 417)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -8061,7 +8177,7 @@ writes those tables in ClickHouse as before.
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
      deletions; the mixed-version gate does not check this rule.
 
-411. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+417. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -8076,7 +8192,7 @@ writes those tables in ClickHouse as before.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 410). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 416). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM one, which reads no row, takes and gives up that fence after it

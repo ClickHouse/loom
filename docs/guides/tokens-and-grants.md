@@ -92,7 +92,11 @@ stores nothing. Its refusal names the address to give where it can tell one,
 and otherwise says how to write the address. `loom login`, `loom whoami` and
 the messages of the Python SDK (the client, its transport and the commands of
 `python -m loom`) show a server's address without any `user:password@`, query
-or fragment, as a printed command does.
+or fragment, as a printed command does. A Python client built on an address
+that holds a `user:password@`, and a `loom` command given one, send nothing to
+it: the client refuses it when it is built, and a command ends with a line
+that says how to write the address or, for `loom init` and `loom demo`, that
+the address holds a credential.
 
 A command `loom` prints for you to run next repeats the `--server` you gave as
 the address without any `user:password@`, query or fragment. Where it cannot
@@ -682,7 +686,8 @@ classification cannot be read, access is denied.
   `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, and
   `erasure.status` of the erasure of a namespace or of a session. `memory.copy_to`,
   `memory.cross_promote` and `code.draft_doc` write one for the namespace they write
-  to. Of the ops whose
+  to, and `blacklist.sweep` with a namespace's pattern one for the pattern's namespace
+  where the call names another. Of the ops whose
   namespace only their handler checks, `memory.verify` by key, `audit.list`,
   `extraction_policy.get` by an admin of the namespace and `namespace.register` of a
   namespace that is registered write one for the namespace they name, and `code.why`,
@@ -697,8 +702,13 @@ classification cannot be read, access is denied.
   `extraction_policy.get`, `namespace.register`, `code.why`, `code.catch_up`,
   `code.draft_targets` and `code.draft_doc` that such a rule refuses write the row, as a
   call by a row's id does, and one its handler does
-  not admit is judged by no rule and writes none. A call answered from a stored
-  idempotent result runs no handler and writes none from a handler's check.
+  not admit is judged by no rule and writes none. A call by a row's id answered from a
+  stored idempotent result writes the row for the namespace that result records, once
+  the caller holds the op's role there; one the namespace does not admit runs its
+  handler, as a call sent with no key does. `memory.verify` by key answered from a
+  stored result writes the row as a call by a row's id does. A stored result of any
+  other op, `blacklist.sweep` with a pattern of another namespace included, runs no
+  handler and writes none from a handler's check.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller
   who passes the four checks at `admin`.
@@ -759,7 +769,8 @@ Enforcement is off unless `LOOM_POLICY_MODE` turns it on. `policy.set`, `policy.
 A policy rule restricts what a caller may do based on its own recent history in
 `loom.agent_events`, evaluated at call time after the role check. Rules are per
 `(org, namespace)` and can only take permission away. They judge a call addressed by a
-row's id, a copy into the namespace, `code.draft_doc` into the namespace, and `code.why`,
+row's id, a copy into the namespace, `blacklist.sweep` with a pattern of the namespace,
+`code.draft_doc` into the namespace, and `code.why`,
 `code.catch_up` and `code.draft_targets` of a repository whose trunk the namespace is, as
 they judge a call that names the namespace: once the handler has found the row and
 admitted the caller on its namespace
@@ -773,8 +784,11 @@ admitted the caller on its namespace
 
 Leaves are `formerly`, `count_within`, `not_since` and `breadth_within` (how many distinct
 memory keys the verified subject was shown in the window, as a `value` or a `fraction` of
-the namespace), combined with `all`, `any` and `not`. Each leaf reads only the caller's own
-events, keyed by `agent` (default), `session` or `user`; windows are `<n>s|m|h|d`, capped by
+the namespace), combined with `all`, `any` and `not`. A `formerly`, `count_within` or
+`not_since` leaf reads only the caller's own events, keyed by `agent` (default), `session`
+or `user`: the events recorded under the agent (and user or session) the call sends, or
+the user a token is pinned to, for every op, so send the same `agent` on the calls a rule
+relates. Windows are `<n>s|m|h|d`, capped by
 `LOOM_POLICY_MAX_WINDOW_SECONDS` (default one day).
 
 | `LOOM_POLICY_MODE` | Effect                                                                                     |

@@ -2511,9 +2511,9 @@ class ContextSettings(BaseModel):
     session_brief_window_chars: Annotated[int, LIVE] = Field(default=24_000, ge=2000)
     # Most windows (and model revision calls) per brief save; the last window takes the rest.
     session_brief_max_windows: Annotated[int, LIVE] = 4
-    # Seconds a per-process (org, namespace, agent) mentor profile is cached
-    # (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
-    # section, no call hints, empty mentor.brief).
+    # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
+    # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
+    # the mentor everywhere (no pack section, no call hints, empty mentor.brief).
     mentor_ttl_seconds: Annotated[int, LIVE] = 3600
     # At most this many hints per session, each code once, counted in each namespace
     # the session calls and for each user it names there.
@@ -3440,7 +3440,9 @@ class MemorySettings(BaseModel):
     # Characters each injected working-memory block renders before it is cut with "(truncated)".
     memory_scratchpad_max_chars: int = Field(default=2000, ge=1)
     # Seconds a working_memory.set, append, replace or delete waits for another write to the
-    # same block to finish; past it the write answers 503 and writes nothing.
+    # same block to finish; past it the write answers 503 and writes nothing. Under the
+    # Postgres authority a write waits on the block's row instead, as long as any commit
+    # waits for a lock (`pg_commit_lock_timeout_ms`).
     working_memory_lease_wait_s: Annotated[float, LIVE] = Field(default=1.0, gt=0)
 
     # ---- pre-edit block ----
@@ -6620,7 +6622,9 @@ class StorageSettings(BaseModel):
     # Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are
     # kept; 0 = forever. The Postgres authority refuses it.
     retention_memory_embeddings_days: int = 0
-    # Days `loom.conversations` rows are kept; 0 = forever.
+    # Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a
+    # thread's title, metadata and run_id are deleted too, once unchanged for this long
+    # with no turn of the thread left; ClickHouse-only keeps them.
     retention_conversations_days: int = 0
     # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are in
     # use: a table TTL deletes rows a hold keeps.
@@ -8522,7 +8526,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "webhook.remove": 400,
     # A working-memory write (set, append, replace, delete): the block's lease (three Keeper
     # statements), a sequential head read, a clock read and one guarded insert; uncontended
-    # p99 115-125 ms on a local server.
+    # p99 115-125 ms on a local server. Under the Postgres authority, one transaction.
     "working_memory.append": 160,
     "working_memory.delete": 160,
     "working_memory.get": 40,

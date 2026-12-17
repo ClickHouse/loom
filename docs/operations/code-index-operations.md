@@ -1023,7 +1023,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   marks its files, clears the watermark, and the pass after it indexes in full. The retry
   starts the count again. A batch past
   `LOOM_CODE_SCIP_MAX_BATCH_BYTES` is refused at its upload: to take a larger delta, raise
-  the setting and give the workers process about 20 times it in memory.
+  the setting and give the workers process about 20 times it in memory. A deployment's
+  first boot under the Postgres authority keeps the batches still pending and those that
+  failed; `code.scip_status` answers 404 for a batch applied before it. A kept batch past
+  the cap fails at its apply, naming it: raise the setting the same way, then run
+  `loom code scip-retry` on it.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
@@ -2713,7 +2717,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 411). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 417). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -2837,7 +2841,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 411). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 417). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds. A batch that publishes while a native pass builds keeps the watermark, so

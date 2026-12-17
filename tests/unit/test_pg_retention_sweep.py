@@ -526,6 +526,17 @@ def test_each_workers_cursor_at_its_widest_fits_max_cursor(worker: str) -> None:
         s.name: pg_sweep._State(widest * 10**6 + 999999, widest, widest) for s in mod.sweeps()
     }
     assert len(pg_sweep.encode(states)) <= pass_context.MAX_CURSOR
+    if worker.startswith("server.knowledge."):
+        # The thread heads' walk keeps its entry in the same cursor, within its room.
+        from server.knowledge.app import thread_retention
+
+        def text(ns: str) -> str:
+            entry = {"ns": [ns, ""], "after": [widest * 10**6, ""], "began": widest}
+            return json.dumps({thread_retention.KEY: entry}, separators=(",", ":"))
+
+        ns = "o" * (thread_retention.ROOM - len(text("")))
+        assert len(text(ns)) == thread_retention.ROOM
+        assert len(pg_sweep.encode(states, json.loads(text(ns)))) <= pass_context.MAX_CURSOR
 
 
 def test_the_loop_module_holds_no_sql() -> None:
@@ -612,7 +623,13 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         ),
         (
             "server.knowledge.workers.pg_retention_sweep",
-            ["expired_evidence", "swept_settled", "expired_jobs", "expired_uploads"],
+            [
+                "expired_evidence",
+                "swept_settled",
+                "expired_jobs",
+                "expired_uploads",
+                "expired_threads",
+            ],
         ),
         (
             "server.auth.pg_retention_sweep",
@@ -625,10 +642,20 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
 ) -> None:
     import importlib
 
+    from server.knowledge.app import thread_retention
+
     mod = importlib.import_module(module)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_delivery_batch_rows", 500)
     _fake_worker_stores(monkeypatch, 3)
+    walks: list[int] = []
+
+    async def walk(*_: Any, **__: Any) -> thread_retention.Expired:
+        # The first pass expires three heads; the walk then has gone over every namespace.
+        walks.append(1)
+        return thread_retention.Expired(deleted=3 if len(walks) == 1 else 0)
+
+    monkeypatch.setattr(thread_retention, "walk", walk)
     ctx = pass_context.begin(mod.WORKER)
     run = await mod.run_pass()
     assert list(run.outcome()) == [*keys, "rescans_failed", "sweep_seconds"]

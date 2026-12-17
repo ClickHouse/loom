@@ -240,7 +240,9 @@ async def test_a_step_leaves_an_unfinished_sagas_scope_out_and_clears_it(
     source = _Source(rows, left_out)
     assert await _run(source) == 3
     assert db.copied == [1, 5, 6]
-    assert source.rows == []  # the clear took the rows left out with the rest
+    # This clear takes the left-out rows too, as one may where the saga reaches the table in
+    # Postgres alone (run_claims_copied).
+    assert source.rows == []
 
 
 def test_the_unfinished_scopes_of_the_ledger() -> None:
@@ -251,12 +253,23 @@ def test_the_unfinished_scopes_of_the_ledger() -> None:
             {"org": "o", "scope_type": "session", "scope_value": "{"},
             {"org": "p", "scope_type": "namespace_list", "scope_value": "not json"},
             {"org": "q", "scope_type": "something new", "scope_value": "x"},
+            # A speaker saga reaches no table a step copies, its scope read or not.
+            {
+                "org": "o",
+                "scope_type": "speaker",
+                "scope_value": '{"v": "speaker:v1", "namespaces": ["m"], "decisions_reach": "org"}',
+            },
+            {"org": "s", "scope_type": "speaker", "scope_value": "{}"},
         ]
     )
     assert found.users == {("o", "u")}
     assert found.namespaces == {("o", "a"), ("o", "b")}
-    # An unreadable or unknown scope leaves its whole org out.
-    assert found.orgs == {"o", "p", "q"}
+    # An unreadable namespace list or an unknown scope leaves its whole org out.
+    assert found.orgs == {"p", "q"}
+    # An unreadable session scope leaves out its org's session rows alone.
+    assert found.session_orgs == {"o"}
+    assert found.covers("o", "a", "kept", "-") and found.covers("o", "c", "kept", "s1")
+    assert not found.covers("o", "c", "kept", "-")
     assert Unfinished(users=frozenset({("o", "u")})).covers("o", "any", "u")
     assert not Unfinished(users=frozenset({("o", "u")})).covers("p", "any", "u")
 
@@ -385,14 +398,22 @@ def test_the_lifespan_runs_the_steps_before_it_serves_or_starts_workers() -> Non
 # --- the CLI ------------------------------------------------------------------------------
 
 
-def _steps_open(monkeypatch: pytest.MonkeyPatch, pending: list[str]) -> None:
+def _steps_open(
+    monkeypatch: pytest.MonkeyPatch, pending: list[str], *, threads_copied: bool = True
+) -> None:
+    from server.knowledge.store import pg_threads
+
     async def open_steps(steps: list[str]) -> list[str]:
-        assert steps == [STEP]
-        return pending
+        assert steps == list(boot.MODE_STEPS)
+        return list(pending)
+
+    async def copy_ended() -> bool:
+        return threads_copied
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(boot, "MODE_STEPS", {STEP: lambda _ch, _left_out: _Source([]).step()})
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+    monkeypatch.setattr(pg_threads, "copy_ended", copy_ended)
 
 
 @pytest.mark.asyncio
@@ -402,6 +423,22 @@ async def test_a_cli_saga_waits_for_every_step(monkeypatch: pytest.MonkeyPatch) 
         await _ch.check_mode_steps()
     _steps_open(monkeypatch, [])
     await _ch.check_mode_steps()
+
+
+@pytest.mark.asyncio
+async def test_a_cli_saga_waits_for_the_thread_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`loom migrate` or a boot ends the copy of the conversation threads; a saga before
+    then would only stop at its `pg_threads.delete` step."""
+    from server.knowledge.app import threads_boot
+
+    _steps_open(monkeypatch, [], threads_copied=False)
+    with pytest.raises(_ch.ModeStepsOpen, match=threads_boot.STEP) as refused:
+        await _ch.check_mode_steps()
+    # Past a boot's bound only `loom migrate` copies them.
+    assert "`loom migrate`" in str(refused.value)
+    monkeypatch.setattr(boot, "MODE_STEPS", {})
+    with pytest.raises(_ch.ModeStepsOpen, match=threads_boot.STEP):
+        await _ch.check_mode_steps()
 
 
 @pytest.mark.asyncio
@@ -434,7 +471,7 @@ async def test_a_step_record_read_with_no_answer_refuses_within_the_bound(
 async def test_the_clickhouse_authority_reads_no_step_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _steps_open(monkeypatch, [STEP])
+    _steps_open(monkeypatch, [STEP], threads_copied=False)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     await _ch.check_mode_steps()
 
