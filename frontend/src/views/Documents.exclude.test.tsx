@@ -131,7 +131,7 @@ describe("Library: excluding a document from its source", () => {
     // The list is read again and the retired copy's row leaves; the search takes the focus.
     await waitFor(() => expect(api.listKnowledge.mock.calls.length).toBeGreaterThan(reads));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Actions for Runbook" })).toBeNull());
-    await waitFor(() => expect(screen.getByLabelText("Search library")).toHaveFocus());
+    await waitFor(() => expect(screen.getByLabelText("Search documents")).toHaveFocus());
   });
 
   // Fails when a caller who cannot write to the place can send an exclusion, or the item
@@ -266,7 +266,7 @@ describe("Library: Exclude from its source… for a namespace admin", () => {
     expect(await screen.findByText("Excluded Runbook. It left search.")).toBeInTheDocument();
     expect(sources.setSourceRules).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Actions for Runbook" })).toBeNull());
-    await waitFor(() => expect(screen.getByLabelText("Search library")).toHaveFocus());
+    await waitFor(() => expect(screen.getByLabelText("Search documents")).toHaveFocus());
   });
 
   // Fails when Delete for good now sends without the typed name or the dry run's hash.

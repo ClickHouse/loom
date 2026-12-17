@@ -16,6 +16,7 @@ import {
   type SkillOperation,
   type WhoAmI,
 } from "../../api";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
@@ -60,10 +61,11 @@ function personReason(whoami: WhoAmI | null, signInOffLine: string): string | nu
 }
 
 /** Why the caller's own part in the revision keeps them from publishing it, or null. The
- *  server also compares the caller's other names in the org's directory. The single user
- *  has no other administrator, so their part keeps them from nothing. */
+ *  server also compares the caller's other names in the org's directory. Their part keeps
+ *  them from nothing where the server answers that they publish it themselves: the single
+ *  user, and an administrator where the namespace does not require independent review. */
 function contributorReason(whoami: WhoAmI | null, detail: SkillDetail): string | null {
-  if (singleUser(whoami)) return null;
+  if (singleUser(whoami) || detail.self_publish) return null;
   const me = whoami?.subject?.toLowerCase();
   if (!me) return null;
   const author = (detail.author ?? "").replace(/^(human|process):/, "").toLowerCase();
@@ -179,6 +181,14 @@ export function ReviewBar({
 
   const publish = async () => {
     if (busy || publishReason) return;
+    // A publish serves the revision to every session at once and is not undone, so a
+    // stray click asks first.
+    const yes = await confirmAction({
+      title: `Publish revision ${revision} of ${name}?`,
+      message: "Sessions are served this revision from now on. A publish is not undone: a later revision replaces it.",
+      confirmLabel: "Publish",
+    });
+    if (!yes || !mounted.current) return;
     setBusy(true);
     try {
       // The hash of the answer drawn: never one read at the press, or taken from a refusal.

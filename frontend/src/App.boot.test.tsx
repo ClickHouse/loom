@@ -649,7 +649,7 @@ describe("boot order", () => {
     const CODE = "code-repo";
     localStorage.setItem("loom_token_v1", jwt({ sub: "alice", org: ORG, namespaces: [CODE], roles: ["ADMIN"] }));
     localStorage.setItem("loom_kinds_v1", JSON.stringify({ [CODE]: "code" }));
-    window.history.replaceState(null, "", "/library");
+    window.history.replaceState(null, "", "/documents");
     const order: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -766,7 +766,7 @@ describe("a link's namespace", () => {
   });
 
   it("opens a Library link to a collection on the reader's own namespace, though the sender's denies them", async () => {
-    window.history.replaceState(null, "", "/library?namespace=group-b-shared&collection=col-q3");
+    window.history.replaceState(null, "", "/documents?namespace=group-b-shared&collection=col-q3");
     serve(MINE);
     // The reader holds a grant on the collection itself.
     const serveRest = vi.mocked(fetch).getMockImplementation();
@@ -795,7 +795,7 @@ describe("a link's namespace", () => {
   });
 
   it("opens a document link whose namespace is its collection on that document", async () => {
-    window.history.replaceState(null, "", "/library?namespace=col-q3&doc=kb%3A%2F%2Fq3%2Fplan.md");
+    window.history.replaceState(null, "", "/documents?namespace=col-q3&doc=kb%3A%2F%2Fq3%2Fplan.md");
     serve([...MINE, { ...MINE[0], namespace: "col-q3", role: "viewer", kind: "collection" }]);
     const serveRest = vi.mocked(fetch).getMockImplementation();
     vi.mocked(fetch).mockImplementation(async (input, init) => {
@@ -838,7 +838,7 @@ describe("a link's namespace", () => {
     await until(() => useStore.getState().identity !== null && useStore.getState().view === "knowledge");
     // The header keeps a namespace; the collection is the Library's.
     expect(useStore.getState()).toMatchObject({ identity: { namespace: NS }, deniedNamespace: null });
-    expect(window.location.pathname).toBe("/library");
+    expect(window.location.pathname).toBe("/documents");
     const params = new URLSearchParams(window.location.search);
     await until(() =>
       vi
@@ -911,7 +911,7 @@ describe("a link's namespace", () => {
     expect(screen.queryByText(/can reach no namespace yet/)).toBeNull();
     // The namespace picker holds nothing for this account: the page sends no one there.
     expect(
-      await screen.findByText(/^Collections are shared document libraries\. Pick a collection\.$/),
+      await screen.findByText(/^A collection groups documents and is what you share\. Pick a collection\.$/),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open the namespace picker" })).toBeNull();
   });
@@ -950,7 +950,7 @@ describe("a link's namespace", () => {
   });
 
   it("still says no access when the link's collection is no collection's name", async () => {
-    window.history.replaceState(null, "", "/library?namespace=group-b-shared&collection=x");
+    window.history.replaceState(null, "", "/documents?namespace=group-b-shared&collection=x");
     serve(MINE);
     render(<App />);
     await until(() => screen.queryByRole("heading", { level: 1, name: "No access to group-b-shared" }) !== null);

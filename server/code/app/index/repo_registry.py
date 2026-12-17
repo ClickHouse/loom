@@ -380,12 +380,13 @@ async def retire_operator_entry(cfg: RepoConfig, *, retired_by: str, ch: Any | N
     )
 
 
-async def registered(org: str, namespace: str) -> bool:
+async def registered(org: str, namespace: str, *, self_service_off_too: bool = False) -> bool:
     """Whether (org, namespace) holds an active registry row that is not a maintainer's
     access row, read at the call: a repository another replica added is one before this
     process's snapshot reads it. False with self-service off, where the snapshot reads no
-    registry either."""
-    if not settings.code_self_service_enabled:
+    registry either, unless `self_service_off_too`: an org admin's reach leaves out a
+    namespace the registry holds whether or not self-service is on (`authz.org_reach`)."""
+    if not (settings.code_self_service_enabled or self_service_off_too):
         return False
     from server.code.store.index import CodeRepo
     from server.core.ch import sequential_reads
@@ -394,10 +395,11 @@ async def registered(org: str, namespace: str) -> bool:
         return await CodeRepo().is_registered_repository(org, namespace)
 
 
-async def registered_namespaces(org: str) -> frozenset[str]:
+async def registered_namespaces(org: str, *, self_service_off_too: bool = False) -> frozenset[str]:
     """The namespaces of `org` that `registered` answers True for, in one read at the
-    call: for a check over many namespaces of one org. Empty with self-service off."""
-    if not settings.code_self_service_enabled:
+    call: for a check over many namespaces of one org. Empty with self-service off unless
+    `self_service_off_too`, as `registered`."""
+    if not (settings.code_self_service_enabled or self_service_off_too):
         return frozenset()
     from server.code.store.index import CodeRepo
     from server.core.ch import sequential_reads

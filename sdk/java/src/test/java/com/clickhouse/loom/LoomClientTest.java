@@ -518,6 +518,24 @@ class LoomClientTest {
     assertEquals(400, body.get("offset").asInt());
     assertEquals("c2", r.threads().get(0).threadId());
     assertEquals(4, r.threads().get(0).msgCount());
+    // The paged form lists this agent's threads; the form with input fields, every agent's.
+    assertEquals("java-test", body.get("agent").asText());
+    client(null).conversationThreads(Map.of("limit", 5));
+    assertEquals("*", last().body().get("agent").asText());
+  }
+
+  @Test
+  void everyAgentReadsSendEveryAgentUnlessTheCallNamesOne() {
+    answer(200, "{\"results\":[]}");
+    client(null).search("which seat?", 5);
+    assertEquals("*", last().body().get("agent").asText());
+    client(null).search("which seat?", 5, Map.of("agent", "planner"));
+    assertEquals("planner", last().body().get("agent").asText());
+    client(null).call("procedure.list", Map.of());
+    assertEquals("*", last().body().get("agent").asText());
+    // A read of the caller's own rows keeps the bound agent.
+    client(null).call("memory.list", Map.of());
+    assertEquals("java-test", last().body().get("agent").asText());
   }
 
   @Test

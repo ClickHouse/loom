@@ -9,6 +9,7 @@ import { DECLARATION, observe } from "./lib/sessionProtection";
 export { ApiError } from "./lib/errors";
 // The two code-plane shapes the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeIndexStatus, CodeRepoSummary } from "./api/code";
+import type { KindState } from "./api/kinds";
 import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
@@ -300,6 +301,9 @@ export interface MemoryListEntry extends FactScopeFields {
   // replica a release behind sends neither.
   said_by?: string;
   stage?: MemoryStage;
+  // The row's kind and state: on a requirement, hypothesis or experiment row, and on a
+  // decision while it is set aside. A replica a release behind sends none.
+  kind_state?: KindState;
   // Only on a list with `known_as_of` or `as_of`: `value` or `redacted`, when the version
   // listed was recorded, what happened to the key since (`current`, `changed`, `deleted`),
   // and `refused` when the text matches a deletion and is not served.
@@ -945,6 +949,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** Who said it and its stage, as on a list entry. */
   said_by?: string;
   stage?: MemoryStage;
+  /** The row's kind and state, as on a list entry. */
+  kind_state?: KindState;
   /** The tags a person's edit or pin writes to decide a row that reads undecided by its
    *  tags; empty for any other row. */
   kept_tags?: string[];
@@ -1291,6 +1297,8 @@ export interface ClaimReleaseResponse {
 export interface MyNamespaceEntry {
   namespace: string;
   role: "viewer" | "writer" | "admin" | "jwt";
+  /** On a `jwt` row, the role the token holds there; null when it holds none or it was not read. */
+  token_role?: "viewer" | "writer" | "admin" | null;
   status?: "active" | "pending";
   pending_role?: "viewer" | "writer" | "admin" | null;
   pending_since?: string | null;

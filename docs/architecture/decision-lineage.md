@@ -332,7 +332,7 @@ cause; a privacy removal record of the gone head's `doc_id` (any document's when
 is left); a restorable removal record of that `doc_id` (`source_retired`,
 `store_retired`); the address's move audit row, else its newest delete row (`moved`, or
 `store_retired` for the sync's own delete), each counted only for that tombstone: a move's
-row from the tombstone on, a delete's from 60 seconds before it; any other tombstone
+row from the tombstone to 60 seconds after it, a delete's from 60 seconds before it; any other tombstone
 (`deleted`); no row: `ttl` where documents expire, else `unknown`. A `deferred` privacy
 record is never a privacy cause: a held document stays restorable, and its decisions
 retire like any deleted document's. `copy_expired` and `excluded` are causes only the

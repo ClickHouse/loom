@@ -552,7 +552,7 @@ const scheduleLines = async (name = "runbooks") =>
       .querySelectorAll("p"),
   ].map((p) => (p.textContent ?? "").replace(/ \([^)]*UTC\)/, ""));
 
-const HINT = "Runs propose; someone other than you accepts";
+const HINT = "Runs propose; an administrator accepts";
 
 describe("CopyRules: schedule", () => {
   beforeEach(() => {
@@ -878,7 +878,7 @@ describe("CopyRules: schedule", () => {
       [
         403,
         "AUTH_INSUFFICIENT",
-        "a scheduled run reads with its owner's grants: olga@example.com needs a viewer grant",
+        "a scheduled run reads with the grants of its owner: 'olga@example.com' needs a viewer grant",
         { reason: "owner_lost_access" },
       ],
       [422, "VALIDATION_FAILED", "a scheduled run never reads a restricted namespace", { reason: "restricted" }],

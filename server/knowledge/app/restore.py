@@ -52,13 +52,12 @@ from server.knowledge.app import (
     document_gate,
     document_removals,
     document_rules,
-    document_state,
     source_claims,
 )
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.removals import privacy_removal, record_doc_id
-from server.knowledge.store import blobs
+from server.knowledge.store import blobs, deletions
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import restore as restore_repo
@@ -156,6 +155,8 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
             return _answer(doc, restored=False, reason="revision_mismatch")
         if doc.superseded_at < naive_utc_now() - RESTORE_WINDOW:
             return _answer(doc, restored=False, reason="expired")
+        # Before the rules and the claim, which a moved document does not need; _claimed
+        # reads it again.
         if (moved_to := await _moved_to(doc)) is not None:
             return _answer(doc, restored=False, reason="moved", moved_to=moved_to)
         # An agent's restore of a protected document (a tombstone keeps its protection);
@@ -257,6 +258,10 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
             raise PreconditionFailedError(
                 "the document changed while it was restored; call knowledge.restore again"
             )
+        # A move writes its row under this claim, right after its tombstone: a restore that
+        # read the tombstone before that row lands finds it here.
+        if (moved_to := await _moved_to(doc)) is not None:
+            return _answer(doc, restored=False, reason="moved", moved_to=moved_to)
         # A delete's retirement of the chunks still to land would retire them again after
         # this restore brought them back.
         if await documents_repo.publication_may_land(org, ns, uri):
@@ -424,13 +429,9 @@ async def _moved_to(doc: DocumentRow) -> str | None:
     read it, so the answer names no place it cannot see. None for a delete."""
     if doc.superseded_at is None:
         return None
-    events = await document_state.removal_events(
-        doc.org, doc.namespace, {doc.source_uri: doc.superseded_at}
-    )
-    event = events.get(doc.source_uri)
-    if event is None or event.event_type != "knowledge.move":
+    there = await deletions.moved_to(doc.org, doc.namespace, doc.source_uri, doc.superseded_at)
+    if there is None:
         return None
-    there = event.moved_to
     if there and await row_in_scope(doc.org, there, hides_answer=False):
         return there
     return ""

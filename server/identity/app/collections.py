@@ -15,6 +15,7 @@ from server.core import grant_cache
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import AuthInsufficientError, CollectionNameTakenError, ValidationError
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import validate_namespace_name
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.identity.api.models import NamespaceRegisterInput
@@ -260,7 +261,9 @@ async def handle_collection_create(input: CollectionCreateInput) -> CollectionCr
     org, parent = input.org, input.parent
     caller = resolve_subject()
     if parent and not await _may(Role.WRITER, org, parent):
-        raise AuthInsufficientError(f"{caller!r} cannot add a collection to {org}/{parent}")
+        raise AuthInsufficientError(
+            f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
+        )
     if input.derive_name:
         return await _create_titled(input, caller)
     return await _create_named(input, caller)
@@ -270,7 +273,9 @@ async def _create_named(input: CollectionCreateInput, caller: str) -> Collection
     org, namespace, parent = input.org, input.namespace, input.parent
     _check_name(namespace)
     if shortfall := _claim_shortfall(org, namespace):
-        raise AuthInsufficientError(f"this token may not write {org}/{namespace}: {shortfall}")
+        raise AuthInsufficientError(
+            f"this token may not write {quoted_scope(org, namespace)}: {shortfall}"
+        )
     async with account_change(org, namespace), collections_change(org):
         state = await _name_state(org, namespace, parent, caller)
         if state == _MINE:
@@ -369,7 +374,9 @@ async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOu
     org, namespace, parent = input.org, input.namespace, input.parent
     caller = resolve_subject()
     if parent and not await _may(Role.WRITER, org, parent):
-        raise AuthInsufficientError(f"{caller!r} cannot add a collection to {org}/{parent}")
+        raise AuthInsufficientError(
+            f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
+        )
     async with collections_change(org):
         current = await collections_repo.fetch(org, namespace)
         if current is None:

@@ -34,9 +34,21 @@ hour, or the bot's shorter maximum, that it renews itself), then the session
 `loom.login()` / `loom login` stored in `~/.loom/credentials` for that server
 (profile `LOOM_PROFILE`, default `default`; it refreshes itself), and finally
 the first line of `~/.loom/token`, the file `loom mint-token --save` writes. A
-stored session is used only for the server it signed in to. `loom.login(org=…)`
-signs in at that org's [cell](../architecture/cells.md), as the router's lookup names
-it, waiting out its 429s for at most `wait_s` seconds; the session is then the cell
+stored session is used only for the server it signed in to. `loom.whoami()` asks
+who that credential is, in the same order, at `server=`, else `LOOM_BASE_URL`,
+else the server `loom login` signed in to, else localhost, as `loom call` picks
+it; with `profile` named, who that session is. A session is asked at its own server,
+however the address writes it. The answer names a session in `profile`, and any other
+credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
+no `profile`. A refused session names the `loom login` to run. A refused key or bot
+says to replace or unset it, since a call sends it before any sign-in; a refused
+`~/.loom/token` says to replace or delete it, or names the `loom login` that a call
+then sends instead. While the default profile holds a session for another server, no
+message names a `loom login` of that profile, which would end the session: it names the
+`loom whoami --profile` that asks that session and the `loom login` that signs in beside
+it under another profile.
+`loom.login(org=…)` signs in at that org's [cell](../architecture/cells.md), as the router's lookup names it,
+waiting out its 429s for at most `wait_s` seconds; the session is then the cell
 host's, so point `base_url` (or `LOOM_BASE_URL`) at the host it prints.
 Routes outside the operation registry are on `agent.account` (service
 accounts, MCP client setup, the default namespace, the sharing summary) and

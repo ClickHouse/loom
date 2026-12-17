@@ -487,6 +487,30 @@ Insert many memory entries in one batched CH insert.
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
 | `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
+## `memory.chain`
+
+The rows a memory rests on and the evidence about it, or the rows resting on it.
+
+`POST /v1/memory.chain` · MCP `loom_memory_chain` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_key` | `str` | required | The key of the row to start from. |
+| `direction` | `Literal['why', 'impact', 'both']` | `'why'` | why: what it rests on and the evidence for and against it; impact: what rests on it; both walks each; default why. |
+| `depth` | `int` | `3` | How many edges to follow from the seed, 1 to 4; default 3. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `seed` | `str` | The key sent. |
+| `seed_decision` | `DecisionRow \| None` | The seed's decision record, when the seed is a decision; else null. |
+| `nodes` | `list[ChainNode]` | Every node shown, the seed first, then by hop and key. |
+| `edges` | `list[ChainEdge]` | The edges whose two ends are both shown, newest first. |
+| `suggested` | `list[ChainSuggestion]` | Pending suggestions about the shown nodes; never part of the path or its depth. |
+| `not_shown` | `int` | Keys reached that you cannot read, or that hold no live row; counted, never named. |
+| `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. |
+
 ## `memory.changes`
 
 List the keys of a namespace that changed between two record times, how each changed and who wrote the change.
@@ -562,7 +586,7 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `examined` | `int` | Eligible rows read: live, unpinned, unlocked, embedded, older than `min_age_seconds`, and neither labelled `high` nor reading as `high` (never sent to the merge model). |
 | `clusters_found` | `int` | Clusters of two or more rows found. |
 | `clusters_failed` | `int` | Clusters not merged: the merge LLM call failed or returned an unparseable or incomplete JSON object, the merge guard refused it, a merged row changed since the read, the summary's keys were taken, or the summary could not be embedded. |
-| `clusters_refused_lossy` | `int` | Of the failed clusters, those the merge guard refused because the merged text lost a date, quantity, identifier, name or negation one source carried; the sources stay as they were. |
+| `clusters_refused_lossy` | `int` | Of the failed clusters, those the merge guard refused because the merged text lost a date, quantity, identifier or name one source carried, or holds fewer of a negation than one source (every negation word counts as one "not", a form of… |
 | `clusters_checks_required` | `int` | Clusters left as they are because a required regression suite covers one of their keys: left out before the merge model is asked (recorded with status='skipped'), or refused when the model named such a key for the summary (also counted in… |
 | `skipped_in_flight` | `int` | Always 0: rows newer than `min_age_seconds` are left out of the read, not counted. |
 | `tokens_in` | `int` | Prompt tokens of the merge LLM calls. |
@@ -702,7 +726,7 @@ Self-service copy of a memory into another namespace.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `copied` | `bool` | False = source row not found / tombstoned |
+| `copied` | `bool` | always true: a source not found or deleted is refused with 404 |
 | `target_memory_id` | `str` | new UUID in the target namespace |
 | `target_namespace` | `str` | The namespace the copy was written into, echoed. |
 | `target_key` | `str` | The copy's memory_key: `target_key`, else the source row's key. |
@@ -725,7 +749,7 @@ Cross-namespace promotion with provenance.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `promoted` | `bool` | False = source row not found / tombstoned |
+| `promoted` | `bool` | always true: a source not found or deleted is refused with 404 |
 | `target_memory_id` | `str` | new UUID in the target namespace |
 | `target_namespace` | `str` | The namespace the copy was written into, echoed. |
 | `target_key` | `str` | The copy's memory_key: `target_key`, else the source row's key. |
@@ -1738,7 +1762,7 @@ Lock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDED`
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `memory_key` | `str` | required | The key to lock, under this exact identity (a miss answers `locked: false`). |
+| `memory_key` | `str` | required | The key to lock, under this exact identity; under agent `*`, the caller's user's newest row of it under any agent and session (a miss answers `locked: false`). |
 | `mode` | `Literal['read_only', 'no_delete']` | `'read_only'` | `read_only` refuses a changed value, a changed expiry and deletion; `no_delete` lets the value change but refuses tombstone, redact, clear, consolidation and reject. |
 | `reason` | `str` | required | Why the row is locked (1..512 chars); a refused write's 423 quotes it. |
 | `until` | `datetime \| None` | `None` | When the lock lapses (must be in the future); None and no `ttl_seconds` = open-ended. |
@@ -2344,7 +2368,7 @@ Reverse automatic retirement when no deletion or erasure refusal blocks the valu
 
 ## `memory.search`
 
-Semantic search over the agent's own memory.
+Search the namespace's memories.
 
 `POST /v1/memory.search` · MCP `loom_memory_search` on the `assistant` toolset only · role `viewer` · read
 
@@ -2357,7 +2381,7 @@ Semantic search over the agent's own memory.
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
 | `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = per-agent rows (narrowed to `agent` when it names one), "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine', 'taken_up'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. "taken_up" reads input.namespace as "this" does and answers up to three hits of the… |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
@@ -2498,7 +2522,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
 | `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = per-agent rows (narrowed to `agent` when it names one), "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
@@ -2933,7 +2957,7 @@ Unlock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDE
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `memory_key` | `str` | required | The key to unlock, under this exact identity. |
+| `memory_key` | `str` | required | The key to unlock, under this exact identity; under agent `*`, the caller's user's newest row of it under any agent and session. |
 | `unlocked_by` | `str` | `''` | Actor reported when the server runs without auth; under auth the token subject is reported instead. |
 
 | Output field | Type | Meaning |

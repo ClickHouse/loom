@@ -401,13 +401,48 @@ async def rollup_member_namespaces(org: str) -> list[str]:
     return ns_list
 
 
+async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
+    """The repositories of `org` an org-wide view that `auth` holds by an org admin's own
+    reach leaves out, as the gate does (`authz.org_reach` covers no repository): every one
+    its claim, a grant or org-wide readability does not admit. Empty for a platform admin
+    and a `*` claim of `org`, which read every repository; `["*"]` when the repository
+    registry cannot be read."""
+    from server.auth.authz import CachedGate
+    from server.operations.base import Role
+
+    if auth.has_role(Role.PLATFORM_ADMIN) or ("*" in auth.namespaces and auth.org in ("*", org)):
+        return []
+    try:
+        names = await directory().repositories(org)
+    except ClassificationUnavailable:
+        note_answered_unverified()
+        return ["*"]
+    gate = CachedGate(auth, org)  # a repository's answer is the token's without its reach
+    return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
+
+
+async def org_wide_read_hidden(org: str) -> list[str]:
+    """What an org-wide read by the current caller leaves out by name: the restricted
+    namespaces hidden from it (`restricted_namespaces_hidden_from`) and the repositories
+    its reach does not cover (`repositories_hidden`), sorted; `["*"]` when either cannot be
+    told. An erasure's own check keeps the repositories: deleting a user's rows reads
+    none of them."""
+    hidden = await restricted_namespaces_hidden_from(org)
+    auth = current_auth()
+    if hidden == ["*"] or auth is None:
+        return hidden
+    repositories = await repositories_hidden(auth, org)
+    return ["*"] if repositories == ["*"] else sorted(set(hidden) | set(repositories))
+
+
 async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
     """WHERE fragment for a caller that reads every namespace of `org` (an org
     admin, or a flat `*` claim): all of them EXCEPT the restricted namespaces
-    it holds no grant + claim for, the namespaces its claim names that the
+    it holds no grant + claim for and the repositories an org admin's reach
+    leaves out (`org_wide_read_hidden`), the namespaces its claim names that the
     gate refuses (a claim capped at a revoked grant), the collections it
     cannot read, and every mirror and code store."""
-    hidden = await restricted_namespaces_hidden_from(org)
+    hidden = await org_wide_read_hidden(org)
     if hidden == ["*"]:
         return OrgScopeFilter(accessible=False, where="", params={})
     auth = current_auth()
@@ -426,22 +461,28 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
 
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     """Whether `auth` reads `org` whole, but for the restricted namespaces it holds no
-    grant for (`every_namespace_scope`): a platform admin, or an org admin of `org`
-    whose claim is `*`.
+    grant for and, by an org admin's reach, the repositories it does not read
+    (`every_namespace_scope`): a platform admin, an org admin whose own authority reaches
+    past its claim in `org` (`authz.org_reach`), or an org admin of `org` whose claim is
+    `*`.
 
-    An org admin administers its own org; only a platform admin spans orgs. An org
-    admin whose token lists namespaces reads as a member does: the gate admits it to
-    no other namespace by name. A token scoped to namespaces reads as a member does,
-    whatever its flat roles and claim, as the gate reads its role on a namespace from
-    its map. A platform admin reads the org whole whatever its claim: its dashboard
-    session lists only the person's own namespaces (`login._identity_from_rows`)."""
+    An org admin administers its own org; only a platform admin spans orgs. Both read
+    the org whole whatever their claim, as the gate admits them: a dashboard session
+    lists only the person's own namespaces (`login._identity_from_rows`). A token scoped
+    to namespaces reads as a member does, whatever its flat roles and claim, as the gate
+    reads its role on a namespace from its map."""
+    from server.auth.authz import org_reach
     from server.operations.base import Role
 
-    return auth.has_role(Role.PLATFORM_ADMIN) or (
-        not auth.has_ns_roles()
-        and auth.has_role(Role.ORG_ADMIN)
-        and auth.org in ("*", org)
-        and "*" in auth.namespaces
+    return (
+        auth.has_role(Role.PLATFORM_ADMIN)
+        or org_reach(auth, org)
+        or (
+            not auth.has_ns_roles()
+            and auth.has_role(Role.ORG_ADMIN)
+            and auth.org in ("*", org)
+            and "*" in auth.namespaces
+        )
     )
 
 
@@ -503,11 +544,13 @@ __all__ = [
     "delegated_reach",
     "every_namespace_scope",
     "named_claims",
+    "org_wide_read_hidden",
     "readable_named_claims",
     "reads_every_namespace",
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",
+    "repositories_hidden",
     "restricted_namespaces_hidden_from",
     "rollup_member_namespaces",
     "set_current_auth",

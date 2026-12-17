@@ -1011,20 +1011,81 @@ def header_token(profile: str, token: str) -> str:
     return _bearer(token, f"the token from login:{profile}").removeprefix("Bearer ")
 
 
-def whoami(profile: str | None = None) -> dict[str, Any]:
-    """Who the profile's token says you are, as the server verifies it. `server` is
-    the address the profile signed in to, without any `user:password@`, query or
-    fragment."""
-    profile = profile or default_profile()
-    server = _entry_for(profile, None)["server"]
-    token = access_token(profile, server=server)  # this server's token, or none
-    bearer = _bearer(token, f"the token from login:{profile}")
+def call_server() -> str:
+    """The server a call goes to when none is named: LOOM_BASE_URL, else the one
+    `loom login` signed in to, else localhost."""
+    return os.environ.get("LOOM_BASE_URL") or signed_in_server() or DEFAULT_SERVER
+
+
+# The profile a sign-in beside a held session is told to name; the person picks it.
+_OTHER_PROFILE = "<name>"
+
+
+def _held_elsewhere(server: str) -> str:
+    """What to do at `server` while the default profile holds a session for another
+    server, which a sign-in of that profile here would end: ask that session, or sign in
+    here under another profile and name it on each command. '' when it holds none."""
+    profile = default_profile()
+    held = signed_in_server(profile)
+    if not held:
+        return ""
+    return (
+        f"profile {profile!r} is signed in to {server_shown(held)}, not {server_shown(server)}; "
+        f"ask it with `{_command(['loom', 'whoami'], profile)}`, or sign in here with "
+        f"`{login_command(_OTHER_PROFILE, server)}` and give each command "
+        f"`{_command([], _OTHER_PROFILE)}` (or set LOOM_PROFILE)"
+    )
+
+
+def whoami(profile: str | None = None, server: str | None = None) -> dict[str, Any]:
+    """Who the server verifies you as, asked with the credential a call sends
+    (`loom.transport.resolve_credential`): with `profile` named, that session at the
+    server it signed in to; otherwise at `server`, else `call_server()`, LOOM_API_KEY,
+    else a bot's LOOM_CLIENT_ID, else the session stored for that server, else
+    `~/.loom/token`. A key is not sent to an address the transport refuses. The answer
+    names the credential (`profile` for a session, else `credential`) and the address
+    asked, without any `user:password@`, query or fragment. A refused session names the
+    sign-in to run; a refused key, bot or token file names that credential."""
+    # The transport imports this module.
+    from loom.transport import checked_base_url, resolve_credential
+
+    server, key, auth, source = resolve_credential(
+        server if profile else server or call_server(), None, profile
+    )
+    doing = "asking the server who you are"
+    fix = ""  # for a key, bot or token file: what to do when the server refuses it
+    if isinstance(auth, StoredLogin):
+        # The session's own server: the call's address may write it otherwise.
+        profile, server = auth.profile, auth.server
+        token = access_token(profile, server=server)
+        bearer, used = _bearer(token, f"the token from login:{profile}"), {"profile": profile}
+    elif auth is not None:
+        server = checked_base_url(server)
+        bearer = _bearer(auth.token(), f"the token from bot:{auth.profile}")
+        used, fix = {"credential": source}, "replace or unset it"
+    elif key:
+        server = checked_base_url(server)
+        bearer, used = _bearer(key, source), {"credential": source}
+        fix = "replace or unset it"
+        if source == "~/.loom/token":
+            # A session outranks only the token file, so only there does signing in help.
+            held = _held_elsewhere(server)
+            login = f"or run `{login_command(default_profile(), server)}`"
+            fix = f"replace or delete it; {held}" if held else f"replace or delete it, {login}"
+    elif held := _held_elsewhere(server):
+        raise AuthInvalid(held)
+    else:
+        profile = default_profile()
+        raise AuthInvalid(
+            f"not signed in (profile {profile!r}); run `{login_command(profile, server)}`"
+        )
     with _server(server) as client:
         r = client.get("/v1/whoami", headers={"Authorization": bearer})
-    if r.status_code != 200:
-        raise _failed(r, "asking the server who you are", profile, server)
-    info = _json(r)
-    return {"profile": profile, "server": server_shown(server), **info}
+    if r.status_code == 200:
+        return {**used, "server": server_shown(server), **_json(r)}
+    if fix and r.status_code in (401, 403) and _oauth_error(r) != "access_denied":
+        raise AuthInvalid(f"{doing}: HTTP {r.status_code}; the server refused {source}; {fix}")
+    raise _failed(r, doing, profile or default_profile(), server)
 
 
 def stored_login(server: str, profile: str | None = None) -> StoredLogin | None:

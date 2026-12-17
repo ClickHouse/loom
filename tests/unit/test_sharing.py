@@ -273,7 +273,10 @@ def test_a_refusal_points_at_the_library_and_confirms_nothing(
         messages.append(str(refused.value).replace(name, "<name>"))
     assert "a grant of at least viewer" in messages[0]
     # No tool route: the gate knows no transport (an assistant connection has no loom_op).
-    assert "collection.list (or the dashboard's Library) lists the ones you can read" in messages[0]
+    assert (
+        "collection.list (or the dashboard's Documents page) lists the ones you can read"
+        in messages[0]
+    )
     assert messages[0] == messages[1], "an existing and a missing collection read the same"
     # It names a collection, from the reserved prefix alone, never a namespace.
     assert messages[0].startswith(
@@ -556,6 +559,29 @@ def test_a_trusted_caller_cannot_become_a_grant_principal(monkeypatch: pytest.Mo
         with pytest.raises(PermissionError):
             gateway.effective_auth(proxy, header)
     assert gateway.effective_auth(proxy, "bob@acme.io").subject == "bob@acme.io"
+
+
+def test_a_trusted_caller_cannot_act_for_the_sentinel_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a trusted caller that names `-` is acted for under it, or served as
+    itself: `-` stands for no caller, so the header is refused with the subject rule's
+    reason. A name that only holds a hyphen is acted for, and a blank header names no one."""
+    from server.core.principals import RESERVED_SUBJECT
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "trusted_callers", "sa:proxy")
+    proxy = _person(subject="sa:proxy", namespaces=("*",), roles=(Role.WRITER,))
+    for header in ("-", " - "):
+        with pytest.raises(PermissionError, match="which stands for no caller$"):
+            gateway.effective_auth(proxy, header)
+    for header in ("--", "a-b"):
+        acted = gateway.effective_auth(proxy, header)
+        assert (acted.subject, acted.impersonated_by) == (header, "sa:proxy")
+    assert gateway.effective_auth(proxy, "  ") is proxy
+    with pytest.raises(PermissionError) as principal:
+        gateway.effective_auth(proxy, "user:u-1")
+    assert str(principal.value).endswith(RESERVED_SUBJECT)
 
 
 def test_an_end_user_gets_no_directory_self_service() -> None:
@@ -1510,7 +1536,7 @@ def test_a_scoped_token_creates_a_collection_only_by_a_name_its_map_writes(
         with (
             pytest.raises(_PastTheToken)
             if creates
-            else pytest.raises(AuthInsufficientError, match=f"may not write {ORG}/col-x: {bound}")
+            else pytest.raises(AuthInsufficientError, match=f"may not write '{ORG}/col-x': {bound}")
         ):
             asyncio.run(named)
         if not creates:

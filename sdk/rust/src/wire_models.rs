@@ -1470,6 +1470,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     ("experiment.record", true, false, &["namespace", "org"], &[]),
     ("memory.set_aside", true, false, &["namespace", "org"], &[]),
+    ("memory.chain", true, true, &["namespace", "org"], &[]),
     ("memory.demonstrate", true, true, &["namespace", "org"], &[]),
     ("audit.list", true, true, &["org"], &[]),
     ("namespace.register", true, false, &["org"], &["namespace"]),
@@ -1644,6 +1645,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.list", true, false, &[], &[]),
     ("org.update", true, false, &[], &[]),
     ("org.delete", true, false, &[], &[]),
+    ("org.admin.add", true, false, &["org"], &[]),
+    ("org.admin.remove", true, false, &["org"], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
     ("org.set_retention", true, false, &["org"], &[]),
@@ -10377,6 +10380,8 @@ pub struct UserSummary {
     pub contact_email: String,
     pub grants: Vec<UserNamespaceGrant>,
     pub is_platform_admin: bool,
+    #[serde(default = "default_user_summary_is_org_admin")]
+    pub is_org_admin: Option<bool>,
     #[serde(default = "default_user_summary_last_active")]
     pub last_active: Option<String>,
     #[serde(default = "default_user_summary_has_password_auth")]
@@ -59243,6 +59248,224 @@ impl MemoryBulkSetInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ChainNodeDirection {
+    #[serde(rename = "seed")]
+    Seed,
+    #[serde(rename = "why")]
+    Why,
+    #[serde(rename = "impact")]
+    Impact,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KindAssessmentSource {
+    #[serde(rename = "experiment")]
+    Experiment,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KindAssessmentOutcome {
+    #[serde(rename = "supported")]
+    Supported,
+    #[serde(rename = "refuted")]
+    Refuted,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "none")]
+    None,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KindAssessment {
+    pub source: KindAssessmentSource,
+    #[serde(default = "default_kind_assessment_memory_key")]
+    pub memory_key: String,
+    #[serde(default = "default_kind_assessment_relation")]
+    pub relation: String,
+    pub outcome: KindAssessmentOutcome,
+    #[serde(default = "default_kind_assessment_by")]
+    pub by: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChainRow {
+    #[serde(default = "default_chain_row_kind_state")]
+    pub kind_state: Option<KindState>,
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub memory_type: String,
+    #[serde(default = "default_chain_row_label")]
+    pub label: String,
+    #[serde(default = "default_chain_row_excerpt")]
+    pub excerpt: String,
+    #[serde(default = "default_chain_row_written_by")]
+    pub written_by: String,
+    #[serde(default = "default_chain_row_written_at")]
+    pub written_at: Option<String>,
+    #[serde(default = "default_chain_row_state_by")]
+    pub state_by: String,
+    #[serde(default = "default_chain_row_state_at")]
+    pub state_at: Option<String>,
+    #[serde(default = "default_chain_row_assessments")]
+    pub assessments: Vec<KindAssessment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChainNode {
+    pub memory_key: String,
+    pub hop: Integer,
+    pub direction: ChainNodeDirection,
+    pub rows: Vec<ChainRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChainEdge {
+    pub from_key: String,
+    pub to_key: String,
+    pub relation: String,
+    #[serde(default = "default_chain_edge_author")]
+    pub author: String,
+    pub at: String,
+    pub sentence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ChainSuggestionWhat {
+    #[serde(rename = "link")]
+    Link,
+    #[serde(rename = "kind")]
+    Kind,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChainSuggestion {
+    pub suggestion_id: String,
+    pub what: ChainSuggestionWhat,
+    pub from_key: String,
+    #[serde(default = "default_chain_suggestion_to_key")]
+    pub to_key: String,
+    #[serde(default = "default_chain_suggestion_relation")]
+    pub relation: String,
+    #[serde(default = "default_chain_suggestion_suggested_kind")]
+    pub suggested_kind: String,
+    pub said_by: String,
+    pub sentence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryChainOutput {
+    pub seed: String,
+    #[serde(default = "default_memory_chain_output_seed_decision")]
+    pub seed_decision: Option<DecisionRow>,
+    pub nodes: Vec<ChainNode>,
+    pub edges: Vec<ChainEdge>,
+    #[serde(default = "default_memory_chain_output_suggested")]
+    pub suggested: Vec<ChainSuggestion>,
+    #[serde(default = "default_memory_chain_output_not_shown")]
+    pub not_shown: Integer,
+    #[serde(default = "default_memory_chain_output_cut")]
+    pub cut: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryChainInputDirection {
+    #[serde(rename = "why")]
+    Why,
+    #[serde(rename = "impact")]
+    Impact,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryChainInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub direction: Option<MemoryChainInputDirection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub depth: Option<Integer>,
+}
+impl MemoryChainInput {
+    pub fn new(memory_key: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_key: memory_key.into(),
+            direction: None,
+            depth: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn direction(mut self, direction: MemoryChainInputDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+    pub fn depth(mut self, depth: impl Into<Integer>) -> Self {
+        self.depth = Some(depth.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryChainOutput>, crate::CallFailure> {
+        client.call("memory.chain", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryChangeKind {
     #[serde(rename = "added")]
     Added,
@@ -68406,6 +68629,8 @@ pub struct MemoryProposalDecision {
     pub code: String,
     #[serde(default = "default_memory_proposal_decision_memory_id")]
     pub memory_id: String,
+    #[serde(default = "default_memory_proposal_decision_self_accepted")]
+    pub self_accepted: bool,
     #[serde(default = "default_memory_proposal_decision_citation_check")]
     pub citation_check: Option<ProposalCitationCheck>,
 }
@@ -82460,6 +82685,76 @@ impl ProjectionFailureRetryInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OrgAdminChangeOutput {
+    pub org: String,
+    pub subject: String,
+    pub is_org_admin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgAdminChangeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub subject: String,
+}
+impl OrgAdminChangeInput {
+    pub fn new(subject: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            subject: subject.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgAdminChangeOutput>, crate::CallFailure> {
+        client.call("org.admin.add", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgAdminRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub subject: String,
+}
+impl OrgAdminRemoveInput {
+    pub fn new(subject: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            subject: subject.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgAdminChangeOutput>, crate::CallFailure> {
+        client.call("org.admin.remove", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OrgClaimed {
     pub name: String,
     pub state: String,
@@ -83571,6 +83866,12 @@ pub struct OrgUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub add_org_admin: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub remove_org_admin: Option<String>,
 }
 impl OrgUpdateInput {
@@ -83581,6 +83882,7 @@ impl OrgUpdateInput {
             display_name: None,
             reissue_owner_claim: None,
             state: None,
+            add_org_admin: None,
             remove_org_admin: None,
         }
     }
@@ -83602,6 +83904,10 @@ impl OrgUpdateInput {
     }
     pub fn state_null(mut self) -> Self {
         self.state = Some(None);
+        self
+    }
+    pub fn add_org_admin(mut self, add_org_admin: impl Into<String>) -> Self {
+        self.add_org_admin = Some(add_org_admin.into());
         self
     }
     pub fn remove_org_admin(mut self, remove_org_admin: impl Into<String>) -> Self {
@@ -88214,6 +88520,8 @@ pub struct RunCompleteOutput {
     pub run_id: String,
     pub status: RunCompleteOutputStatus,
     pub duration_ms: Integer,
+    #[serde(default = "default_run_complete_output_already_closed")]
+    pub already_closed: bool,
     #[serde(default = "default_run_complete_output_used_applied")]
     pub used_applied: Integer,
     #[serde(default = "default_run_complete_output_undelivered")]
@@ -89325,8 +89633,6 @@ pub struct RunGetOutput {
     pub recalled: Integer,
     #[serde(default = "default_run_get_output_recalled_keys")]
     pub recalled_keys: Vec<String>,
-    #[serde(default = "default_run_get_output_memories_written")]
-    pub memories_written: Vec<String>,
     #[serde(default = "default_run_get_output_observations")]
     pub observations: Integer,
     #[serde(default = "default_run_get_output_turns")]
@@ -93088,6 +93394,10 @@ pub struct SkillDecideOutput {
     pub published_revision: Integer,
     #[serde(default = "default_skill_decide_output_operations")]
     pub operations: Vec<SkillOperation>,
+    #[serde(default = "default_skill_decide_output_self_published")]
+    pub self_published: bool,
+    #[serde(default = "default_skill_decide_output_dry_run")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93136,6 +93446,12 @@ pub struct SkillDecideInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
 }
 impl SkillDecideInput {
     pub fn new(name: impl Into<String>, decision: SkillDecideInputDecision) -> Self {
@@ -93147,6 +93463,7 @@ impl SkillDecideInput {
             revision: None,
             approved_sha256: None,
             note: None,
+            dry_run: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -93167,6 +93484,10 @@ impl SkillDecideInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
         self
     }
     pub async fn send(
@@ -93298,6 +93619,12 @@ pub struct SkillForkOutput {
     pub current: Option<SkillCurrent>,
     #[serde(default = "default_skill_fork_output_no_publisher")]
     pub no_publisher: String,
+    #[serde(default = "default_skill_fork_output_self_publish")]
+    pub self_publish: bool,
+    #[serde(default = "default_skill_fork_output_publishers")]
+    pub publishers: Vec<String>,
+    #[serde(default = "default_skill_fork_output_next")]
+    pub next: String,
     #[serde(default = "default_skill_fork_output_forked_from")]
     pub forked_from: Option<SkillForkedFrom>,
 }
@@ -93550,6 +93877,8 @@ pub struct SkillGetOutput {
     pub operations: Vec<SkillOperation>,
     #[serde(default = "default_skill_get_output_no_publisher")]
     pub no_publisher: String,
+    #[serde(default = "default_skill_get_output_self_publish")]
+    pub self_publish: bool,
     #[serde(default = "default_skill_get_output_forked")]
     pub forked: bool,
     #[serde(default = "default_skill_get_output_forked_from")]
@@ -93973,6 +94302,12 @@ pub struct SkillSaveOutput {
     pub current: Option<SkillCurrent>,
     #[serde(default = "default_skill_save_output_no_publisher")]
     pub no_publisher: String,
+    #[serde(default = "default_skill_save_output_self_publish")]
+    pub self_publish: bool,
+    #[serde(default = "default_skill_save_output_publishers")]
+    pub publishers: Vec<String>,
+    #[serde(default = "default_skill_save_output_next")]
+    pub next: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101987,6 +102322,9 @@ fn default_user_namespace_grant_granted_at() -> Option<String> {
 }
 fn default_user_namespace_grant_pending_role() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_user_summary_is_org_admin() -> Option<bool> {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_user_summary_last_active() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -110581,6 +110919,63 @@ fn default_memory_bulk_get_output_missing() -> Vec<String> {
 fn default_memory_bulk_get_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_chain_output_seed_decision() -> Option<DecisionRow> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_chain_row_kind_state() -> Option<KindState> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_chain_row_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_excerpt() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_written_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_written_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_chain_row_state_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_state_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_kind_assessment_memory_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_kind_assessment_relation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_kind_assessment_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_assessments() -> Vec<KindAssessment> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_chain_edge_author() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_suggestion_to_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_suggestion_relation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_suggestion_suggested_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_chain_output_suggested() -> Vec<ChainSuggestion> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_chain_output_not_shown() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_chain_output_cut() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_memory_change_version_before() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -112184,6 +112579,9 @@ fn default_memory_proposal_decision_code() -> String {
 }
 fn default_memory_proposal_decision_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_proposal_decision_self_accepted() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_proposal_citation_check_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -114821,6 +115219,9 @@ fn default_run_compare_revisions_output_suites_truncated() -> bool {
 fn default_run_compare_revisions_output_note() -> String {
     serde_json::from_str("\"The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.\"").expect("schema default")
 }
+fn default_run_complete_output_already_closed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_run_complete_output_used_applied() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -114873,9 +115274,6 @@ fn default_run_get_output_recalled() -> Integer {
     serde_json::from_str("-1").expect("schema default")
 }
 fn default_run_get_output_recalled_keys() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_run_get_output_memories_written() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_run_get_output_observations() -> Integer {
@@ -115673,6 +116071,12 @@ fn default_skill_decide_output_published_revision() -> Integer {
 fn default_skill_decide_output_operations() -> Vec<SkillOperation> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_skill_decide_output_self_published() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_decide_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_skill_fork_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -115704,6 +116108,15 @@ fn default_skill_fork_output_current() -> Option<SkillCurrent> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_fork_output_no_publisher() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_fork_output_self_publish() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_fork_output_publishers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_fork_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_skill_fork_output_forked_from() -> Option<SkillForkedFrom> {
@@ -115818,6 +116231,9 @@ fn default_skill_get_output_operations() -> Vec<SkillOperation> {
 fn default_skill_get_output_no_publisher() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_skill_get_output_self_publish() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_skill_get_output_forked() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -115927,6 +116343,15 @@ fn default_skill_save_output_current() -> Option<SkillCurrent> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_save_output_no_publisher() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_save_output_self_publish() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_save_output_publishers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_save_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_skill_usage_published_revision() -> Integer {

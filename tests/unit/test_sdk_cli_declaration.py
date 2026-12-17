@@ -542,6 +542,7 @@ _NO_SESSION = {
     "cli_namespace._set": _SUBJECT,
     "cli_proposals._named": _SENTENCE,
     "cli_review._review": _SENTENCE,
+    "cli_skill._preview": _SENTENCE,
 }
 
 _PRINTERS = {

@@ -134,7 +134,7 @@ describe("LibraryTree", () => {
 
   it("is marked busy when the page says the list is read again", () => {
     const { update } = tree();
-    const nav = screen.getByRole("navigation", { name: "Library places" });
+    const nav = screen.getByRole("navigation", { name: "Document places" });
     expect(nav).not.toHaveAttribute("aria-busy");
     update({ busy: true });
     expect(nav).toHaveAttribute("aria-busy", "true");
@@ -513,7 +513,7 @@ describe("LibraryTree", () => {
 
   it("has no axe violations, with New collection's form open too", async () => {
     tree({ current: "col-ingest" });
-    const nav = screen.getByRole("navigation", { name: "Library places" });
+    const nav = screen.getByRole("navigation", { name: "Document places" });
     expect(await axeViolations(nav)).toEqual([]);
     await userEvent.click(screen.getByRole("button", { name: "New collection" }));
     expect(screen.getByRole("textbox", { name: "New collection in Ingest" })).toBeInTheDocument();

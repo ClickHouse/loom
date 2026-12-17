@@ -1946,12 +1946,14 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The grants `collection.create` reads to find another holder of the name, the
     member count `namespace.inventory` takes over a collection's lineage, the requests
     `grants.pending_for_me` reads, here an org admin's second window under a claim, and
-    the admins a draft skill's answer counts besides its contributors; `grants.list`
+    the admins a draft skill's answer names besides its contributors; `grants.list`
     reads through its handler."""
     from server.identity.store import grants as grants_repo
 
     await grants_repo.list_active(ORG, NS, ch=ch)
-    await grants_repo.count_active_admins(ORG, NS, excluding=["alice", "sa:nightly"], ch=ch)
+    await grants_repo.active_admin_subjects(
+        ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
+    )
     await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
     await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
@@ -2454,7 +2456,8 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a page of deleted documents (`knowledge.list deleted_only`): the
     page, with and without a cursor and prefixes, then the removal events of its
-    addresses and the retirement rows of its sources."""
+    addresses and the retirement rows of its sources; and the move row `knowledge.restore`
+    reads for one deleted address."""
     from server.knowledge.store import deletions, documents
 
     since = _dt.datetime(2026, 1, 1)
@@ -2472,6 +2475,7 @@ async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     await deletions.retirements(
         ORG, NS, ["drive"], since=since, until=_dt.datetime(2026, 2, 1), ch=ch
     )
+    await deletions.moved_to(ORG, NS, "a.md", since, ch=ch)
 
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2746,7 +2750,7 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.would_run_erasures(ORG, NS, 7, gone, ch=ch)
     await store.still_held_wait_addresses(ORG, NS, 7, gone, limit=1000, ch=ch)
     await store.waiting_erasure_counts(ORG, [NS, other], ch=ch)
-    await store.waiting_erasure_of(ORG, NS, ["kb://a.md", "kb://b.md"], ch=ch)
+    await store.waiting_erasure_of(ORG, [NS, other], ["kb://a.md", "kb://b.md"], ch=ch)
     await store.deferred_counts(ORG, [NS, other], ch=ch)
     await store.deferred_on_document_targets(ORG, [NS, other], ch=ch)
     await store.deferred_causes(ORG, NS, ["0" * 64], ch=ch)

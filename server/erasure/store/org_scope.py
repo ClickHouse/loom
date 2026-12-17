@@ -236,6 +236,9 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.org_admins", (("subject", "text"),)),
     Batch("loom.org_oidc_connections", (("connection_id", "uuid"),)),
     Batch("loom.org_token_issuers", (("issuer", "text"),)),
+    # The org's tokens and bots: no token of a deleted org verifies, as its writes are refused.
+    Batch("loom.service_accounts", (("name", "text"),)),
+    Batch("loom.machine_identities", (("name", "text"),)),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
@@ -306,6 +309,11 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
+    # Appended, never inserted: a stopped deletion resumes at the index of its table.
+    Batch(
+        "loom.code_coverage_watches",
+        (("namespace", "text"), ("commit_sha", "text"), ("inbox", "text")),
+    ),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
