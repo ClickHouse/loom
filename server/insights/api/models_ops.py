@@ -263,8 +263,9 @@ class OpsIncidentSources(BaseModel):
     sample: list[OpsFailingSource] = Field(default_factory=list)
     # Whether they were read, as for `requests`: `read`; `not_permitted` when the call
     # names no single org or the caller does not read the org whole; `unread` when they,
-    # the restricted set, a restricted namespace's grant or the caller's collection
-    # grants could not be read, or a platform admin's tenancy check refused.
+    # the restricted set, a restricted namespace's grant, the repository registry or the
+    # caller's collection grants could not be read, or a platform admin's tenancy check
+    # refused.
     read: OrgRead = "unread"
 
 
@@ -308,8 +309,8 @@ class OpsIncidentsOutput(BaseModel):
     # Whether the org's call counts were read, so `ok` covers its calls only with `read`:
     # `not_permitted` when the call names no single org or the caller does not read the
     # org whole (a member, a narrowed, pinned or delegated token, a restricted namespace
-    # hidden from it); `unread` when the counts, the restricted set or a restricted
-    # namespace's grant could not be read.
+    # or a repository hidden from it); `unread` when the counts, the restricted set, a
+    # restricted namespace's grant or the repository registry could not be read.
     requests: OrgRead
     # The org's document sources whose last sync failed, for its admin to fix; by
     # default none, unread (`{failing: 0, sample: [], read: "unread"}`).

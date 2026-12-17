@@ -405,7 +405,7 @@ On each surface:
 | `knowledge.corrections.cancel` with `correction_id`, `reason`                                          | `loom_op`                                         | `agent.client.knowledge.corrections_cancel(...)` | `loom corrections cancel --apply` | Review queue, Corrections (`/admin/review_queue`) |
 | `memory.get` with `memory_key`                                                                         | `loom_op`                                         | `agent.client.memory.get(...)`                   | `loom call memory.get`            | Memories (`/memories`)                            |
 | `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`                | `loom call memory.search`         | Memories (`/memories`)                            |
-| `knowledge.get` with `source_uri`                                                                      | `loom_op`                                         | `agent.client.knowledge.get(...)`                | `loom call knowledge.get`         | Library (`/library`)                              |
+| `knowledge.get` with `source_uri`                                                                      | `loom_op`                                         | `agent.client.knowledge.get(...)`                | `loom call knowledge.get`         | Documents (`/documents`)                          |
 
 The first five rows are the calls the mode adds to the example's own, and the last
 three are the stand-in's reads. An adapter can use any generated client, or plain HTTP

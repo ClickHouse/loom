@@ -68,6 +68,7 @@ M_FOLLOWED = "max(ts) AS last_ts"
 _AGENT_READ = [
     tm.M_USAGE,
     tm.M_SESS,
+    tm.M_EVERY_AGENT_READS,
     tm.M_FIRST,
     tm.M_OUT,
     tm.M_RELY,

@@ -171,7 +171,7 @@ describe("Library sources", () => {
       collections: [{ namespace: "col-plans", parent: "", personal: false, role, description: "", title: "Plans" }],
       next_cursor: null,
     });
-    history.replaceState(null, "", "/library?collection=col-plans");
+    history.replaceState(null, "", "/documents?collection=col-plans");
     // The header namespace's role is the opposite, so only the collection's can decide.
     show(add ? "viewer" : "admin");
     await openSources();
@@ -192,7 +192,7 @@ describe("Library sources", () => {
       ],
       next_cursor: null,
     });
-    history.replaceState(null, "", "/library?collection=col-plans");
+    history.replaceState(null, "", "/documents?collection=col-plans");
     show("admin");
     useStore.setState({ whoami: { ...whoami, roles: ["ADMIN"] } });
     await waitFor(() =>
@@ -290,7 +290,7 @@ describe("Library sources", () => {
       ],
       next_cursor: null,
     });
-    history.replaceState(null, "", "/library?collection=col-me-1");
+    history.replaceState(null, "", "/documents?collection=col-me-1");
     show("admin");
     await waitFor(() => expect(api.listKnowledge.mock.calls.at(-1)?.[0]).toMatchObject({ namespace: "col-me-1" }));
     expect(sources.listKnowledgeSources).not.toHaveBeenCalled();
@@ -305,7 +305,7 @@ describe("Library sources", () => {
       ],
       next_cursor: null,
     });
-    history.replaceState(null, "", "/library?collection=col-me-1");
+    history.replaceState(null, "", "/documents?collection=col-me-1");
     show("admin");
     const add = await screen.findByRole("button", { name: "Add a source" });
     expect(add.closest("[data-page-header]")).not.toBeNull();
@@ -489,7 +489,7 @@ describe("Library sources: a source's documents and exclusions", () => {
     const dialog = await screen.findByRole("dialog", { name: "handbook" });
     await user.click(await within(dialog).findByRole("button", { name: "Show its documents" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "handbook" })).toBeNull());
-    const search = screen.getByLabelText("Search library");
+    const search = screen.getByLabelText("Search documents");
     await waitFor(() => expect(search).toHaveValue("tag:source:handbook"));
     await waitFor(() => expect(search).toHaveFocus());
     await waitFor(() =>

@@ -1017,7 +1017,7 @@ describe("Assistant: the worklist card", () => {
     expect(config).toHaveTextContent("Missing · waiting since");
     expect(whole).toHaveTextContent("Changed · waiting since");
     await userEvent.click(
-      within(config).getByRole("button", { name: "Open Setup > Config of docs/setup.md in the Library" }),
+      within(config).getByRole("button", { name: "Open Setup > Config of docs/setup.md in Documents" }),
     );
     expect(openDocument).toHaveBeenCalledExactlyOnceWith("docs/setup.md", { mark: "m-cfg" });
     expect(await axeViolations(card)).toEqual([]);
@@ -1249,7 +1249,7 @@ describe("Assistant: the worklist card", () => {
     });
     const [row] = rowsOf(card, "Document drafts");
     await userEvent.click(
-      within(row).getByRole("button", { name: "Review the draft of runbooks/deploy.md in the Library" }),
+      within(row).getByRole("button", { name: "Review the draft of runbooks/deploy.md in Documents" }),
     );
     expect(navigate).toHaveBeenLastCalledWith("knowledge", { query: { doc: "runbooks/deploy.md", draft: "d1" } });
   });
