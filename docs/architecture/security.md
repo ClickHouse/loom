@@ -112,14 +112,18 @@ the workers leader or a keyring command (never a replica's first boot, which wou
 mistyped secret); a process whose root does not match it reports
 `keyring_root_mismatch`, and the keyring commands and `loom mint-token` refuse there.
 
-**Outbound requests.** A sender of the server sends its credential and its body to the
-address it was given. Of the senders that hold either, only the shared provider and source
-clients (`server/clients/_http.py`) follow a redirect, and only one whose target has the
-scheme, host and port of the request it answers, with the request as it was. An address
-that answers a redirect to another scheme, host or port fails as any status that is no
-success does: configure the address it redirects to.
-`tests/unit/test_server_senders_follow_no_redirect.py` reads the server, the extractor and
-the source worker for a sender that asks otherwise.
+**Outbound requests.** A sender that Loom's own code builds sends its credential and its
+body only to the address it was given. Of the senders that hold either, only the shared
+provider and source clients (`server/clients/_http.py`) follow a redirect, and only one
+whose target has the scheme, host and port of the request it answers, with the request as
+it was. One read asks the address a redirect names: a transcript's download link that
+answers a redirect to another of the store's hosts is read there once, without the token.
+Any other address that answers a redirect to another scheme, host or port fails as any
+status that is no success does: configure the address it redirects to. The rule does not
+cover the download of pinned model files, which holds no credential and checks each file by
+hash, or the senders inside libraries (the database driver, the cloud credential refresh,
+the object store). `tests/unit/test_server_senders_follow_no_redirect.py` reads the server,
+the extractor and the source worker for a sender that asks otherwise.
 
 **Model calls behind the gateway.** While the gateway is required
 (`LOOM_INFERENCE_GATEWAY_REQUIRED`, a token exchange, or the workload token sent as the

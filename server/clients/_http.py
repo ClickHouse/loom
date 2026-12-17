@@ -54,7 +54,7 @@ class _ProviderClient(httpx.AsyncClient):
     """Sends a request, with its headers and its body, only to the scheme, host
     and port it was built for. A redirect within them is followed, up to
     `max_redirects` times; a redirect to another address is returned as the
-    answer, and no request is built for the address it names."""
+    answer, and no request is sent to the address it names or kept for it."""
 
     async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         from server.llm import gateway

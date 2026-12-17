@@ -197,7 +197,7 @@ async def _coverage() -> Any:
 
 # Senders that pass no `follow_redirects` of their own: the read, the answer of another
 # host that the read would take, and how the read fails.
-_LEFT_ALONE: dict[str, tuple[Callable[[], Any], bytes, type[Exception]]] = {
+_NO_ARGUMENT: dict[str, tuple[Callable[[], Any], bytes, type[Exception]]] = {
     "a machine trust's discovery": (
         _discovery,
         json.dumps(
@@ -209,15 +209,15 @@ _LEFT_ALONE: dict[str, tuple[Callable[[], Any], bytes, type[Exception]]] = {
 }
 
 
-@pytest.mark.parametrize("sender", _LEFT_ALONE)
+@pytest.mark.parametrize("sender", _NO_ARGUMENT)
 @pytest.mark.asyncio
-async def test_a_sender_this_change_leaves_alone_reads_a_redirect_to_another_origin_as_a_failed_call(
+async def test_a_read_that_passes_no_redirect_argument_reads_a_redirect_to_another_origin_as_a_failed_call(
     sender: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a read through the shared client that is answered a redirect to
     another host sends a request there or takes that host's answer as its own, or when
     the coverage read reports the redirect as a status its caller tries again."""
-    read, taken, error = _LEFT_ALONE[sender]
+    read, taken, error = _NO_ARGUMENT[sender]
     seen: list[httpx.Request] = []
     client = _answers(
         seen, 307, "https://elsewhere.test/answer", then=httpx.Response(200, content=taken)

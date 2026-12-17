@@ -56,7 +56,7 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
     the scan cannot read, outside the factory of the shared clients (`True`, which its
     own send narrows to the request's scheme, host and port) and the tracker's read
     (`False`, or the client's default); or when a module beside the factory reads the
-    request a redirect names, which is how a redirect gets followed by hand."""
+    request a redirect names, one way a redirect gets followed by hand."""
     asked: dict[str, set[str]] = {}
     hops = set()
     for name, text, tree in _modules():
