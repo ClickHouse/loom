@@ -1025,6 +1025,38 @@ async def _link_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _unlinkable_under_postgres(ch, {ORG: {mid}}, code_links.TABLE)
 
 
+async def _revision_cursors(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Postgres mode's link worker: a rescan page of namespaces and whole orgs (one shape
+    from the ranges' start or after an identity), the first pass's queue-tail and view
+    reads, a read of named cursors, and the erasure's scrub and delete of the cursors and
+    rescan entries of the erased namespaces."""
+    from server.code.store.index.base import CodeRepoBase
+    from server.erasure.store import steps_memory
+    from server.memory.store import code_links
+
+    after = (ORG, NS, AGENT, "-", "-", "k")
+    await code_links.rescan_page([(ORG, ""), (ORG, NS)], after, 5, ["code-a"], ch=ch)
+    await code_links.queue_namespaces(0, ch=ch)
+    await code_links.queue_view_listed(ch=ch)
+    await CodeRepoBase(ch).state_of_keys(ORG, "memory_code_links", [f"seq/{ORG}/{NS}"])  # type: ignore[arg-type]
+    await steps_memory._scrub_rescan_entries(ORG, {NS}, "bob", ch)  # type: ignore[arg-type]
+    await steps_memory._delete_namespace_cursors(ORG, {NS}, ch)  # type: ignore[arg-type]
+
+
+# The scrub finds one rescan entry whose `after` names a memory of the erased namespace.
+_RESCAN_ROWS = rows_by_substring(
+    {
+        "startsWith(state_key": [
+            {
+                "state_key": f"rescan/{ORG}/{NS}",
+                "state_value": f'{{"after": ["{ORG}", "{NS}", "{AGENT}", "-", "-", "k"]}}',
+                "version": 3,
+            }
+        ],
+    }
+)
+
+
 async def _unlinkable_under_postgres(
     ch: RecordingCH, by_org: dict[str, set[str]], table: str
 ) -> None:
@@ -1102,6 +1134,17 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await code_links.sweep_page(after, 5, table=event_refs.TABLE, ch=ch)
     row = event_refs.ref_row(_REF, written_at=datetime(2026, 1, 1))
     await event_refs.insert([row], ch=ch)
+
+
+async def _scope_ended_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The runs read behind a session memory's end: the whole namespace's, and the one a
+    request narrowed to one session sends."""
+    from server.memory.store import scope_ended
+
+    await scope_ended.session_runs(ORG, NS, {"s1": ["s1"]}, WHOLE_NAMESPACE, ch=ch)
+    if c["scoped"]:
+        own = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        await scope_ended.session_runs(ORG, NS, {"s1": ["s1"]}, own, ch=ch)
 
 
 async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1269,6 +1312,12 @@ def cases() -> list[Case]:
         Case("served.sums", "server.memory.store.served", _served_sums, {}),
         Case("me_routes.sharing_agents", "server.identity.app.me_routes", _sharing_agents, {}),
         Case(
+            "scope_ended.runs",
+            "server.memory.store.scope_ended",
+            _scope_ended_runs,
+            {"scoped": (False, True)},
+        ),
+        Case(
             "code_links.stale_of_served",
             "server.memory.store.code_links",
             _stale_links,
@@ -1279,6 +1328,13 @@ def cases() -> list[Case]:
             "server.memory.store.code_links",
             _link_pages,
             {"after": (False, True)},
+        ),
+        Case(
+            "code_links.revision_cursors",
+            "server.memory.store.code_links",
+            _revision_cursors,
+            {},
+            rows=_RESCAN_ROWS,
         ),
         Case(
             "code_links.unlinked_reads",

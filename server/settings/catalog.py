@@ -3991,8 +3991,13 @@ class MemorySettings(BaseModel):
     # still show the stored states but no longer hide a memory, as nothing keeps them
     # current.
     memory_code_links_enabled: bool = True
-    # Seconds between link passes.
+    # Seconds between link passes; under the Postgres authority also how long a pass's link
+    # phase starts new pages of memory writes, so an erasure waits at most about this for
+    # the lease the phase holds.
     memory_code_links_interval_seconds: int = 60
+    # Seconds before the next link pass when one under the Postgres authority left a
+    # namespace's writes unread (at least 1).
+    memory_code_links_behind_interval_seconds: int = Field(default=5, ge=1)
     # Seconds a code-links pass may run before the supervisor abandons it.
     memory_code_links_max_pass_seconds: float = Field(default=600.0, gt=0)
     # Rows per page of memory writes to link or pending links to recheck (at least 1).
@@ -4004,7 +4009,8 @@ class MemorySettings(BaseModel):
     # inserts running at the same moment are visible before the cursor passes them (at
     # least 10). A write visible later than this is passed and stays unlinked until a
     # backfill reads it; a longer wait makes that rarer and links every write that much
-    # later.
+    # later. ClickHouse-only: under the Postgres authority the pass reads committed
+    # revisions by seq, which needs no wait.
     memory_code_links_settle_seconds: int = Field(default=60, ge=10)
     # Days to retry a code-shaped name absent from trunk, measured when each pending scan starts.
     memory_code_links_pending_days: int = Field(default=14, ge=1)
@@ -6837,7 +6843,8 @@ class StorageSettings(BaseModel):
     # in the outbox (a row an erasure moved there, or one a claim deferred because the
     # holder it replaced may still insert it) is parked the same way
     # (`postgres.parked_audits`), and so is a knowledge document's row
-    # (`postgres.parked_knowledge_deliveries`). An unavailable ClickHouse counts no attempt.
+    # (`postgres.parked_knowledge_deliveries`) and a task event in loom.task_outbox
+    # (`postgres.backlog.task_outbox`). An unavailable ClickHouse counts no attempt.
     # Publish jobs have no attempts cap and are never parked.
     pg_delivery_max_attempts: int = Field(default=10, ge=1)
     # Hours an erased memory's id, or an erased knowledge document's `doc_id`, is kept as
@@ -6941,6 +6948,12 @@ class TaskSettings(BaseModel):
     task_lease_sweep_interval_seconds: int = 60
     # Seconds between task-lease sweep passes that found nothing.
     task_lease_sweep_idle_interval_seconds: int = 300
+    # Under the Postgres authority, seconds between passes of the always-on worker that
+    # sends the task events committed in loom.task_outbox to ClickHouse.
+    task_event_send_interval_seconds: int = Field(default=1, ge=1)
+    # Seconds that worker holds the task events it claimed; a failed send's events are
+    # taken again this long, plus the insert bound, after its claim.
+    task_event_send_lease_seconds: int = Field(default=30, ge=5)
     # Post one Standard Webhooks-signed notice per new event batch to each
     # inbox's webhook_url; the secret comes from the env var
     # task_inboxes.webhook_secret_ref names (`LOOM_WEBHOOK_SECRET_<ORG>__<NAME>`,

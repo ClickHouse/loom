@@ -1601,6 +1601,52 @@ async def delete_pg_tasks_by_user(org: str, spellings: Sequence[str]) -> int:
     return removed
 
 
+# The task events the send pass has not sent (server/tasks/store/pg_task_outbox.py), a
+# namespace's found through outbox_inbox's org prefix. A send of a row starts before its
+# lease's end, or before the fence parking kept (`_SENDS_UNTIL`, NULL for a row never
+# claimed), and lands within the insert bound. A row goes once that is past; the step
+# waits out the latest time left and deletes again, so it keeps nothing between its
+# statements, and one cut off runs again and still waits for each send.
+_SENDS_UNTIL = "GREATEST(NULLIF(lease_until, 'infinity'), fenced_until)"
+_DELETE_UNSENT = (
+    "WITH gone AS (DELETE FROM loom.task_outbox WHERE org = $1 AND namespace = ANY($2::text[]) "
+    f"AND COALESCE({_SENDS_UNTIL}, '-infinity') <= now() - make_interval(secs => $3) "
+    "RETURNING 1) SELECT count(*) FROM gone"
+)
+_LEFT = (
+    f"SELECT count(*) AS n, extract(epoch FROM max({_SENDS_UNTIL}) - now()) AS left_s "
+    "FROM loom.task_outbox WHERE org = $1 AND namespace = ANY($2::text[])"
+)
+# Waits for rows a pass holds before the step fails and the saga runs it again: a pass that
+# takes them again after each wait is one whose sends ClickHouse does not answer.
+_OUTBOX_WAITS = 3
+
+
+async def delete_pg_task_outbox_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' task events not yet sent, each once no send of it can land, before
+    the ClickHouse step deletes the events that landed. `pg_tasks.delete` ran first, so no
+    transition of their tasks commits another."""
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    removed = 0
+    for waits in range(_OUTBOX_WAITS + 1):
+        async with pg.transaction() as conn:
+            await pg.bound_lock_waits(conn)
+            removed += int(await conn.fetchval(_DELETE_UNSENT, org, names, pg.insert_bound_s()))
+            left = await conn.fetchrow(_LEFT, org, names)
+            if not left["n"]:
+                await _mark_step(conn, org)
+        if not left["n"]:
+            return removed
+        if waits == _OUTBOX_WAITS:
+            break
+        # A send of a row left starts before that time and lands within the bound. A row
+        # left with no send committed after the delete's snapshot; the next delete takes it.
+        await pg.wait_out([] if left["left_s"] is None else [float(left["left_s"])])
+    raise RuntimeError("the task event send pass still holds this namespace's events; retry")
+
+
 async def delete_pg_idempotency(org: str) -> int:
     """The org's replay answers: as loom.idempotency's step, the scope is the org (no
     column names the namespace or the end user). A claim a request in flight holds is
@@ -1673,6 +1719,9 @@ PG_CENSUS: dict[str, str] = {
     # addressed to them or posted by their token. Counted below, since a task has no user
     # column.
     "pg:loom.tasks": "pg_tasks.delete",
+    # A task event's note and reason quote what its caller wrote. An event names user '-'
+    # (an ordinary task write sets no user), so a user scope holds none.
+    "pg:loom.task_outbox": "pg_task_outbox.delete",
     **{f"pg:{table}": "pg_suites.delete" for table in _PG_SUITES},
     # A thread's title, metadata and run: by namespace, user and session. Its publish
     # jobs are counted with `loom.jobs` in a namespace's and a user's scope.
@@ -1682,7 +1731,9 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.knowledge_schema_checks": "pg_schema_checks.erase",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
-PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
+PG_NAMESPACE_ONLY = frozenset(
+    "pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES, "loom.task_outbox")
+)
 # The one substrate of PG_CENSUS a session scope counts: the session's thread head.
 PG_SESSION = frozenset({"pg:loom.conversation_threads"})
 
@@ -2101,6 +2152,15 @@ async def pg_residue(
                 "SELECT count(*) FROM loom.tasks WHERE org = $1 AND namespace = ANY($2::text[])",
                 org,
                 arg,
+            )
+            out["pg:loom.task_outbox"] = int(
+                await conn.fetchval(
+                    "SELECT count(*) FROM loom.task_outbox "
+                    "WHERE org = $1 AND namespace = ANY($2::text[])",
+                    org,
+                    arg,
+                )
+                or 0
             )
         else:
             tasks = len(await _person_tasks(conn, org, names or [str(scope_value).lower()]))

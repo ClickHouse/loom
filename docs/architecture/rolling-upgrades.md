@@ -596,7 +596,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
       Name left empty, `loom token create` without `--name`). N has no
       `/v1/me/setup/mcp_config`, which N-1's dashboard calls. N refuses `saves_to` beside
       `*` and a collection before `*`, which N-1 mints (dropping `saves_to`). A retry once
-      the rollout ends works.
+      the rollout ends works. N also refuses a `roles` entry of `admin/token.mint` that is
+      not `viewer`, `writer` or `admin` as written, which N-1 serves; the name as written
+      works on both builds.
     - _A mint N-1 accepts._ A named list mint is saved by N-1, which answers without
       `saves_to`, `mcp_url`, `reads_everything`, `roles` and `clients`; N's dashboard
       fills those from the page (its own `/mcp`, the claim) and shows the token. A list
@@ -7625,7 +7627,19 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_review_brief_runs.py` check N's side, and the mixed-version gate
      does not check this rule.
 
-393. **A refusal names the scope a request sent as one quoted name** (no migration, no
+393. **A session's end is judged from the runs inside the read scope** (no migration, no
+     stored form): on N, for a request narrowed to one user or session, `fact_scope_ended`
+     on `memory.search`, `memory.list` and `loom_search` with `include_scoped`, the
+     `(session ended)` label of a search hit, the rows `memory.list` lists under
+     `applies: "ended"` and the `scoped_ended` count of a session-start `context.pack`
+     count only the runs inside the request's read scope, and the label of a session
+     memory that has not ended names the goal of the newest run inside the scope. A
+     process answers by its own build and remembers a runs read for a minute on its own,
+     so this holds for every such request once every process runs N.
+     `tests/unit/test_scope_ended.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+394. **A refusal names the scope a request sent as one quoted name** (no migration, no
      stored form): N's role, collection, member claim, history policy and code or
      tracker index refusals name the org and namespace the request sent as
      `'<org>/<namespace>'`, quoted and escaped, and as `(name not shown)` when the pair
