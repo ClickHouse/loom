@@ -152,10 +152,6 @@ def _at_version(head: states.Head) -> states.Sent:
     return *_full(head), head.version
 
 
-def _projected_alone(head: states.Head) -> bool:
-    return states.projected_alone(head.tombstoned_at, head.user_id, head.released)
-
-
 async def reconcile(
     ch: Any, restored: Literal["postgres", "clickhouse"], since: datetime
 ) -> Reconciled:
@@ -201,7 +197,7 @@ async def _write_back(ch: Any, org: str, since_us: int, out: Reconciled) -> None
         for h in latest:
             if pg.unstorable(_full(h)):
                 continue
-            if _projected_alone(h):
+            if h.projected_alone:
                 gone.append(_full(h))
             else:
                 newer.append(h)
@@ -252,7 +248,7 @@ async def _send(
         await states.mark({(h.org, h.namespace) for h in send})
         out.sent += len(send)
         async with pg.transaction() as conn:
-            landed = [_at_version(h) for h in heads if _projected_alone(h)]
+            landed = [_at_version(h) for h in heads if h.projected_alone]
             out.deleted += await states.delete_landed(conn, landed)
         if released_since is not None:
             for head in heads:

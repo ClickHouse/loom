@@ -161,6 +161,11 @@ class Head(NamedTuple):
             return self.released_by
         return "-"
 
+    @property
+    def projected_alone(self) -> bool:
+        """The projection alone keeps the head once it landed (`projected_alone`)."""
+        return projected_alone(self.tombstoned_at, self.user_id, self.released)
+
 
 def _user(user_id: str) -> str:
     """The user a head names: '-' for nobody, also when a caller passes ''."""

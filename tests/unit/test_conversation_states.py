@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import bisect
 import contextlib
+import json
 from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -563,6 +564,25 @@ async def test_a_round_another_process_began_replaces_this_ones(
     )
     assert await state_retention.walk(stores, batch=10, until=1.0) == thread_retention.Expired()
     assert stores.deletes == []
+
+
+@pytest.mark.parametrize(
+    ("cursor", "kept"),
+    [
+        ("[1, 2]", {}),
+        ("{", {}),
+        ('{"message_heads": "soon", "thread_heads": {"ns": null}}', {"thread_heads": {"ns": None}}),
+    ],
+)
+async def test_a_round_this_build_cannot_read_starts_again_and_keeps_the_other_keys(
+    stores: _Stores, cursor: str, kept: dict[str, Any]
+) -> None:
+    stores.heads[("o", "a")] = AT - timedelta(days=40)
+    pass_context.begin(RETENTION_WORKER, resume_cursor=cursor)
+    await state_retention.walk(stores, batch=10, until=FAR)
+    assert len(stores.deletes) == 1
+    began = {state_retention.KEY: int(AT.timestamp())}
+    assert json.loads(pass_context.current_cursor()) == {**kept, **began}
 
 
 async def test_a_round_over_more_namespaces_than_one_field_holds_sends_more_deletes(

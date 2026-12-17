@@ -11,7 +11,6 @@ loses those entries, and the next round collects them again.
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -26,9 +25,8 @@ from server.workers import pass_context
 
 # The round's key in the retention worker's cursor: when it began, in epoch seconds.
 KEY = "message_heads"
-# Rows past their window cost only storage, and each round ends in a mutation of the
-# projection, so rounds start a day apart.
-# not a setting: the retention model counts on a late publication landing between rounds
+# Rows past their window cost only storage, so rounds start a day apart.
+# not a setting: a daily round bounds the projection to one coalesced mutation a day
 _ROUND_S = 86_400
 
 # Seams for the tests: the budget's clock and the wall clock.
@@ -91,8 +89,8 @@ def _began() -> int | None:
     """When the last round began, from the worker's cursor; None for none, or a cursor this
     build cannot read."""
     try:
-        return int(json.loads(pass_context.resume_cursor() or "{}")[KEY])
-    except (KeyError, TypeError, ValueError):
+        return int(pass_context.resume_key(KEY))
+    except (TypeError, ValueError):
         return None
 
 
@@ -177,7 +175,7 @@ async def walk(ch: Any, *, batch: int, until: float) -> thread_retention.Expired
         if began is not None and now - began < _ROUND_S:
             return out
         _round = _Round(began=int(now))
-        thread_retention.keep(KEY, _round.began)
+        pass_context.set_cursor_key(KEY, _round.began)
     current = _round
     window = await thread_retention.windows(ch)
     if window is None:
