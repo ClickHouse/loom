@@ -350,8 +350,8 @@ class RunBeginInput(BaseModel):
     # reflection written at run.complete carries the tag `role:<role>` so a
     # same-role agent's memory.search(role=...) prefers it.
     role: str = Field(default="", max_length=64)
-    # Free-form key/values stored on the run, except `session_run`, which only the
-    # server writes (one sent is dropped); `role`, when set, is added to it.
+    # Free-form key/values stored on the run, except `session_run` and `closed_by`, which
+    # only the server writes (one sent is dropped); `role`, when set, is added to it.
     # `session_run` names the run of the MCP session the run was opened in, which
     # labels that session's reads.
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -464,6 +464,10 @@ class RunReflection(BaseModel):
         )
 
 
+# The most memories one close may report, and the most a run's row holds.
+MEMORIES_USED_MAX = 500  # not a setting: the wire bound of `memories_used` in the op's schema
+
+
 class RunCompleteInput(BaseModel):
     org: str
     namespace: str
@@ -483,7 +487,7 @@ class RunCompleteInput(BaseModel):
     # Each gets a `used` usage event; on a positive outcome, an `evidence`
     # event too — the credit-assignment signal a returned-but-ignored row
     # never earns; on a negative outcome, a `harm` event.
-    memories_used: list[str] = Field(default_factory=list, max_length=500)
+    memories_used: list[str] = Field(default_factory=list, max_length=MEMORIES_USED_MAX)
     # The version of each `memories_used` key, in the same order, as memory.ask answered
     # it in `memory_key_versions`; decimal text (a memory version is above 2^53, which a
     # JSON number rounds in some clients) or an integer; 0 for unknown. Empty: no version
@@ -515,16 +519,17 @@ class RunCompleteInput(BaseModel):
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
     # Key/values merged into the run's stored metadata; keys given here win, except the
-    # server's own `session_run`, `retain` and `store_writes`. Only the server writes
-    # `session_run` (one sent is dropped), the close sets `retain` to the retain mode it
-    # applied, and it keeps `store_writes` in its shape with the caller as owner
-    # (`run_privacy`).
+    # server's own `session_run`, `closed_by`, `retain` and `store_writes`. Only the server
+    # writes `session_run` and `closed_by` (one sent is dropped), the close sets `retain`
+    # to the retain mode it applied, and it keeps `store_writes` in its shape with the
+    # caller as owner (`run_privacy`).
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
     reflection: RunReflection | None = None
     # What happens to the rows this run wrote. '' = the
-    # server default (settings.memory_run_complete_retain, `keep`). `demote`
+    # server default (settings.memory_run_complete_retain, `keep`), or on a close after
+    # the client's own the mode its last close applied, which is not applied again. `demote`
     # lowers their confidence now; `expire` sets an expiry with on_expire=
     # demote so the expiry sweep does it when the expiry passes. Pinned,
     # verified, promoted, locked, episodic and reflection rows are retained
@@ -561,6 +566,11 @@ class RunCompleteOutput(BaseModel):
     status: RunStatus
     # Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`.
     duration_ms: int
+    # True when the run's client had closed it already: `status` is that close's, which
+    # stands, this call ended the run at its own time and credited only the memories no
+    # close of the run had reported, as used. A run the server closed
+    # (`metadata.closed_by`) is not one.
+    already_closed: bool = False
     # memories_used keys that resolved to a live memory row (each got `used`).
     used_applied: int = 0
     # memories_used keys left uncredited because memories_delivered did not name them.
@@ -904,6 +914,8 @@ class RunRow(ProjectedRow):
     # The version the client named beside each key of `memories_used`, in the same
     # order, as decimal text ("0" = none named); empty when the report named no version.
     used_versions: list[str] = Field(default_factory=list)
+    # The memory_keys written under the run's id, read live from `loom.memory` by run.get;
+    # a run.list row has those the run's close counted, none while the run is active.
     memories_written: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # The budget run.begin set; 0 = none.
@@ -922,8 +934,8 @@ class RunGradeInput(BaseModel):
     against the grade — the counts `memory.proposals` shows. Under an
     owner-set `proposal_policy` of mode `auto`, the grade rejects a proposal
     among them once its failed graded runs reach `reject_after_fails`
-    (0 = never). No policy accepts a proposal; a human administrator who is
-    not its proposer accepts it with `memory.proposal_decide`."""
+    (0 = never). No policy accepts a proposal; a human administrator accepts
+    it with `memory.proposal_decide`."""
 
     org: str
     namespace: str
@@ -1035,16 +1047,14 @@ class RunStateView(BaseModel):
 class RunGetOutput(BaseModel):
     # False when no run with this id exists in the namespace; every other field is then empty.
     found: bool
-    # The run row; `None` when not found.
+    # The run row, its `memories_written` read live; `None` when not found.
     run: RunRow | None = None
-    # Live derivations (not stored on the row): what the run recalled, wrote,
+    # Live derivations (not stored on the row): what the run recalled,
     # observed and cost. Recalled needs the trace log (-1 = off).
     recalled: int = -1
     # Keys memory.search returned under the run plus keys the hooks reported as served;
     # empty when neither is known.
     recalled_keys: list[str] = Field(default_factory=list)
-    # Keys written under this run's id, read live from `loom.memory`.
-    memories_written: list[str] = Field(default_factory=list)
     # Episodic observations (`observe.record`) tagged with this run's id.
     observations: int = 0
     # The session's turns in loom.agent_turn_usage (the plugin's Stop hook writes
@@ -1486,13 +1496,13 @@ class RunListInput(BaseModel):
     ] = "started_desc"
     # Only runs whose goal, run id or agent holds this text, in any case; "" is no filter.
     q: str = Field(default="", max_length=200)
-    # The Runs page folds runs that neither relied on nor wrote a memory, unless they
-    # went off the record. Folding on the client, after `limit`, can leave a chatty
+    # The Runs page folds closed runs that neither relied on nor wrote a memory, unless
+    # they went off the record. Folding on the client, after `limit`, can leave a chatty
     # consumer's page empty: its newest runs are all hollow while filled runs sit
-    # further back. `with` keeps only runs with a relied-on or written memory or an
-    # off-the-record mark (`metadata.off_record`), `without` only the rest, ""
-    # (default) every run. It is a WHERE clause, so `limit` counts the rows the
-    # caller will actually see.
+    # further back. `with` keeps the runs with a relied-on or written memory or an
+    # off-the-record mark (`metadata.off_record`), and the active runs, whose lists
+    # their close writes; `without` only the rest; "" (default) every run. It is a WHERE
+    # clause, so `limit` counts the rows the caller will actually see.
     memory_activity: Literal["", "with", "without"] = ""
     # `ungraded` / `graded` / a verdict (`pass`, `fail`);
     # "" = every run.

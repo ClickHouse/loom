@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
+import { useVisiblePoll } from "../lib/hooks";
 import { sharedHealth } from "../lib/sharedReads";
 import { Alert } from "./ui/Alert";
 import { Summary } from "./ui/Summary";
@@ -54,8 +55,8 @@ function visibleProblems(all: HealthProblem[]): HealthProblem[] {
 const useDrawnCodes = create<{ codes: readonly string[] }>(() => ({ codes: [] }));
 
 /** Whether the banner draws a problem of that code now. A page that points at the banner
- *  for one problem asks here: the banner reads health once and can be dismissed, so it may
- *  not list what the page's own read finds. */
+ *  for one problem asks here: the banner reads health again only while it says degraded and
+ *  can be dismissed, so it may not list what the page's own read finds. */
 export function useProblemsNoticeShows(code: string): boolean {
   return useDrawnCodes((s) => s.codes.includes(code));
 }
@@ -74,15 +75,7 @@ export function ProblemsBanner() {
   const [degraded, setDegraded] = useState(false);
   const [dismissed, setDismissed] = useState(false);
 
-  useEffect(() => {
-    try {
-      if (sessionStorage.getItem(STORAGE_KEY) === "1") {
-        setDismissed(true);
-        return;
-      }
-    } catch {
-      /* */
-    }
+  const read = () => {
     sharedHealth()
       .then((d) => {
         if (d) {
@@ -93,7 +86,21 @@ export function ProblemsBanner() {
       .catch(() => {
         /* swallow; banner is best-effort */
       });
+  };
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem(STORAGE_KEY) === "1") {
+        setDismissed(true);
+        return;
+      }
+    } catch {
+      /* */
+    }
+    read();
   }, []);
+  // A degraded answer is read again each minute, so an outage the page loaded during
+  // clears once it ends.
+  useVisiblePoll(read, 60_000, degraded && !dismissed);
 
   const problems = dismissed || !reported ? [] : visibleProblems(reported);
   // The codes drawn, as one string: the effect runs when they change, not at each render.

@@ -28,8 +28,7 @@ export const PLANE_PAGES: Record<string, PlanePage | null> = {
   conversations: { view: "sessions", page: "Conversations" },
   profile: { view: "profile", page: "Profile" },
   conflicts: { view: "admin:review_queue", page: "Review queue", admin: true },
-  // Erasures are a tab of the Audit log, which no link opens: it opens on its events.
-  erasure: null,
+  erasure: { view: "admin:legal_holds", page: "Holds and erasures", query: { tab: "erasures" }, admin: true },
   scratchpad: null,
   checkpoints: null,
   decisions: null,

@@ -17,6 +17,7 @@ restricted, so only the token decides. CH-free.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime
 from typing import Any
@@ -59,6 +60,8 @@ PRINCIPALS: dict[str, AuthInfo] = {
     "org_admin": _flat(Role.ORG_ADMIN),
     "org_admin_other_org": _flat(Role.ORG_ADMIN, org="other"),
     "org_admin_wildcard_org": _flat(Role.ORG_ADMIN, org="*"),
+    # A third-party client's session of an org admin: its claim and grants, no org-wide view.
+    "org_admin_client_session": dataclasses.replace(_flat(Role.ORG_ADMIN), session_id="client"),
     "platform_admin": _flat(Role.PLATFORM_ADMIN, org="other"),
     # Flat ORG_ADMIN, but its authority is the per-namespace map: admin on A.
     "scoped": AuthInfo(
@@ -220,6 +223,12 @@ REQUEST: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "403", "user_id": "403", "ns_list": "403"},
     "empty_subject": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
     "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
+    "org_admin_client_session": {
+        "ns_own": "ok",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+    },
     "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
     "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
     "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
@@ -229,11 +238,13 @@ REQUEST: dict[str, dict[str, str]] = {
     "writer": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
 }
 # A namespace export is checked against the namespace; a subject export needs
-# the org-wide view. A platform admin, of any org, reaches every standard namespace.
+# the org-wide view. A platform admin, of any org, reaches every standard namespace, and
+# an org admin every one of its own org (`authz.org_reach`), never on a token of `*`.
 EXPORT: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "empty_subject": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
-    "org_admin": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
+    "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
+    "org_admin_client_session": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
     "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
     "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
@@ -249,7 +260,13 @@ EXPORT: dict[str, dict[str, str]] = {
 STATUS: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
     "empty_subject": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
-    "org_admin": {"ns_own": "ok", "ns_other": "hidden", "user_id": "ok", "ns_list": "ok"},
+    "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
+    "org_admin_client_session": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+    },
     "org_admin_other_org": {
         "ns_own": "hidden",
         "ns_other": "hidden",
@@ -279,6 +296,7 @@ LIST: dict[str, str] = {
     "admin": "ns:['A']",
     "empty_subject": "ns:['A']",
     "org_admin": "org",
+    "org_admin_client_session": "ns:['A']",
     "org_admin_other_org": "ns:['A']",
     "org_admin_wildcard_org": "org",
     "platform_admin": "org",

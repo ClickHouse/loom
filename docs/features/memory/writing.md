@@ -160,7 +160,10 @@ id, content hash, actor, source class, verdict; never the value). See
 A namespace whose `review_policy` is `independent`
 ([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) serves
 new shared memory only once a person wrote or accepted it. The rule is off by default,
-and with it off no write is changed or refused by it.
+and with it off no write is changed or refused by it. The rule also decides who accepts a
+proposal and publishes a skill draft: with it off an administrator accepts their own
+proposal and publishes their own draft on their own call, recorded as self-accepted or
+self-published; with it on, an administrator other than the author does.
 
 - **Who is covered.** The writer of the request: a service account, a pipeline, a
   `loom` command and a call with no identity are not a person. A job a person's request
@@ -654,7 +657,8 @@ two apart by that field.
 A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
 rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
 `source_trace` is `copy_rule:<rule_id>@<revision>`. It is listed and decided like any
-other proposal, and the owner cannot accept it. See
+other proposal: the owner accepts it only where the namespace's `review_policy` is `off`,
+from the dashboard, the CLI or an SDK. See
 [copy rules](../namespaces-and-sharing.md#run-a-rule).
 
 Each listed proposal that a copy rule's run wrote names where it came from: `copied_from`
@@ -803,7 +807,13 @@ selection is not checked.
 `memory.proposal_decide` takes a writer. An administrator of the namespace decides any
 proposal, and an acceptance also requires an authenticated human whose subject,
 including linked aliases, differs from the proposer: service accounts and anonymous
-callers cannot approve. In a namespace that is the caller's own
+callers cannot approve. Where the namespace's `review_policy` is `off`, the proposer
+also accepts their own proposal on their own call: a person's token of their own over
+the HTTP op transport, so from the dashboard, the CLI or an SDK. Such an acceptance
+attests nothing: the row has no `verified_by`, the result says `self_accepted: true`,
+and so does the audit row. A call over MCP, a service account's and a token made from
+another keep the rule, and under `independent` it holds for every caller. A rule that
+cannot be read fails the call with 503 and decides nothing. In a namespace that is the caller's own
 ([own](../../architecture/security.md#session-reach)), a writer, a service account
 included, also keeps, drops and reopens the session memories it wrote: proposals
 extracted from one of its sessions (`source_class` `extracted` with a `session_id`).
@@ -896,9 +906,11 @@ a full read, then `memory.proposal_decide` with `approved_sha256` set to the
 is an administrator, or, for the session memories it wrote, a writer in a namespace that
 is its own.
 
-The accepter is not the proposer. A token for the same person who proposed the row
-answers `code` `not_independent`, `reason` `the reviewer proposed it; another
-administrator accepts it`, and leaves `status` `proposed`. On a server with sign-in
+Where the namespace requires independent review, or over MCP, the accepter is not the
+proposer. A token for the same person who proposed the row answers `code`
+`not_independent` with its `reason`, and leaves `status` `proposed`. Where the
+namespace's `review_policy` is `off`, the proposer accepts it from the dashboard, the
+CLI or an SDK. On a server with sign-in
 off, a call that carries no token is the one user of that server, and that call can
 decide the proposal. The result codes are in the table under
 [deciding proposals from a script](#deciding-proposals-from-a-script).
@@ -1158,6 +1170,13 @@ accept: 1 of 1 decided
   active: deploy_window
 ```
 
+At a terminal, `loom proposals accept <key> --namespace <ns>` with no `--sha256`, `--json`
+or `--dry-run` prints the proposal as `show` does and asks
+`Accept <key> at content_sha256 <hash>? [y/N]`; a yes accepts it by the hash it printed.
+Any other answer, a key no pending proposal holds, or a proposal listed but not read,
+sends nothing and exits 1, and a key that more than one proposal holds prints each and
+exits 2. A script names the hash with `--sha256` and sends it with `--apply`.
+
 `list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
 `verdict_counts` of its `citation_check`, the `state` of its `checks`, a source column and
 the listed hash, and takes `--key` (repeatable), `--prefix`, `--tag` (repeatable),
@@ -1347,20 +1366,20 @@ row that was decided or judged (empty when the key named none), and for an undec
 a `code` with its `reason` sentence. A client shows a code it does not know by its
 `reason`.
 
-| `code`             | When                                                                                         | `reason`                                                                                      |
-| ------------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `""`               | The key is decided                                                                           | `""`                                                                                          |
-| `not_found`        | No live row holds the key                                                                    | `no memory holds this key`                                                                    |
-| `not_proposed`     | The key's newest row is not pending                                                          | `not a proposal (status <status>)`                                                            |
-| `hash_required`    | The call sent no hash for the key                                                            | `send the content hash of the text you read for this key`                                     |
-| `changed`          | The hash names no pending row of the key                                                     | `the text changed since it was read; read it again`                                           |
-| `ambiguous`        | Several pending rows of the key match                                                        | `several pending proposals of this key match`                                                 |
-| `not_independent`  | The reviewer, or a linked alias, proposed it                                                 | `the reviewer proposed it; another administrator accepts it`                                  |
-| `proposer_unknown` | The stored proposer is not a valid actor                                                     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again`           |
-| `value_refused`    | An earlier deletion refuses the row's text                                                   | `the value is refused by an earlier deletion; delete the proposal`                            |
-| `checks_required`  | A required suite's checks are not satisfied                                                  | `suite <suite> (revision <n>) is required: <what its results say>`                            |
-| `not_writer`       | A writer decides a row that is not a session memory it wrote, in a namespace that is its own | `here a writer decides only the session memories it wrote; an administrator decides the rest` |
-| `not_rejected`     | A reopen names a key with no rejected row                                                    | `no rejected proposal holds this key`                                                         |
+| `code`             | When                                                                                                                     | `reason`                                                                                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `""`               | The key is decided                                                                                                       | `""`                                                                                                                                                                        |
+| `not_found`        | No live row holds the key                                                                                                | `no memory holds this key`                                                                                                                                                  |
+| `not_proposed`     | The key's newest row is not pending                                                                                      | `not a proposal (status <status>)`                                                                                                                                          |
+| `hash_required`    | The call sent no hash for the key                                                                                        | `send the content hash of the text you read for this key`                                                                                                                   |
+| `changed`          | The hash names no pending row of the key                                                                                 | `the text changed since it was read; read it again`                                                                                                                         |
+| `ambiguous`        | Several pending rows of the key match                                                                                    | `several pending proposals of this key match`                                                                                                                               |
+| `not_independent`  | The reviewer, or a linked alias, proposed it, and the namespace requires independent review or the call is not their own | `the reviewer proposed it; another administrator accepts it, or the reviewer from the dashboard, the CLI or an SDK where the namespace does not require independent review` |
+| `proposer_unknown` | The stored proposer is not a valid actor                                                                                 | `no proposer is recorded, so it cannot be accepted; reject it and propose it again`                                                                                         |
+| `value_refused`    | An earlier deletion refuses the row's text                                                                               | `the value is refused by an earlier deletion; delete the proposal`                                                                                                          |
+| `checks_required`  | A required suite's checks are not satisfied                                                                              | `suite <suite> (revision <n>) is required: <what its results say>`                                                                                                          |
+| `not_writer`       | A writer decides a row that is not a session memory it wrote, in a namespace that is its own                             | `here a writer decides only the session memories it wrote; an administrator decides the rest`                                                                               |
+| `not_rejected`     | A reopen names a key with no rejected row                                                                                | `no rejected proposal holds this key`                                                                                                                                       |
 
 A decision never writes text an earlier deletion refuses: neither an acceptance nor a
 rejection. The key of such a proposal answers `value_refused` and stays pending, the
@@ -1380,23 +1399,23 @@ the audit log.
 
 ### The labelled proposal set
 
-`tests/fixtures/proposal_triage_set.json` holds a set of pending proposals and the `code`
-each one's decision answers, so a change to the decide path is checked with no reviewer
-and no model. Each case is one key: the writes that put it in the queue, the decision a
-script sends for it, and the code of that call, of the same call sent again and of the
-call after a correction. The cases are a plan made before the writer proposes other
-text, a rejection sent with the hash of another text, two pending proposals of one key
-with one text and with two, a text that gains a zero-width space after the plan, an
-acceptance by the proposer and one by a service account on a server without sign-in,
-where every namespace is the caller's own, a reopen of a proposal that is still
-pending, a value an earlier deletion refuses, a `high` row decided from the
-list and from its full read, a proposal written with no token on a server that
-requires none, an acceptance of a key a required suite covers with no results for
-its text, a proposal two graded runs relied on, a proposal filed under one user, of a
-key a required suite covers, whose graded runs are under no user, and a proposal filed
-under one user that a fact under no user contradicts. Three decisions are corrected with
-ordinary writes: the writer deletes an accepted fact and a proposal whose value is
-refused (`memory.delete`), and proposes a rejected key again.
+`tests/fixtures/proposal_triage_set.json` holds a set of pending proposals and the
+`code` each one's decision answers, so a change to the decide path is checked with no
+reviewer and no model. Each case is one key: the writes that put it in the queue, the
+decision a script sends for it, and the code of that call, of the same call sent again
+and of the call after a correction. The cases are a plan made before the writer proposes
+other text, a rejection sent with the hash of another text, two pending proposals of one
+key with one text and with two, a text that gains a zero-width space after the plan, an
+acceptance by the proposer through another client's sign-in and one by a service account
+on a server without sign-in, where every namespace is the caller's own, a reopen of a
+proposal that is still pending, a value an earlier deletion refuses, a `high` row
+decided from the list and from its full read, a proposal written with no token on a
+server that requires none, an acceptance of a key a required suite covers with no
+results for its text, a proposal two graded runs relied on, a proposal filed under one
+user, of a key a required suite covers, whose graded runs are under no user, and a
+proposal filed under one user that a fact under no user contradicts. Three decisions are
+corrected with ordinary writes: the writer deletes an accepted fact and a proposal whose
+value is refused (`memory.delete`), and proposes a rejected key again.
 
 `tests/integration/test_proposal_triage_set.py` decides the set over HTTP against a
 running server, once as batches, one `memory.proposal_decide` per reviewer and decision,
@@ -1875,6 +1894,11 @@ sweep, the `delete_version` check).
   are read for 3 days and leave the disk within about 4: each day's events are dropped
   together once the day's last one is 3 days old. An erasure deletes the events in its scope; their delivery records
   name no key or identity and expire with the rest.
+- **Under the Postgres authority.** Each event and webhook is a job in Postgres instead of
+  an outbox row, sent under the same rules and the same `webhook-id`, and deleted 3 days
+  after it happened. The first boot after the upgrade carries over the events of the last 3
+  days that were not delivered, so `webhook.deliveries` no longer lists an event delivered
+  before it. A `memory.erased` event does not keep the erased namespace's name in use.
 
 ## Settings
 

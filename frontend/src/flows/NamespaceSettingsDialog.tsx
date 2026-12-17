@@ -275,7 +275,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       !(await confirmAction({
         title: `Delete namespace "${namespace}"?`,
         message:
-          "The namespace is deactivated. Existing memories and grants stay queryable for forensics. To erase its data, switch to it and use Erase data on Audit log → Erasures before you delete it.",
+          "The namespace is deactivated. Existing memories and grants stay queryable for forensics. To erase its data, switch to it and use Erase data on Holds and erasures → Erasures before you delete it.",
         confirmLabel: "Delete namespace",
         danger: true,
       }))
@@ -616,7 +616,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
               <div className="flex items-start justify-between gap-3">
                 <p className="text-xs text-text-muted">
                   Delete deactivates the namespace. Existing data stays queryable for forensics. To erase its data,
-                  switch to it and use Erase data on Audit log → Erasures before you delete it.
+                  switch to it and use Erase data on Holds and erasures → Erasures before you delete it.
                 </p>
                 <Unavailable reason={canDelete ? null : lockedReason}>
                   <Button

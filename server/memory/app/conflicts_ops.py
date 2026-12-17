@@ -587,21 +587,12 @@ async def _resolve_conflict(
         # hides the conflict from every later write. When this insert fails the rows are
         # active with no pair, and the next write that conflicts flags them again.
         await _allow_pairs(input, target, peers, now=now, by=by, reason=reason or audit_note)
-    total: int | None = None
-    open_conflicts: int | None = None
     if expected_sha256 is not None:
         # A bulk item: the bulk caller reads no per-item count.
         return ConflictsResolveOutput(
             resolved=True, decision=input.decision, affected_memory_ids=affected, resolved_at=now
         )
-    try:
-        # fresh reads with sequential consistency, so the count sees the writes above
-        total, _, open_conflicts, _ = await _review_counts_cached(
-            conflicts_repo, input.org, input.namespace, request_scope(), fresh=True
-        )
-    except Exception as e:  # noqa: BLE001 — the count never fails an applied resolve
-        degradations.partial("conflicts.resolve", "total_unread", e)
-        log.warning("conflicts.resolve: conflicted count failed for %s: %s", input.memory_id, e)
+    total, open_conflicts = await _counts_after_resolve(conflicts_repo, input)
     return ConflictsResolveOutput(
         resolved=True,
         decision=input.decision,
@@ -611,6 +602,22 @@ async def _resolve_conflict(
         open_conflicts=open_conflicts,
         ignored_args=definition_allow.unused_args(input),
     )
+
+
+async def _counts_after_resolve(
+    conflicts_repo: Any, input: ConflictsResolveInput
+) -> tuple[int | None, int | None]:
+    """The conflicted rows and the open conflicts once a resolve is applied, or `None`s when
+    the count fails. Fresh reads with sequential consistency, so the count sees its writes."""
+    try:
+        total, _, open_conflicts, _ = await _review_counts_cached(
+            conflicts_repo, input.org, input.namespace, request_scope(), fresh=True
+        )
+    except Exception as e:  # noqa: BLE001 — the count never fails an applied resolve
+        degradations.partial("conflicts.resolve", "total_unread", e)
+        log.warning("conflicts.resolve: conflicted count failed for %s: %s", input.memory_id, e)
+        return None, None
+    return total, open_conflicts
 
 
 async def handle_conflicts_bulk_accept(
