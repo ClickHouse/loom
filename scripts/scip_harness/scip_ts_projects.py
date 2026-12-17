@@ -529,22 +529,78 @@ def _outside_entries(
     return _entries_outside_directory(config, directory, checkout, data, seen)
 
 
-def _member_outside_entries(checkout: Path, member: str, known: list[str]) -> list[str] | None:
+def _local_directory_entry(checkout: Path, config: Path, known: list[str]) -> str | None:
+    """Checkout-relative directory of a kept project no member owns: its local
+    documents are unowned outside documents of the member whose merge keeps it."""
+    try:
+        rel = posix_path(str(config.parent.relative_to(checkout)))
+    except ValueError:
+        return None
+    return None if any(project_owns(project, rel) for project in known) else rel
+
+
+def _member_outside_entries(
+    checkout: Path,
+    member: str,
+    known: list[str],
+    base_config: tuple[Path, dict[str, Any]] | None = None,
+) -> list[str] | None:
     """Outside entries of every project `member`'s plan indexes and keeps for
     its merge: its own config and the referenced projects the merge keeps, so
-    an outside change a referenced project emits selects the member."""
+    an outside change a referenced project emits selects the member. A kept
+    project no member owns also contributes its directory: its local documents
+    are unowned outside documents in `member`'s merged index. `base_config`
+    replaces the read of one config (path, parsed BASE content), so a dropped
+    reference is still walked."""
     base = Path(os.path.abspath(checkout))
+    overrides = {} if base_config is None else {base_config[0]: base_config[1]}
     out: list[str] = []
-    for root, _has_references in _walk_references(base, member, set()):
+    walked: set[str] = set()
+
+    def visit(root: str) -> bool:
+        if root in walked:
+            return True
+        walked.add(root)
         config = _indexer_config(base, root)
+        override = overrides.get(config)
+        if override is not None:
+            data: dict[str, Any] | None = override
+        elif not config.is_file():
+            return True
+        else:
+            try:
+                data = load_tsconfig(config)
+            except (OSError, ValueError):
+                data = None
+        references: list[str] = []
+        for entry in (data or {}).get("references") or []:
+            rel = _reference_path(entry)
+            if rel:
+                references.append(os.path.normpath(os.path.join(config.parent, rel)))
+        for reference in references:
+            if not visit(reference):
+                return False
+        if data is not None and _declares_no_files(data):
+            return True
         if not _merge_can_keep(base, config, member, known):
-            continue
-        entries = _outside_entries(config, config.parent, base)
+            return True
+        entries = (
+            _entries_outside_directory(config, config.parent, base, override)
+            if override is not None
+            else _outside_entries(config, config.parent, base)
+        )
         if entries is None:
-            return None
+            return False
+        local = _local_directory_entry(base, config, known)
+        if local is not None and local not in entries:
+            entries.append(local)
         for entry in entries:
             if entry not in out:
                 out.append(entry)
+        return True
+
+    if not visit(member):
+        return None
     return out
 
 
@@ -1000,9 +1056,8 @@ def select_projects_for_delta(
             if project is None:
                 continue
             config = _indexer_config(base, project)
-            directory = config.parent
-            previous = _entries_outside_directory(config, directory, base, base_data)
-            current = _outside_entries(config, directory, base)
+            previous = _member_outside_entries(base, project, projects, (config, base_data))
+            current = outside[project]
             if previous is None or any(entry not in (current or []) for entry in previous):
                 # A config that drops outside coverage can retire a document a
                 # competing emitter used to lose; only the full set rebuilds it.
