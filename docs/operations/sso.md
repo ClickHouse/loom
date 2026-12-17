@@ -537,14 +537,15 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   in with SSO is read across the deployment and names no org. A
   `bots.create` whose name is a bot's in another org answers 403 unless the admin
   may act in that org too, even without `replace` over an active bot there, which
-  it then refuses as taken; the 403 names the bot and no org. Its 422 for a name or a
-  token that another trust could take names that trust where the trust's org admits the
-  admin, and no trust where it refuses; the 422 of an `sso.link` to an address that
-  another account names likewise names that account, or the address alone.
+  it then refuses as taken; the 403 names the bot and no org.
   With `replace`, or over a disabled bot, it moves the
   bot out of that org: the org left gets an `auth.machine_moved` row with the
   bot's name, the bot's org an `auth.machine_created` row marked `moved`, and
-  neither row names the other org. A `bots.create` whose save returned is audited
+  neither row names the other org. The 422 of a `bots.create` for a name or a
+  token that another trust could take names that trust where the trust's org admits the
+  admin, and no trust where it refuses; the 422 of an `sso.link` to an address that
+  another account names likewise names that account, or the address alone.
+  A `bots.create` whose save returned is audited
   even when what follows fails or the request is cancelled; one whose save raised
   writes no row. Either way it cuts off the tokens of the bot it replaced, or may
   have replaced, a cancelled request too. When another revocation of that bot

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -971,10 +972,14 @@ def test_worker_status_is_whole_with_auth_off(
 
 @pytest.mark.parametrize("unread", ["the directory", "one decision"])
 def test_worker_status_cuts_the_text_while_it_cannot_tell(
-    monkeypatch: pytest.MonkeyPatch, registry: Any, unread: str
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    registry: Any,
+    unread: str,
 ) -> None:
     """Fails when an org list or a decision that cannot be read serves the text, or
-    answers anything but a 200 with every worker's state."""
+    answers anything but a 200 with every worker's state, or when a directory read that
+    failed leaves the log without the class of what failed."""
     _passes(monkeypatch, _TWO_ORGS, stored=_globex_passes(monkeypatch, registry))
     if unread == "the directory":
 
@@ -984,9 +989,12 @@ def test_worker_status_cuts_the_text_while_it_cannot_tell(
         monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", directory_orgs)
     else:
         _refusing(monkeypatch, unreadable="globex")
-    answer = _client().get("/v1/admin/workers.status", headers=_as_admin())
+    with caplog.at_level(logging.WARNING, logger=admin_routes.__name__):
+        answer = _client().get("/v1/admin/workers.status", headers=_as_admin())
     assert all(_is_cut(entry) for entry in _workers(answer).values())
     assert "handbook" not in answer.text and "router unreachable" not in answer.text
+    if unread == "the directory":
+        assert "OSError" in caplog.text
 
 
 _MARK = "zq-marked-text"
@@ -1113,12 +1121,13 @@ def limits(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 def test_a_namespaces_rate_limit_is_set_only_by_a_caller_every_org_admits(
-    monkeypatch: pytest.MonkeyPatch, limits: list[Any]
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, limits: list[Any]
 ) -> None:
     """A namespace's limit names no org and applies to that name in every org. Fails when
     a caller one org refuses installs or clears one, when the refusal differs by the
     namespace's name or names an org, when an unread decision or an unread directory
-    answers anything but 503, or when a caller every org admits, or one with auth off, is
+    answers anything but 503, when a directory read that failed leaves the log without
+    the class of what failed, or when a caller every org admits, or one with auth off, is
     refused."""
     from server.core.ratelimit import Limit, get_limiter
 
@@ -1154,10 +1163,13 @@ def test_a_namespaces_rate_limit_is_set_only_by_a_caller_every_org_admits(
     _refusing(monkeypatch)
     monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", unread)
     for body in (install, clear):  # a directory that cannot be read: 503, as a decision's
-        unknown = post(body, _as_admin())
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=admin_routes.__name__):
+            unknown = post(body, _as_admin())
         code = unknown.json()["detail"]["code"]
         assert (unknown.status_code, code) == (503, "BACKEND_UNAVAILABLE")
         assert "statement failed" not in unknown.text
+        assert "OSError" in caplog.text  # the answer says no cause: the log names its class
     assert limits == [] and limiter._ns_limit_for("triage", "memory") == before
 
     _directory(monkeypatch, "acme", "globex")

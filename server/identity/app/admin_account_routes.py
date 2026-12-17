@@ -147,7 +147,7 @@ async def sso_link(input: LinkInput, info: Admin) -> dict[str, Any]:
     _only_a_person(info, "an account is linked to an SSO address", "loom sso link")
     try:
         was, carried, elsewhere = await account_admin.link_account(
-            input.email, input.org, input.namespace, by=_by(info), admit=_admit(info)
+            input.email, input.org, input.namespace, by=_by(info), admit=_may_name(info)
         )
     except ValueError as e:
         raise _invalid(e) from None

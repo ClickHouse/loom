@@ -1412,6 +1412,8 @@ async def every_org_admits(info: AuthInfo | None) -> bool:
     except LoomServerError:
         raise
     except Exception as e:  # whatever failed: answered as a decision that cannot be read
+        # The answer carries no cause, so the log names its class.
+        log.warning("admin: the namespace directory's orgs were not read (%s)", type(e).__name__)
         raise BackendUnavailableError(
             "the orgs of the namespace directory cannot be read yet"
         ) from e
@@ -1434,7 +1436,6 @@ async def hidden_namespaces(
     and ends the others, so the read never answers for part of its orgs."""
     from server.auth.directory import ClassificationUnavailable, directory
     from server.code.domain.index.repos import derived_once
-    from server.core.errors import BackendUnavailableError, LoomServerError
 
     spanned = sorted(set(orgs or ()))
     if info is None or not spanned:

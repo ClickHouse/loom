@@ -10,9 +10,12 @@ a token another trust could take names that trust only where its org admits the 
 `sso.link` to an address an account of such an org names answers its 422 and names the
 address alone. The reason an `sso.adopt` plan gives for an address that already signs in
 with SSO is read across the deployment and names no org. A call whose body names the org
-answers that org's 403, the same for a held and an unheld name. An org that admits the
-subject and that the cell refuses, and a decision that cannot be read, answer as they do
-for a call naming the org."""
+answers that org's 403, the same for a held and an unheld name. On a route that acts in
+the org of the row it finds, an org that admits the subject and that the cell refuses,
+and a decision that cannot be read, answer as they do for a call naming the org. The
+trust or the account a 422 would name is in an org the route does not act in, so only
+the subject's decision is asked there: one in a suspended org is still named, and a
+decision that cannot be read answers 503."""
 
 from __future__ import annotations
 
@@ -287,8 +290,9 @@ def test_a_row_in_a_refusing_org_is_answered_as_no_row(world: _World, route: str
 
 
 def test_every_route_that_admits_a_found_row_is_in_the_table() -> None:
-    """Fails when a route of the module passes the verdict of a found row's org to
-    `account_admin` and has no row in the census table above."""
+    """Fails when a route of the module passes a verdict of a found row's org to
+    `account_admin`, to act on the row or to name it in a refusal, and has no row in the
+    census table above."""
     admits = set()
     for node in ast.parse(inspect.getsource(admin_account_routes)).body:
         if not isinstance(node, ast.AsyncFunctionDef):
@@ -303,7 +307,7 @@ def test_every_route_that_admits_a_found_row_is_in_the_table() -> None:
             for c in ast.walk(node)
             if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
         }
-        if paths and "_admit" in calls:
+        if paths and calls & {"_admit", "_may_name"}:
             admits.add(paths[0].removeprefix("/v1/admin/"))
     assert admits == set(_FOUND_BY_NAME)
 
@@ -376,6 +380,29 @@ def test_sso_link_names_the_account_of_an_org_that_admits_the_caller(world: _Wor
         "`loom claim-release --org acme --namespace kim` first; its memories stay behind "
         "in it, and grants made to it must be made again"
     )
+    assert world.writes == []
+
+
+def test_sso_link_names_the_account_of_a_suspended_org_that_admits_the_caller(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link to an address an account of a suspended org names answers the
+    cell's refusal of that org, in which the link does nothing, in place of its 422 with
+    the account and the command that releases it; when a decision on that org that cannot
+    be read answers anything but 503; or when either writes."""
+    body = {"email": "sue@corp.example", "org": "acme", "namespace": "pat"}
+    world.suspended = {"paused": "suspended"}
+    named = _post("sso.link", body)
+    assert (named.status_code, _refusal(named)["code"]) == (422, "VALIDATION_FAILED")
+    assert _refusal(named)["message"] == (
+        "sue@corp.example is already paused/sue's (an earlier SSO sign-in made it?): "
+        "`loom claim-release --org paused --namespace sue` first; its memories stay behind "
+        "in it, and grants made to it must be made again"
+    )
+
+    world.suspended = {}
+    _refusing(monkeypatch, unreadable="paused")
+    assert _post("sso.link", body).status_code == 503
     assert world.writes == []
 
 
@@ -453,7 +480,6 @@ def test_sso_adopt_reads_an_sso_sign_in_across_the_deployment_and_names_no_org(
         ("sso.unlink", {"email": "sue@corp.example"}),
         ("sso.password_link", {"email": "sue@corp.example"}),
         ("sso.adopt", {"domain": "paused.example", "apply": True}),
-        ("sso.link", {"email": "sue@corp.example", "org": "acme", "namespace": "pat"}),
     ],
 )
 def test_a_cells_refusal_and_an_unread_decision_still_answer(
