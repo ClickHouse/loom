@@ -112,8 +112,8 @@ the workers leader or a keyring command (never a replica's first boot, which wou
 mistyped secret); a process whose root does not match it reports
 `keyring_root_mismatch`, and the keyring commands and `loom mint-token` refuse there.
 
-**Outbound requests.** A sender that Loom's own code builds sends its credential and its
-body only to the address it was given. Of the senders that hold either, only the shared
+**Outbound requests.** A server-side sender that Loom's own code builds sends its credential
+and its body only to the address it was given. Of the senders that hold either, only the shared
 provider and source clients (`server/clients/_http.py`) follow a redirect, and only one
 whose target has the scheme, host and port of the request it answers, with the request as
 it was. One read asks the address a redirect names: a transcript's download link that
