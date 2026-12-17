@@ -1090,9 +1090,10 @@ def record_cost(
 
 def _tracker_instruments(meter: Any) -> tuple[Any, Any]:
     """One tracker-source read per planned section of tracker.answer: served | empty |
-    tracker_unavailable | restricted_required, by template — the rate of
+    tracker_unavailable | restricted_required | not_provided, by template — the rate of
     `tracker_unavailable` per template is what says a budget is wrong; `empty` per template
-    says a statement is wrong — and the read's wall time by template."""
+    says a statement is wrong — and the read's wall time by template (a section that
+    read nothing has none)."""
     sections = meter.create_counter(
         name="loom.tracker.sections",
         description="tracker.answer sections by template and status",
@@ -1120,7 +1121,8 @@ def record_tracker_section(*, template: str, status: str, ms: float, restricted:
             "loom.tracker.restricted": "1" if restricted else "0",
         }
         _tracker_sections.add(1, attributes=attrs)
-        if _tracker_section_ms is not None and status not in ("restricted_required", "planned"):
+        unread = ("restricted_required", "not_provided", "planned")
+        if _tracker_section_ms is not None and status not in unread:
             _tracker_section_ms.record(float(ms), attributes={"loom.tracker.template": template})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
