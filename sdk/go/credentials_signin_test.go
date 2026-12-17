@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -279,6 +281,129 @@ func TestARefusedOrUnansweredRenewalNamesTheSignInOfItsSession(t *testing.T) {
 			}
 			if _, kept := file.Profiles["work"]; kept == tc.dropped {
 				t.Errorf("the file holds the entry = %t: %s", kept, raw)
+			}
+		})
+	}
+}
+
+func TestARenewalRefusedWithAccessDeniedGivesTheReasonAndKeepsTheSession(t *testing.T) {
+	const (
+		reason     = "session renewal was refused: org 'acme' is suspended"
+		codeAlone  = "session renewal was refused: access_denied"
+		signIn     = "session was refused; run `loom login --server %s --profile work`"
+		noRefresh  = "session has no usable refresh token; run `loom login --server %s --profile work`"
+		suspension = `{"error":"access_denied","error_description":"org 'acme' is suspended"}`
+	)
+	for _, tc := range []struct {
+		name string
+		// marked is the entry's mark before the call, and header says the answer carries
+		// Loom-Sessions.
+		marked, header bool
+		body           string
+		// message holds %s where the text names the session's server.
+		message string
+		// kept says the refusal leaves the stored session as it was.
+		kept bool
+	}{
+		{"the server's reason", true, true, suspension, reason, true},
+		{"no description", true, true, `{"error":"access_denied"}`, codeAlone, true},
+		{"an empty description", true, true, `{"error":"access_denied","error_description":""}`, codeAlone, true},
+		{"a description that is a number", true, true, `{"error":"access_denied","error_description":7}`, codeAlone, true},
+		{"another code", true, true, `{"error":"invalid_client"}`, signIn, false},
+		// An answer without the header is no Loom build's and proves nothing about the token.
+		{"an entry that is not marked, an answer without the header", false, false, suspension, signIn, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := credentialHome(t)
+			var lifted atomic.Bool
+			var exchanges, operations atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/.well-known/oauth-authorization-server":
+					serveDiscovery(w, r)
+				case "/oauth/token":
+					exchanges.Add(1)
+					if !lifted.Load() {
+						// The form of every later exchange is checked by serveRefresh.
+						if err := r.ParseForm(); err != nil || r.Form.Get("refresh_token") != "old-refresh" {
+							t.Errorf("the refused exchange sent %v: %v", r.Form, err)
+						}
+						if tc.header {
+							w.Header().Set("Loom-Sessions", "1")
+						}
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = w.Write([]byte(tc.body))
+						return
+					}
+					serveRefresh(t, w, r)
+				default:
+					operations.Add(1)
+					if got := r.Header.Get("Authorization"); got != "Bearer new-access" {
+						t.Errorf("the operation carried %q", got)
+					}
+					_, _ = w.Write([]byte(`{}`))
+				}
+			}))
+			defer server.Close()
+			// The stored access token has expired, so the call renews the session first.
+			saveTestSession(t, path, server.URL, -60)
+			if !tc.marked {
+				raw, err := os.ReadFile(path)
+				var file map[string]any
+				if err != nil || json.Unmarshal(raw, &file) != nil {
+					t.Fatalf("the credentials file: %v: %s", err, raw)
+				}
+				file["profiles"].(map[string]any)["work"].(map[string]any)["marked"] = false
+				if raw, err = json.Marshal(file); err != nil {
+					t.Fatal(err)
+				}
+				writeCredentials(t, path, string(raw))
+			}
+			stored := func() map[string]any {
+				t.Helper()
+				raw, err := os.ReadFile(path)
+				var file map[string]any
+				if err != nil || json.Unmarshal(raw, &file) != nil {
+					t.Fatalf("the credentials file: %v: %s", err, raw)
+				}
+				return file
+			}
+			before := stored()
+			client := signInClient(Config{Profile: "work"}, directHTTPClient(t))
+
+			_, err := client.Get(context.Background(), "release_window")
+			assertCredentialError(t, err, 401, "AUTH_INVALID", strings.ReplaceAll(tc.message, "%s", server.URL))
+			var failure *Error
+			if errors.As(err, &failure) && (failure.Category != CategoryAuth || failure.Retryable) {
+				t.Errorf("category = %s, retryable = %t", failure.Category, failure.Retryable)
+			}
+			if n, m := exchanges.Load(), operations.Load(); n != 1 || m != 0 {
+				t.Errorf("the refused call made %d exchanges and %d operations", n, m)
+			}
+			after := stored()
+			token := after["profiles"].(map[string]any)["work"].(map[string]any)["refresh_token"]
+			if tc.kept && !reflect.DeepEqual(before, after) {
+				t.Errorf("the refusal changed the file:\n got %v\nwant %v", after, before)
+			}
+			if !tc.kept && token != "" {
+				t.Errorf("the file holds the refresh token %q", token)
+			}
+
+			// The server stops refusing: a session that kept its refresh token renews.
+			lifted.Store(true)
+			_, err = client.Get(context.Background(), "release_window")
+			if !tc.kept {
+				assertCredentialError(t, err, 401, "AUTH_INVALID", fmt.Sprintf(noRefresh, server.URL))
+				if n, m := exchanges.Load(), operations.Load(); n != 1 || m != 0 {
+					t.Errorf("the second call left %d exchanges and %d operations", n, m)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("the second call: %v", err)
+			}
+			if n, m := exchanges.Load(), operations.Load(); n != 2 || m != 1 {
+				t.Errorf("the second call left %d exchanges and %d operations", n, m)
 			}
 		})
 	}
