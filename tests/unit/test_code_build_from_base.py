@@ -563,16 +563,16 @@ async def test_a_give_up_paused_in_the_watermark_read_keeps_the_new_head() -> No
     repo = _Repo({"code-feat": {"git_head": {"value": head1, "detail": "seeded"}}})
     state = {"second": False}
 
-    async def reading_get_state(org: str, ns: str, key: str) -> str:
-        value = await _Repo.get_state(repo, org, ns, key)
+    async def reading_get_state_row(org: str, ns: str, key: str) -> tuple[str, int]:
+        row = await _Repo.get_state_row(repo, org, ns, key)
         if key == "git_head" and not state["second"]:
             state["second"] = True
             # the second pass settles this reservation and finishes a full build
             await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
             await repo.set_state(_ORG, "code-feat", "git_head", head2, detail="bootstrap")
-        return value
+        return row
 
-    repo.get_state = reading_get_state  # type: ignore[method-assign]
+    repo.get_state_row = reading_get_state_row  # type: ignore[method-assign]
     with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
         await seed._give_up(repo, _cfg(), "a full build is under way")
     assert repo.discarded == [], "the old discard takes no rows of the new build"
@@ -595,8 +595,15 @@ async def test_a_give_up_paused_at_the_watermark_write_keeps_the_new_rows() -> N
         # the CAS shape: the pause lands inside the conditional clear's write
         original = repo.clear_state_if
 
-        async def writing_clear(org: str, ns: str, key: str, expect: str) -> None:
-            await original(org, ns, key, expect)
+        async def writing_clear(
+            org: str,
+            ns: str,
+            key: str,
+            expect: str,
+            expect_version: int | None = None,
+            expect_detail: str | None = None,
+        ) -> None:
+            await original(org, ns, key, expect, expect_version, expect_detail)
             if key == "git_head" and not state["second"]:
                 state["second"] = True
                 await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
@@ -638,16 +645,16 @@ async def test_a_rewind_paused_at_its_clear_keeps_a_finished_builds_head(
     repo = _Repo({"code-feat": {"git_head": {"value": h1, "detail": "seeded"}}})
     state = {"settled": False}
 
-    async def reading_get_state(org: str, ns: str, key: str) -> str:
-        value = await _Repo.get_state(repo, org, ns, key)
+    async def reading_get_state_row(org: str, ns: str, key: str) -> tuple[str, int]:
+        row = await _Repo.get_state_row(repo, org, ns, key)
         if key == "git_head" and not state["settled"]:
             state["settled"] = True
             # the reader's refresh settles this rewind and a full build finishes at H2
             await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
             await repo.set_state(_ORG, "code-feat", "git_head", h2, detail="bootstrap")
-        return value
+        return row
 
-    repo.get_state = reading_get_state  # type: ignore[method-assign]
+    repo.get_state_row = reading_get_state_row  # type: ignore[method-assign]
 
     async def no_heal(*_a: Any, **_k: Any) -> int:
         raise AssertionError("the stopped rewind must not heal over the finished build")
@@ -1233,6 +1240,28 @@ async def test_a_seed_discard_tombstones_only_rows_the_copy_copied() -> None:
     )
 
 
+async def test_a_give_up_discards_its_own_heal_writes_above_the_copy_mark() -> None:
+    """The review round's ceiling defect: with a copy mark of 7, HEAL wrote a file at version 8; the
+    base went and the target became an empty tree. The discard bounded to `copy_mark`
+    alone left version 8 live, and the full build — visiting only paths in the new
+    tree — reported ready with the old file still present. The ceiling is the newest
+    row that existed before the ownership recheck: the build's own post-copy writes go
+    with the copy, and rows a later publication writes stay above it."""
+    h1 = "c" * 40
+    _hold(seed.HEAL, base="code-main", copy_mark=7)
+    repo = _StateRepo({"code-feat": {"git_head": {"value": h1, "detail": "seeded"}}})
+
+    async def marks(org: str, ns: str) -> tuple[int, ...]:
+        # the copied tables hold rows to version 7; this build's own heal wrote at 8
+        return (7, 8)
+
+    repo.seed_write_mark = marks  # type: ignore[method-assign]
+    await seed._give_up(repo, _cfg(), "the base is no longer an index here", expect=(seed.HEAL,))
+    assert repo.discarded_marks == [8], (
+        "the ceiling covers this build's own heal writes above the copy mark"
+    )
+
+
 async def test_a_finish_may_not_reserve_over_a_newer_builds_dependents_step() -> None:
     """Thread 4955603088: pause H1 at `file_identities`, before it reserves `finish`.
     A refresh rewinds to HEAL for H2 and reaches DEPENDENTS with H2's rows. H1 resumes:
@@ -1492,6 +1521,65 @@ async def test_a_give_up_settles_only_the_document_its_recheck_read(
         await seed._give_up(repo, _cfg(), "a full build is under way")
     assert _doc()["phase"] == seed.HEAL, "the new build's document is not the old give-up's to end"
     assert _doc().get("full") != "a full build is under way", "the old give-up ends no new build"
+
+
+async def test_a_give_up_whose_clear_lands_after_a_same_sha_republication_keeps_it() -> None:
+    """The review round's same-sha republish: the newer full build writes the SAME sha with detail
+    `bootstrap`. The delayed clear still matches by value and the reader reads an empty
+    `git_head` after the second build finished. The clear reads the version with the
+    first head and pins it: a row rewritten with the same value is a newer row, and a
+    value-only clear returns the newer build's watermark empty."""
+    import inspect
+
+    head = "c" * 40
+    _hold(seed.HEAL, base="code-main")
+    repo = _Repo({"code-feat": {"git_head": {"value": head, "detail": "seeded"}}})
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        # the second pass settles this reservation and republishes the SAME head
+        await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+        await repo.set_state(_ORG, "code-feat", "git_head", head, detail="bootstrap")
+
+    if "clear_state_if" in inspect.getsource(seed._clear_watermark):
+        # the CAS shape: the pause lands before the conditional clear applies
+        original = repo.clear_state_if
+
+        async def clearing_clear(
+            org: str,
+            ns: str,
+            key: str,
+            expect: str,
+            expect_version: int | None = None,
+            expect_detail: str | None = None,
+        ) -> None:
+            if key == "git_head":
+                await second_pass()
+            await original(org, ns, key, expect, expect_version, expect_detail)
+
+        repo.clear_state_if = clearing_clear  # type: ignore[method-assign]
+    else:
+        # the check-then-write shape: the pause lands inside the clear's plain write
+        original = repo.set_state
+
+        async def clearing_set_state(
+            org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            if key == "git_head" and value == "":
+                await second_pass()
+            await original(org, ns, key, value, detail)
+
+        repo.set_state = clearing_set_state  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
+        await seed._give_up(repo, _cfg(), "a full build is under way")
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == head, (
+        "the re-published row carries the same value at a newer version: the clear's "
+        "version pin leaves the newer build's watermark standing"
+    )
+    assert repo.discarded == [], "the old discard takes no rows of the new build"
 
 
 async def test_a_give_up_whose_clear_lands_after_a_new_head_keeps_the_new_head() -> None:

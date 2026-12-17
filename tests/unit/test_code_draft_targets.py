@@ -96,6 +96,47 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     return w
 
 
+@pytest.mark.seeding_read
+async def test_a_trunk_under_a_seed_is_refused_before_its_counts_are_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review round's unlisted trunk: with a published default and the REQUESTED trunk in HEAL,
+    `serve_published` returned a directory and a file count for a path present only in
+    the copy. The gate checked the namespaces the input names; this op names none — it
+    resolves the trunk — so the resolved trunk is checked before its rows are read."""
+    from server.code.app.index import seed_state
+    from server.code.store import index as store_mod
+    from server.core.control_state import Versioned
+    from server.core.errors import BackendUnavailableError
+
+    phase = {"v": "heal"}
+
+    async def read_many(pairs: list[tuple[str, str]]) -> list[Versioned]:
+        return [
+            Versioned(seed_state.key_for(o, n), 3, "e1", "", {"phase": phase["v"]})
+            for o, n in pairs
+        ]
+
+    class _State:
+        async def state_versions(
+            self, pairs: list[tuple[str, str]], keys: list[str]
+        ) -> dict[tuple[str, str], dict[str, tuple[str, int]]]:
+            return {
+                (o, n): ({"git_head": ("b" * 40, 4)} if phase["v"] == "done" else {})
+                for o, n in pairs
+            }
+
+    monkeypatch.setattr(seed_state, "read_many", read_many)
+    monkeypatch.setattr(store_mod, "CodeRepo", lambda: _State())
+    with pytest.raises(BackendUnavailableError, match=TRUNK):
+        await _call()
+    assert world.asked == [], "no count of the trunk's rows was read"
+    # the same request answers once the trunk publishes
+    phase["v"] = "done"
+    out = await _call()
+    assert out.namespace == TRUNK and world.asked, "a published trunk is read as before"
+
+
 async def _call(path: str = FILE, repo: str = "acme/shop") -> Any:
     return await handler.handle_code_draft_targets(
         CodeDraftTargetsInput(org="acme", repo=repo, path=path)

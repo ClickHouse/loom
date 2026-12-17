@@ -412,6 +412,12 @@ async def resolve_owed_dependents(
         if reraise:
             raise
         return None
+    if deps is not None and deps.dropped:
+        # The step dropped paths from the queue: its caller takes the full build, and
+        # recovery must still see the owed work until that build has run — settling the
+        # record now lets a replay read an empty record and report the index ready over
+        # the dropped paths.
+        return deps
     await settle_owed(repo, cfg.org, cfg.namespace, owed)
     return deps
 

@@ -1464,6 +1464,64 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     )
 
 
+async def test_a_dropped_dependents_step_leaves_the_owed_record_for_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The review round's lost overflow: with room for one path, two were enqueued and the pass was
+    interrupted at entry to `_give_up`. The step had already settled the owed record, so
+    one replay read an empty record, reported `dropped_total=1` and a ready index. The
+    dropped work takes the full build; until that build has run, recovery must still see
+    the owed work: a step that dropped paths does not settle the record."""
+    import json
+
+    from server.code.app.index import dependents, reconcile
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    owed = {"src/a.py": [["f", "s1"]]}
+
+    class _Owed:
+        def __init__(self) -> None:
+            self.record: dict = {}
+
+        async def all_state(self, org: str, ns: str) -> dict:
+            return {dependents.OWED_KEY: {"detail": json.dumps({"at": 0, "paths": self.record})}}
+
+        async def rewrite_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            self.record = json.loads(detail)["paths"]
+
+    repo = _Owed()
+    repo.record.update(owed)
+
+    async def keys(_repo: object, _org: str, _ns: str, paths: list) -> dict:
+        return {p: [] for p in paths}
+
+    monkeypatch.setattr(reconcile, "symbol_keys", keys)
+
+    async def step(*_a: object, **_k: object) -> object:
+        # the queue had room for one of the two enqueued callers: one was dropped
+        return dependents.DependentsResult(candidates=2, reingested=1, queued=1, dropped=1)
+
+    monkeypatch.setattr(reconcile, "resolve_heal_dependents", step, raising=False)
+    result = reconcile.ReconcileResult(head="a" * 40)
+    deps = await reconcile.resolve_owed_dependents(repo, cfg, "a" * 40, owed, result=result)
+    assert deps is not None and deps.dropped == 1
+    assert list(repo.record) == ["src/a.py"], (
+        "a step that dropped paths leaves the owed record for recovery: the full build"
+        " that replaces this seed must still see the work the queue could not hold"
+    )
+
+    # the healthy step (nothing dropped) still settles the record
+    async def clean_step(*_a: object, **_k: object) -> object:
+        return dependents.DependentsResult(candidates=2, reingested=2)
+
+    monkeypatch.setattr(reconcile, "resolve_heal_dependents", clean_step, raising=False)
+    await reconcile.resolve_owed_dependents(repo, cfg, "a" * 40, owed, result=result)
+    assert repo.record == {}, "a step that covered every path clears its owed work"
+
+
 @pytest.mark.parametrize("failure", ["partial", "outright", "settle"])
 def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
     monkeypatch: pytest.MonkeyPatch, failure: str

@@ -36,6 +36,15 @@ class _Repo:
         self.reads.append("all_state_many")
         return {(o, n): self._of(n) for o, n in pairs}
 
+    async def state_details(
+        self, pairs: list[tuple[str, str]], keys: list[str]
+    ) -> dict[Any, dict[str, str]]:
+        self.reads.append("state_details")
+        return {
+            (o, n): {k: str(self._of(n)[k].get("detail", "")) for k in keys if k in self._of(n)}
+            for o, n in pairs
+        }
+
     async def state_versions(
         self, pairs: list[tuple[str, str]], keys: list[str]
     ) -> dict[Any, dict[str, tuple[str, int]]]:
@@ -113,6 +122,25 @@ async def test_a_namespace_with_no_rows_to_hold_back_is_not_seeding(
 ) -> None:
     _world(monkeypatch, state)
     assert not await common.seeding("o", "code-feat")
+
+
+@pytest.mark.parametrize(
+    ("detail", "held_back"),
+    [("", False), ("code.reindex (was aaaaaaaaaaaa)", True), ("seeded", False)],
+    ids=["earlier_head", "manual_watermark", "published"],
+)
+async def test_a_manual_watermark_under_an_open_phase_is_no_publication(
+    monkeypatch: pytest.MonkeyPatch, detail: str, held_back: bool
+) -> None:
+    """The review round's manual watermark: `code.reindex` wrote the watermark mid-HEAL and the phase
+    stayed HEAL, yet the head row made `seeding` answer false — the manual watermark
+    published unreconciled rows. A head under an open phase is a publication only when
+    a build wrote it; the operator's `code.reindex` detail keeps the branch seeding."""
+    _world(
+        monkeypatch,
+        {"seed_doc": {"value": "heal"}, "git_head": {"value": "a" * 40, "detail": detail}},
+    )
+    assert await common.seeding("o", "code-feat") is held_back
 
 
 async def test_a_read_of_a_seeding_namespace_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

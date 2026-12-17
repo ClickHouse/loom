@@ -317,9 +317,18 @@ async def _publication(
     states: dict[tuple[str, str], dict[str, tuple[str, int]]] = {}
     if open_:
         states = await CodeRepo().state_versions(open_, ["git_head"])
+    # A head row under an open phase is a publication only when a build published it
+    # (`seeded`/`bootstrap` detail): a manual `code.reindex` watermark moves the head
+    # without reconciling the copied rows, and must not make the branch readable
+    # mid-seed. Only a namespace that holds a head needs its detail read.
+    with_head = [pair for pair in open_ if states.get(pair, {}).get("git_head", ("", 0))[0]]
+    details: dict[tuple[str, str], dict[str, str]] = {}
+    if with_head:
+        details = await CodeRepo().state_details(with_head, ["git_head"])
     held: set[tuple[str, str]] = set()
     for pair in open_:
-        if not states.get(pair, {}).get("git_head", ("", 0))[0]:
+        head = states.get(pair, {}).get("git_head", ("", 0))[0]
+        if not head or details.get(pair, {}).get("git_head", "").startswith("code.reindex"):
             held.add(pair)
     return [pair for pair in unique if pair in held], generations
 

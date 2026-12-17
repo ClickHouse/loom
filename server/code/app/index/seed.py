@@ -485,8 +485,20 @@ async def _give_up(
             # published build moves the document, so the recheck itself stops the
             # discard). Either way the ceiling is an integer: `0` selects nothing,
             # `None` would select every live row of the next table, new build included.
+            # The ceiling is the newest row that existed BEFORE the ownership recheck,
+            # and the copy mark alone is not it: this build's own heal writes land above
+            # the mark and are this give-up's to discard — a row above the ceiling stays
+            # live under the full build, whose manifest visits only paths in the new
+            # tree, so an abandoned file would keep a ready index. Rows a second pass
+            # published after that read land above the ceiling (and a published build
+            # moves the document, so the recheck itself stops the discard). Either way
+            # the ceiling is an integer: `0` selects nothing, `None` would select every
+            # live row of the next table, new build included.
             copy_mark = int(have.get("copy_mark") or 0)
-            mark = copy_mark or max([0, *await repo.seed_write_mark(cfg.org, cfg.namespace)])
+            mark = max(
+                copy_mark,
+                max([0, *await repo.seed_write_mark(cfg.org, cfg.namespace)]),
+            )
             await _hold()
             await repo.seed_discard(cfg.org, cfg.namespace, max_version=mark)
     await _drop_carried(repo, cfg, hold_ownership=_hold)
@@ -529,16 +541,18 @@ async def _clear_watermark(repo: Any, org: str, ns: str, *, hold_ownership: Any 
     `hold_ownership` is the give-up's ownership recheck, awaited between the watermark
     read and its clear: a discard that paused at the read may return to a head a second
     pass published for a full build that finished meanwhile, and that head is not its to
-    clear. The clear itself is a compare-and-delete on the head this call read: a head
-    written after that read is another build's watermark, and its row no longer matches
-    the delete's value — the check and the write are one statement, not a read then a
-    write."""
-    head = await repo.get_state(org, ns, "git_head")
+    clear. The clear itself is a compare-and-delete on the ROW this call read — value
+    AND version: a newer full build that re-publishes the same sha (a bootstrap finish
+    over a head a seeded build already published) rewrote that row at a newer version,
+    and its row no longer matches the delete's version — the check and the write are
+    one statement, not a read then a write. A value-only clear would return that newer
+    build's watermark empty."""
+    head, head_version = await repo.get_state_row(org, ns, "git_head")
     if not head:
         return
     if hold_ownership is not None:
         await hold_ownership()
-    await repo.clear_state_if(org, ns, "git_head", head)
+    await repo.clear_state_if(org, ns, "git_head", head, expect_version=head_version)
 
 
 async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str | None:
