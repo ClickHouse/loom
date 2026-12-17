@@ -766,8 +766,9 @@ _UNNOTED_CALLERS = {
         "picks the namespace of an unaddressed search, a read-only op, which stores no answer"
     ),
     ("server/identity/app/invites.py", "_maker_admin"): (
-        "judges the maker of an invitation link, who is the caller only in `grants.invite`, "
-        "which stores no answer"
+        "judges the maker of an invitation link: `grants.invite`, where the maker is the "
+        "caller, and `grants.accept_invite` store no answer; in `grants.list_invites` it "
+        "words `stopped` of a listed link and admits nobody"
     ),
     ("server/identity/app/namespace.py", "_delegated_role"): (
         "words `my_role` of a read-only listing, which stores no answer"

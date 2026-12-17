@@ -612,10 +612,11 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
   answers, with no `X-Idempotent-Replay`, and the stored answer stays for a caller who
   holds them. A retry of `tracker.source.remove` that runs this way answers
   `NOT_A_SOURCE` once the removal landed, and a client reads that as done; one of
-  `tracker.source.set_mapping` writes the same mapping again. A call whose handler was
-  admitted on more than 32 such namespaces stores no answer, so its retry runs: a retry
-  of `code.repo.remove_all` past the bound answers `NOT_A_REPO` once the named branch is
-  retired, and a client reads that as done.
+  `tracker.source.set_mapping` that its handler still admits (a token that does not name
+  a restricted namespace of the source) writes the same mapping again. A call whose
+  handler was admitted on more than 32 such namespaces stores no answer, so its retry
+  runs: a retry of `code.repo.remove_all` past the bound answers `NOT_A_REPO` once the
+  named branch is retired, and a client reads that as done.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
   `decision.review`) records the namespace that held the row. A retry gets it once
