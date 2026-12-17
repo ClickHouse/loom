@@ -39,7 +39,6 @@ from server.knowledge.domain.sealed_documents import (
     DROP_KEYS,
     ENCODED,
     LISTED,
-    LISTED_FIELDS,
     key_ref,
     key_sql,
     open_document,
@@ -350,15 +349,10 @@ async def heads(
     if not uris or pg.unstorable([org, namespace]):
         return {}
     args: list[Any] = [org, namespace, sorted(set(uris))]
-    # The sealed field to open, if any: the list fields' own (`LISTED`) when no other sealed
-    # column is asked, so the whole text is not read.
-    text = set(columns or CONTENT_FIELDS).intersection(CONTENT_FIELDS)
-    if not text:
-        sealed: str | None = None
-    elif text <= LISTED_FIELDS:
-        sealed = LISTED
-    else:
-        sealed = SEALED
+    # The sealed field to open, if any: without the text, the list fields' own (`LISTED`),
+    # so the whole text is not read.
+    asked = set(columns or CONTENT_FIELDS)
+    sealed = SEALED if "content" in asked else LISTED if "description" in asked else None
     if not columns:
         projection = "h.row"
     elif _HEAD_KEYS.issuperset(columns):
@@ -386,10 +380,14 @@ async def heads(
         "AND h.namespace = $2 AND h.source_uri = a.source_uri LIMIT 1) h",
         *args,
     )
-    opened = open_listed if sealed == LISTED else open_document
     out = {}
     for r in got:
-        row = opened(r["row"], r["content_key"])
+        if sealed == LISTED:
+            row = open_listed(r["row"], r["content_key"])
+            # ClickHouse materializes the preview, so a plain head's row has none.
+            row.pop("content_preview", None)
+        else:
+            row = open_document(r["row"], r["content_key"])
         if columns:
             row = {c: v for c, v in row.items() if c in columns}
         out[str(r["source_uri"])] = Head(decode_row(row), bool(r["owed"]))

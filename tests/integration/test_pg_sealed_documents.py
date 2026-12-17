@@ -182,7 +182,7 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
         "o", "n", ["kb://a", "kb://b"], columns=("title", "tags", "access_json")
     ),
     "heads of the description": lambda c: pg_documents.heads(
-        "o", "n", ["kb://a", "kb://b"], columns=("description", "superseded_at")
+        "o", "n", ["kb://a", "kb://b"], columns=("description", "content_preview", "superseded_at")
     ),
     "head_revisions": lambda c: pg_documents.head_revisions("o", "n", {"kb://a": 0, "kb://b": 0}),
     "claim_due": _claimed,

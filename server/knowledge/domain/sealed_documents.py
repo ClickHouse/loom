@@ -38,8 +38,6 @@ CONTENT_BYTES = "content_bytes"
 # A sealed row's list fields, sealed apart from its text under the same key: the
 # preview (`content_preview`, the first `PREVIEW_BYTES` of the text) and the description.
 LISTED = "enc_listed"
-# The fields `LISTED` holds.
-LISTED_FIELDS = frozenset({"content_preview", "description"})
 # The preview's bytes, as ClickHouse materializes a document's `content_preview`.
 PREVIEW_BYTES = 220
 # A value a stored row holds in place of text Postgres cannot store (a NUL character, a
@@ -103,8 +101,8 @@ def open_document(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
 
 
 def open_listed(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
-    """A row of list fields with a sealed row's `LISTED` opened in place, its
-    `content_preview` among them; a plain row as stored."""
+    """`row` with a sealed row's `LISTED` opened in place, which adds its
+    `content_preview` and description; a plain row as stored."""
     out = dict(row)
     listed = out.pop(LISTED, None)
     if listed is None:
