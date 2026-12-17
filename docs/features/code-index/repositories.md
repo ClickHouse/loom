@@ -317,8 +317,9 @@ What the pass does with the option:
   and while the namespace's holds or its waiting erasures cannot be read no former
   document gives any. A document that is already live under the new id keeps its own
   settings, so a setting changed there after the move stays.
-  Not kept either: a setting changed on the former document while the pass writes its
-  file; the settings of documents the pass retired before the id changed; and those of
+  Not kept either: a setting changed on the former document after its file's write read
+  it under the write's claim; the settings of documents the pass retired before the id
+  changed; and those of
   a former document that is live when a pass first writes its file once the move has
   ended (a path the globs select only since, or a file that was empty, whose former
   document a hold kept through the move or `knowledge.restore` brought back), since

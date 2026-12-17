@@ -63,8 +63,8 @@ async def unheld(org: str, namespace: str, uris: Sequence[str]) -> list[str]:
     waits on, in their order (`legal_holds.held_documents`, `legal_holds.erasure_owed`:
     one read of the holds, one of the waiting erasures). An erasure waits on a document
     a hold covered when it ran, until the release leg has run it there, whether or not
-    the hold is released. None when either cannot be read: every document then counts
-    as held."""
+    the hold is released. An empty list when either cannot be read: every document then
+    counts as held."""
     try:
         kept = set(await legal_holds.held_documents(org, namespace, uris))
         kept |= await legal_holds.erasure_owed(org, namespace, uris)
