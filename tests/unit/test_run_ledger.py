@@ -1941,7 +1941,7 @@ def test_a_client_cannot_mark_a_close_as_the_servers(env) -> None:
 
 def test_truncated_metadata_keeps_the_servers_close_mark(env) -> None:
     """Fails when metadata past the limit drops `closed_by`: the run would then read as
-    closed by its client, which takes no close after its own."""
+    closed by its client, whose status and credit no later close replaces."""
     _, _, h = env
     cut = json.loads(h._metadata_json({"closed_by": "idle", "notes": "x" * h._METADATA_LIMIT}))
     assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT

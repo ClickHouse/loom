@@ -101,11 +101,10 @@ _METADATA_LIMIT = 8_000
 # value stands on a closed run: a close writes it over one a client sent.
 RETAIN = "retain"
 # The metadata key that names a close the server made (`idle`, `mcp_idle`,
-# `mcp_session_end`). Only the server writes it: a run closed with it takes one close
-# from its client, and a run closed without it takes none.
+# `mcp_session_end`). Only the server writes it: its client's close replaces a run closed
+# with it, and a later close adds to a run closed without it (`_complete`).
 CLOSED_BY = "closed_by"
-# The `closed_by` values the server writes. Any other was a client's own key, which an
-# SDK once sent on its close.
+# The `closed_by` values the server writes. Any other stored value marks a client's close.
 SERVER_CLOSES = frozenset({"idle", "mcp_idle", "mcp_session_end"})
 
 # One idle-sweep pass: how many runs each of its two legs closes at most, how many at
@@ -1101,12 +1100,11 @@ def _close_metadata(
 
 
 async def _retain_run_rows(
-    ch: Any, input: RunCompleteInput, now: datetime, *, applied: str = ""
+    ch: Any, input: RunCompleteInput, now: datetime, *, applied: str
 ) -> tuple[str, run_retention.Counts]:
     """Apply the call's `retain` (else `applied`, the mode an earlier close of the run
-    applied, else the server default) to the run's live rows, unless that is `applied`:
-    a row written under the run since that close took it then (`retain_late_rows`).
-    Fail-open."""
+    applied, else the server default) to the run's live rows, unless that is `applied`,
+    which that close already applied. Fail-open."""
     from server.settings import settings
 
     mode = input.retain or applied or str(settings.memory_run_complete_retain)

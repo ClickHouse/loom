@@ -4312,7 +4312,8 @@ those tables in ClickHouse as before.
      is not among the tables whose unknown columns are carried, so N-1's write leaves
      `used_versions` at its default. `run.reliance` on N then reads the item `reported`
      with an empty `reported_version`, never `reported_and_served`: a state the report
-     did not earn is not answered. A `run.complete` sent again to N stores the versions.
+     did not earn is not answered. A `run.begin` and then a `run.complete` sent again to N
+     store the versions.
      N reads a row whose `memories_used` and `used_versions` have different lengths as
      one that names no version.
 
