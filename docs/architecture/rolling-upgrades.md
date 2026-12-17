@@ -8231,7 +8231,25 @@ those tables in ClickHouse as before.
      `tests/unit/test_instructions_sync.py` the stored values. The mixed-version gate
      does not check this rule.
 
-422. **The checks a stored answer records** (migrations
+422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
+     N, and a caller keeps a share of the kept agents** (`POST /mcp`; no migration, no
+     stored form): N charges each `initialize` entry sent with a verified token to a
+     slot of its subject's own and to its org's bucket in the `default` rate class,
+     before it assigns a session id or keeps an agent, and past the limit answers that
+     entry a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s`
+     and `status: 429`. An `initialize` sent with no verified token draws nothing. N
+     keeps for one caller the agents of at most a sixty-fourth of the cap of its session
+     agent cache, and at least one (64 at the default cap), and drops that caller's own
+     least recently used sessions first. A session whose kept agent was dropped writes
+     as the agent its id names, else the default agent. The limiter's buckets are where
+     the tool calls' buckets are and the kept agents are each process's own, so an
+     `initialize` is charged and bounded by the process that answers it. A client that
+     is refused sends `initialize` again after `retry_after_s`. No fleet gate, and a
+     rollback leaves nothing behind. `tests/unit/test_mcp_session_state_by_caller.py`
+     and `tests/unit/test_mcp_session_runs.py` check N's side. The mixed-version gate
+     does not check this rule.
+
+423. **The checks a stored answer records** (migrations
      `265_idempotency_handler_checks.sql` and, under the Postgres authority,
      `088_idempotency_handler_checks.sql`: one `handler_checks` column on
      `loom.idempotency` in each store, the empty map or null for none): N stores, with
