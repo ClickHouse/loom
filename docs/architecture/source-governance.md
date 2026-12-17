@@ -620,7 +620,7 @@ answered. The governance worker runs on the leader only. The rule is
 [rolling upgrades](rolling-upgrades.md) rule 334. Migration 260 adds the rules table,
 and every rule write waits for it the same way (rule 367). A replica without
 follow-the-store keeps the switch as stored but neither checks Zoom nor removes what Zoom
-deleted (rule 397).
+deleted (rule 401).
 
 ## Memory authorities
 
