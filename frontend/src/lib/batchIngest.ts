@@ -101,9 +101,9 @@ export interface PickedEntry {
   path: string;
 }
 
-/** Why a folder is not read while the Library has not listed all its collections. */
+/** Why a folder is not read while the Documents page has not listed all its collections. */
 const FOLDERS_LATER =
-  "folders are taken once the Library has listed its collections, and not when it holds too many to list";
+  "folders are taken once the Documents page has listed its collections, and not when it holds too many to list";
 
 /** What a drop left unread, in words; "" for none. */
 export function foldersNotRead(folders: number, later = false): string {

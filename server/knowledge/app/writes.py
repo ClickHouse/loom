@@ -1713,7 +1713,7 @@ async def _delete(input: KnowledgeDeleteInput, review_route: str) -> KnowledgeDe
     )
 
     # The doc row regardless of chunk count: a doc whose chunks were never embedded still
-    # needs its tombstone, or it lingers in the Library list.
+    # needs its tombstone, or it lingers in the Documents list.
     doc = await documents_repo.get_one(
         input.org,
         input.namespace,

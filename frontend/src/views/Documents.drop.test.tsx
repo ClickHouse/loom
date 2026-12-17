@@ -76,7 +76,7 @@ beforeEach(() => {
     view: "knowledge",
     pendingDocSourceUri: null,
   });
-  history.replaceState(null, "", "/library?collection=col-runbooks");
+  history.replaceState(null, "", "/documents?collection=col-runbooks");
 });
 afterEach(() => {
   cleanup();

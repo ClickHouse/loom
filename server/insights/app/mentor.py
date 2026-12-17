@@ -72,9 +72,11 @@ from server.insights.app.mentor_rules import (
     HUGE_VALUE_CHARS,
     LARGE_VALUE_CHARS,
     PACKS,
+    READS,
     RECORDS_MIN_SAME_PREFIX,
     SEARCHES,
     SETS,
+    UNNAMED_AGENTS,
     Hint,
     MentorProfile,
     clip_keeping_note,
@@ -286,7 +288,7 @@ def _profile_reads(org: str, namespace: str, agent: str, window_seconds: int) ->
         namespace,
         agent,
         window_seconds,
-        ops={"sets": SETS, "gets": GETS, "searches": SEARCHES, "packs": PACKS},
+        ops={"sets": SETS, "gets": GETS, "searches": SEARCHES, "packs": PACKS, "reads": READS},
         limits={
             "ttl": max(1, _ttl()),
             "large": LARGE_VALUE_CHARS,
@@ -303,7 +305,7 @@ class _Read:
     filled and the steps that failed."""
 
     def __init__(self, org: str, namespace: str, agent: str, window_seconds: int) -> None:
-        self.org, self.namespace = org, namespace
+        self.org, self.namespace, self.agent = org, namespace, agent
         self.store = _profile_reads(org, namespace, agent, window_seconds)
         self.usage: dict[str, int] = {}
         self.sessions = 0
@@ -322,6 +324,13 @@ class _Read:
     async def usage_by_op(self) -> None:
         self.usage = await self.store.op_counts()
         self.sessions = await self.store.named_sessions()
+
+    async def every_agent_reads(self) -> None:
+        """The agent's reads across agents, filed under `*` or `-` outside its rows: a fact
+        `writes_never_read` alone counts, so `usage` stays the agent's own calls. An agent
+        named `*` or `-` holds them as its own rows and reads none."""
+        named = self.agent not in UNNAMED_AGENTS
+        self.facts["every_agent_reads"] = await self.store.every_agent_reads() if named else 0
 
     async def shown_hints(self) -> None:
         self.facts["shown_codes"] = await self.store.shown_codes()
@@ -424,6 +433,7 @@ async def _compute(org: str, namespace: str, agent: str, window_seconds: int) ->
     rd.in_process_facts()
     for name in (
         "usage_by_op",
+        "every_agent_reads",
         "session_shape",
         "outcomes",
         "reliance",

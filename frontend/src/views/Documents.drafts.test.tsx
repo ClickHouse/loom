@@ -143,7 +143,7 @@ it("badges the document a draft waits on and lists only those under the filter",
 // Fails if a viewer, whose list the server never gives drafts, is offered the filter, or a
 // link's filter still empties their list.
 it("offers a viewer of the namespace no Has draft filter, even from a link", async () => {
-  window.history.replaceState(null, "", "/library?has_draft=1");
+  window.history.replaceState(null, "", "/documents?has_draft=1");
   open(() =>
     useStore.setState({
       whoami: { authenticated: true, subject: "v", org: "acme", roles: ["VIEWER"], namespaces: ["team"] },
@@ -173,7 +173,7 @@ it("drops the filter and says why when the server ignores it", async () => {
 // Fails if the review opens without its document's preview or under it (the preview's
 // layer hides it then), or closing it closes the preview or leaves the draft in the address.
 it("opens a review link's draft over its document's preview, which closing it leaves open", async () => {
-  window.history.replaceState(null, "", `/library?doc=${encodeURIComponent(URI)}&draft=d1`);
+  window.history.replaceState(null, "", `/documents?doc=${encodeURIComponent(URI)}&draft=d1`);
   open(() => useStore.getState().bootView("knowledge"));
   await settle();
   const review = await reviewOverPreview();
@@ -204,7 +204,7 @@ it("opens a draft from its document's preview", async () => {
 // a publish.
 it("reads the preview under the review again after a publish", async () => {
   held = HELD;
-  window.history.replaceState(null, "", `/library?doc=${encodeURIComponent(URI)}&draft=d1`);
+  window.history.replaceState(null, "", `/documents?doc=${encodeURIComponent(URI)}&draft=d1`);
   open(() => useStore.getState().bootView("knowledge"));
   await settle();
   const review = await reviewOverPreview();
@@ -228,7 +228,7 @@ it("opens the Review queue's draft over its document's preview", async () => {
 // review or opens it over a preview, or if closing it leaves the address in the URL.
 it("opens a review link's draft of a new document alone, which closing it leaves", async () => {
   held = { ...HELD, source_uri: NEW, base_revision: 0, creates: true, replaces: [URI] };
-  window.history.replaceState(null, "", `/library?doc=${encodeURIComponent(NEW)}&draft=d1`);
+  window.history.replaceState(null, "", `/documents?doc=${encodeURIComponent(NEW)}&draft=d1`);
   open(() => useStore.getState().bootView("knowledge"));
   await settle();
   const review = await screen.findByRole("dialog", { name: docsText("ui.review.title", { uri: NEW }) });
@@ -262,7 +262,7 @@ const CODE_NEW = {
 it("lists a new document under the filter, whose draft opens its review alone", async () => {
   listedDrafts = [CODE_NEW];
   held = CODE_NEW;
-  window.history.replaceState(null, "", "/library?has_draft=1");
+  window.history.replaceState(null, "", "/documents?has_draft=1");
   open(() => useStore.getState().bootView("knowledge"));
   await settle();
   expect(screen.getByText(docsText("ui.review.new_document"))).toBeInTheDocument();
@@ -280,10 +280,10 @@ it("lists a new document under the filter, whose draft opens its review alone", 
 // tag, which hides the line saying nothing matches, or if words its address holds hide it.
 it("lists a new document only under words its title or address holds", async () => {
   listedDrafts = [CODE_NEW];
-  window.history.replaceState(null, "", "/library?has_draft=1");
+  window.history.replaceState(null, "", "/documents?has_draft=1");
   open(() => useStore.getState().bootView("knowledge"));
   await settle();
-  const search = screen.getByLabelText("Search library");
+  const search = screen.getByLabelText("Search documents");
   fireEvent.change(search, { target: { value: "billing" } });
   await settle();
   expect(screen.queryByText(docsText("ui.review.new_document"))).toBeNull();

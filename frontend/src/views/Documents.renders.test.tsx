@@ -51,7 +51,7 @@ describe("Library row renders", () => {
     await screen.findByText("Handbook 3");
     renders.count = 0;
     await act(async () => {
-      fireEvent.change(screen.getByLabelText("Search library"), { target: { value: "handbook" } });
+      fireEvent.change(screen.getByLabelText("Search documents"), { target: { value: "handbook" } });
     });
     expect(screen.getByText("Handbook 3")).toBeInTheDocument();
     expect(renders.count).toBe(0);

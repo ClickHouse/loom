@@ -546,7 +546,7 @@ describe("Users, the service-accounts toggle", () => {
     // Titles repeat: the collection's place and address are in its tip.
     const tag = screen.getByText(/collection Research · writer/).closest('[role="note"]') as HTMLElement;
     tag.focus();
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("Library · col-r");
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Documents · col-r");
     // One the viewer cannot read: its place is unknown, so the tip claims none.
     tag.blur();
     const hidden = screen.getByText(/collection col-hidden · viewer/).closest('[role="note"]') as HTMLElement;
