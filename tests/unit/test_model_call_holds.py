@@ -388,6 +388,7 @@ def test_code_recovery_holds_only_the_group_it_cannot_name(by_org) -> None:
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            calls=w.OrgCalls(),
             refused=[],
         )
     )

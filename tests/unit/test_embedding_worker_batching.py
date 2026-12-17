@@ -796,6 +796,49 @@ async def test_texts_never_answered_at_the_front_of_a_call_hold_back_no_row(
     ]
 
 
+class _SlowFailsOn(_FailsOn):
+    """`_FailsOn`, each call taking 4 s."""
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        await asyncio.sleep(4)
+        return await super().embed_many(texts)
+
+
+@pytest.mark.asyncio
+async def test_texts_the_cut_finds_unanswered_alone_wait_and_the_next_pass_takes_the_rows_behind(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_store: tuple[dict[str, Any], ManualClock, Any],
+) -> None:
+    """The provider answers the probe but none of a writer's first ten texts, at 4 s a call:
+    by the cut at 45 s, eight of them came back unanswered alone. Those rows wait 30 s, no
+    attempt spent, and the next pass takes the rows behind them. Left with no retry time,
+    they would lead every pass, and each pass's cut would find the same texts."""
+    env, clock, one_pass = stub_store
+    bad = [f"x{i}" for i in range(10)]
+    good = [f"a{i}" for i in range(10)]
+    env["stubs"][:] = _stubs(*bad, *good)
+    env["embedder"] = emb = _SlowFailsOn(*bad)
+    monkeypatch.setattr(registry, "pass_deadline_seconds", lambda name: 60.0)
+    with idle_time(asyncio.get_running_loop(), clock):
+        async with asyncio.timeout(60.0):  # the supervisor's deadline (`_bounded_pass`)
+            result = await one_pass()
+    probe = [PROBE_TEXT]
+    assert clock.t == 1045.0
+    # x8's call is cut before it answers.
+    assert emb.calls == [bad, probe, *([x] for x in bad[:5]), probe, *([x] for x in bad[5:8])]
+    assert result.failed_count == result.poisoned_count == 0 and result.deferred == 2
+    held = [r for batch in env["inserted"] for r in batch]
+    assert [r["memory_key"] for r in held] == [f"k{x}" for x in bad[:8]]
+    for r in held:
+        assert (r["embed_attempts"], r["embed_last_error"]) == (0, w.HELD)
+        assert r["embed_retry_at"] == w.utc_now() + timedelta(seconds=30)
+    clock.advance(1)
+    env["embedder"] = emb = _FailsOn(*bad)
+    result = await one_pass()
+    assert emb.calls[0] == [*bad[8:], *good[:8]]
+    assert [r["memory_key"] for r in result.embedded] == [f"k{a}" for a in good[:8]]
+
+
 class _DownFor:
     """Answers every call but those for `org`, as a gateway that answers one org's
     identity with a retryable status does."""

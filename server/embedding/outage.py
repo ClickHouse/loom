@@ -19,10 +19,10 @@ from server.llm import customer
 # embedding dimension sends.
 PROBE_TEXT = "loom"
 
-# After a probe the provider answered, this many of a call's texts sent alone that it does
-# not answer send no probe of their own, and the next one does: a probe after each would
-# cost a provider that answers the probe but no real text two calls a text, and none would
-# leave every text after a provider that went down to wait out the client's retries.
+# After a probe the provider answered, this many texts sent alone that it does not answer
+# send no probe of their own, and the next one does: a probe after each would cost a
+# provider that answers the probe but no real text two calls a text, and none would leave
+# every text after a provider that went down to wait out the client's retries.
 # not a setting: only trades calls between those two cases, nothing a deployment sizes
 UNPROBED_TEXTS = 4
 
@@ -36,6 +36,10 @@ class Outage:
         self.probes_unanswered = 0
         # The failure the last of them ended on, for the pass's failed leg.
         self.error: ProviderUnavailableError | None = None
+        # The texts not answered alone that may still go without a probe (`left_alone`):
+        # `UNPROBED_TEXTS` after an answered probe, none after an answered call or an
+        # unanswered probe.
+        self._unprobed = 0
 
     @property
     def down(self) -> bool:
@@ -44,6 +48,7 @@ class Outage:
 
     def answered(self) -> None:
         self.probes_unanswered = 0
+        self._unprobed = 0
 
     async def probe(self, embedder: Any) -> bool:
         """Sends `PROBE_TEXT` alone after a call the provider did not answer, records the
@@ -56,6 +61,7 @@ class Outage:
         except ProviderUnavailableError as e:
             self.probes_unanswered += 1
             self.error = e
+            self._unprobed = 0
             return False
         except customer.HOLDS:
             raise
@@ -63,4 +69,15 @@ class Outage:
             if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
         self.answered()
+        self._unprobed = UNPROBED_TEXTS
         return True
+
+    async def left_alone(self, embedder: Any) -> bool:
+        """Says whether a text sent alone that the provider did not answer is the cause, so
+        it waits with no attempt spent: yes while texts may still go without a probe since
+        the last answered one (`UNPROBED_TEXTS`), else when the provider answers a probe
+        (`probe`)."""
+        if self._unprobed:
+            self._unprobed -= 1
+            return True
+        return await self.probe(embedder)

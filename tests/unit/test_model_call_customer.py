@@ -874,6 +874,7 @@ def test_code_embed_recovery_embeds_each_group_for_its_org(metered, caplog) -> N
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            calls=embed_recovery.OrgCalls(),
             refused=[],
         )
     )
@@ -917,6 +918,7 @@ def test_code_embed_recovery_gives_up_on_a_row_naming_no_customer_without_a_call
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            calls=embed_recovery.OrgCalls(),
             refused=[],
         )
     )

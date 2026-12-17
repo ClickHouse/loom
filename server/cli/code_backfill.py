@@ -1386,7 +1386,7 @@ def _chunk_key(row: dict[str, Any]) -> tuple[str, str]:
 
 
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
-    from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, _embed_rows
+    from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, OrgCalls, _embed_rows
     from server.core import org_registry
     from server.embedding.embedder import get_embedder
     from server.settings import settings
@@ -1395,6 +1395,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     total = 0
     started = time.monotonic()
     result = CodeEmbedRecoveryResult()
+    calls = OrgCalls()
     declared = False
 
     async def _finish(code: int) -> int:
@@ -1471,6 +1472,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             text_of=lambda r: str(r.get("context_text") or r.get("content") or ""),
             max_attempts=settings.code_embed_max_attempts,
             result=result,
+            calls=calls,
             refused=refused,
         )
         total += n
@@ -1491,13 +1493,10 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
                 file=sys.stderr,
             )
             return await _finish(1)
-        if result.set_aside:
-            # Its rows stay as they are, so the next page would be the same one.
-            print(
-                "  the embedding provider did not answer after its retries — "
-                "stopping; re-run once it does",
-                file=sys.stderr,
-            )
+        if calls.aside:
+            # Its rows stay as they are, so the next page would be the same one. Loom's own
+            # text: the provider, the model and the last failure's status, never its answer.
+            print(f"  {calls.outage.error} — stopping; re-run once it answers", file=sys.stderr)
             return await _finish(1)
         if n == 0 and result.failed:
             print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)

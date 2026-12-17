@@ -54,6 +54,7 @@ async def _pass_in_loop(embedder: Any) -> tuple[_Repo, w.CodeEmbedRecoveryResult
         text_of=lambda r: str(r["context_text"]),
         max_attempts=5,
         result=result,
+        calls=w.OrgCalls(),
         refused=[],
     )
     return repo, result
@@ -230,6 +231,7 @@ def test_a_refused_org_still_lands_its_copied_vectors(monkeypatch) -> None:
             text_of=lambda r: str(r["context_text"]),
             max_attempts=5,
             result=result,
+            calls=w.OrgCalls(),
             refused=[],
         )
     )
@@ -263,6 +265,7 @@ def test_an_org_refused_on_chunks_sends_nothing_for_its_summaries() -> None:
                 text_of=lambda r: str(r["context_text"]),
                 max_attempts=5,
                 result=result,
+                calls=w.OrgCalls(),
                 refused=[],
             )
         )

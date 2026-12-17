@@ -601,25 +601,26 @@ timeout, a 429 or a 5xx) charges no row either. One text can draw a 5xx or a tim
 time, so the pass then sends a probe, the one word `loom`, under the same org. When the
 provider answers the probe, the call's texts were the cause: a batch is sent per text like
 any failed batch, and a text it does not answer alone is left as it is while its
-neighbours embed. After an answered probe, with no text answered since, four such texts
+neighbours embed. After an answered probe, with no call answered since, four such texts
 send no probe of their own and the fifth does, so a provider that answers the probe but no
 real text costs few extra calls, and one that goes down after the probe is found within
 five texts. Any answer counts, a refusal such as a 400 included.
 
 When the provider does not answer the probe, the org is set aside: the pass records a
 failed leg and sends none of the org's other calls. The worker keeps the orgs set aside
-until the provider answers one of their calls, with the pass that last set each aside. An
-outage of their own may be why (a gateway that answers their identities with a retryable
-status), so each pass calls them after the other orgs, the longest set aside first. A
-second unanswered probe with no answer between, from an org no earlier pass set aside,
-says the provider is down: the pass sends no other call. An org an earlier pass set aside
-whose probe goes unanswered again ends only the calls of the orgs set aside no earlier
-than it, and the pass goes on with the others. However many orgs have an outage of their
-own, the pass reaches the orgs the provider answers once it has set each of them aside,
-two a pass, and then costs at most one of those orgs' calls and probe. With the provider
-down, a pass costs two orgs' calls, or one org's once every org has been set aside. A table
-the pass then skips, or skips because no org is left to call, is scanned from version 0 at
-the next pass when this pass scanned from version 0.
+until the provider answers one of their calls or a pass no longer scans them (removed,
+switched off or refused), with the pass that last set each aside. An outage of their own
+may be why (a gateway that answers their identities with a retryable status), so each pass
+calls them after the other orgs, the longest set aside first. A second unanswered probe
+with no answer between, from an org no earlier pass set aside, says the provider is down:
+the pass sends no other call. An org an earlier pass set aside whose probe goes unanswered
+again ends only the calls of the orgs set aside no earlier than it, and the pass goes on
+with the others. However many orgs have an outage of their own, the pass reaches the orgs
+the provider answers once it has set each of them aside, two a pass, and then costs at
+most one of those orgs' calls and probe. With the provider down, a pass costs two orgs'
+calls, or one org's once every org has been set aside. A table the pass then skips, or
+skips because no org is left to call, is scanned from version 0 at the next pass when this
+pass scanned from version 0.
 
 The memory plane's `embedding_worker` ends its pass at the first unanswered probe instead.
 It holds the writer of the rows it leaves: those rows get a retry time, and the writer's
