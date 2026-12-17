@@ -23,7 +23,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import bearer
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, idempotency, request_tail
+from server.core import grant_cache, idempotency, pg, request_tail
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -47,7 +47,8 @@ from server.knowledge.app import document_reads, record_writes, source_access, s
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import reports as rules
-from server.knowledge.store import documents
+from server.knowledge.domain.reports import ReportPage
+from server.knowledge.store import documents, pg_reports
 from server.knowledge.store import reports as reports_store
 from server.memory.app.handlers import ReadableRow
 from server.memory.domain.promotion_source import promotion_source
@@ -112,7 +113,7 @@ class _Store:
         if copies is not None:
             rows = [r for r in rows if r["target_kind"] != "document" or r["target_copy"] in copies]
         page = sorted(rows, key=lambda r: r["updated_at"], reverse=True)[:limit]
-        return [{c: v for c, v in r.items() if c != "search"} for r in page]
+        return ReportPage([{c: v for c, v in r.items() if c != "search"} for r in page])
 
     async def copies_at(self, org: str, namespace: str, target_key: str, **_: Any) -> Any:
         docs = (r for r in self.rows.values() if r["target_kind"] == "document")
@@ -3293,3 +3294,174 @@ def test_submit_files_no_removal_request() -> None:
     body = {"org": ORG, "namespace": NS, "kind": "remove", "problem": "Take it out."}
     with pytest.raises(PydanticValidationError, match="kind"):
         KnowledgeReportsSubmitInput(**body)
+
+
+# ---- under the Postgres authority ------------------------------------------------------
+
+
+class _Heads:
+    """The store's reports as Postgres heads: a first version is an insert a filing of the
+    same report meets, a later one lands only while the head is at the version it read.
+    `moves` are changes another writer makes to a head just before a write lands."""
+
+    def __init__(self, store: _Store) -> None:
+        self.store = store
+        self.moves: list[dict[str, Any]] = []
+        self.people: list[set[str]] = []
+
+    async def committed(
+        self, org: str, namespace: str, started_s: int, people: set[str], **kw: Any
+    ) -> Any:
+        assert (kw["lock_key"], kw["busy"]) == (pg.REPORTS_LOCK_KEY, pg_reports.ReportsBusy)
+        self.people.append(set(people))
+        return await kw["write"](None)
+
+    def _move(self, report_id: str) -> None:
+        if self.moves:
+            head = self.store.rows[report_id]
+            head.update(self.moves.pop(0), version=head["version"] + 1)
+
+    async def insert_new(self, conn: Any, row: dict[str, Any]) -> int | None:
+        if row["report_id"] in self.store.rows:
+            return None
+        await self.store.insert_version(row)
+        return 1
+
+    async def update_at_version(self, conn: Any, row: dict[str, Any], read_version: int) -> bool:
+        self._move(row["report_id"])
+        if self.store.rows[row["report_id"]]["version"] != read_version:
+            return False
+        await self.store.insert_version(row)
+        return True
+
+
+@pytest.fixture
+def heads(store: _Store, monkeypatch: pytest.MonkeyPatch) -> _Heads:
+    """The Postgres authority over `store`: no claim, no write fence."""
+    h = _Heads(store)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(record_writes, "committed", h.committed)
+    monkeypatch.setattr(pg_reports, "insert_new", h.insert_new)
+    monkeypatch.setattr(pg_reports, "update_at_version", h.update_at_version)
+    monkeypatch.setattr(pg_reports, "copied", AsyncMock(return_value=False))
+
+    def no_claim(name: str) -> Any:
+        raise AssertionError(f"a claim under the Postgres authority: {name}")
+
+    monkeypatch.setattr(record_writes, "claim", no_claim)
+    return h
+
+
+def test_a_postgres_filing_inserts_the_head_with_no_claim_or_fence(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    out = _submit()
+    assert (out.state, out.version) == ("open", 1)
+    [row] = store.inserts
+    assert (row["report_id"], row["reporter"], row["actor"]) == (
+        out.report_id,
+        "alice",
+        "human:alice",
+    )
+    assert heads.people == [{"alice", "-"}] and store.fences == []
+
+
+def test_a_postgres_filing_that_meets_the_same_filing_answers_its_head(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a filing whose insert met the report's head answers 'open' at version 1:
+    the head another filing left, maybe taken since, is the answer."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    taken = {**store.rows[rid], "state": "taken", "version": 2}
+    calls = iter([None, dict(taken)])
+
+    async def latest(org: str, namespace: str, report_id: str, **_: Any) -> Any:
+        # The early read finds nothing: the other filing lands between it and the insert.
+        return next(calls)
+
+    monkeypatch.setattr(reports_store, "latest", latest)
+    out = _submit()
+    assert (out.report_id, out.state, out.version) == (rid, "taken", 2)
+    assert len(store.inserts) == 1
+
+
+def test_a_postgres_update_that_finds_the_head_moved_decides_again_from_it(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an update writes over a head another write moved, losing that write, or
+    answers busy at the first move instead of reading the head again."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    heads.moves.append({"evidence": ["run:r9"]})
+    out = _update(report_id=rid, action="take")
+    assert (out.state, out.version) == ("taken", 3)
+    row = store.rows[rid]
+    assert (row["assignee"], row["evidence"]) == ("maria", ["run:r9"])
+    assert [r["version"] for r in store.inserts] == [1, 3] and store.fences == []
+
+
+def test_a_postgres_update_keeps_its_expected_version_across_a_moved_head(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    heads.moves.append({"state": "taken", "assignee": "bob"})
+    with pytest.raises(PreconditionFailedError, match="at version 2"):
+        _update(report_id=rid, action="dismiss", reason="Duplicate.", expected_version=1)
+    assert len(store.inserts) == 1
+
+
+def test_a_postgres_change_whose_head_keeps_moving_answers_busy(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    heads.moves.extend({"related": []} for _ in range(2))
+    # No wait: the first moved head is the last one read.
+    monkeypatch.setattr(record_writes, "CLAIM_WAIT_S", 0.0)
+    _as(monkeypatch, "maria", Role.ADMIN)
+    with pytest.raises(OverloadedError):
+        _update(report_id=rid, action="take")
+    _as(monkeypatch, "alice")
+    with pytest.raises(OverloadedError):
+        asyncio.run(
+            reports_app.handle_knowledge_reports_evidence(
+                KnowledgeReportsEvidenceInput(
+                    org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"]
+                )
+            )
+        )
+    assert len(store.inserts) == 1
+
+
+def test_postgres_evidence_reads_the_head_again_and_tells_no_one_else_it_exists(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit(evidence=["run:r1"]).report_id
+    heads.moves.append({"evidence": ["run:r1", "run:r3"]})
+    out = asyncio.run(
+        reports_app.handle_knowledge_reports_evidence(
+            KnowledgeReportsEvidenceInput(org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"])
+        )
+    )
+    assert out.version == 3 and store.rows[rid]["evidence"] == ["run:r1", "run:r3", "run:r2"]
+    _as(monkeypatch, "carol")
+    with pytest.raises(NotFoundError):
+        asyncio.run(
+            reports_app.handle_knowledge_reports_evidence(
+                KnowledgeReportsEvidenceInput(
+                    org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"]
+                )
+            )
+        )

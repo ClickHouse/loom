@@ -316,7 +316,7 @@ def _counting(monkeypatch: pytest.MonkeyPatch) -> _CountConn:
     async def _dedicated(**_: Any) -> AsyncIterator[_CountConn]:
         yield conn
 
-    async def _held(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    async def _held(_conn: Any, org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
         return set()
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

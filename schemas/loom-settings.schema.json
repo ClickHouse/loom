@@ -4091,6 +4091,12 @@
           "type": "number",
           "description": "Seconds the repository-docs read for a brief may take."
         },
+        "knowledge_reports_scan_cap": {
+          "default": 20000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, the most reports one page or fold of knowledge.reports.list reads from its index before it applies the other filters; past it the answer says truncated. The reported-targets count reads at most as many open incorrect and outdated reports, the newest: past it curator.status lists no target (too_large) and the curator pass picks the targets to correct among those reports only. ClickHouse-only reads the namespace whole."
+        },
         "knowledge_retired_purge_behind_interval_seconds": {
           "default": 300,
           "maximum": 3600,

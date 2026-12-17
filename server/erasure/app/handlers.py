@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -224,6 +225,8 @@ async def _request_speaker(
     ignored = _removed_purge(input)  # before prepare, which loses model_fields_set
     reach = await speaker_saga.authorize(input, auth)
     await require_speaker_rollout()
+    # Before the request's read: a failed registration hands back what that read found.
+    started_s = int(time.time())
     report = None
     if input.report_id:
         namespaces = parse_speaker_scope(input.scope_value).namespaces
@@ -233,7 +236,7 @@ async def _request_speaker(
         decisions_reach=reach,
         report=("", "") if report is None else (report["namespace"], report["report_id"]),
     )
-    erasure_id = await _run_for_report(input, report)
+    erasure_id = await _run_for_report(input, report, started_s)
     with ch.sequential_reads():
         row = await erasure_ledger.fetch_request_status(erasure_id)
     return ErasureRequestOutput(
@@ -245,9 +248,12 @@ async def _request_speaker(
     )
 
 
-async def _run_for_report(input: ErasureRequestInput, report: dict[str, Any] | None) -> str:
+async def _run_for_report(
+    input: ErasureRequestInput, report: dict[str, Any] | None, started_s: int
+) -> str:
     """Register and start the saga; a removal request it answers is taken for it first,
-    under the saga's id, and handed back as it was when the registration fails."""
+    under the saga's id, and handed back as it was read after `started_s` when the
+    registration fails."""
     if report is None:
         return await run_erasure_detached(input)
     erasure_id = str(uuid.uuid4())
@@ -255,7 +261,7 @@ async def _run_for_report(input: ErasureRequestInput, report: dict[str, Any] | N
     try:
         return await run_erasure_detached(input, erasure_id=erasure_id)
     except Exception:
-        await removal_requests.release_for_erasure(report, erasure_id)
+        await removal_requests.release_for_erasure(report, erasure_id, started_s)
         raise
 
 

@@ -185,6 +185,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         "knowledge.covering",
         {"org": "o", "namespace": "n", "repo": _TRUNK, "path": _FILE},
     ),
+    # A report is a Postgres head under its authority: both read it there.
+    "knowledge.reports.get": (
+        "knowledge.reports.get",
+        {"org": "o", "namespace": "n", "report_id": "r"},
+    ),
+    "knowledge.reports.list": ("knowledge.reports.list", {"org": "o", "namespace": "n"}),
     "knowledge.dataset_get": ("knowledge.dataset_get", _DOC),
     "knowledge.dataset_approve": (
         "knowledge.dataset_approve",
@@ -253,8 +259,6 @@ EXEMPT: dict[str, str] = {
             "knowledge.query_history.list",
             "knowledge.query_history.remove",
             "knowledge.reads",
-            "knowledge.reports.get",
-            "knowledge.reports.list",
             "knowledge.schema_checks.get",
             "knowledge.schema_checks.list",
             "knowledge.source.add",

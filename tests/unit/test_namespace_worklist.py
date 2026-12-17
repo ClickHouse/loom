@@ -43,6 +43,7 @@ from server.identity.store import skills as skills_store
 from server.knowledge.app import suite_stores
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain.drafts import OpenCounts, OpenDraft, OpenRow
+from server.knowledge.domain.reports import ReportPage
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import reports as reports_store
 from server.memory.api.models_kinds import KindState
@@ -547,9 +548,9 @@ def open_reports(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         }
         return {**counts, "oldest_at": min((r["created_at"] for r in rows), default=None)}
 
-    async def list_reports(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+    async def list_reports(org: str, namespace: str, **kw: Any) -> ReportPage:
         assert (org, namespace, kw["oldest_first"]) == ("o", "n", True)
-        return rows[: kw["limit"]]
+        return ReportPage(rows[: kw["limit"]])
 
     monkeypatch.setattr(reports_store, "open_counts", open_counts)
     monkeypatch.setattr(reports_store, "list_reports", list_reports)

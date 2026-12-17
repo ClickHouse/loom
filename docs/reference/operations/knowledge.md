@@ -1088,7 +1088,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 | --- | --- | --- |
 | `reports` | `list[KnowledgeReport]` |  |
 | `targets` | `list[KnowledgeReportTarget]` | With `group_by` target: the reported revisions, the one reported last first; `reports` is then empty. |
-| `truncated` | `bool` | True when more reports, or with `group_by` more reported revisions, match than `limit`; narrow the filters to see the rest. |
+| `truncated` | `bool` | True when more reports, or with `group_by` more reported revisions, match than `limit`, or the read reached its scan cap before it saw every matching report; narrow the filters to see the rest. |
 
 ## `knowledge.reports.request_removal`
 

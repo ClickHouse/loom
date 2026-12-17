@@ -446,7 +446,8 @@ class KnowledgeReportsListOutput(BaseModel):
     truncated: bool = Field(
         default=False,
         description="True when more reports, or with `group_by` more reported revisions,"
-        " match than `limit`; narrow the filters to see the rest.",
+        " match than `limit`, or the read reached its scan cap before it saw every"
+        " matching report; narrow the filters to see the rest.",
     )
 
 

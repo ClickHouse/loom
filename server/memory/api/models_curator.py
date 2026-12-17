@@ -245,11 +245,11 @@ class CuratorReports(BaseModel):
     # proposal or is in a conflict, a document read in a mirrored copy, and an address
     # the namespace holds no document at. Those `limit` cut are not counted here.
     not_listed: int = 0
-    # `too_large` when more facts and documents are reported than the section reads: no
-    # `problem_reported` item and no document is listed, `not_listed` is 0, and the
-    # counts by kind and `oldest_at` are served. `unreadable` when a report read failed:
-    # no `problem_reported` item is listed and every figure is 0, not computed. "" when
-    # the reports were read.
+    # `too_large` when more facts and documents, or more open reports on them, are reported
+    # than the section reads: no `problem_reported` item and no document is listed,
+    # `not_listed` is 0, and the counts by kind and `oldest_at` are served. `unreadable`
+    # when a report read failed: no `problem_reported` item is listed and every figure is 0,
+    # not computed. "" when the reports were read.
     unavailable: str = ""
 
 

@@ -25,7 +25,7 @@ from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.drafts import OpenCounts, OpenRow
-from server.knowledge.domain.reports import OPEN_STATES
+from server.knowledge.domain.reports import OPEN_STATES, ReportPage
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
 from server.memory.app import worklist as worklist_app
@@ -93,9 +93,9 @@ class _Reads:
         }
         return {**counts, "oldest_at": min((r["created_at"] for r in self.rows), default=None)}
 
-    async def _list_reports(self, org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+    async def _list_reports(self, org: str, namespace: str, **kw: Any) -> ReportPage:
         self.listed.append({"org": org, "namespace": namespace, **kw})
-        return self.rows[: kw["limit"]]
+        return ReportPage(self.rows[: kw["limit"]])
 
     async def _known_uris(self, org: str, namespace: str, source_uris: list[str]) -> set[str]:
         assert (org, namespace) == ("o", "n")

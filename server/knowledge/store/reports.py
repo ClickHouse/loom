@@ -3,15 +3,29 @@
 A ReplacingMergeTree(version) sorted by (org, namespace, report_id): submit writes
 version 1 and each change the next version of the whole row, so a read takes the latest
 with FINAL. Every read filters on the (org, namespace) prefix.
+
+Under the Postgres authority a report is a Postgres head (`pg_reports`): each read here
+answers from there, with the same arguments and rows, and no build writes this table. The
+first boot copies its rows there (`copy_keys`, `copy_rows`), and they stay here frozen,
+where the ClickHouse erasure steps still reach them; a report whose note a speaker erasure
+replaces has its frozen versions rewritten too (`rewrite_frozen_note`).
 """
 
 from __future__ import annotations
 
 from datetime import date
-from typing import Any
+from typing import Any, NamedTuple
 
+from server.core import pg
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES, SAGA_COMPLETED
+from server.knowledge.domain.reports import (
+    FINAL_STATES,
+    NOTE_REMOVED,
+    OPEN_STATES,
+    SAGA_COMPLETED,
+    ReportPage,
+)
+from server.knowledge.store import pg_reports
 
 TABLE = "loom.knowledge_reports"
 
@@ -78,6 +92,8 @@ async def latest(
 ) -> dict[str, Any] | None:
     """The latest version of one report, or None when it does not exist, read with
     sequential consistency."""
+    if pg.enabled():
+        return await pg_reports.latest(org, namespace, report_id)
     row = await (ch or _default_client()).query_one(
         f"SELECT {_SELECT} FROM {TABLE} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String} AND report_id = {id:String}"
@@ -93,6 +109,8 @@ async def latest_in(
     """The latest version of the report `report_id` in any of `namespaces`, or None, read
     with sequential consistency: a report id hashes its namespace, so at most one holds
     it."""
+    if pg.enabled():
+        return await pg_reports.latest_in(org, namespaces, report_id)
     if not namespaces:
         return None
     row = await (ch or _default_client()).query_one(
@@ -109,6 +127,8 @@ async def latest_many(
 ) -> list[dict[str, Any]]:
     """The latest versions of the given reports that exist, read with sequential
     consistency."""
+    if pg.enabled():
+        return await pg_reports.latest_many(org, namespace, report_ids)
     if not report_ids:
         return []
     rows = await (ch or _default_client()).query_all(
@@ -126,6 +146,8 @@ async def reporters(
     """The reporter of each `(namespace, report_id)` pair that exists, read with
     sequential consistency: one statement for a record that names reports of several
     namespaces."""
+    if pg.enabled():
+        return await pg_reports.reporters(org, pairs)
     if not pairs:
         return {}
     rows = await (ch or _default_client()).query_all(
@@ -199,11 +221,27 @@ async def list_reports(
     copies: list[str] | None = None,
     oldest_first: bool = False,
     ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
+) -> ReportPage:
     """The namespace's reports, newest change first, or with `oldest_first` the oldest
     filed first, read with sequential consistency so a page shows every acknowledged
     change, under the queue's filters (`_filters`), which apply before the limit. A row
-    holds every column but `search`."""
+    holds every column but `search`. The whole namespace is read, so the page is never
+    `capped`; under the Postgres authority a walk of at most the scan cap's rows is."""
+    if pg.enabled():
+        return await pg_reports.list_reports(
+            org,
+            namespace,
+            states=states,
+            kinds=kinds,
+            target_kind=target_kind,
+            target_key=target_key,
+            assignee=assignee,
+            reporter=reporter,
+            limit=limit,
+            target_version=target_version,
+            copies=copies,
+            oldest_first=oldest_first,
+        )
     where, params = _filters(
         org,
         namespace,
@@ -222,7 +260,7 @@ async def list_reports(
         f" ORDER BY {order} LIMIT {{limit:UInt32}}" + _SEQUENTIAL,
         params={**params, "limit": limit},
     )
-    return [dict(r) for r in rows]
+    return ReportPage([dict(r) for r in rows])
 
 
 async def fold_by_target(
@@ -239,7 +277,7 @@ async def fold_by_target(
     target_version: int | None = None,
     copies: list[str] | None = None,
     ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
+) -> ReportPage:
     """Up to `limit` of the revisions the namespace's reports are about, the one reported
     last first: each with how many reports name it (`report_count`), from how many
     reporters (`reporter_count`) and runs (`run_count`; a report that names no run adds
@@ -248,7 +286,22 @@ async def fold_by_target(
     `at_user`, `at_session`): two copies at one address and two rows at one key fold
     apart. A report with no target is in no row. The queue's filters (`_filters`) apply
     before the grouping. The order ends in the whole group key, so two reads cut the
-    same rows. Read with sequential consistency."""
+    same rows. Read with sequential consistency, over the whole namespace, so the page is
+    never `capped`."""
+    if pg.enabled():
+        return await pg_reports.fold_by_target(
+            org,
+            namespace,
+            states=states,
+            kinds=kinds,
+            target_kind=target_kind,
+            target_key=target_key,
+            assignee=assignee,
+            reporter=reporter,
+            limit=limit,
+            target_version=target_version,
+            copies=copies,
+        )
     where, params = _filters(
         org,
         namespace,
@@ -280,7 +333,7 @@ async def fold_by_target(
         " LIMIT {n:UInt32}" + _SEQUENTIAL,
         params={**params, "n": int(limit)},
     )
-    return [dict(r) for r in rows]
+    return ReportPage([dict(r) for r in rows])
 
 
 async def item_report_refs(
@@ -296,6 +349,10 @@ async def item_report_refs(
     newest filed first: each report's id, state, the version and content hash it named
     and the revision that resolved it, and no one's words. A report on a mirrored copy
     at the same address is not one of them. Read with sequential consistency."""
+    if pg.enabled():
+        return await pg_reports.item_report_refs(
+            org, namespace, target_kind, target_key, limit=limit
+        )
     rows = await (ch or _default_client()).query_all(
         "SELECT report_id, state, target_version, target_sha256, resolution_revision,"
         f" created_at FROM {TABLE} FINAL"
@@ -320,6 +377,8 @@ async def copies_at(
     """The copies the namespace's document reports at `target_key` are about: the
     namespace's own ('') and one per mirrored source. Read with sequential consistency:
     the list keeps only these copies, so a copy this read missed drops its reports."""
+    if pg.enabled():
+        return await pg_reports.copies_at(org, namespace, target_key)
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT target_copy FROM {TABLE} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
@@ -334,6 +393,8 @@ async def open_counts(org: str, namespace: str, *, ch: _CHClient | None = None) 
     `remove`) and when the oldest was filed (`oldest_at`, None when none is open). An
     aggregate with no GROUP BY answers exactly one row, so an answer of any other size
     raises. Read with sequential consistency."""
+    if pg.enabled():
+        return await pg_reports.open_counts(org, namespace)
     (row,) = await (ch or _default_client()).query_all(
         "SELECT countIf(kind = 'missing') AS missing,"
         " countIf(kind = 'incorrect') AS incorrect,"
@@ -357,6 +418,8 @@ async def open_missing(
     window moves each day and a report behind others no document answers is read on
     another one. `day` is bound, never read inside the statement: two reads of one day
     name the same reports. Read with sequential consistency."""
+    if pg.enabled():
+        return await pg_reports.open_missing(org, namespace, day, limit)
     rows = await (ch or _default_client()).query_all(
         "SELECT report_id, problem, created_at FROM ("
         f"SELECT report_id, problem, created_at FROM {TABLE} FINAL"
@@ -372,13 +435,17 @@ async def open_missing(
 
 async def open_on_targets(
     org: str, namespace: str, limit: int, *, ch: _CHClient | None = None
-) -> list[dict[str, Any]]:
+) -> ReportPage:
     """Up to `limit` of the memory rows and documents an open `incorrect` or `outdated`
     report is about, most reports first: each with its count (`reports`) and its newest
     report's id (`newest`). A memory is one row identity (`at_agent`, `at_user`,
     `at_session`); a document is one copy at one address, whoever reported it. A mirrored
     copy is `mirrored` with an empty `shown_key`, and the order names neither its address
-    nor its copy, so neither leaves the statement. Read with sequential consistency."""
+    nor its copy, so neither leaves the statement. Read with sequential consistency.
+    Under the Postgres authority the counts read at most `knowledge_reports_scan_cap`
+    reports (`pg_reports.open_on_targets`)."""
+    if pg.enabled():
+        return await pg_reports.open_on_targets(org, namespace, limit)
     # No alias is a column of the table: a same-name alias shadows the column in every
     # clause, the GROUP BY included.
     rows = await (ch or _default_client()).query_all(
@@ -400,7 +467,7 @@ async def open_on_targets(
         " LIMIT {n:UInt32}" + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "states": list(OPEN_STATES), "n": int(limit)},
     )
-    return [dict(r) for r in rows]
+    return ReportPage([dict(r) for r in rows])
 
 
 async def open_on_memory_claims(
@@ -418,6 +485,10 @@ async def open_on_memory_claims(
     another identity's row of the key, or on another text of it, is on another target
     and takes no place among them. With `reporter`, only that person's. No claim, no
     statement. The caller opens `own_write_reads` to read a report it just filed."""
+    if pg.enabled():
+        return await pg_reports.open_on_memory_claims(
+            org, namespace, claims, reporter=reporter, per_claim=per_claim
+        )
     if not claims:
         return []
     params: dict[str, Any] = {
@@ -466,6 +537,8 @@ async def taken_by_erasure(
     speaker erasure `erasure_id`, in that order after `after`, at most `limit`. Read with
     sequential consistency: the erasure's finish runs right after a version that took the
     report."""
+    if pg.enabled():
+        return await pg_reports.taken_by_erasure(org, erasure_id, after=after, limit=limit)
     rows = await (ch or _default_client()).query_all(
         f"SELECT namespace, report_id FROM {TABLE} FINAL"
         + _TAKEN_BY_ERASURE
@@ -484,6 +557,8 @@ async def completed_taking(
     records the saga completed (`saga` `completed`). Read with sequential consistency: a
     release pass decides on it right after marking the saga's last waits done, while the
     saga may be marking its requests on another replica."""
+    if pg.enabled():
+        return await pg_reports.completed_taking(org, erasure_ids)
     if not erasure_ids:
         return set()
     rows = await (ch or _default_client()).query_all(
@@ -514,6 +589,10 @@ async def taken_by_document(
     """The ids of the namespace's removal requests held `taken` until the item at one of
     `addresses` is removed (`rule_added`, `deleted_for_good`), in id order after `after`,
     at most TAKEN_PAGE. Read with sequential consistency, as `taken_by_erasure` is."""
+    if pg.enabled():
+        return await pg_reports.taken_by_document(
+            org, namespace, addresses, after=after, limit=TAKEN_PAGE
+        )
     if not addresses:
         return []
     rows = await (ch or _default_client()).query_all(
@@ -533,3 +612,92 @@ async def taken_by_document(
         },
     )
     return [str(r["report_id"]) for r in rows]
+
+
+# ---- the first Postgres-mode boot's copy, and the frozen rows ----------------------------
+
+# Versions a page of the copy reads at most, its bytes cut at mode_steps.PAGE_BYTES. Not
+# mode_steps.PAGE_ROWS: 500 reports of 2 KB are a tenth of a granule, which each page's
+# FINAL read decompresses whole, so the copy would read the table ten times over.
+PAGE_ROWS = 5000  # not a setting: a bound on one statement
+
+# What a report's large columns hold, the part of a row's size that varies.
+_SIZE = (
+    "length(problem) + length(suggested_correction) + length(search) + length(reason)"
+    " + length(resolution_revision) + length(resolution_action)"
+    " + arraySum(arrayMap(x -> length(x), evidence))"
+    " + arraySum(arrayMap(x -> length(x), related))"
+)
+# A row past the key `(o, n, r)` in the sort key's order, spelled column by column, since
+# ClickHouse's key analysis skips a tuple comparison.
+_PAST = (
+    "(org > {o:String} OR (org = {o:String} AND (namespace > {n:String}"
+    " OR (namespace = {n:String} AND report_id > {r:String}))))"
+)
+
+
+class CopyKey(NamedTuple):
+    """A report's key, and the size of its large columns."""
+
+    org: str
+    namespace: str
+    report_id: str
+    size: int
+
+
+async def copy_keys(after: tuple[str, str, str], *, ch: _CHClient | None = None) -> list[CopyKey]:
+    """The next report keys past `after` (org, namespace, report_id), up to PAGE_ROWS
+    versions, in key order, each with its size (`_SIZE`). The read skips FINAL, so its
+    LIMIT stops it once a page's rows are read; a report whose versions are not merged yet
+    counts once, at the largest size read. The caller holds `sequential_reads`."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT org, namespace, report_id, {_SIZE} AS size FROM {TABLE}"
+        f" WHERE {_PAST} ORDER BY org, namespace, report_id LIMIT {PAGE_ROWS}",
+        params={"o": after[0], "n": after[1], "r": after[2]},
+    )
+    sizes: dict[tuple[str, str, str], int] = {}
+    for r in rows:
+        key = (str(r["org"]), str(r["namespace"]), str(r["report_id"]))
+        sizes[key] = max(sizes.get(key, 0), int(r["size"]))
+    return [CopyKey(*key, size) for key, size in sizes.items()]
+
+
+async def copy_rows(
+    first: CopyKey, last: CopyKey, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The latest version of each report from `first` to `last`, in key order, every
+    column: a FINAL read of that range of the sort key alone. The caller holds
+    `sequential_reads`."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_SELECT} FROM {TABLE} FINAL"
+        " WHERE (org > {o1:String} OR (org = {o1:String} AND (namespace > {n1:String}"
+        " OR (namespace = {n1:String} AND report_id >= {r1:String}))))"
+        " AND (org < {o2:String} OR (org = {o2:String} AND (namespace < {n2:String}"
+        " OR (namespace = {n2:String} AND report_id <= {r2:String}))))"
+        " ORDER BY org, namespace, report_id",
+        params={
+            "o1": first.org,
+            "n1": first.namespace,
+            "r1": first.report_id,
+            "o2": last.org,
+            "n2": last.namespace,
+            "r2": last.report_id,
+        },
+    )
+    return [dict(r) for r in rows]
+
+
+async def rewrite_frozen_note(
+    org: str, namespace: str, report_id: str, *, ch: _CHClient | None = None
+) -> None:
+    """Under the Postgres authority, the note of every frozen ClickHouse version of a
+    report the first boot copied replaced by NOTE_REMOVED, as a speaker erasure's finish
+    replaces the head's: no build writes a later version here that a merge would keep in
+    their place. An UPDATE adds no row, so it brings back none an erasure deleted; it is
+    sent only for a copied report, rarely, and waited for, so the head changes after it."""
+    await (ch or _default_client()).execute(
+        "ALTER TABLE loom.knowledge_reports UPDATE problem = {note:String}"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND report_id = {id:String}"
+        " SETTINGS mutations_sync = 2",
+        params={"note": NOTE_REMOVED, "org": org, "ns": namespace, "id": report_id},
+    )

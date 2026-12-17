@@ -11,6 +11,11 @@ caller can read the target now; a report whose target the caller cannot read hid
 words written about it. A removal request (kind `remove`) is filed and finished in
 `server.knowledge.app.removal_requests`. Rules live in `server.knowledge.domain.reports`,
 statements in `server.knowledge.store.reports` (docs/architecture/knowledge-reports.md).
+
+ClickHouse-only writes a report's next version under its claim, one writer at a time.
+Under the Postgres authority a report is a Postgres head written with no claim: a filing
+inserts it, and every change replaces it at the version it read, so a change that finds the
+head moved reads it again and decides again (`turn`, `write_version`, `rereading`).
 """
 
 from __future__ import annotations
@@ -19,10 +24,12 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import machines
-from server.core import ch
+from server.core import ch, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -52,6 +59,7 @@ from server.knowledge.api.models_reports import (
 )
 from server.knowledge.app import record_writes, report_refs
 from server.knowledge.domain import reports as rules
+from server.knowledge.store import pg_reports
 from server.knowledge.store import reports as reports_store
 from server.observability import degradations
 
@@ -386,16 +394,97 @@ def claim_name(org: str, namespace: str, report_id: str) -> str:
     return f"knowledge-report:{org}:{namespace}:{report_id}"
 
 
-async def write_version(row: dict[str, Any], writer: str, started_s: int, people: set[str]) -> None:
-    """Insert a report version stamped with its writer inside the write fence both report
-    erasers take. `people`: everyone the version names (`people_named`) and its writer."""
-    await record_writes.fenced_insert(
-        record_writes.stamped(row, writer),
+class HeadMoved(Exception):
+    """Under the Postgres authority, a report write found the head another write left: a
+    first version met a report already filed, or a later one a head changed since it was
+    read. Nothing was written."""
+
+
+@asynccontextmanager
+async def turn(org: str, namespace: str, report_id: str) -> AsyncIterator[bool]:
+    """One change of a report, from its read to its write, yielding whether it may go
+    on: ClickHouse-only holds the report's claim, False when another change kept it past
+    the wait. Under the Postgres authority nothing is held: the write is conditional on the
+    version read (`write_version`)."""
+    if pg.enabled():
+        yield True
+        return
+    async with record_writes.claim(claim_name(org, namespace, report_id)) as held:
+        yield held
+
+
+async def rereading[T](change: Callable[[], Awaitable[T]]) -> T:
+    """`change`, a report's read, its decision and its write, run again while the write
+    finds the head moved (HeadMoved), until CLAIM_WAIT_S, the wait a claim is given, has
+    passed: then HeadMoved reaches the caller, which answers as for a claim not taken.
+    ClickHouse-only runs it once, since its write never finds the head moved."""
+    deadline = time.monotonic() + record_writes.CLAIM_WAIT_S
+    while True:
+        try:
+            return await change()
+        except HeadMoved:
+            if time.monotonic() >= deadline:
+                raise
+
+
+def _removes_note(read: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
+    return bool(row["problem"] == rules.NOTE_REMOVED != read["problem"])
+
+
+async def write_version(
+    row: dict[str, Any],
+    writer: str,
+    started_s: int,
+    people: set[str],
+    *,
+    read: Mapping[str, Any] | None,
+) -> None:
+    """Write a report version stamped with its writer. `people`: everyone the version
+    names (`people_named`) and its writer; `read`: the head the version was built from,
+    None for a report's first version.
+
+    ClickHouse-only inserts it inside the write fence both report erasers take, under the
+    claim its caller holds. Under the Postgres authority the version is the report's head,
+    committed under the org's report lock (`record_writes.committed`): a first version as
+    an insert, a later one over the head while it is still at `read`'s version; either
+    raises HeadMoved, writing nothing, when another write got there first. A version that
+    replaces the note of a report the first boot copied rewrites the note in its frozen
+    ClickHouse versions first, so a failed rewrite leaves the head to retry from."""
+    stamped = record_writes.stamped(row, writer)
+    if not pg.enabled():
+        await record_writes.fenced_insert(
+            stamped,
+            started_s,
+            people,
+            lease=rules.writer_lease_name(row["org"]),
+            insert=reports_store.insert_version,
+        )
+        return
+    pg_reports.refuse_unstorable(stamped)
+    org, namespace, report_id = row["org"], row["namespace"], row["report_id"]
+    if (
+        read is not None
+        and _removes_note(read, row)
+        and await pg_reports.copied(org, namespace, report_id)
+    ):
+        await reports_store.rewrite_frozen_note(org, namespace, report_id)
+
+    async def write(conn: Any) -> bool:
+        if read is None:
+            return await pg_reports.insert_new(conn, stamped) is not None
+        return await pg_reports.update_at_version(conn, stamped, int(read["version"]))
+
+    wrote = await record_writes.committed(
+        org,
+        namespace,
         started_s,
         people,
-        lease=rules.writer_lease_name(row["org"]),
-        insert=reports_store.insert_version,
+        lock_key=pg.REPORTS_LOCK_KEY,
+        busy=pg_reports.ReportsBusy,
+        write=write,
     )
+    if not wrote:
+        raise HeadMoved
 
 
 def blank_version(org: str, namespace: str, reporter: str) -> dict[str, Any]:
@@ -669,6 +758,19 @@ async def handle_knowledge_reports_submit(
     row["target_sha256"] = input.target_sha256 or target.sha256
     await _check_cited(row, _cited(evidence, input.run_id))
     row["search"] = rules.search_text(search, await _recorded_hits(row, search))
+    people = {row["reporter"], row["user_id"]}
+    if pg.enabled():
+        # No claim: a filing of the same report meets this one as the insert's conflict.
+        try:
+            await write_version(row, row["reporter"], started_s, people, read=None)
+        except HeadMoved:
+            existing = await reports_store.latest(input.org, input.namespace, report_id)
+            if existing is None:  # filed and erased since
+                raise busy() from None
+            return KnowledgeReportsSubmitOutput(
+                report_id=report_id, state=existing["state"], version=int(existing["version"])
+            )
+        return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
     async with record_writes.claim(claim_name(input.org, input.namespace, report_id)) as held:
         if not held:
             raise busy()
@@ -677,8 +779,7 @@ async def handle_knowledge_reports_submit(
             return KnowledgeReportsSubmitOutput(
                 report_id=report_id, state=existing["state"], version=int(existing["version"])
             )
-        people = {row["reporter"], row["user_id"]}
-        await write_version(row, row["reporter"], started_s, people)
+        await write_version(row, row["reporter"], started_s, people, read=None)
     return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
 
 
@@ -891,7 +992,7 @@ async def handle_knowledge_reports_list(
         filed = await reports_store.copies_at(input.org, input.namespace, input.target_key)
         copies = await _known_copies(input.org, input.namespace, input.target_key, filed)
     read = reports_store.fold_by_target if input.group_by else reports_store.list_reports
-    rows = await read(
+    page = await read(
         input.org,
         input.namespace,
         states=list(input.states),
@@ -905,10 +1006,11 @@ async def handle_knowledge_reports_list(
         limit=input.limit + 1,
         copies=copies,
     )
-    # One row more than the page says whether more match. It leaves before the copies are
-    # checked, so it keeps no proof with the response.
-    truncated = len(rows) > input.limit
-    rows = rows[: input.limit]
+    # One row more than the page says whether more match, and so does a read that stopped at
+    # its scan cap. The row leaves before the copies are checked, so it keeps no proof with
+    # the response.
+    truncated = len(page.rows) > input.limit or page.capped
+    rows = page.rows[: input.limit]
     # Checked again for the page's own copies, with proofs: a copy the page leaves out never
     # holds the response, and a filtered page drops a copy the caller stopped knowing.
     known = await _known_documents(input.org, input.namespace, rows)
@@ -958,33 +1060,42 @@ async def handle_knowledge_reports_update(
         await require_fleet(rules.REMOVAL_REQUEST_MIGRATION)
     person = await record_writes.person(input.org)
     maintainer = person or "-"
-    async with record_writes.claim(claim_name(input.org, input.namespace, input.report_id)) as held:
-        if not held:
-            raise busy()
-        row = await reports_store.latest(input.org, input.namespace, input.report_id)
-        if row is None:
-            raise NotFoundError(f"report {input.report_id!r} was not found")
-        if input.expected_version is not None and int(row["version"]) != input.expected_version:
-            raise PreconditionFailedError(
-                f"report {input.report_id!r} is at version {row['version']},"
-                f" not {input.expected_version}"
-            )
-        try:
-            next_row = await _built_version(row, input, maintainer)
-        except rules.ReportRefused as e:
-            raise _refusal(e) from e
-        if input.related:
-            next_row["related"] = await _linked(
-                input.org,
-                input.namespace,
-                row["report_id"],
-                list(row["related"]),
-                input.related,
-                person,
-            )
-        next_row["version"] = int(row["version"]) + 1
-        next_row["updated_at"] = naive_utc_now()
-        await write_version(next_row, maintainer, started_s, {*people_named(row), maintainer})
+
+    async def change() -> tuple[dict[str, Any], dict[str, Any]]:
+        async with turn(input.org, input.namespace, input.report_id) as held:
+            if not held:
+                raise busy()
+            row = await reports_store.latest(input.org, input.namespace, input.report_id)
+            if row is None:
+                raise NotFoundError(f"report {input.report_id!r} was not found")
+            if input.expected_version is not None and int(row["version"]) != input.expected_version:
+                raise PreconditionFailedError(
+                    f"report {input.report_id!r} is at version {row['version']},"
+                    f" not {input.expected_version}"
+                )
+            try:
+                next_row = await _built_version(row, input, maintainer)
+            except rules.ReportRefused as e:
+                raise _refusal(e) from e
+            if input.related:
+                next_row["related"] = await _linked(
+                    input.org,
+                    input.namespace,
+                    row["report_id"],
+                    list(row["related"]),
+                    input.related,
+                    person,
+                )
+            next_row["version"] = int(row["version"]) + 1
+            next_row["updated_at"] = naive_utc_now()
+            people = {*people_named(row), maintainer}
+            await write_version(next_row, maintainer, started_s, people, read=row)
+        return row, next_row
+
+    try:
+        row, next_row = await rereading(change)
+    except HeadMoved:
+        raise busy() from None
     if ra is not None and next_row["state"] == "taken":
         next_row = await _settled(input.org, input.namespace, row["report_id"], ra) or next_row
     return KnowledgeReportsUpdateOutput(
@@ -1078,28 +1189,38 @@ async def handle_knowledge_reports_evidence(
     started_s = int(time.time())
     # Resolved before the read, so a refusal never says whether the report exists.
     person = await record_writes.person(input.org)
-    # Checked before the claim as well: a busy report answers another caller 404, not 503.
-    await _own_report(input, person)
-    async with record_writes.claim(claim_name(input.org, input.namespace, input.report_id)) as held:
-        if not held:
-            raise busy()
-        row = await _own_report(input, person)
-        try:
-            if row["kind"] == "remove":
-                raise rules.removal_takes_no_evidence()
-            evidence = rules.check_evidence(list(row["evidence"]) + input.evidence)
-            state = rules.after_evidence(row["state"], row["assignee"])
-        except rules.ReportRefused as e:
-            raise _refusal(e) from e
-        await _check_cited(row, [ref for ref in evidence if ref not in row["evidence"]])
-        next_row = {
-            **row,
-            "evidence": evidence,
-            "state": state,
-            "version": int(row["version"]) + 1,
-            "updated_at": naive_utc_now(),
-        }
-        await write_version(next_row, row["reporter"], started_s, people_named(row))
+    if not pg.enabled():
+        # Checked before the claim as well: a busy report answers another caller 404, not
+        # 503. Under the Postgres authority no claim is waited for.
+        await _own_report(input, person)
+
+    async def change() -> dict[str, Any]:
+        async with turn(input.org, input.namespace, input.report_id) as held:
+            if not held:
+                raise busy()
+            row = await _own_report(input, person)
+            try:
+                if row["kind"] == "remove":
+                    raise rules.removal_takes_no_evidence()
+                evidence = rules.check_evidence(list(row["evidence"]) + input.evidence)
+                state = rules.after_evidence(row["state"], row["assignee"])
+            except rules.ReportRefused as e:
+                raise _refusal(e) from e
+            await _check_cited(row, [ref for ref in evidence if ref not in row["evidence"]])
+            next_row = {
+                **row,
+                "evidence": evidence,
+                "state": state,
+                "version": int(row["version"]) + 1,
+                "updated_at": naive_utc_now(),
+            }
+            await write_version(next_row, row["reporter"], started_s, people_named(row), read=row)
+        return next_row
+
+    try:
+        next_row = await rereading(change)
+    except HeadMoved:
+        raise busy() from None
     return KnowledgeReportsEvidenceOutput(
-        report_id=row["report_id"], state=state, version=next_row["version"]
+        report_id=next_row["report_id"], state=next_row["state"], version=next_row["version"]
     )

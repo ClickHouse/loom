@@ -6545,12 +6545,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names nine steps: `queue_carried:delete_version_checks`,
+     the start runs them first. N names ten steps: `queue_carried:delete_version_checks`,
      which carries the owed delete_version checks into Postgres jobs (rule 323),
      `run_claims_copied`, which copies the run id claims (rule 343),
      `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
      `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
+     `heads_copied:knowledge_reports`, the knowledge reports' copy (rule 403),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
      383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
      counts into Postgres `auth_attempts`, `table_copied:oauth_signin_state`, which copies
@@ -7852,19 +7853,35 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_extraction_jobs.py` and `tests/integration/test_extraction_jobs_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
-403. **Knowledge reports have a Postgres table under the Postgres authority**
-     (`loom.knowledge_reports`, Postgres migration `082_knowledge_reports.sql`): N holds the
-     table and its erasure step `pg_reports.delete`, which deletes a namespace's reports and
-     a user's filed reports, and clears the user's name and words from the reports they
-     maintained, a page per transaction under the org's report lock. No report write of N
-     commits a row there: under the Postgres authority a report write inserts into
-     ClickHouse as N-1 does, and the step finds nothing. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse
-     authority N sends the statements N-1 sends. A rollback is the full stop's restore: N-1
-     ignores the Postgres table. `tests/unit/test_pg_reports.py`,
-     `tests/unit/test_pg_reports_erasure.py` and
-     `tests/integration/test_pg_reports_erasure.py` check the paths; the mixed-version gate
-     does not check this rule.
+403. **Knowledge reports are Postgres rows under the Postgres authority**
+     (`loom.knowledge_reports`, Postgres migration `082_knowledge_reports.sql`): under that
+     authority N reads and writes each report as one Postgres row, its head, with no claim
+     and no write fence: a filing is an insert, a change an update conditional on the
+     version it read, each in a transaction that holds the org's report lock shared, which
+     each page of the erasure step `pg_reports.delete` holds alone. N's first boot copies
+     each report's newest ClickHouse version there (step `heads_copied:knowledge_reports`,
+     rule 335) and writes the ClickHouse table no more: its rows stay, frozen, and the
+     reports' ClickHouse erasure steps, which take no fence there, still reach them. Run
+     `loom migrate` before starting the servers: one process copied about 12,000 reports of
+     2 KB a second (22 MiB of words a second) on RAM-backed test stores, a deployment with
+     many reports copies for minutes, which add to the full stop's outage, and a boot the
+     startup probe kills goes on from the last page it recorded. This ClickHouse query
+     sizes the copy, high, since it counts the versions not merged yet:
+
+     ```sql
+     SELECT sum(rows) AS rows, sum(data_uncompressed_bytes) AS bytes
+     FROM system.parts
+     WHERE active AND database = 'loom' AND table = 'knowledge_reports'
+     ```
+
+     An N-1 process would write ClickHouse versions N never reads; N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N. Under the
+     ClickHouse authority N sends the statements N-1 sends. A rollback is the full stop's
+     restore: N-1 ignores the Postgres table and reads the frozen ClickHouse rows, without
+     what N wrote. `tests/unit/test_pg_reports.py`, `tests/unit/test_pg_report_writes.py`,
+     `tests/unit/test_pg_reports_erasure.py`, `tests/integration/test_pg_reports_erasure.py`
+     and `tests/integration/test_pg_reports_writes.py` check the paths; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

@@ -7,18 +7,26 @@ tests/integration/test_pg_reports_erasure.py."""
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, get_args
 
 import pytest
 
+from server import boot
+from server.core import authority_copy, ch, mode_steps, pg
 from server.core.errors import ValidationError
+from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import predicates
+from server.knowledge.app import reports_boot
 from server.knowledge.domain import reports as rules
+from server.knowledge.domain.reports import ReportPage
 from server.knowledge.store import pg_reports, reports
+from server.settings import settings
 
 MIGRATION = Path(__file__).resolve().parents[2] / "schemas/pg_migrations/082_knowledge_reports.sql"
 SQL = MIGRATION.read_text()
@@ -150,7 +158,8 @@ def test_a_row_round_trips_as_clickhouse_answers_it() -> None:
     assert stored["person_keys"] == ["o/ann", "o/bob", "o/u1"]
     # Cut to the millisecond, as DateTime64(3) holds it.
     assert stored["created_at"].microsecond == 678_000 and stored["created_at"].tzinfo
-    back = pg_reports._out(stored)
+    # A read selects the ClickHouse columns, never the keys.
+    back = pg_reports._out({c: stored[c] for c in pg_reports.COLUMNS})
     assert back == {**row, "created_at": NOW.replace(microsecond=678_000)} | {
         "updated_at": NOW.replace(microsecond=678_000)
     }
@@ -197,3 +206,295 @@ def test_an_update_binds_every_column_and_matches_the_version_read() -> None:
     assert sql.endswith(
         f"WHERE org = $1 AND namespace = $2 AND report_id = $6 AND version = ${n + 1} RETURNING 1"
     )
+
+
+def _predicate(index: str) -> str:
+    return SQL.split(f"INDEX IF NOT EXISTS {index}", 1)[1].split(";", 1)[0].split("WHERE ", 1)[1]
+
+
+def test_the_reads_write_each_partial_index_predicate_as_its_literals() -> None:
+    """A generic plan uses a partial index only when the statement holds its predicate as
+    written: each walk spells the predicate of the index it reads."""
+    assert _predicate("knowledge_reports_open") == pg_reports._OPEN
+    assert _predicate("knowledge_reports_open_queue") == pg_reports._OPEN
+    assert _predicate("knowledge_reports_targeted") == pg_reports._TARGETED
+    assert _predicate("knowledge_reports_open_targeted") == (
+        f"{pg_reports._OPEN} AND {pg_reports._TARGETED}"
+    )
+    assert _predicate("knowledge_reports_taken_removals") == pg_reports._TAKEN
+    assert _predicate("knowledge_reports_by_assignee") == "assignee <> ''"
+    assert "assignee <> ''" in pg_reports._list_walk({"assignee": ("", "bob")}, [], False).where
+
+
+# The store's functions the census below skips: the ClickHouse-only writer, and those that
+# reach the frozen ClickHouse rows.
+_FROZEN_ROWS = {
+    "insert_version": "the ClickHouse-only writer: `write_version` calls it only there",
+    "copy_keys": "the first boot's copy reads the frozen table",
+    "copy_rows": "the first boot's copy reads the frozen table",
+    "rewrite_frozen_note": "a copied request's note in its frozen versions",
+}
+# An argument of each name the store's reads take with no default.
+_READ_ARGS: dict[str, Any] = {
+    "org": "o",
+    "namespace": "ns",
+    "namespaces": ["ns"],
+    "report_id": "r1",
+    "report_ids": ["r1"],
+    "pairs": [("ns", "r1")],
+    "states": [],
+    "kinds": [],
+    "target_kind": "memory",
+    "target_key": "k",
+    "assignee": "",
+    "reporter": "",
+    "limit": 5,
+    "day": date(2026, 1, 2),
+    "claims": [("a", "k")],
+    "per_claim": 1,
+    "erasure_id": "e1",
+    "erasure_ids": ["e1"],
+    "addresses": ["doc/a.md"],
+}
+
+
+class _NoClickHouse:
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"a ClickHouse call under the Postgres authority: {name}")
+
+
+def test_every_read_of_the_store_answers_from_postgres_with_no_clickhouse_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every reader of the reports goes through `reports`, so this pins that no
+    Postgres-authority request path sends a ClickHouse statement naming the table. Fails
+    when a read sends one, answers other than its `pg_reports` namesake's rows, or a new
+    function of the store is in neither this census nor `_FROZEN_ROWS`."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(ch, "get_client", _NoClickHouse)
+    reads = [
+        (name, fn)
+        for name, fn in inspect.getmembers(reports, inspect.iscoroutinefunction)
+        if fn.__module__ == reports.__name__ and not name.startswith("_")
+    ]
+    assert {name for name, _ in reads} >= set(_FROZEN_ROWS)
+    for name, read in reads:
+        if name in _FROZEN_ROWS:
+            continue
+        answer = object()
+        monkeypatch.setattr(pg_reports, name, lambda *a, _answer=answer, **kw: _async(_answer))
+        params = inspect.signature(read).parameters.values()
+        args = {p.name: _READ_ARGS[p.name] for p in params if p.default is p.empty}
+        assert asyncio.run(read(**args, ch=_NoClickHouse())) is answer, name
+
+
+async def _async(value: Any) -> Any:
+    return value
+
+
+class _Statements:
+    """pg.fetch and pg.fetchval as a walk sends them: `rows` rows a page, the probe
+    answering whether the walk's range goes past its cap."""
+
+    def __init__(self, rows: int, past_cap: bool) -> None:
+        self.rows, self.past_cap = rows, past_cap
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.sent.append((sql, args))
+        return [{"report_id": f"r{i}"} for i in range(self.rows)]
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        self.sent.append((sql, args))
+        return 1 if self.past_cap else None
+
+
+def _walk(
+    monkeypatch: pytest.MonkeyPatch, rows: int, past_cap: bool, fold: bool = False, **kw: Any
+) -> tuple[ReportPage, _Statements]:
+    s = _Statements(rows, past_cap)
+    monkeypatch.setattr(pg, "fetch", s.fetch)
+    monkeypatch.setattr(pg, "fetchval", s.fetchval)
+    monkeypatch.setattr(settings, "knowledge_reports_scan_cap", 7)
+    filters: dict[str, Any] = {
+        "states": [],
+        "kinds": [],
+        "target_kind": "",
+        "target_key": "",
+        "assignee": "",
+        "reporter": "",
+        "limit": 3,
+        **kw,
+    }
+    read = pg_reports.fold_by_target if fold else pg_reports.list_reports
+    return asyncio.run(read("o", "ns", **filters)), s
+
+
+def test_a_walk_reads_at_most_its_cap_and_probes_past_it_only_when_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page reads its index past `knowledge_reports_scan_cap`, or answers a
+    short page as complete while its filters dropped rows of a walk that stopped at the
+    cap."""
+    page, s = _walk(monkeypatch, 1, True, kinds=["missing"])
+    [(sql, args), (probe, probe_args)] = s.sent
+    assert "FROM loom.knowledge_reports WHERE org = $1 AND namespace = $2 AND TRUE" in sql
+    assert "ORDER BY updated_at DESC, report_id LIMIT $3) w WHERE kind = ANY($4::text[])" in sql
+    assert args[2] == 7 and args[-1] == 3
+    assert probe.endswith("ORDER BY updated_at DESC, report_id OFFSET $3 LIMIT 1")
+    assert probe_args == ("o", "ns", 7) and page.capped
+    # A full page needs no probe, nor a short one whose walk holds every filter.
+    page, s = _walk(monkeypatch, 3, True, kinds=["missing"])
+    assert len(s.sent) == 1 and not page.capped
+    page, s = _walk(monkeypatch, 1, True, reporter="ann")
+    assert len(s.sent) == 1 and not page.capped
+    assert (
+        "AND reporter = $3 ORDER BY updated_at DESC, report_id LIMIT $4) w ORDER BY"
+        in (s.sent[0][0])
+    )
+
+
+@pytest.mark.parametrize(
+    ("filters", "walk"),
+    [
+        ({"reporter": "ann", "assignee": "bob"}, "reporter = $3 ORDER BY updated_at DESC"),
+        ({"assignee": "bob"}, "assignee = $3 AND assignee <> '' ORDER BY updated_at DESC"),
+        (
+            {"target_kind": "memory", "target_key": "k"},
+            "target_kind = $3 AND target_key = $4 ORDER BY created_at DESC",
+        ),
+        (
+            {"target_key": "k"},
+            "target_kind IN ('document', 'memory') AND target_key = $3 ORDER BY created_at DESC",
+        ),
+        (
+            {"states": ["open", "taken", "needs_evidence"]},
+            f"{pg_reports._OPEN} ORDER BY updated_at DESC",
+        ),
+        ({"states": ["taken"], "oldest_first": True}, f"{pg_reports._OPEN} ORDER BY created_at,"),
+        ({"states": ["open", "resolved"]}, "TRUE ORDER BY updated_at DESC"),
+    ],
+)
+def test_a_page_walks_the_index_of_its_most_selective_filter(
+    monkeypatch: pytest.MonkeyPatch, filters: dict[str, Any], walk: str
+) -> None:
+    _, s = _walk(monkeypatch, 3, False, **filters)
+    assert f"AND namespace = $2 AND {walk}" in s.sent[0][0]
+
+
+def test_a_fold_walks_targeted_rows_and_always_says_whether_it_stopped_at_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page, s = _walk(monkeypatch, 0, True, fold=True)
+    [(sql, args), (probe, _)] = s.sent
+    assert f"AND namespace = $2 AND {pg_reports._TARGETED} ORDER BY created_at DESC" in sql
+    assert "GROUP BY 1, 2, 3, 4, 5, 6, 7" in sql and args[2] == 7 and page.capped
+    assert f"AND {pg_reports._TARGETED} ORDER BY created_at DESC, report_id OFFSET $3" in probe
+    page, s = _walk(monkeypatch, 0, False, fold=True, states=list(rules.OPEN_STATES))
+    assert f"{pg_reports._OPEN} AND {pg_reports._TARGETED} ORDER BY" in s.sent[0][0]
+    assert not page.capped
+
+
+@pytest.mark.parametrize(("walked", "past_cap", "probed"), [(6, True, False), (7, False, True)])
+def test_the_reported_targets_count_at_most_the_cap_and_say_when_more_are_open(
+    monkeypatch: pytest.MonkeyPatch, walked: int, past_cap: bool, probed: bool
+) -> None:
+    """Fails when the count of open reports by target reads past
+    `knowledge_reports_scan_cap`, serves the walk's size as a column, or answers a read
+    that stopped at the cap as complete."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [{"target_kind": "memory", "reports": walked, "walked": walked}]
+
+    async def fetchval(sql: str, *args: Any) -> Any:
+        sent.append((sql, args))
+        return 1 if past_cap else None
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    monkeypatch.setattr(settings, "knowledge_reports_scan_cap", 7)
+    page = asyncio.run(pg_reports.open_on_targets("o", "ns", 3))
+    assert page.rows == [{"target_kind": "memory", "reports": walked}]
+    assert sent[0] == (pg_reports._OPEN_ON_TARGETS, ("o", "ns", 3, 7))
+    walk = f"{pg_reports._ON_TARGETS.where} ORDER BY created_at DESC, report_id LIMIT $4) w"
+    assert walk in sent[0][0]
+    assert [args for _, args in sent[1:]] == ([("o", "ns", 7)] if probed else [])
+    assert page.capped is (probed and past_cap)
+
+
+def test_a_filter_no_row_can_hold_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    page, s = _walk(monkeypatch, 3, True, reporter="a\x00b")
+    assert page == ReportPage([]) and s.sent == []
+
+
+STEP = "heads_copied:knowledge_reports"
+MIB = 1024 * 1024
+
+
+class _CopyConn:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.sent.append((sql, args))
+        return f"INSERT 0 {len(args[0])}"
+
+
+def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A page is the next keys cut at PAGE_BYTES (a larger report a page alone), read
+    FINAL over their key range; a report holding text Postgres cannot store outside its
+    words, or a count past bigint, is left in ClickHouse and logged by its key, and the
+    walk's end logs the count. The cursor is the page's last key, as one JSON string."""
+    keys = [
+        reports.CopyKey("o", "ns", "r1", 1),
+        reports.CopyKey("o", "ns", "r2", 9 * MIB),
+        reports.CopyKey("o", "ns", "r3", 9 * MIB),
+    ]
+    rows = [
+        _row(report_id="r1", problem="a\x00b"),
+        _row(report_id="r2", target_key="k\x00"),
+        _row(report_id="r2b", target_version=2**63),
+    ]
+    asked: list[Any] = []
+
+    async def copy_keys(after: tuple[str, str, str], *, ch: Any) -> list[Any]:
+        asked.append(("keys", after))
+        return keys if len(asked) == 1 else []
+
+    async def copy_rows(first: Any, last: Any, *, ch: Any) -> list[dict[str, Any]]:
+        asked.append(("rows", first.report_id, last.report_id))
+        return rows
+
+    monkeypatch.setattr(reports, "copy_keys", copy_keys)
+    monkeypatch.setattr(reports, "copy_rows", copy_rows)
+    step = reports_boot.mode_step(None, Unfinished(orgs=frozenset({"o"})))
+    assert step.clear is None and step.read_ahead
+    with caplog.at_level("WARNING", logger="loom.knowledge.reports_boot"):
+        page = asyncio.run(step.page(None))
+        assert asked == [("keys", ("", "", "")), ("rows", "r1", "r2")]
+        assert page.last == json.dumps(["o", "ns", "r2"])
+        conn = _CopyConn()
+        assert page.insert is not None and asyncio.run(page.insert(conn)) == 1
+        [(sql, args)] = conn.sent
+        assert sql == pg_reports._COPY and args[pg_reports._STORED.index("report_id")] == ["r1"]
+        assert json.loads(args[pg_reports._STORED.index("problem")][0]) == "a\x00b"
+        end = asyncio.run(step.page(page.last))
+        assert end == mode_steps.Page(None, None) and asked[-1] == ("keys", ("o", "ns", "r2"))
+    assert [r.getMessage() for r in caplog.records] == [
+        *(
+            f"reports copy: report {('o', 'ns', rid)!r} holds text Postgres cannot store or a"
+            " count past bigint; left in ClickHouse"
+            for rid in ("r2", "r2b")
+        ),
+        "reports copy: 2 report(s) Postgres cannot store left in ClickHouse",
+    ]
+
+
+def test_the_copy_is_a_first_boot_step_after_the_schema_checks_copy() -> None:
+    steps = list(boot.MODE_STEPS)
+    assert steps.index(STEP) == steps.index("heads_copied:knowledge_schema_checks") + 1
+    assert authority_copy.TABLE_CLASSES["knowledge_reports"] == "empty by design"

@@ -164,7 +164,8 @@ async def test_a_row_reads_back_as_written_through_an_insert_an_update_and_a_cop
         resolution_action=rules.resolution_action_text("speaker_erasure", "e1", ""),
     )
     async with pg.transaction() as conn:
-        assert await pg_reports.copy(conn, [copied, {**taken, "version": 9}]) == 1
+        columns = pg_reports.copy_columns([copied, {**taken, "version": 9}])
+        assert await pg_reports.copy(conn, columns) == 1
     assert await pg_reports.latest(org, "ns", "r2") == copied
     assert await pg_reports.latest(org, "ns", "r1") == taken  # a head keeps itself
     assert await _keys(admin, org, "r2") == [f"{org}/cy", f"{org}/someone"]
@@ -195,7 +196,7 @@ async def _seed_large(org: str, ns: str, n: int, rng: random.Random) -> None:
     ]
     for start in range(0, n, 200):
         async with pg.transaction() as conn:
-            await pg_reports.copy(conn, rows[start : start + 200])
+            await pg_reports.copy(conn, pg_reports.copy_columns(rows[start : start + 200]))
 
 
 def _record_pages(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:

@@ -321,9 +321,11 @@ so a directory outage does not close the queue to its maintainers. Every refusal
 decided before a report is read, so none says whether a report exists.
 
 `truncated` is true when more reports match than `limit` (at most 200): the statement is
-asked for one row more than the page, and the newest changes are the ones served. There
-is no second page; narrow the filters to see the rest. The extra row leaves before the
-page's copies are checked, so it keeps no proof with the response.
+asked for one row more than the page, and the newest changes are the ones served. Under the
+Postgres authority it is also true when the read stopped at its scan cap
+([storage](#storage)). There is no second page; narrow the filters to see the rest. The
+extra row leaves before the page's copies are checked, so it keeps no proof with the
+response.
 
 The rows carry no one's words and read no target, so
 they carry no `target_changed`: both are read one report at a time. A row about a
@@ -342,17 +344,17 @@ retry reads the queue again. It is `read_only`: an MCP connection with the `read
 toolset routes it through `loom_op`, and its service-level class is `read`. It writes
 nothing, so sending it again after a failure is safe, and the SDKs do.
 
-With `group_by: ["target"]` the same call answers `targets` in place of `reports`: one
-row for each revision the matching reports are about, with the number of reports
-(`report_count`), of distinct reporters (`reporter_count`) and of distinct runs the
-reports name (`run_count`; a report with no `run_id` adds none), and the time the newest
-of them was filed (`last_reported_at`). The row reported last comes first. One statement
-groups, counts, orders and cuts (`fold_by_target` in
-`server/knowledge/store/reports.py`), under the filters and the reporter predicate of the
-list, which both statements take from one builder: a fold counts the reports the list
-serves under the same filters, and a caller below admin folds only their own. A report
-of missing knowledge names no target and is in no row. `limit` counts rows of the fold,
-and `truncated` says that more revisions match.
+With `group_by: ["target"]` the same call answers `targets` in place of `reports`: one row
+for each revision the matching reports are about, with the number of reports
+(`report_count`), of distinct reporters (`reporter_count`) and of distinct runs the reports
+name (`run_count`; a report with no `run_id` adds none), and the time the newest of them
+was filed (`last_reported_at`). The row reported last comes first. One statement groups,
+counts, orders and cuts (`fold_by_target` in `server/knowledge/store/reports.py`), under
+the filters and the reporter predicate of the list, which both statements take from one
+builder: a fold counts the reports the list serves under the same filters, and a caller
+below admin folds only their own. A report of missing knowledge names no target and is in
+no row. `limit` counts rows of the fold, and `truncated` says that more revisions match, or
+that the fold's read stopped at its scan cap.
 
 A fold row is one revision of one item. A memory row is its key, its identity tuple and
 its version; a document is one copy at one revision, so two copies mirrored at one
@@ -442,10 +444,10 @@ the report open and the plan's line holds the refusal's code. A report someone r
 or dismissed meanwhile is left as it is. A plan resolves no report on a document: such a
 report is resolved or dismissed here, by a maintainer.
 
-Whether a resolve needs a revision or a reference is known only once the report is read,
-so these rules run under the report's claim, after the report is read and
-`expected_version` is checked. A resolve of a report id the namespace does not hold is a
-404 whatever it names.
+Whether a resolve needs a revision or a reference is known only once the report is read, so
+these rules run under the report's claim (under the Postgres authority, before a write
+conditional on the version read), after the report is read and `expected_version` is
+checked. A resolve of a report id the namespace does not hold is a 404 whatever it names.
 
 ### Resolving a report with no target
 
@@ -528,8 +530,9 @@ stale read (409).
 
 `knowledge.reports.evidence` lets the reporter add references to their own report; any
 other caller is answered not found, also while another change holds the report's claim,
-since the reporter is checked before the claim. A report waiting for evidence goes back
-to `taken` when a maintainer holds it, else to `open`.
+since the reporter is checked before the claim (under the Postgres authority no claim is
+waited for, and the reporter is checked on each read of the report). A report waiting for
+evidence goes back to `taken` when a maintainer holds it, else to `open`.
 
 ## Removal requests
 
@@ -611,10 +614,10 @@ resolves a request that is back in the queue, and `reopen` clears it with the re
 the resolution. A removal request takes no evidence: what an admin did settles it, and a
 request waiting for evidence would keep its action while no finisher reads it.
 
-Each finisher writes the request's next version as its assignee, under the report's
-claim. A speaker erasure's finisher that fails to write one request, such as a write
-fence not taken in time, logs it and goes on to the next, since the erasure's hooks do
-not run again:
+Each finisher writes the request's next version as its assignee, under the report's claim,
+or under the Postgres authority over the head it read. A speaker erasure's finisher that
+fails to write one request, such as a write fence not taken in time, logs it and goes on to
+the next, since the erasure's hooks do not run again:
 
 - `document_removals` calls `removal_requests.after_removals` once it writes privacy
   records `removed`, `purged` or `cancelled` (`privacy_remove`, `set_state` and each
@@ -657,12 +660,12 @@ not run again:
   or the admin's next resolve settles.
 
 `erasure.request` with `scope_type` `speaker` takes a `report_id`: the removal request,
-open, taken or waiting for evidence in a namespace of the erasure, that the erasure
-answers. The request is stored `taken` with the erasure's id before the saga is
-registered, and is put back as it was read when the registration fails. A request
-another erasure took is taken over, so the newer erasure resolves it. A resolved or
-dismissed request, or one not in these namespaces, is refused with `reason`
-`report_not_open`.
+open, taken or waiting for evidence in a namespace of the erasure, that the erasure answers.
+The request is stored `taken` with the erasure's id before the saga is registered, and is
+put back as it was read when the registration fails, a write that waits for the user
+erasures run since that read. A request another erasure took is taken over, so the newer
+erasure resolves it. A resolved or dismissed request, or one not in these namespaces, is
+refused with `reason` `report_not_open`.
 
 ## Storage
 
@@ -673,6 +676,34 @@ a read, then a write, under the report's claim (`leases.holding`), so two writer
 both build on the same version; the second is told to retry (503). Each version is
 inserted synchronously and every read, the queue included, uses
 `select_sequential_consistency`, so the next read on any replica sees it.
+
+Under the Postgres authority a report is one row of the Postgres table
+`loom.knowledge_reports`, its head (`server/knowledge/store/pg_reports.py`), and no claim
+is taken. Submit inserts the head; a filing of the same report meets the insert's
+primary-key conflict and answers the head it finds. Every change replaces the head only
+while it is still at the version the change read, so a change that finds it moved reads it
+again and decides again, until the wait a claim is given (5 s) has passed, then answers
+with a 503. Each write is one transaction that holds the org's report lock shared
+([erasure](#erasure)). The first boot under that authority copies each report's newest
+ClickHouse version to its head (step `heads_copied:knowledge_reports`,
+`server/knowledge/app/reports_boot.py`); a report holding text Postgres cannot store
+outside its words, or a count past bigint, gets no head and is logged by its key. The
+ClickHouse rows stay, frozen: no build writes them there, and the reports' ClickHouse
+erasure steps still reach them. When a speaker erasure's finish replaces the note of a
+copied request, the note in its frozen versions is rewritten first ([deletes and
+mutations](clickhouse.md#deletes-and-mutations)).
+
+Every read of `server/knowledge/store/reports.py` answers from the Postgres table there,
+with the same arguments and rows. A page of `knowledge.reports.list`, and a fold with
+`group_by`, walks one index in its order and applies the caller's other filters to the rows
+it walked, at most `knowledge_reports_scan_cap` of them (20,000 by default, live): the
+reporter's reports when the caller names one, else the assignee's, the reports at one
+address, the open reports, and otherwise the whole queue (for a fold, its targeted
+reports). A walk that stopped at the cap with rows left in its range answers `truncated`,
+and a fold's counts are then floors. A filter the walk's index leads with, such as
+`reporter`, narrows the range the cap applies to, so such a read stops at the cap only when
+that filter alone matches more reports. The reads of the open reports below read the
+partial indexes of the open reports alone, so their cost follows the reports that are open.
 
 A removal request stores what it asks in `remove_what` and what was done in
 `resolution_action`: the action as JSON with sorted keys (`kind`, `ref`, `reason`,
@@ -708,23 +739,27 @@ within the bound
 Open is `open`, `taken` or `needs_evidence` (`OPEN_STATES` in
 `server/knowledge/domain/reports.py`). Both read with `FINAL` and sequential consistency,
 answer no word of a report and no address of a mirrored copy, and raise when the read
-fails. Each reads the namespace's range of the sort key, closed reports included, so its
-cost follows the reports the namespace holds, not the reports that are open.
+fails. ClickHouse-only, each reads the namespace's range of the sort key, closed reports
+included, so its cost follows the reports the namespace holds, not the reports that are
+open. Under the Postgres authority `reported_targets` counts the newest
+`knowledge_reports_scan_cap` open `incorrect` and `outdated` reports, and says more exist
+when more are open, since its counts and its order are then those of the reports it read.
 
 [`curator.status`](curator.md#flagged) is one such reader: its `flagged` section lists
 the accepted fact at each reported memory row as a `problem_reported` finding, the
 reported documents the namespace holds, and the counts by kind. It shows an address only
-where `held` is true.
+where `held` is true, and lists none when more exist (`too_large`).
 
 The curator's pass is the one reader of a report's words outside the report's own
 operations. In a namespace whose mode is `assist`, `open_missing` reads the id, the
 `problem` and the filing time of at most 10 reports a pass: `missing` reports with no
-target, in the state `open` or `taken`, chosen by a hash of the report's id and the
-pass's UTC date and returned oldest filed first, in one statement with `FINAL` and
-sequential consistency. The pass may draft an answer to such a report from a shared
-document of the namespace, as a candidate its administrators review
-([a report as a question](curator.md#a-report-as-a-question)). The draft names the
-report by id and holds none of its words, and no pass reads a report in another mode.
+target, in the state `open` or `taken`, chosen by a hash of the report's id and the pass's
+UTC date and returned oldest filed first, in one statement with `FINAL` and sequential
+consistency (under the Postgres authority another hash of the two, stable for the day as
+well). The pass may draft an answer to such a report from a shared document of the
+namespace, as a candidate its administrators review ([a report as a
+question](curator.md#a-report-as-a-question)). The draft names the report by id and holds
+none of its words, and no pass reads a report in another mode.
 
 The pass's correction step is its other read of a report's words, in the same mode.
 `latest_many` reads, in one statement by id, the newest open `incorrect` or `outdated`
@@ -779,47 +814,49 @@ A user erasure deletes every version of the reports the user filed, as reporter 
 their `user_id`, by the same spellings it erases knowledge gaps with. On the reports the
 user maintained it clears, in every version, what names them or is their words: the
 assignee, the writer's `actor` and `written_by` (matched on `written_by`, so a write
-through the user's service account or as an end user is found), a `reason`, and the
-worded resolution of a report with no target: a `resolution_revision` beside an empty
+through the user's service account or as an end user is found), a `reason`, and the worded
+resolution of a report with no target: a `resolution_revision` beside an empty
 `resolution_kind`, which are the words of the maintainer `reason_by` names. `reason_by`
-names who wrote those words, since later versions carry them forward under another
-writer, such as a maintainer who only links a related report. A resolution the server
-checked stays: a target's revision number, and a reference with the revision read at it.
-A reference is an address, as `target_key` is: it holds none of the item's text and
-stays when the item it names is deleted or erased. A `memory` reference names a row
-stored under no user. A `document` or `shared` reference can name a document a user
-wrote or a shared copy promoted from a user's row, and that user's erasure removes the
-item and keeps the address. What a reference's author wrote beside it is the `reason`,
-which is cleared. A declined removal request's action holds the decliner's words as
-`reason` does: the scrub keeps its kind, `declined`, and clears the words. The reporter's
-words stay (`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`).
-A removal request leaves with its requester's erasure, as every report they filed does,
-and the note of one a speaker erasure resolves is replaced as it resolves. A
-namespace erasure deletes the namespace's reports. The residue census counts both scopes.
-A drafted answer to a report leaves with it: the review queue's step, which runs after
-the reports are deleted, deletes a draft that waits and blanks the text of a decided one
-whose report no longer exists, and the census counts one that stayed
-([redaction and erasure](curator.md#redaction-and-erasure)). Both read the reports for it
-with `select_sequential_consistency`: a replica behind an acknowledged report would take
-the draft that answers it for one whose report is gone.
-The steps and the census count reports with `select_sequential_consistency`: on a replica
-that has not fetched an acknowledged report, a count of zero would skip the step's
-mutation and record no residue.
-Under the Postgres authority the step `pg_reports.delete`
+names who wrote those words, since later versions carry them forward under another writer,
+such as a maintainer who only links a related report. A resolution the server checked
+stays: a target's revision number, and a reference with the revision read at it. A
+reference is an address, as `target_key` is: it holds none of the item's text and stays
+when the item it names is deleted or erased. A `memory` reference names a row stored under
+no user. A `document` or `shared` reference can name a document a user wrote or a shared
+copy promoted from a user's row, and that user's erasure removes the item and keeps the
+address. What a reference's author wrote beside it is the `reason`, which is cleared. A
+declined removal request's action holds the decliner's words as `reason` does: the scrub
+keeps its kind, `declined`, and clears the words. The reporter's words stay
+(`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A removal
+request leaves with its requester's erasure, as every report they filed does, and the note
+of one a speaker erasure resolves is replaced as it resolves. A namespace erasure deletes
+the namespace's reports. The residue census counts both scopes. A drafted answer to a
+report leaves with it: the review queue's step, which runs after the reports are deleted,
+deletes a draft that waits and blanks the text of a decided one whose report no longer
+exists, and the census counts one that stayed ([redaction and
+erasure](curator.md#redaction-and-erasure)). Both read the reports for it with
+`select_sequential_consistency`: a replica behind an acknowledged report would take the
+draft that answers it for one whose report is gone. Under the Postgres authority the step
+reads them from the reports' Postgres table, on its own connection. The steps and the
+census count reports with `select_sequential_consistency`: on a replica that has not
+fetched an acknowledged report, a count of zero would skip the step's mutation and record
+no residue. Under the Postgres authority the step `pg_reports.delete`
 (`server/erasure/store/steps_pg.py`) does the same to the reports' Postgres table after the
 ClickHouse step, a page per transaction that holds the org's report lock
 (`pg.REPORTS_LOCK_KEY`) alone; a caller of the table's writes
 (`server/knowledge/store/pg_reports.py`) must hold it shared. A page stops at
 `pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, so such a
-writer waits for one bounded page.
-A user's pages read only the reports that name the user, through the GIN index on
-`person_keys`: `<org>/<name>` for the reporter, the user id, the assignee, `reason_by` and
-`written_by`, lower-cased, which every write of a row sets. A cleared report keeps its
-version. No op writes the Postgres table yet, so the step finds no row there.
-Deleting a memory, a document or a source deletes no report: a report copies nothing from
-its target, which then reads as gone, so only the reporter reads the report's words. A
-reference to the deleted item stays too: its kind, key, agent and revision are served as
-stored, since nothing reads the item again.
+writer waits for one bounded page. A user's pages read only the reports that name the user,
+through the GIN index on `person_keys`: `<org>/<name>` for the reporter, the user id, the
+assignee, `reason_by` and `written_by`, lower-cased, which every write of a row sets. A
+cleared report keeps its version, so a writer builds its change from a head it read after
+it started, never from an earlier read, which the version would not show stale. The
+ClickHouse steps take no write fence under that authority: no build writes the ClickHouse
+table there, so the rows they reach are the frozen ones the first boot copied. Deleting a
+memory, a document or a source deletes no report: a report copies nothing from its target,
+which then reads as gone, so only the reporter reads the report's words. A reference to the
+deleted item stays too: its kind, key, agent and revision are served as stored, since
+nothing reads the item again.
 
 Each write takes the org's durable write fence (`writer_lease_name` in
 `server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,
@@ -829,6 +866,16 @@ assignee, the author of a reason the write carries forward or the writing mainta
 submit, update and evidence answer 409 `ERASURE_RUNNING`. An insert whose outcome is
 unknown, a cancelled send included, keeps the fence until its send bound passes, so an
 erasure step never runs before a version that may still land.
+
+Under the Postgres authority a write takes no fence. It runs in one transaction that takes
+the org's report lock shared, reads the erasure ledger on its connection with the same
+rule, and writes (`record_writes.committed`), so it sends Postgres statements alone while
+it holds the lock. A wait for the lock, or for a head another write holds, past
+`pg_commit_lock_timeout_ms` answers 503 with a retry. While a user erasure is open the
+check needs the spellings of the people the write names, a ClickHouse read of the
+directory: the first transaction rolls back with nothing written, the spellings are read
+with no transaction open, and a second transaction decides from them. A directory that
+cannot be read answers 409 as an erasure does.
 
 ## Rolling upgrades
 
