@@ -1552,6 +1552,22 @@ def test_the_placeholder_address_sends_no_request(wire, capsys, monkeypatch) -> 
     assert wire.seen == []
 
 
+def test_an_address_with_a_credential_sends_no_request(wire, capsys, monkeypatch) -> None:
+    """Fails when `loom call`, given a server address that holds a `user:password@`, sends
+    a request, or ends other than with exit code 1 and the client's refusal."""
+
+    def no_network(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a request was sent")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_network)
+    monkeypatch.setattr("socket.socket.connect", no_network)
+    given = ["--server", "https://ci:made-up@loom.example"]
+    refusal = "loom call: Transport: base_url must be an http(s) URL without user:password@\n"
+    assert cli.main(["call", "memory.search", "query=x", *given]) == 1
+    assert capsys.readouterr() == ("", refusal)
+    assert wire.seen == []
+
+
 def test_shell_command_keeps_a_line_feed_and_printed_command_escapes_it() -> None:
     """Fails when the exact text loses a line feed of a caller's word, or when the
     terminal line prints one: a stored key could then start a second line."""

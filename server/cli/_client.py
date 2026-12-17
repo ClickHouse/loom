@@ -7,8 +7,8 @@ number of calls that carried it (`run_notes`, `count_notes`); and a command line
 for the person to run next (`printed_command`, `session_words`, `sdk_words`,
 `login_words`), a server address as a line shows it (`server_shown`, `server_stored`),
 the refusal of a placeholder left as a value (`placeholder_left`) and of a value that is
-no address a request goes to (`address_refusal`), and the one opener of their requests,
-which follows no redirect (`open_request`)."""
+no address a request goes to (`address_refusal`, `require_address`), and the one opener of
+their requests, which follows no redirect (`open_request`)."""
 
 from __future__ import annotations
 
@@ -256,6 +256,16 @@ def _sendable(found: tuple[str, str]) -> tuple[str, str]:
         print(refusal, file=sys.stderr)
         raise SystemExit(1)
     return found
+
+
+def require_address(address: str) -> None:
+    """Exit 1 with the line of `address_refusal` for an address it refuses. A command
+    that sends through an HTTP client of its own calls it with the server it resolved,
+    before it builds the client."""
+    refusal = address_refusal(address)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        raise SystemExit(1)
 
 
 # ---- the `loom login` session ---------------------------------------------------
@@ -713,7 +723,7 @@ def option(flag: str, value: str) -> list[str]:
     return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
 
 
-def http_address(url: str) -> bool:
+def _parses(url: str) -> bool:
     """Whether `url` parses as an http(s) URL with a host."""
     import httpx
 
@@ -722,6 +732,13 @@ def http_address(url: str) -> bool:
     except httpx.InvalidURL:
         return False
     return parsed.scheme in ("http", "https") and bool(parsed.host)
+
+
+def http_address(url: str) -> bool:
+    """Whether a request goes to `url`: it parses as an http(s) URL with a host and
+    holds no `@` anywhere. The `@` is looked for in the text, so the answer is the same
+    whatever a sender's library reads as the `user:password@` of an address."""
+    return "@" not in url and _parses(url)
 
 
 def server_shown(server: str) -> str:
@@ -734,7 +751,7 @@ def server_shown(server: str) -> str:
     that is no `http` or `https` address with a host and holds `@`, `?` or `#`."""
     if not any(mark in server for mark in _CREDENTIAL_MARKS):
         return server
-    if not http_address(server):
+    if not _parses(server):
         return SERVER_PLACEHOLDER
     import httpx
 
@@ -745,12 +762,19 @@ def server_shown(server: str) -> str:
 def address_refusal(address: str) -> str:
     """The line that refuses `address` as where a request goes: it names the address as
     `server_shown` shows it, on one line. '' for an `http` or `https` address with a
-    host. A sender asks it before it builds a request, and for an address it refuses
-    builds and sends none: the standard library also opens an `ftp:` or `file:` address,
-    and its error for a value it cannot open quotes part of the value."""
+    host that holds no `@` (`http_address`). An `http` or `https` address with a host
+    that holds one is refused with how to write it: without `user:password@`, and an
+    `@` of its path as `%40` when the address cannot be shown. A sender asks it before
+    it builds a request, and for an address it refuses builds and sends none: the
+    standard library also opens an `ftp:` or `file:` address, and its error for a value
+    it cannot open quotes part of the value."""
     if http_address(address):
         return ""
-    return f"{_shown(server_shown(address))} is not an http or https address with a host"
+    shown = server_shown(address)
+    if not _parses(address):
+        return f"{_shown(shown)} is not an http or https address with a host"
+    escaped = "; an @ in its path is written %40" if shown == SERVER_PLACEHOLDER else ""
+    return f"{_shown(shown)}: give the server's address alone, without user:password@{escaped}"
 
 
 # What a line says in place of a transport's reason for no answer, beside an address
@@ -1077,7 +1101,8 @@ def open_request(req: urllib.request.Request, timeout: float) -> Any:
     this package sends through the standard library is opened here, so a token goes
     nowhere but the address the command resolved. A request whose address
     `address_refusal` refuses is not opened: the opener's other handlers read a `file:`,
-    `ftp:` or `data:` address."""
+    `ftp:` or `data:` address, and no name is looked up for an address that holds an
+    `@`."""
     if refusal := address_refusal(req.full_url):
         raise urllib.error.URLError(refusal)
     return _opener().open(req, timeout=timeout)

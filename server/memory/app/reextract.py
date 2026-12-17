@@ -152,9 +152,11 @@ async def replay(
     answered: Callable[[object], None] | None = None,
 ) -> Report:
     """POST every session's request to `base_url`. One failure fails that
-    session only (counted, named); the rest continue. `answered` is called with the
-    JSON body of each answer below 400, for a caller that reports what the answers
-    carry; an answer's body is read only for it, and never fails the session."""
+    session only (counted, named); the rest continue. A call answered with a status
+    outside 2xx failed: a redirect is not followed, and nothing was written at the
+    address given. `answered` is called with the JSON body of each 2xx answer, for a
+    caller that reports what the answers carry; an answer's body is read only for it,
+    and never fails the session."""
     log = log or (lambda s: print(s, file=sys.stderr, flush=True))
     rep = Report()
     sem = asyncio.Semaphore(max(1, concurrency))
@@ -183,14 +185,15 @@ async def replay(
                         # not a setting: the CLI waits on the server's synchronous replay
                         timeout=600,
                     )
-                if r.status_code >= 400:
+                done = 200 <= r.status_code < 300
+                if not done:
                     rep.failed += 1
                     rep.errors.append(f"{s.session_id}: HTTP {r.status_code} {r.text[:160]}")
             except Exception as e:  # noqa: BLE001 — one session, not the replay
                 rep.failed += 1
                 rep.errors.append(f"{s.session_id}: {type(e).__name__}: {e}")
             else:
-                if answered is not None and r.status_code < 400:
+                if answered is not None and done:
                     _hand_over(r, answered)
 
     if client is not None:

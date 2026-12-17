@@ -2,10 +2,11 @@
 
 A message, a repr, a printed line and a printed command that name a server show its
 address through `server_shown`: without any `user:password@`, query or fragment, where
-a credential can ride. `sendable` is the check a transport makes of its base address,
-and `op_path` the check a call by name makes of its op name. The refusal of a value
-that is no op name repeats it only as `op_name_shown` shows it, and the refusal of a
-route that is no path on the server only as `path_shown` does.
+a credential can ride. `sendable` is the check a transport makes of its base address:
+an `http` or `https` URL with a host that holds no `@`. `op_path` is the check a call
+by name makes of its op name. The refusal of a value that is no op name repeats it
+only as `op_name_shown` shows it, and the refusal of a route that is no path on the
+server only as `path_shown` does.
 
 The module imports no other module of the package, so the transport, the sign-in and
 the command line read the one rule.
@@ -39,13 +40,20 @@ _MAX_OP_NAME_SHOWN = 64
 _OP_NAME_SHOWN = re.compile(rf"[\x20-\x7e]{{1,{_MAX_OP_NAME_SHOWN}}}")
 
 
-def sendable(url: str) -> bool:
+def parses(url: str) -> bool:
     """Whether `url` parses as an http(s) URL with a host."""
     try:
         parsed = httpx.URL(url)
     except httpx.InvalidURL:
         return False
     return parsed.scheme in ("http", "https") and bool(parsed.host)
+
+
+def sendable(url: str) -> bool:
+    """Whether a request goes to `url`: it parses as an http(s) URL with a host and
+    holds no `@` anywhere. The `@` is looked for in the text, so the answer is the same
+    whatever a sender's library reads as the `user:password@` of an address."""
+    return "@" not in url and parses(url)
 
 
 def server_shown(server: str) -> str:
@@ -60,7 +68,7 @@ def server_shown(server: str) -> str:
     `@`, `?` or `#`."""
     if not any(mark in server for mark in _CREDENTIAL_MARKS):
         return server
-    if not sendable(server):
+    if not parses(server):
         return SERVER_PLACEHOLDER
     shown = str(httpx.URL(server).copy_with(userinfo=b"")) if "@" in server else server
     if "@" in shown:

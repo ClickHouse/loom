@@ -21,6 +21,7 @@ from server.cli._client import (
     print_notes,
     refused_for_agent,
     renewed,
+    require_address,
     run_notes,
     server_shown,
 )
@@ -62,6 +63,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     import httpx
 
     token, source = connect(args)
+    require_address(args.server_url)
     if refused_for_agent(source):
         return 2
     headers = {"Content-Type": "application/json"}

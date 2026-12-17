@@ -18,6 +18,7 @@ from server.cli._client import (
     count_notes,
     error_line,
     refused_for_agent,
+    require_address,
     resolve_token,
     run_notes,
     session_words,
@@ -796,6 +797,7 @@ def _make_http_writer(
 ) -> tuple[Any, Any]:
     import httpx
 
+    require_address(base_url)
     token, source = resolve_token(args.token)
     if refused_for_agent(source):
         raise SystemExit(2)

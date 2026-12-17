@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import argparse
 import ast
-import http.client
 import json
 import os
 import re
 import shlex
 import socket
+import urllib.error
+import urllib.request
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
@@ -32,6 +33,7 @@ from server.cli import (
     app,
     code_backfill,
     code_maintenance,
+    import_recall,
     knowledge_source,
     login,
     okf,
@@ -849,29 +851,16 @@ _UNANSWERED = {
 }
 
 
-@pytest.mark.parametrize("port", ["", ":8443"], ids=["no request", "no such name"])
+@pytest.mark.parametrize("port", ["", ":8443"], ids=["no port", "a port"])
 @pytest.mark.parametrize("command", _UNANSWERED)
 def test_a_command_that_gets_no_answer_prints_no_part_of_a_credential(
-    command: str,
-    port: str,
-    home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    command: str, port: str, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a command given a server address that holds a `user:password@` prints
-    part of it beside the address it shows, or ends in an exception that holds it.
-
-    The request goes through the real transport, in the two ways the standard library
-    gives no answer for such an address: it builds no request and opens no connection
-    (the fixture fails the case if one is opened), or it asks for the address of a name
-    that has none."""
+    """Fails when a command given a server address that holds a `user:password@` looks
+    up a name or opens a connection (the fixture fails the case if one is asked for),
+    prints part of the credential beside the address it shows, or ends in an exception
+    that holds it."""
     (home / "chat.md").write_text("# user\nhello\n")
-    if port:
-
-        def no_such_name(*args: Any, **kwargs: Any) -> Any:
-            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
-
-        monkeypatch.setattr(socket, "create_connection", no_such_name)
     code = _exit_code([*_UNANSWERED[command], f"{_CREDENTIAL}{port}"])
     out = capsys.readouterr()
     assert isinstance(code, int) and code != 0
@@ -880,8 +869,28 @@ def test_a_command_that_gets_no_answer_prints_no_part_of_a_credential(
         # The line names the server, and says why it gives no reason.
         assert f"reach https://loom.example{port}" in out.err
         assert _client.REASON_NOT_SHOWN in out.err
-    elif not port:
-        assert http.client.InvalidURL.__name__ in out.err
+    else:
+        assert f"https://loom.example{port}" in out.err and _ALONE in out.err
+
+
+# Addresses that parse as `http` or `https` with a host and hold an `@`, each with what
+# a line shows of it.
+_WITH_AT = {
+    "https://robot:s3cret@loom.example": "https://loom.example",
+    "https://s3cret@loom.example": "https://loom.example",
+    "https://robot:s3cret@loom.example:8443": "https://loom.example:8443",
+    "http://robot:s3cret@loom.example/base": "http://loom.example/base",
+    "https://@loom.example": "https://loom.example",
+    "https://loom.example/a@b": "<server-url>",
+}
+_ALONE = "give the server's address alone, without user:password@"
+_PATH_AT = "; an @ in its path is written %40"
+
+
+def _at_refusal(address: str) -> str:
+    """The line that refuses `address`, one of `_WITH_AT`."""
+    shown = _WITH_AT[address]
+    return f"{shown}: {_ALONE}" + (_PATH_AT if shown == "<server-url>" else "")
 
 
 # Values that are no `http` or `https` address with a host: no scheme, a text before an
@@ -933,7 +942,7 @@ def test_the_senders_of_a_transcript_send_nothing_to_a_value_that_is_no_http_add
     turn = _ingest_http.post_turn(
         address, headers, {}, use_import=False, thread_id="t", index=0, written=0
     )
-    assert turn == (7, {})
+    assert turn == (7, {}, False)
     out = capsys.readouterr()
     assert (out.out, out.err) == ("", f"ERROR: thread t turn 0: {refusal}\n")
 
@@ -946,7 +955,9 @@ def test_the_senders_of_a_transcript_send_nothing_to_a_value_that_is_no_http_add
         "http://[::1]:7777",
         "ftp://loom.example",
         "file:///tmp/x",
-        "https://robot:s3cret@loom.example",
+        *_WITH_AT,
+        "https://loom.example/base?a=@b",
+        "https://loom.example/base#a@b",
         "http://loom.example:port",
         "//loom.example",
         "",
@@ -955,13 +966,139 @@ def test_the_senders_of_a_transcript_send_nothing_to_a_value_that_is_no_http_add
 def test_the_address_a_sender_takes_is_the_one_the_sdk_transport_takes(address: str) -> None:
     """Fails when this package, which installs without the SDK and so holds the rule
     itself, takes an address the SDK's transport refuses or refuses one it takes, when
-    the refusal is not empty exactly for an address the rule takes, or when a refusal
-    holds part of a credential."""
+    either takes an address that holds an `@`, when the refusal is not empty exactly for
+    an address the rule takes, when a refusal holds part of a credential, or when either
+    package shows an address otherwise than the other."""
     taken = _client.http_address(address)
     refusal = _client.address_refusal(address)
     assert taken == _address.sendable(address)
+    assert not (taken and "@" in address)
     assert (refusal == "") == taken
     assert "robot" not in refusal and "s3cret" not in refusal
+    assert _client.server_shown(address) == _address.server_shown(address)
+
+
+@pytest.mark.parametrize("address", _WITH_AT)
+def test_an_address_that_holds_an_at_is_refused_and_shown_without_its_credential(
+    address: str,
+) -> None:
+    """Fails when the refusal of an `http` or `https` address with a host that holds an
+    `@` is another line than the one that says how to write the address, or when a line
+    shows such an address otherwise than without its `user:password@`."""
+    assert _client.server_shown(address) == _WITH_AT[address]
+    assert _client.address_refusal(address) == _at_refusal(address)
+
+
+@pytest.mark.parametrize(
+    "address", ["https://loom.example/base?a=@b", "https://loom.example/x#a@b"]
+)
+def test_an_at_in_a_query_or_a_fragment_is_refused_as_one_in_a_path(address: str) -> None:
+    """Fails when an address whose query or fragment holds an `@` is taken, or refused
+    without the sentence on how an `@` in a path is written."""
+    assert _client.address_refusal(address) == f"<server-url>: {_ALONE}{_PATH_AT}"
+
+
+@pytest.mark.parametrize("address", _WITH_AT)
+def test_the_senders_send_nothing_to_an_address_that_holds_an_at(
+    address: str, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a sender through the standard library, given an address that holds an
+    `@`, looks up a name or opens a connection (the fixture fails the case if one is
+    asked for), hands the address to the library, or answers other than with the
+    refusal and the code of a call that was not sent."""
+    refusal = _at_refusal(address)
+    assert _client.get_json(address, "made-up-token") == (0, {"detail": refusal})
+    assert _client.post_json(address, {}, "made-up-token") == (0, {"detail": refusal})
+    with pytest.raises(urllib.error.URLError) as unopened:
+        _client.open_request(urllib.request.Request(address), 1.0)
+    assert unopened.value.reason == refusal
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer made-up-token"}
+    reply = _ingest_http.post_op(address, headers, "run.list", {}, timeout=1)
+    assert reply == _ingest_http.OpReply(0, {}, refusal, 7)
+    turn = _ingest_http.post_turn(
+        address, headers, {}, use_import=False, thread_id="t", index=0, written=0
+    )
+    assert turn == (7, {}, False)
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("", f"ERROR: thread t turn 0: {refusal}\n")
+    assert "robot" not in refusal and "s3cret" not in refusal
+
+
+# Commands that send through an HTTP client of their own, less the address.
+_OWN_CLIENT = {
+    "memory-search": ["memory-search", "--namespace", "docs", "--query", "x", "--token", "t"]
+    + ["--server-url"],
+    "export-okf": ["export-okf", "--namespace", "docs", "--out", "bundle", "--token", "t"]
+    + ["--server-url"],
+    "import-okf": ["import-okf", "bundle", "--namespace", "docs", "--no-lint", "--token", "t"]
+    + ["--server-url"],
+    "reextract": ["reextract", "--org", "acme", "--namespace", "docs", "--into", "docs-2"]
+    + ["--token", "t", "--base-url"],
+}
+
+
+def _own_client_code(command: str, address: str, home: Path) -> Any:
+    """What `command`, given `address` as its server, exits with. `import-recall` and
+    `import-brain` reach a server through one function, which is called as they call it."""
+    (home / "bundle").mkdir()
+    if command != "import-recall":
+        return _exit_code([*_OWN_CLIENT[command], address])
+    try:
+        import_recall._make_http_writer(argparse.Namespace(token="t"), address, timeout_s=1.0)
+    except SystemExit as stop:
+        return stop.code
+    return "a writer was built"
+
+
+@pytest.mark.parametrize(
+    ("address", "refusal"),
+    [
+        (_CREDENTIAL, f"https://loom.example: {_ALONE}"),
+        ("loom.example/base", f"loom.example/base {_NOT_AN_ADDRESS}"),
+    ],
+    ids=["a user and a password", "no scheme"],
+)
+@pytest.mark.parametrize("command", [*_OWN_CLIENT, "import-recall"])
+def test_a_command_with_its_own_http_client_builds_none_for_a_refused_address(
+    command: str,
+    address: str,
+    refusal: str,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a command that sends through an HTTP client of its own, given a server
+    address the rule refuses, builds a client, opens a connection (the fixture fails the
+    case if one is asked for), or ends other than with exit code 1 and the refusal alone
+    on standard error."""
+
+    def no_client(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the command built an HTTP client")
+
+    for name in ("AsyncClient", "Client", "get", "post"):
+        monkeypatch.setattr(httpx, name, no_client)
+    code = _own_client_code(command, address, home)
+    out = capsys.readouterr()
+    assert (code, out.out, out.err) == (1, "", f"{refusal}\n")
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["loom.example/base", "ftp://loom.example", "http://loom.example/a b", _CREDENTIAL],
+    ids=["no scheme", "another scheme", "no request the library builds", "a credential"],
+)
+def test_an_import_that_built_no_request_prints_no_undo_line(
+    address: str, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `ingest-transcript --file`, given an address no request is built
+    from, prints the `undo:` line of a batch no turn of which can have been stored, or
+    ends other than with exit code 7 and its one error line."""
+    (home / "chat.md").write_text("# user\nhello\n")
+    code = _exit_code([*_UNANSWERED["ingest-transcript"], address])
+    out = capsys.readouterr()
+    assert (code, out.out) == (7, "")
+    lines = out.err.splitlines()
+    assert len(lines) == 1 and lines[0].startswith("ERROR: thread ")
 
 
 def test_a_refused_address_is_named_on_one_line() -> None:

@@ -55,6 +55,7 @@ from server.cli._client import (
     not_signed_in,
     refused_for_agent,
     renewed,
+    require_address,
     run_notes,
     sdk_words,
 )
@@ -100,8 +101,9 @@ _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 
 def _resolve_token(args: argparse.Namespace) -> str:
     """The token `connect` resolved, with `args.server_url` set to its server; exit 2
-    without one."""
+    without one, and exit 1 for a server `address_refusal` refuses."""
     token, source = connect(args)
+    require_address(args.server_url)
     if refused_for_agent(source):
         sys.exit(2)
     if not token:

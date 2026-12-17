@@ -139,7 +139,29 @@ def test_replay_posts_every_session_and_a_failure_fails_only_that_session() -> N
     )
 
 
-def test_replay_hands_each_answer_below_400_to_the_callback() -> None:
+@pytest.mark.parametrize("status", [302, 307])
+def test_replay_counts_a_redirect_answer_as_a_failed_session(status: int) -> None:
+    """Fails when `replay` counts a call answered with a redirect as done, or hands its
+    body to the callback: nothing was written for the session at the address given."""
+    sessions = sessions_from_rows([_row("a", 0, "x", datetime(2023, 5, 7))])
+    got: list[object] = []
+    rep = asyncio.run(
+        replay(
+            sessions,
+            base_url="http://x",
+            token="tok",
+            org="o",
+            into="dst",
+            client=_Client(answers={"a": _Resp(status, body={"stored": True})}),
+            log=lambda s: None,
+            answered=got.append,
+        )
+    )
+    assert rep.failed == 1 and rep.errors[0].startswith(f"a: HTTP {status}")
+    assert got == []
+
+
+def test_replay_hands_each_2xx_answer_to_the_callback() -> None:
     """Fails when `replay` drops the body of an answered call, hands over the body of a
     failure, counts a session as failed because its answer is not JSON, or reads a body
     when no caller asked for it."""
