@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
   collapseMemoryDuplicates,
+  getMemoryById,
   listDocumentDuplicates,
   listMemoryDuplicates,
   repairOrphanDuplicates,
@@ -13,7 +14,9 @@ import {
   type DocumentDuplicateCluster,
   type MemoryDuplicateCluster,
   type MemoryDuplicateDecision,
+  type MemoryById,
 } from "../../api";
+import { formatValue, SENSITIVE_READ_BY_KEY, truncate } from "../../lib/format";
 import { useIdentity } from "../../lib/state";
 import { deleteAdds, restingNow } from "../../lib/upstream";
 import { useRestingOn } from "../../lib/useRestingOn";
@@ -187,40 +190,132 @@ function MemoryCluster({
         </p>
         <ul className="mt-2 space-y-2">
           {cluster.duplicates.map((d) => (
-            <li key={d.memory_id} className="flex items-center gap-2">
-              <span className="font-mono text-xs min-w-0 flex-1 truncate">{d.memory_key}</span>
-              <span className="text-xs text-text-muted">{d.agent}</span>
-              <Button
-                type="secondary"
-                htmlType="button"
-                disabled={busy}
-                aria-label={`Keep both: ${d.memory_key}`}
-                onClick={() => void decide(d.memory_id, d.memory_key, "keep_both")}
-              >
-                Keep both
-              </Button>
-              <RowMenu
-                name={d.memory_key}
-                items={[
-                  {
-                    label: `Keep this one, delete ${cluster.canonical_key}`,
-                    disabled: busy,
-                    danger: true,
-                    onSelect: () => void decide(d.memory_id, d.memory_key, "keep_duplicate"),
-                  },
-                  {
-                    label: `Keep ${cluster.canonical_key}, delete this one`,
-                    disabled: busy,
-                    danger: true,
-                    onSelect: () => void decide(d.memory_id, d.memory_key, "keep_canonical"),
-                  },
-                ]}
-              />
-            </li>
+            <DuplicateRow key={d.memory_id} scope={scope} cluster={cluster} duplicate={d} busy={busy} decide={decide} />
           ))}
         </ul>
       </Panel>
     </li>
+  );
+}
+
+/** One duplicate of a pair: its key and agent, its text beside the canonical's once a person
+ *  opens the comparison, and the decisions on the pair. */
+function DuplicateRow({
+  scope,
+  cluster,
+  duplicate: d,
+  busy,
+  decide,
+}: {
+  scope: Scope;
+  cluster: MemoryDuplicateCluster;
+  duplicate: MemoryDuplicateCluster["duplicates"][number];
+  busy: boolean;
+  decide: (duplicateId: string, duplicateKey: string, decision: MemoryDuplicateDecision) => Promise<void>;
+}) {
+  const [comparing, setComparing] = useState(false);
+  const texts = useId();
+  return (
+    <li>
+      <div className="flex items-center gap-2">
+        <span className="font-mono text-xs min-w-0 flex-1 truncate">{d.memory_key}</span>
+        <span className="text-xs text-text-muted">{d.agent}</span>
+        <Button
+          type="empty"
+          htmlType="button"
+          aria-expanded={comparing}
+          aria-controls={comparing ? texts : undefined}
+          aria-label={`Compare texts: ${d.memory_key}`}
+          onClick={() => setComparing(!comparing)}
+        >
+          Compare
+        </Button>
+        <Button
+          type="secondary"
+          htmlType="button"
+          disabled={busy}
+          aria-label={`Keep both: ${d.memory_key}`}
+          onClick={() => void decide(d.memory_id, d.memory_key, "keep_both")}
+        >
+          Keep both
+        </Button>
+        <RowMenu
+          name={d.memory_key}
+          items={[
+            {
+              label: `Keep this one, delete ${cluster.canonical_key}`,
+              disabled: busy,
+              danger: true,
+              onSelect: () => void decide(d.memory_id, d.memory_key, "keep_duplicate"),
+            },
+            {
+              label: `Keep ${cluster.canonical_key}, delete this one`,
+              disabled: busy,
+              danger: true,
+              onSelect: () => void decide(d.memory_id, d.memory_key, "keep_canonical"),
+            },
+          ]}
+        />
+      </div>
+      {comparing && (
+        <div id={texts} className="mt-2 grid gap-2 sm:grid-cols-2">
+          <MemoryText
+            org={scope.org}
+            memoryId={cluster.canonical_id}
+            memKey={cluster.canonical_key}
+            label="Canonical"
+          />
+          <MemoryText org={scope.org} memoryId={d.memory_id} memKey={d.memory_key} label="Duplicate" />
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** The most characters of a memory's text the comparison shows. */
+const COMPARED_CHARS = 600;
+
+/** One memory of a pair as a person compares it, read by id when the comparison opens: the
+ *  list answers keys only. A high row's text is not read here, as on a conflict's card. */
+function MemoryText({
+  org,
+  memoryId,
+  memKey,
+  label,
+}: {
+  org: string;
+  memoryId: string;
+  memKey: string;
+  label: string;
+}) {
+  const [read, setRead] = useState<{ row: MemoryById | null } | "failed" | null>(null);
+  useAbortableEffect(
+    (signal, live) => {
+      getMemoryById(org, memoryId, { signal, omit_high_value: true })
+        .then((r) => live() && setRead({ row: r.found ? r : null }))
+        .catch(() => live() && setRead("failed"));
+    },
+    [org, memoryId],
+  );
+  const row = read !== null && read !== "failed" ? read.row : null;
+  return (
+    <Panel tone="surface-2" padding="sm">
+      <div className="text-xs text-text-muted">{label}</div>
+      <div className="mb-1 truncate font-mono text-xs">{memKey}</div>
+      {read === null ? (
+        <Loading label={`Reading ${memKey}`} layout="inline" />
+      ) : read === "failed" ? (
+        <p className="m-0 text-sm text-text-muted">The text could not be read.</p>
+      ) : row === null ? (
+        <p className="m-0 text-sm text-text-muted">This memory is no longer there.</p>
+      ) : row.sensitivity === "high" ? (
+        <p className="m-0 text-sm text-text-muted">{SENSITIVE_READ_BY_KEY}</p>
+      ) : (
+        <p className="m-0 whitespace-pre-wrap break-words text-sm">
+          {truncate(formatValue(row.value), COMPARED_CHARS)}
+        </p>
+      )}
+    </Panel>
   );
 }
 

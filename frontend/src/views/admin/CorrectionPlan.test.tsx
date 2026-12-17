@@ -442,7 +442,7 @@ describe("A correction's plan", () => {
     await userEvent.click(accept());
     expect(await screen.findByText("Published 9f8e7d6c5b4a")).toBeInTheDocument();
     expect(screen.getByText("Refused: PRECONDITION_FAILED")).toBeInTheDocument();
-    // The id is the link to the report; the line reads as one sentence.
+    // The report is the link; the line reads as one sentence.
     expect(acceptLines()).toContain("Report rep-1 resolved on revision 1765432100000000123");
     expect(await screen.findByText("Partly published, 1 of 2 published")).toBeInTheDocument();
     // Still decidable: a repeat of the accept tries the refused item again, and the item
@@ -483,8 +483,9 @@ describe("A correction's plan", () => {
   });
 
   // Fails if a report a plan resolves, rests on or settled is text, opens elsewhere than
-  // that report in this namespace, or a reference no page opens, or one the server
-  // withheld, becomes a link.
+  // that report in this namespace, is linked by its whole id, or a reference no page opens,
+  // or one the server withheld, becomes a link. Opened outside the Corrections tab, no
+  // report has a name to hand: each is the head of its id.
   it("links the reports a plan resolves, rests on and settled", async () => {
     await open(
       planned({
@@ -509,19 +510,19 @@ describe("A correction's plan", () => {
     );
     const did = screen.getByText("What the accept did").nextElementSibling as HTMLElement;
     expect(linksIn(did)).toEqual([
-      ["rep-1", ...reportPage("rep-1")],
-      ["rep-2", ...reportPage("rep-2")],
+      ["Report rep-1", ...reportPage("rep-1")],
+      ["Report rep-2", ...reportPage("rep-2")],
     ]);
     expect(acceptLines()).toEqual([
       "Report rep-1 resolved on revision 1765432100000000123",
       "Report rep-2 stays open: the procedure revision is still under test",
     ]);
     expect(linksIn(planItem())).toEqual([
-      ["report:rep-4", ...reportPage("rep-4")],
-      ["report:rep-3", ...reportPage("rep-3")],
+      ["Report rep-4", ...reportPage("rep-4")],
+      ["Report rep-3", ...reportPage("rep-3")],
       ["run:run-7", "/runs", { run: "run-7", namespace: "team" }],
-      ["rep-1", ...reportPage("rep-1")],
-      ["rep-2", ...reportPage("rep-2")],
+      ["Report rep-1", ...reportPage("rep-1")],
+      ["Report rep-2", ...reportPage("rep-2")],
     ]);
     for (const text of ["memory:mem-1", "A report that is not shown to you"])
       expect(within(planItem()).getByText(text).closest("a")).toBeNull();
@@ -651,7 +652,7 @@ describe("A correction's plan", () => {
     expect(within(row).getByText(markup)).toBeInTheDocument();
     expect(within(row).getByText(`document:${markup}`)).toBeInTheDocument();
     expect(within(row).getByText("A report that is not shown to you")).toBeInTheDocument();
-    expect(within(row).getByText("rep-1")).toBeInTheDocument();
+    expect(within(row).getByText("Report rep-1")).toBeInTheDocument();
   });
 
   // Fails if a second press while the first accept runs sends a second call.

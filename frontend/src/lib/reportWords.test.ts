@@ -6,6 +6,7 @@ import {
   kindLabel,
   OPEN_STATES,
   removalAsk,
+  reportName,
   requesterOutcome,
   STATE_LABEL,
   stateLabel,
@@ -37,6 +38,22 @@ describe("the report words", () => {
     expect(Object.keys(STATE_LABEL).map(stateTone)).toEqual(["info", "info", "warning", "neutral", "neutral"]);
     expect(stateTone("escalated")).toBe("neutral");
     expect(OPEN_STATES).toEqual(["open", "taken", "needs_evidence"]);
+  });
+});
+
+describe("a report where another surface names it", () => {
+  // Fails when a report is named by anything but its kind and the item its row names, or a
+  // report with no target, or about a document the caller may not know of, names an item.
+  it("says its kind and its item", () => {
+    const row = { kind: "incorrect" as const, target_kind: "memory" as const, target_key: "policy/refund-window" };
+    expect(reportName(row)).toBe("Incorrect: policy/refund-window");
+    expect(reportName({ kind: "missing", target_kind: "", target_key: "" })).toBe("Missing");
+    expect(reportName({ kind: "outdated", target_kind: "document", target_key: "" })).toBe(
+      "Outdated: A document that is not shown to you",
+    );
+    expect(
+      reportName({ kind: "remove", target_kind: "document", target_key: "slack://c/1", remove_what: "item" }),
+    ).toBe("Removal request: remove this thread · slack://c/1");
   });
 });
 

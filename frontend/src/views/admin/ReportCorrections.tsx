@@ -13,7 +13,6 @@ import {
   newestShown,
   NO_CORRECTION,
   NO_CORRECTION_OF_MINE,
-  openCorrectionLabel,
 } from "../../lib/reportWords";
 import { useOpReason } from "../../lib/useOpReason";
 
@@ -83,8 +82,8 @@ export interface ReportCorrectionsProps {
 
 /**
  * The Corrections section of an opened report: one line a correction, in the order served,
- * its id as the link to it on the Corrections tab, where it stands and when it last
- * changed. A list the server cut says so beside the link to that tab filtered to the
+ * where it stands as the link to it on the Corrections tab, its attempt after the first and
+ * when it last changed. Every line is about the report the dialog shows. A list the server cut says so beside the link to that tab filtered to the
  * report. A failed read says so with Retry and never reads as none; a caller below the
  * list's role reads the role it takes.
  */
@@ -125,14 +124,14 @@ export function ReportCorrections({ namespace, reportId, read, onRetry }: Report
             {read.rows.map((row) => (
               <li key={row.correction_id} className="flex flex-wrap items-baseline gap-x-2">
                 <PageLink
+                  mono={false}
                   view="admin:review_queue"
                   query={{ tab: "corrections", correction: row.correction_id }}
                   namespace={namespace}
-                  label={openCorrectionLabel(row.correction_id)}
                 >
-                  {row.correction_id}
+                  {outcomeWords(row)}
                 </PageLink>
-                <span>{outcomeWords(row)}</span>
+                {row.attempt > 1 && <span>attempt {row.attempt}</span>}
                 <ListTime time={row.updated_at} />
               </li>
             ))}

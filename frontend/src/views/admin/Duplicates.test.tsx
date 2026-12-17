@@ -1,10 +1,11 @@
-import { act, cleanup, render, screen, waitFor } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { useStore } from "../../lib/state";
+import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { unlabeledControls } from "../../test/axe";
 import { DuplicatesPanel, keptAndCopies } from "./Duplicates";
 import { mergeResultWords } from "./NearDuplicateMerges";
@@ -39,6 +40,17 @@ vi.mock("../../api", async (importOriginal) => {
       ],
     })),
     listMemoryAgents: vi.fn(async () => ["claude-code", "-"]),
+    getMemoryById: vi.fn(async (_org: string, memoryId: string) => ({
+      found: true,
+      memory_id: memoryId,
+      namespace: "team",
+      memory_key: memoryId === "c1" ? "home_city" : "user_city",
+      value: memoryId === "c1" ? "Lives in Berlin" : "The user lives in Berlin, Germany",
+      version: 1,
+      pinned: false,
+      created_at: null,
+      sensitivity: "",
+    })),
     resolveMemoryDuplicate: vi.fn(async () => ({})),
     retireDocumentDuplicate: vi.fn(async () => ({})),
     collapseMemoryDuplicates: vi.fn(async (_id: unknown, dry: boolean) => ({
@@ -94,6 +106,62 @@ describe("DuplicatesPanel", () => {
         "keep_both",
       ),
     );
+  });
+
+  // Fails if a pair shows only its keys, reads the texts before a person asks for them, or
+  // reads them by anything but each row's id with a high row's value left out.
+  it("shows the text of both memories of a pair when the comparison opens", async () => {
+    const { container } = render(<DuplicatesPanel />);
+    const compare = await screen.findByRole("button", { name: "Compare texts: user_city" });
+    expect(compare).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Lives in Berlin")).toBeNull();
+    expect(api.getMemoryById).not.toHaveBeenCalled();
+
+    await userEvent.click(compare);
+    expect(compare).toHaveAttribute("aria-expanded", "true");
+    const texts = document.getElementById(compare.getAttribute("aria-controls") ?? "") as HTMLElement;
+    expect(await within(texts).findByText("Lives in Berlin")).toBeVisible();
+    expect(await within(texts).findByText("The user lives in Berlin, Germany")).toBeVisible();
+    expect(within(texts).getByText("Canonical")).toBeInTheDocument();
+    expect(within(texts).getByText("Duplicate")).toBeInTheDocument();
+    expect(vi.mocked(api.getMemoryById).mock.calls.map(([org, id, opts]) => [org, id, opts?.omit_high_value])).toEqual([
+      ["acme", "c1", true],
+      ["acme", "d1", true],
+    ]);
+    expect(unlabeledControls(container)).toEqual([]);
+
+    await userEvent.click(compare);
+    expect(screen.queryByText("Lives in Berlin")).toBeNull();
+  });
+
+  // Fails if a sensitive row's text is shown, or a row deleted since reads as an empty text.
+  it("keeps a sensitive row's text hidden and says when a row is gone", async () => {
+    vi.mocked(api.getMemoryById)
+      .mockResolvedValueOnce({
+        found: true,
+        memory_id: "c1",
+        namespace: "team",
+        memory_key: "home_city",
+        value: null,
+        version: 1,
+        pinned: false,
+        created_at: null,
+        sensitivity: "high",
+      })
+      .mockResolvedValueOnce({
+        found: false,
+        memory_id: "d1",
+        namespace: "",
+        memory_key: "",
+        value: null,
+        version: null,
+        pinned: false,
+        created_at: null,
+      });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Compare texts: user_city" }));
+    expect(await screen.findByText(SENSITIVE_READ_BY_KEY)).toBeVisible();
+    expect(await screen.findByText("This memory is no longer there.")).toBeVisible();
   });
 
   it("deletes a memory of the pair only after a confirmation that names it", async () => {

@@ -2787,7 +2787,9 @@ The Review queue's tabs, in tab-bar order:
   clusters as previewed, with no model call, and a cluster whose memories changed since
   the preview is skipped until it is previewed again. The preview of one agent's
   near-duplicates takes a **User**; left empty, it reads the agent's memories that belong
-  to no user.
+  to no user. **Compare** on a duplicate memory reads it and the memory it duplicates
+  (`memory.get_by_id`) and shows both texts side by side; a sensitive memory's text stays
+  hidden, as everywhere on the dashboard.
 - **Definitions**: the namespace's definitions. For every role, it lists the names whose
   definitions differ, those that need review before those marked as alternatives or
   allowed. Each name shows its definitions side by side, each with the team, product or
@@ -2916,8 +2918,8 @@ and the revision it is about,
 whether that item changed or went away since, the reporter's words, the
 [search that found nothing usable](../architecture/knowledge-reports.md#the-search-a-report-names)
 as its caller reported it when the report names one, the evidence, the
-related reports and what a maintainer decided. `/admin/review_queue?tab=reports&report=<id>`
-opens one report, and `/admin/review_queue?tab=reports&key=<target key>`, the key
+related reports, each named by its kind and item, and what a maintainer decided.
+`/admin/review_queue?tab=reports&report=<id>` opens one report, and `/admin/review_queue?tab=reports&key=<target key>`, the key
 percent-encoded, lists the reports about one memory or document. A report that does not
 exist, or that is not the caller's to read, shows one notice and no dialog.
 
@@ -2985,15 +2987,19 @@ Its dialog, **Add a suite case**, takes the **Suite**, and **Open suite** opens
 is saved until the suite's changes are published, and nothing is written to the report. A
 namespace with no suite says so and links to Regression suites. The report's dialog also
 lists the report's corrections under **Corrections**, each a link to the correction on
-the Corrections tab, with "Showing the newest 20" and **List all** when the report has
+the Corrections tab named by its result or state, with its attempt after the first, and
+"Showing the newest 20" and **List all** when the report has
 more than those, links the run of its evidence to the Runs page, and holds **Runs of
 this revision** ([Served revisions](#served-revisions)).
 
 The Corrections tab lists the namespace's [corrections](../architecture/corrections.md),
 each the record of one investigation of doubtful shared knowledge, the latest change
 first: every correction for an admin, and for anyone else the corrections they opened.
-The server decides which, and the tab names no opener. A row shows the correction's id,
-when it last changed, its state (**Open**, **Closed** or **Cancelled**, with
+The server decides which, and the tab names no opener. A row names the correction by the
+report it was opened on, its kind and item as on the Reports tab ("and 1 more" when it
+was opened on more than one), or by when it was opened when no report opened it, with its
+attempt after the first. It shows when it last changed, its state (**Open**, **Closed**
+or **Cancelled**, with
 **Interrupted** on an open one that has had no write for longer than its idle limit), its
 result, the state of its change plan, who opened it and what it cost in US dollars. A plan
 that published changes says how many ("Rejected, 1 of 3 published"). Three presets
@@ -3003,16 +3009,18 @@ ones that are no longer open. The tab reads 50 rows, and
 **Load more** reads the next 50; when a later page fails, the rows on hand stay, with the
 failure and **Retry** under them. The tab does not poll: it reads when it opens, when the
 filter changes, after a cancel and after a decision on a plan. Below `writer` the tab
-names the role it takes and reads nothing. The tab reads `knowledge.corrections.list` and,
-for an opened correction, `knowledge.corrections.get`; **Cancel correction…** and
+names the role it takes and reads nothing. The tab reads `knowledge.corrections.list`, the newest 200 reports of
+`knowledge.reports.list` once for their names (an older report is named "Report" and the
+first 12 characters of its id) and, for an opened correction, `knowledge.corrections.get`;
+**Cancel correction…** and
 **Reject plan…** call `knowledge.corrections.cancel`, and **Accept and publish** calls
 `knowledge.corrections.apply`.
 
 A row opens the correction in place of the list, and **Back to corrections** returns to
 it. `/admin/review_queue?tab=corrections&correction=<id>` opens one correction, and so does
 an address that carries `correction` and no `tab`. `for_report=<report id>` lists the
-corrections of one report, under a chip that reads "Report" and the first 12 characters
-of the id and removes the filter. The page shows:
+corrections of one report, under a chip that names the report and removes the filter.
+The page shows:
 
 - the id, the state, the result, the opener, the attempt, when it was opened and last
   changed, **Reason**, **Cancelled by** and **Run** where the correction has them, and on
@@ -3033,7 +3041,8 @@ of the id and removes the filter. The page shows:
 
 Everything the server sends is drawn as plain text, with one exception: a reference that
 names a run or a report, and the correction's own run, is a link to that run or report
-on its page. No reason, label, address, value or passage is drawn as markup, and none of
+on its page, a report named by its kind and item. No reason, label, address, value or
+passage is drawn as markup, and none of
 them is a link. A correction
 that does not exist, one that is not the caller's to read and an
 address whose `correction` is not a correction's id all read "This correction is not
