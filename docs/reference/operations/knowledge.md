@@ -1073,7 +1073,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `states` | `list[Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']]` | *(computed)* |  |
-| `kinds` | `list[Literal['missing', 'incorrect', 'outdated']]` | *(computed)* |  |
+| `kinds` | `list[Literal['missing', 'incorrect', 'outdated', 'remove']]` | *(computed)* |  |
 | `target_kind` | `Literal['', 'memory', 'document']` | `''` |  |
 | `target_key` | `str` | `''` |  |
 | `assignee` | `str` | `''` |  |
@@ -1089,6 +1089,25 @@ The namespace's report queue, newest change first: every report for an admin, th
 | `reports` | `list[KnowledgeReport]` |  |
 | `targets` | `list[KnowledgeReportTarget]` | With `group_by` target: the reported revisions, the one reported last first; `reports` is then empty. |
 | `truncated` | `bool` | True when more reports, or with `group_by` more reported revisions, match than `limit`; narrow the filters to see the rest. |
+
+## `knowledge.reports.request_removal`
+
+Ask this namespace's admins to remove a meeting or thread, or your words in it.
+
+`POST /v1/knowledge.reports.request_removal` · MCP `loom_knowledge_reports_request_removal` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `target` | `RemovalTarget` | required |  |
+| `remove_what` | `Literal['item', 'my_words']` | required | item keeps the meeting or thread out of Loom; my_words removes your words from it. |
+| `note` | `str` | `''` | An optional note for the admins. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `report_id` | `str` |  |
+| `state` | `Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']` |  |
 
 ## `knowledge.reports.submit`
 
@@ -1139,6 +1158,7 @@ A maintainer takes, releases, asks for evidence on, resolves, dismisses or reope
 | `resolution_kind` | `Literal['', 'memory', 'shared', 'document']` | `''` | For a report with no target: what holds the knowledge now, memory (a row stored under no user), shared (the namespace's shared copy) or document. |
 | `resolution_key` | `str` | `''` | With resolution_kind: the memory key, or the document's source URI. |
 | `resolution_agent` | `str` | `''` | With resolution_kind memory: the agent the row is stored under. |
+| `resolution_action` | `ResolutionActionWire \| None` | `None` | For a removal request: what was done; resolves it with no revision. |
 | `related` | `list[str]` | *(computed)* | Report ids to link. |
 | `expected_version` | `int \| None` | `None` | Refuse when the report changed since this version. |
 

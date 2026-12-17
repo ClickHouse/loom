@@ -90,6 +90,8 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "resolution_key": "",
         "resolution_agent": "",
         "search": "",
+        "resolution_action": "",
+        "remove_what": "",
         "actor": "human:alice",
         "written_by": "alice",
         "source_class": "asserted",
@@ -614,7 +616,7 @@ async def test_a_missing_report_is_resolved_by_the_fact_that_answers_it(
     its promotion the shared copy; each stores the revision the server read there."""
     org = unique_org("reportsf")
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
-    monkeypatch.setattr(reports_app, "_require_fleet", AsyncMock())
+    monkeypatch.setattr(reports_app, "require_fleet", AsyncMock())
     key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "policy/refunds"}
     first = await _missing_report(org, "No refund policy.")
     second = await _missing_report(org, "No returns policy.")
@@ -692,7 +694,7 @@ async def test_a_missing_report_is_resolved_by_the_fact_that_answers_it(
     )
     row = await reports_store.latest(org, NS, first["report_id"])
     assert row is not None
-    assert [row[c] for c in reports_app._RESOLUTION] == ["", "", "", ""]
+    assert [row[c] for c in reports_app._RESOLUTION] == ["", "", "", "", ""]
 
 
 async def test_a_reference_names_no_private_row_and_no_other_namespace(
@@ -702,7 +704,7 @@ async def test_a_reference_names_no_private_row_and_no_other_namespace(
     refused with the words and code of a key nothing holds, and writes no version."""
     org = unique_org("reportsx")
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
-    monkeypatch.setattr(reports_app, "_require_fleet", AsyncMock())
+    monkeypatch.setattr(reports_app, "require_fleet", AsyncMock())
     base = {"org": org, "agent": "cli"}
     await handle_memory_set(
         MemorySetInput(**base, namespace=NS, user_id="bob", memory_key="private", value="Bob's.")
@@ -740,7 +742,7 @@ async def test_concurrent_references_store_one_whole_reference(
     claim, and columns of two callers that a resolution is not written in one row."""
     org = unique_org("reportsk")
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
-    monkeypatch.setattr(reports_app, "_require_fleet", AsyncMock())
+    monkeypatch.setattr(reports_app, "require_fleet", AsyncMock())
     upd = await _missing_report(org, "No refund policy.")
     facts = [(f"fact/{i}", f"agent-{i % 4}") for i in range(16)]
     for memory_key, agent in facts:
@@ -828,7 +830,7 @@ async def test_a_user_erasure_keeps_a_reference_and_clears_the_words_beside_it()
     await steps_ledgers.delete_knowledge_reports_by_user(org, ["alice"])
     kept = await reports_store.latest(org, NS, "named")
     assert kept is not None
-    assert [kept[c] for c in reports_app._RESOLUTION] == ["12", "shared", "policy/refunds", ""]
+    assert [kept[c] for c in reports_app._RESOLUTION] == ["12", "shared", "policy/refunds", "", ""]
     assert (
         kept["state"],
         kept["reason"],
@@ -864,7 +866,7 @@ async def test_filing_a_report_writes_no_miss_row(monkeypatch: pytest.MonkeyPatc
 
     org = unique_org("reportsg")
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
-    monkeypatch.setattr(reports_app, "_require_fleet", AsyncMock())
+    monkeypatch.setattr(reports_app, "require_fleet", AsyncMock())
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
     miss = {"org": org, "namespace": NS, "asker": "u1", "normalized": "refund policy"}
     await get_client().insert("loom.search_misses", [miss])
@@ -992,7 +994,7 @@ async def test_many_reports_with_hits_each_make_one_bounded_match(
     statement, a longer list, a lost report or another request's mark fails."""
     org = unique_org("reportsb")
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
-    monkeypatch.setattr(reports_app, "_require_fleet", AsyncMock())
+    monkeypatch.setattr(reports_app, "require_fleet", AsyncMock())
     tag = uuid.uuid4().hex[:8]
     reports = range(32)
 

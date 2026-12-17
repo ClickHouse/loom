@@ -435,6 +435,10 @@ _SEQUENTIAL_TABLES = (
     "audit_log",
 )
 _POSTGRES_HELD = ("auth_attempts", "chunk_vector_state")
+# Under the Postgres authority also the code-link worker's: its rescans of loom.memory,
+# its first pass's read of the queue's tail, and its read of its cursors, rescan entries
+# and first-pass marker, each of which must see every row acknowledged before it.
+_SEQUENTIAL_TABLES_PG = ("memory", "memory_code_link_queue", "code_index_state")
 
 
 def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
@@ -447,7 +451,9 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     evidence read, the originals sweep's read, a skill save's compare-and-set and
     per-namespace bounds, a skill fetch's archive gate, a vector index reset, the
     state read of a write an erasure overtook or an audit verifier pass on one replica
-    can miss another's write. SharedMergeTree and one server are exact."""
+    can miss another's write; under the Postgres authority so can the code-link worker's
+    rescans and its reads of the queue's tail and of its cursors, which then leave a
+    write unlinked until it is rewritten. SharedMergeTree and one server are exact."""
     from server.core import pg
 
     # Under Postgres the sign-in limits and the vector index state live in Postgres.
@@ -459,6 +465,8 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
         "AND engine LIKE 'Replicated%') FORMAT JSONEachRow"
     )
     read = [t for t in _SEQUENTIAL_TABLES if ch_authority or t not in _POSTGRES_HELD]
+    if not ch_authority:
+        read += _SEQUENTIAL_TABLES_PG
     try:
         rows = _doctor_ch_query(settings, sql, {"db": database(), "tables": read})
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
@@ -466,10 +474,15 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     if not rows:
         return ("replica_consistency", PASS, "sequential reads see every acknowledged insert")
     tables = ", ".join(f"loom.{r['table']} ({r['total_replicas']} replicas)" for r in rows)
-    limits, vector = "", ""
+    limits, vector, worker = "", "", ""
     if ch_authority:
         limits = "a sign-in limit, "
         vector = ", a vector index reset, the state read of a write an erasure overtook"
+    else:
+        worker = (
+            "; the code-link worker's rescans and its reads of the queue's tail and of its "
+            "cursors can miss one and leave a write unlinked"
+        )
     return (
         "replica_consistency",
         WARN,
@@ -478,7 +491,7 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
         "after a restore, a knowledge head's check, an erasure's evidence read, the "
         "originals sweep's read, a skill save's compare-and-set and per-namespace bounds, "
         f"a skill fetch's archive gate{vector} or an audit verifier pass on one replica "
-        "can miss another's write. Send every Loom process to one replica.",
+        f"can miss another's write{worker}. Send every Loom process to one replica.",
     )
 
 
@@ -507,6 +520,35 @@ def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
         "migration is pending. On a ClickHouse that sets them only at creation, a table "
         "that held rows keeps its layout: a retention restamp of it runs as an ALTER UPDATE "
         "mutation, as on a server without lightweight updates, and no action is needed.",
+    )
+
+
+def _doctor_restore_backlog_check(settings: Any) -> tuple[str, str, str]:
+    """The `restore_backlog` doctor line: WARN while `loom.restore_backlog`, the scratch
+    table of a reconcile after a ClickHouse restore, is left: the run stopped before its
+    end, and the table still holds the memory rows it copied
+    (`server/memory/store/restore_backlog.py`). Only the Postgres authority creates it."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return ("restore_backlog", PASS, "no reconcile republishes on this deployment")
+    try:
+        rows = _doctor_ch_query(
+            settings,
+            "SELECT name FROM system.tables WHERE database = {db:String} "
+            "AND name = 'restore_backlog' FORMAT JSONEachRow",
+            {"db": database()},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("restore_backlog", WARN, f"could not read system.tables: {e}")
+    if not rows:
+        return ("restore_backlog", PASS, "no reconcile's scratch table is left")
+    return (
+        "restore_backlog",
+        WARN,
+        "loom.restore_backlog is left by a `loom reconcile --restored clickhouse` that did "
+        "not finish, and holds the memory rows it copied: run the reconcile again, which "
+        "drops it when it ends (a server's boot drops it too)",
     )
 
 
@@ -568,6 +610,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                 "keeper",
                 "replica_consistency",
                 "block_number_columns",
+                "restore_backlog",
                 "session_search",
             )
         ]
@@ -578,6 +621,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_keeper_check(settings),
         _doctor_replica_consistency_check(settings),
         _doctor_block_columns_check(settings),
+        _doctor_restore_backlog_check(settings),
         *_doctor_session_search_checks(),
     ]
 

@@ -6,13 +6,15 @@ every document vector index to be built again, and searches scan until each is r
 Run it with every server and worker stopped: nothing it does waits for one, and a live
 delivery worker would publish what it holds back before the erasures it predates. It
 refuses while a worker reported a pass within two workers-lease terms
-(`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`. After a
-Postgres restore it also refuses when Postgres holds a write committed after an erasure it
-would run again completed, in that erasure's scope (`_later_writes`): the promoted node of a
-failover holds what the deployment wrote on it before it stopped. After a Postgres restore
-it empties `loom.leases`, the workers election's row included: under `--allow-live` another
-process can then take the election while its holder still runs the workers, until that
-holder's next renewal finds no row (a sixth of the TTL, then the drain).
+(`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`, which it
+refuses after a ClickHouse restore: the bulk republication holds no lease an erasure
+waits on. After a Postgres restore it also refuses when Postgres holds a write committed
+after an erasure it would run again completed, in that erasure's scope (`_later_writes`):
+the promoted node of a failover holds what the deployment wrote on it before it stopped.
+After a Postgres restore it empties `loom.leases`, the workers election's row included:
+under `--allow-live` another process can then take the election while its holder still
+runs the workers, until that holder's next renewal finds no row (a sixth of the TTL, then
+the drain).
 
 `loom restore-cleanup`: after a restore of a ClickHouse-only deployment or of a Loom Lite
 directory, end the connected-account and crawl-source authority the restored copy
@@ -45,9 +47,9 @@ def _add_reconcile_parser(sub: Any) -> None:
         "reconcile",
         help="After a restore of ClickHouse or Postgres, run again in the restored store "
         "the erasures and redactions the other records past the restore point, and (after "
-        "a ClickHouse restore) publish again every revision committed after it. Every "
-        "document vector index is then built again, and searches scan until each is ready. "
-        "Stop every server and worker first. Dry run by default.",
+        "a ClickHouse restore) republish in bulk every memory revision ClickHouse may lack. "
+        "Every document vector index is then built again, and searches scan until each is "
+        "ready. Stop every server and worker first. Dry run by default.",
     )
     p.add_argument(
         "--restored",
@@ -66,10 +68,11 @@ def _add_reconcile_parser(sub: Any) -> None:
         "--allow-live",
         action="store_true",
         help="run although a worker reported a pass within two workers-lease terms "
-        "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), "
-        "where the org stop wait does not cover this command's publishes. With --restored "
-        "postgres the emptied lease rows let a second process run the workers beside the "
-        "holder until its next renewal",
+        "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused with --restored "
+        "clickhouse, whose bulk republication no erasure waits on, and on a cell "
+        "(LOOM_CELL), where the org stop wait does not cover this command's publishes. With "
+        "--restored postgres the emptied lease rows let a second process run the workers "
+        "beside the holder until its next renewal",
     )
     p.add_argument(
         "--json",
@@ -157,15 +160,27 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
             args.restored, point, apply=not args.dry_run, live=args.allow_live, ch=ch, steps=steps
         )
 
-    if not args.json:
-        return run_connected(_go, org_free=_reconcile_org_free(args))
-    # The step times are then the only thing on stdout, and they print when a step raises
-    # too: a failed drill still reads the steps before it.
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
+    with _bulk_deadline(args):
+        if not args.json:
             return run_connected(_go, org_free=_reconcile_org_free(args))
-    finally:
-        print(json.dumps({"steps": [asdict(step) for step in steps]}))
+        # The step times are then the only thing on stdout, and they print when a step
+        # raises too: a failed drill still reads the steps before it.
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                return run_connected(_go, org_free=_reconcile_org_free(args))
+        finally:
+            print(json.dumps({"steps": [asdict(step) for step in steps]}))
+
+
+def _bulk_deadline(args: argparse.Namespace) -> contextlib.AbstractContextManager[None]:
+    """A reconcile that republishes after a ClickHouse restore connects inside the bulk
+    statements' deadline, so the driver's read timeout covers them too."""
+    if args.dry_run or args.restored != "clickhouse":
+        return contextlib.nullcontext()
+    from server.core.ch import statement_timeout
+    from server.memory.store.restore_backlog import STATEMENT_TIMEOUT_S
+
+    return statement_timeout(STATEMENT_TIMEOUT_S)
 
 
 def margin() -> timedelta:
@@ -199,6 +214,12 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
             f"the restore point {point.isoformat()} is older than the erasure ledger keeps "
             f"(LOOM_ERASURE_LEDGER_DAYS, back to {oldest.isoformat()}): erasures before then "
             "cannot be run again"
+        )
+    if live and restored == "clickhouse":
+        return (
+            "--allow-live with --restored clickhouse: the bulk republication holds no lease "
+            "an erasure waits on, so stop every worker and wait two workers-lease terms "
+            "(LOOM_SUPERVISOR_LEASE_TTL_S) instead"
         )
     if live and settings.cell:
         return (
@@ -299,6 +320,7 @@ async def reconcile(
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
             await _reassert_latch(ch, steps)
+            await _rewind_link_cursors(steps)
         return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
     finally:
         _print_times(steps)
@@ -346,6 +368,16 @@ async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
             print("knowledge mirror latch: as restored; ClickHouse holds no live mirror")
 
 
+async def _rewind_link_cursors(steps: list[StepTime]) -> None:
+    """The code-link cursors above their namespace's restored generation are deleted, each
+    namespace's rescan written first (`code_link_cursors.rewind_after_restore`)."""
+    from server.memory.app import code_link_cursors
+
+    with _timed(steps, "link_cursors") as step:
+        step.rows = await code_link_cursors.rewind_after_restore()
+    print(f"code-link cursors above their restored generation: {step.rows} deleted, rescanned")
+
+
 async def _reconcile(
     restored: str, point: datetime, *, apply: bool, ch: Any, steps: list[StepTime]
 ) -> int:
@@ -360,6 +392,8 @@ async def _reconcile(
     # would delete what the user wrote after it.
     after = point - margin()
     erasures, still_open, redactions = await _listed(store, point, after, steps)
+    if store == "clickhouse":
+        await _print_republication(after)
     if not apply:
         with _timed(steps, "source_cleanup"):
             failed = await _private_sources(ch, apply=False, restored=store)
@@ -374,16 +408,14 @@ async def _reconcile(
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
     if store == "clickhouse":
-        # No rows: a revision held both from `after` and as a head behind counts twice.
+        # No rows: a head held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
             # Held first: nothing republished lands before the erasures it predates run.
-            memory = await restore_reconcile.hold(after)
             knowledge = await knowledge_reconcile.hold(after)
-            behind = await restore_reconcile.hold_heads_behind(ch)
-            behind += await knowledge_reconcile.hold_documents_behind(ch)
+            behind = await knowledge_reconcile.hold_documents_behind(ch)
             print(
-                f"  held for publication: {memory} memory revisions, {knowledge} knowledge "
-                f"heads, {behind} heads ClickHouse holds at an older version"
+                f"  knowledge heads held for publication: {knowledge} committed since, "
+                f"{behind} ClickHouse holds at an older version"
             )
             # A document's chunks live in ClickHouse alone: the restore lost those of every
             # live head held here, which `loom rechunk` rebuilds from the stored content.
@@ -403,11 +435,17 @@ async def _reconcile(
     failed = await _erasures(store, point, erasures, still_open, steps)
     failed += await _index_reset(steps)
     if store == "clickhouse":
+        # After the erasures: a row republished before one ran would be deleted with it.
+        with _timed(steps, "republish") as step:
+            sent = await restore_reconcile.republish(after, ch)
+            step.rows = sent.rows
+            print(
+                f"  republished: {sent.rows} memory rows; older vectors retired under "
+                f"{sent.retired} heads that serve no search document"
+            )
         with _timed(steps, "publish") as step:
-            memory = await restore_reconcile.publish_held()
-            knowledge = await knowledge_reconcile.publish_held()
-            step.rows = memory + knowledge
-            print(f"  published: {memory} memory revisions, {knowledge} knowledge documents")
+            step.rows = await knowledge_reconcile.publish_held()
+            print(f"  published: {step.rows} knowledge documents")
     with _timed(steps, "redactions") as step:
         step.rows = len(redactions)
         for entry in redactions:
@@ -445,7 +483,7 @@ async def _erasures(
 ) -> int:
     """The completed erasures run again, then the open ones left to the recovery worker:
     how many did not complete. An entry whose run raises is counted and the rest run:
-    what `hold` held is published whatever an erasure did."""
+    the republication runs whatever an erasure did."""
     from server.erasure.app import replay as erasure_replay
 
     failed = 0
@@ -535,6 +573,25 @@ async def _listed(
             f"namespace {s['namespace']}, source_uri {s['source_uri']}"
         )
     return erasures, still_open, redactions
+
+
+async def _print_republication(after: datetime) -> None:
+    """What the republication reads: the journal's window, and every head when the
+    journal may lack part of it."""
+    from server.memory.app import restore_reconcile
+    from server.memory.store import restore_backlog
+
+    start = restore_backlog.window_start(after)
+    print(
+        f"  memory republication: the journal's rows committed after {start.isoformat()} "
+        f"and those delivered late after {after.isoformat()}"
+    )
+    if not await restore_reconcile.covers(after):
+        print(
+            "  the journal may lack rows committed after that (older than its horizon): "
+            "every head is republished too, and its search document re-embedded where "
+            "ClickHouse holds another text"
+        )
 
 
 @dataclass(slots=True)

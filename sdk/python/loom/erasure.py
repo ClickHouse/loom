@@ -43,6 +43,7 @@ def speaker_request_from_preview(
     include_naming_decisions: bool = False,
     retitle_later: bool = True,
     reference: str = "",
+    report_id: str = "",
 ) -> dict[str, Any]:
     """The erasure.request body (without `org`) that erases what a speaker preview
     answered. `preview` is {"request": <the speaker_preview body>, "answer": <its answer>},
@@ -51,8 +52,9 @@ def speaker_request_from_preview(
     the erasure keeps; every other title it may rewrite is rewritten (a Slack channel's
     name is never sent: Slack owns it). The scope names the namespaces the answer
     checked, never those it left unchecked, and each listed document with the names
-    selected in it ([] leaves it out). ValueError for a token that names no title of the
-    preview, before anything is sent."""
+    selected in it ([] leaves it out). `report_id` names the removal request the erasure
+    answers: the erasure takes it and resolves it when it finishes. ValueError for a token
+    that names no title of the preview, before anything is sent."""
     request = preview.get("request") or {}
     answer = preview.get("answer") or {}
     given = request.get("identifiers") or {}
@@ -94,7 +96,7 @@ def speaker_request_from_preview(
         "include_naming_decisions": include_naming_decisions,
         "retitle_later": retitle_later,
     }
-    return {
+    body = {
         "scope_type": "speaker",
         # Compact, in this key order, as the dashboard's builder writes it.
         "scope_value": json.dumps(scope, separators=(",", ":"), ensure_ascii=False),
@@ -102,6 +104,7 @@ def speaker_request_from_preview(
         "preview_sha256": str(answer.get("preview_sha256") or ""),
         "reference": reference,
     }
+    return {**body, "report_id": report_id} if report_id else body
 
 
 class ErasureClient:
@@ -140,6 +143,7 @@ class ErasureClient:
         include_naming_decisions: bool = False,
         retitle_later: bool = True,
         reference: str = "",
+        report_id: str = "",
     ) -> dict[str, Any]:
         """Erase the words a speaker preview answered: posts
         `speaker_request_from_preview(...)`. The answer is `in_progress`; follow it with
@@ -152,6 +156,7 @@ class ErasureClient:
             include_naming_decisions=include_naming_decisions,
             retitle_later=retitle_later,
             reference=reference,
+            report_id=report_id,
         )
         return await self._agent.transport.post(
             "/v1/erasure.request", {"org": self._agent.org, **body}

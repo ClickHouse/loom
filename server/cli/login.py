@@ -39,7 +39,8 @@ SDK_COMMANDS = {
     "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "
     "or reject a change plan (`loom corrections --help`).",
     "reports": "List a namespace's reports on memories and documents, read, file and settle "
-    "one (`loom reports --help`; `loom report` prints a bug report about Loom itself).",
+    "one, and ask to remove a meeting or thread (`loom reports --help`; `loom report` prints a "
+    "bug report about Loom itself).",
     "worklist": "Print what waits for a person's decision in a namespace, by kind, and one "
     "kind's rows (`loom worklist --help`).",
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "

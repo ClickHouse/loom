@@ -325,10 +325,14 @@ admitted against `-`, or against the deployment's code namespace when it is a co
 namespace the gate checks, and so is every call to an op whose input has no `namespace`
 field. A call to an op that skips the gate's namespace check is recorded under `-` unless
 its handler admitted the caller on the namespace (`memory.verify` by key, `audit.list`,
-`code.why`, `code.catch_up` and `code.draft_targets`, and `memory.copy_to` and
-`memory.cross_promote` on the namespace they write to); so is a code op of that kind that
-names none (`code.repos`, `code.repo.add`, the repository-group ops), and a call of such an
-op answered from a stored result. A namespace's counts and cost cap include only the rows recorded under it: the
+`extraction_policy.get` by an admin of the namespace, `namespace.register` of a namespace
+that is registered, `code.why`, `code.catch_up` and `code.draft_targets`, and
+`memory.copy_to`, `memory.cross_promote` and `code.draft_doc` on the namespace they write
+to); so is a code
+op of that kind that names none (`code.repos`, `code.repo.add`, the repository-group ops), a
+call of such an op answered from a stored result, and a call of such an op refused before
+the gate admitted it (its body fails validation, or the role gate refuses it), whatever
+namespace its body names. A namespace's counts and cost cap include only the rows recorded under it: the
 history policy and a namespace's cost cap read no row filed under namespace `-`. A call
 addressed by a row's id
 (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by
@@ -338,7 +342,9 @@ recorded under the namespace that holds the row once the handler has admitted th
 it, and `memory.copy_to` and `memory.cross_promote` under the namespace they write to, so
 that namespace's counts and cost cap include them, and its history rules judge them. The
 history rules of the namespace a handler admitted the caller on judge `audit.list`,
-`code.why`, `code.catch_up` and `code.draft_targets` too: for a code read that names a
+`memory.verify` by key, `extraction_policy.get`, `namespace.register`, `code.draft_doc`,
+`code.why`, `code.catch_up` and
+`code.draft_targets` too: for a code read that names a
 repository, its trunk, or for `code.why` and `code.catch_up` the branch namespace of that
 repository the call names. A call the handler admitted on no
 namespace, one answered as for an id no namespace holds (a row outside the caller's read
@@ -347,8 +353,9 @@ that ended with no answer (`REQUEST_INTERRUPTED`) are recorded where the gate ad
 under `-` for an op whose input has no `namespace` field or that skips the gate's namespace
 check. Until a handler's check has placed it, the row of a call addressed by a row's id, or
 to an op that names a namespace the gate does not check, keeps of the call's arguments only
-its measurements, counts, flags and modes: it holds no `memory_key`, and of the error of
-a call the gate admitted its code and class ([after the handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the
+its measurements, counts, flags and modes, and of its answer's identifier entries the same
+kinds of key: it holds no `memory_key`, no id, key, path, hash or version its answer states,
+and of the error of a call the gate admitted its code and class ([after the handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the
 body of an op whose input has no such field names nothing on the row. A call that names no
 org and is refused before the gate is recorded under the token's org, or with no token under
 the install's own org on a single-user server, so `cost.summary`, the connected-agents view
@@ -799,8 +806,8 @@ what ClickHouse is still owed (`loom.ch.inserts` counts under either authority) 
 | -------------------------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.pg.search_wait_ms`                                                         | histogram | time a read waited at the barrier for ClickHouse to hold the namespace's writes, by `loom.operation` (the op the request invoked), `outcome` (`passed`, or `deadline` when it reached its deadline, `LOOM_PG_PROJECTION_WAIT_MS` or what a re-entrant pass had left: the op answers 503 `PROJECTION_BEHIND`, a report that may skip the projection reads on) and `loom.traffic_class`; only reads that found it behind |
 | `loom.pg.projection_lag_ms`                                                      | histogram | from a revision's commit transaction's start to its delivery clearing its last search target, on Postgres's clock, by `path` (flush, redelivered): the document landed, or a redelivery found the revision no longer served (redacted, or its key moved on) and settled it unsent                                                                                                                                      |
-| `loom.pg.backlog`                                                                | gauge     | deliveries owed by `source` (memory, audit_outbox, knowledge) and `state` (pending, parked), each counted up to `LOOM_PG_BACKLOG_COUNT_CAP`; memory's pending ones are those owing a searched target                                                                                                                                                                                                                   |
-| `loom.pg.oldest_pending_age_s`                                                   | gauge     | age of the oldest pending delivery by `source`: memory's from its commit transaction's start and knowledge's from its source's latest commit, each among the first `LOOM_PG_BACKLOG_COUNT_CAP` by lease; the audit outbox's in seconds past due, over every row past due                                                                                                                                               |
+| `loom.pg.backlog`                                                                | gauge     | deliveries owed by `source` (memory, audit_outbox, knowledge, task_outbox, conversation_threads) and `state` (pending, parked), each counted up to `LOOM_PG_BACKLOG_COUNT_CAP`; memory's pending ones are those owing a searched target, task_outbox's are the task events not yet sent, and a publish kind's (conversation_threads) are its publish jobs, none parked                                                 |
+| `loom.pg.oldest_pending_age_s`                                                   | gauge     | age of the oldest pending delivery by `source`: memory's from its commit transaction's start and knowledge's from its source's latest commit, each among the first `LOOM_PG_BACKLOG_COUNT_CAP` by lease; the audit outbox's in seconds past due, over every row past due; the task outbox's from its `seq`, over unparked events of orgs taking work; a publish kind's from its job's enqueue, among those it counts   |
 | `loom.pg.backlog_reading_age_s`                                                  | gauge     | seconds since each source's backlog was read, while the reading is fresh; the backlog gauges stop after two export periods without one                                                                                                                                                                                                                                                                                 |
 | `loom.pg.publish_confirm_ms`                                                     | histogram | on a replicated ClickHouse, from a publication lane's acknowledged send to every replica showing it (`outcome` confirmed), or to `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, where its clear leaves unconfirmed markers (`outcome` marked)                                                                                                                                                                                    |
 | `loom.pg.publish_confirm_budget_total`                                           | counter   | lane sends cleared with unconfirmed markers at the confirm budget                                                                                                                                                                                                                                                                                                                                                      |

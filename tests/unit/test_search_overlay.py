@@ -32,8 +32,8 @@ SET = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
 # A copy (a pin, a touch, a status), and a memory.delete of an embedded type, which owes
 # no retirement of the vectors below it.
 COPY = DELETE = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
-# A tombstone a restore's reconcile republishes (`republish_targets`).
-REPUBLISHED_TOMBSTONE = pg_memory.MEMORY_ROW | pg_memory.OLD_VECTORS | pg_memory.AUDIT_ROW
+# A tombstone that owes the retirement of the vectors below it.
+RETIRING_TOMBSTONE = pg_memory.MEMORY_ROW | pg_memory.OLD_VECTORS | pg_memory.AUDIT_ROW
 KEY = ("a", "u", "-", "k")
 
 
@@ -162,9 +162,9 @@ def test_a_delete_adds_no_document_and_validation_drops_the_older_one() -> None:
     assert overlaid.documents == () and overlaid.replaced == {KEY: 9}
 
 
-def test_a_republished_tombstone_replaces_the_documents_below_it() -> None:
+def test_a_retiring_tombstone_replaces_the_documents_below_it() -> None:
     deleted = _row("k", 11, tombstoned_at=_NOW)
-    overlaid = overlay.overlay_of([_gap_row(1, REPUBLISHED_TOMBSTONE, deleted)])
+    overlaid = overlay.overlay_of([_gap_row(1, RETIRING_TOMBSTONE, deleted)])
     assert overlaid.documents == () and overlaid.replaced == {KEY: 10}
 
 

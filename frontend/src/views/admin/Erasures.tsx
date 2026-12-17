@@ -17,7 +17,7 @@ import {
   type SourceWithoutReader,
   type WaitingOnHold,
 } from "../../api";
-import { useIdentity, useStore } from "../../lib/state";
+import { useIdentity, useStore, type SpeakerErasureStart } from "../../lib/state";
 import { collectionTitleOf, useSharedCollections } from "../../lib/collectionPlaces";
 import { kindLabel } from "../../lib/knowledgeSources";
 import { hasAdminClaim, hasOrgAdminClaim, hasWriterClaim } from "../../lib/role";
@@ -62,6 +62,18 @@ type ScopeKind = ErasureScope["scope_type"];
  *  words in meetings and chats, which opens its page. */
 type Choice = ScopeKind | "speaker";
 
+/** The speaker page's start that a removal request's Start a speaker preview left for this
+ *  namespace; null for none, or for one left for another namespace. */
+function fromRequest(start: SpeakerErasureStart | null, namespace: string): SpeakerStart | null {
+  if (!start || start.namespace !== namespace) return null;
+  return {
+    namespaces: [start.namespace],
+    email: start.emails.join(", "),
+    requester: start.requester,
+    reportId: start.reportId,
+  };
+}
+
 /**
  * The erasure sagas of the org, and the controls to start one or export a scope's data.
  * erasure.list scopes the rows by caller (an org admin sees every one; anyone else the
@@ -83,8 +95,14 @@ export function ErasuresPanel() {
   const [reload, setReload] = useState(0);
   const [dialog, setDialog] = useState<"request" | "export" | null>(null);
   const [details, setDetails] = useState<string | null>(null);
-  // The speaker page in place of the table, with what it starts with.
-  const [speaker, setSpeaker] = useState<SpeakerStart | null>(null);
+  // The speaker page in place of the table, with what it starts with: a removal request's
+  // Start a speaker preview opens it at once, taken from the store once.
+  const [speaker, setSpeaker] = useState<SpeakerStart | null>(() =>
+    fromRequest(useStore.getState().speakerErasureStart, identity.namespace),
+  );
+  useEffect(() => {
+    if (useStore.getState().speakerErasureStart) useStore.getState().setSpeakerErasureStart(null);
+  }, []);
   // The user id an org admin's Erase opens with, offered after a speaker erasure: the
   // dialog then offers that one scope.
   const [userPrefill, setUserPrefill] = useState<string | null>(null);

@@ -216,8 +216,9 @@ async def graphql(
     max_bytes: int,
     strict: bool = False,
 ) -> dict[str, Any]:
-    """The `data` of one GraphQL request, its answer read up to `max_bytes`. `strict`
-    refuses redirects and any non-2xx answer, as a checked credential does."""
+    """The `data` of one GraphQL request, its answer read up to `max_bytes`; an answer
+    that is no success is an error. `strict` follows no redirect, as a checked
+    credential does."""
     checked = api_key if isinstance(api_key, CheckedAccess) else None
     strict = strict or checked is not None
     if isinstance(api_key, str):
@@ -249,9 +250,10 @@ async def graphql(
         body = json.loads(raw)
     except ValueError:
         body = None
-    _raise_for(resp.status_code, body, what)
-    if strict and not resp.is_success:
+    if resp.status_code < 400 and not resp.is_success:
+        # A redirect is not the tracker's answer: its body names no error class.
         raise LinearError(what, f"http_{resp.status_code}", status=resp.status_code)
+    _raise_for(resp.status_code, body, what)
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, dict):
         raise LinearError(what, "no_data", status=resp.status_code)
