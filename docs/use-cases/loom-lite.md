@@ -58,7 +58,7 @@ Python 3.12 or 3.13, and at least 4 GiB, are the design's floor. Platforms and b
 
 ## Moving to the full server
 
-Live memories, and documents with their originals, move from Loom Lite to the full server with `loom instance export` and `loom instance import`. Run the export with Lite stopped. It writes a bundle of the selected orgs:
+Live memories, and documents with their originals, move from Loom Lite to the full server with `loom instance export` and `loom instance import`. Run the export with Lite stopped, under Lite's settings (`LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH`, and `LOOM_ENV_FILE` for the data directory's `loom.env`), as a [restore](../operations/backup-and-recovery.md#restoring-lite) does for other commands on that directory. It writes the selected orgs into a new or empty directory:
 
 ```bash
 loom instance export --org <org> --out ./loom-bundle
