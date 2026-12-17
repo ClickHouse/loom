@@ -371,8 +371,8 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
     async def no_round(*_: Any, **__: Any) -> thread_retention.Expired:
         return thread_retention.Expired()
 
-    # The message heads' round reads ClickHouse, which this file does not start; it has no
-    # row to delete here.
+    # The message heads' round reads ClickHouse, whose client this file never connects;
+    # there is no head here to delete.
     monkeypatch.setattr(state_retention, "walk", no_round)
     # A connection per gathered pass: under a smaller pool cap the passes would queue and
     # one could find the table already swept by the others.
