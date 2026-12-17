@@ -54,7 +54,7 @@ _NOT_READS = {
     # The payload's encoding, the ClickHouse projection of a claimed job, the record
     # locks a caller's transaction takes, and purges, each in its own transaction.
     "pg_records": {
-        "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge",
+        "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge_records",
         "purge_decision_heads",
     },
 }  # fmt: skip

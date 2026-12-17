@@ -257,26 +257,25 @@ _LEFT_S = (
 # that run's lease, and a running job's row holds its serial key. A kind's own delete of its
 # jobs (`server/memory/store/pg_delete_checks.py`) binds $2 the same way.
 QUIET = f"coalesce({_LEFT_S} + $2::float8, 0) <= 0"
+# The jobs `sweep` deletes: a kind's ($1) jobs in states $3 finished more than $4 seconds
+# ago, from a retention sweep's cursor ($5), once quiet. Its due age reads the same rows.
+_FINISHED_DUE = f"""j.kind = $1 AND j.state = ANY($3::text[])
+  AND j.finished_at < now() - make_interval(secs => $4) AND {QUIET}
+  AND j.finished_at >= coalesce($5::timestamptz, '-infinity')"""
 # The sweeps are leader-only (`LEADER_WRITES`): each is fenced by the workers election's
 # term, its last two arguments.
 _SWEEP_FINISHED = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
-    SELECT ctid FROM loom.jobs j WHERE j.kind = $1 AND j.state = ANY($3::text[])
-      AND j.finished_at < now() - make_interval(secs => $4) AND {QUIET}
-      AND j.finished_at >= coalesce($6::timestamptz, '-infinity')
-      AND {election_fence.fence(7, 8)}
-    ORDER BY j.finished_at LIMIT $5 FOR UPDATE SKIP LOCKED) RETURNING finished_at)
+    SELECT ctid FROM loom.jobs j WHERE {_FINISHED_DUE} AND {election_fence.fence(7, 8)}
+    ORDER BY j.finished_at LIMIT $6 FOR UPDATE SKIP LOCKED) RETURNING finished_at)
 SELECT count(*), max(finished_at) FROM gone
 """
-# When the first job `sweep` would delete from its cursor ($5) became deletable: its
-# retention ($4) and the insert bound ($2) past its lease, both passed.
+# When the first job `sweep` would delete became deletable: its retention and the insert
+# bound past its lease, both passed.
 _FINISHED_AGE = f"""
 SELECT extract(epoch FROM now() - greatest(j.finished_at + make_interval(secs => $4),
     j.lease_until + make_interval(secs => $2)))
-FROM loom.jobs j WHERE j.kind = $1 AND j.state = ANY($3::text[])
-  AND j.finished_at < now() - make_interval(secs => $4) AND {QUIET}
-  AND j.finished_at >= coalesce($5::timestamptz, '-infinity')
-ORDER BY j.finished_at LIMIT 1
+FROM loom.jobs j WHERE {_FINISHED_DUE} ORDER BY j.finished_at LIMIT 1
 """
 # A kind whose payload says when the job expires (`expires_at`) keeps it $3 seconds past
 # that, whatever its state.
@@ -853,9 +852,7 @@ async def sweep(
     """Delete up to `limit` jobs of `kind` in `states`, finished states only, that finished
     more than `keep_s` ago, oldest first from `after` (a retention sweep's cursor), except
     one a run may still send under; returns how many, and the latest finish deleted."""
-    if not set(states) <= set(FINISHED):
-        raise ValueError(f"only finished jobs are swept by when they finished: {sorted(states)}")
-    args = (kind, pg.insert_bound_s(), list(states), float(keep_s), int(limit), after)
+    args = (*_finished_due_args(kind, keep_s, states, after), int(limit))
     row = await pg.fetchrow(_SWEEP_FINISHED, *args, *election_fence.fence_args())
     return int(row[0]), row[1]
 
@@ -869,8 +866,18 @@ async def finished_age(
 ) -> float:
     """Seconds since the first job `sweep` would delete from `after` became deletable; 0
     for none (`server.workers.pg_sweep`'s due age)."""
-    args = (kind, pg.insert_bound_s(), list(states), float(keep_s), after)
+    args = _finished_due_args(kind, keep_s, states, after)
     return float(await pg.fetchval(_FINISHED_AGE, *args) or 0)
+
+
+def _finished_due_args(
+    kind: str, keep_s: float, states: Collection[str], after: datetime | None
+) -> tuple[Any, ...]:
+    """`_FINISHED_DUE`'s arguments, which name finished states only: a ready or running job
+    has no `finished_at`, and `sweep_enqueued` reaches it."""
+    if not set(states) <= set(FINISHED):
+        raise ValueError(f"only finished jobs are swept by when they finished: {sorted(states)}")
+    return kind, pg.insert_bound_s(), list(states), float(keep_s), after
 
 
 async def sweep_enqueued(

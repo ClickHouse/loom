@@ -525,7 +525,7 @@ async def purge_kind_records(
     record jobs go first, and every send of those rows that may still land is waited out,
     so no send writes them back after the purge."""
     if pg.enabled():
-        await pg_records.purge(org, namespace, memory_key, record_ids, schemas)
+        await pg_records.purge_records(org, namespace, memory_key, record_ids, schemas)
     with sequential_reads():
         await run_scrubs(
             kind_record_scrubs(org, namespace, memory_key, record_ids, schemas), apply=True, ch=ch

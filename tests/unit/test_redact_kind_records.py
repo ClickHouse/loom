@@ -411,7 +411,7 @@ def _postgres_records(
 
     monkeypatch.setattr(pg_records, "writer_heads", writer_heads)
     monkeypatch.setattr(pg_records, "pending_records", pending_records)
-    monkeypatch.setattr(pg_records, "purge", purge)
+    monkeypatch.setattr(pg_records, "purge_records", purge)
     return purged
 
 
@@ -490,7 +490,7 @@ async def test_clickhouse_alone_reads_and_purges_no_postgres_record(
     async def refused(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("a ClickHouse-only redaction reached Postgres")
 
-    for name in ("writer_heads", "pending_records", "purge"):
+    for name in ("writer_heads", "pending_records", "purge_records"):
         monkeypatch.setattr(pg_records, name, refused)
     ch = _ch(monkeypatch)
     assert await curation._purge_kind_records("acme", _target(), [10], _head()) == 1

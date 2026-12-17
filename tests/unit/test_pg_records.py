@@ -131,6 +131,27 @@ def test_a_payload_round_trips_what_jsonb_cannot_hold_as_it_is() -> None:
     assert got_records[1]["valid_to"] == NOW and got_records[1]["memory_id"] is None
 
 
+def test_a_time_in_any_column_comes_back_as_a_time() -> None:
+    """A time is tagged in the payload, so a column no list names decodes as one."""
+    record = _record(NEW, reviewed_at=NOW.replace(tzinfo=UTC))
+    ((got,), _, _) = pg_records.decode_payload(_jsonb(pg_records.encode_payload([record])))
+    assert got["reviewed_at"] == NOW
+
+
+@pytest.mark.parametrize(
+    ("fields", "conflicts", "named"),
+    [
+        pytest.param([_field(PRIOR)], [], f"a field row names record {PRIOR}", id="a field"),
+        pytest.param([], [_conflict()], f"a conflict row names record {PRIOR}", id="a prior"),
+    ],
+)
+def test_a_row_of_a_record_the_payload_lacks_is_refused_by_name(
+    fields: list[dict[str, Any]], conflicts: list[dict[str, Any]], named: str
+) -> None:
+    with pytest.raises(ValueError, match=named):
+        pg_records.encode_payload([_record(NEW)], fields, conflicts)
+
+
 def test_a_payload_indexes_each_record_under_its_namespace_and_user() -> None:
     """The jobs' memory index reads each record id once, under the user who wrote it: an
     erasure of that user, or a redaction of that record, finds the job."""
@@ -222,16 +243,6 @@ class _Conn:
         return contextlib.nullcontext()
 
 
-async def test_the_record_locks_are_taken_once_each_in_key_order() -> None:
-    log: list[Any] = []
-    keys = [("vendor", "b"), ("decision", "a"), ("vendor", "b")]
-    await pg_records.lock_keys(_Conn(log), "acme", "team", keys)
-    ((_, sql, args),) = log
-    assert args == ("acme", "team", ["decision", "vendor"], ["a", "b"])
-    assert "SELECT DISTINCT" in sql and "ORDER BY 1" in sql
-    assert pg_records.RECORD_LOCK_KEY in sql
-
-
 async def test_a_value_postgres_cannot_store_reads_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
     async def refused(*_a: Any) -> Any:
         raise AssertionError("no row can hold the value: nothing is read")
@@ -241,6 +252,23 @@ async def test_a_value_postgres_cannot_store_reads_no_row(monkeypatch: pytest.Mo
     assert await pg_records.writer_heads("acme", "team", ["k\x00"], ["vendor"], writer) == []
     assert await pg_records.pending_records("acme", "te\ud800", ["k"], ["vendor"], writer) == []
     assert await pg_records.writer_heads("acme", "team", [], ["vendor"], writer) == []
+
+
+async def test_a_key_postgres_cannot_store_leaves_the_other_keys_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        reads.append(args)
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    writer = ("agent-1", "u1", "-")
+    keys = ["k\x00", "vendor:acme"]
+    await pg_records.writer_heads("acme", "team", keys, ["vendor"], writer)
+    await pg_records.pending_records("acme", "team", keys, ["vendor"], writer)
+    assert ["vendor:acme"] in reads[0] and ["vendor:acme"] in reads[1]
 
 
 @pytest.fixture
@@ -277,7 +305,7 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 async def test_a_redaction_deletes_the_heads_and_scrubs_the_jobs_then_waits_out(
     postgres: list[Any],
 ) -> None:
-    await pg_records.purge("acme", "team", "vendor:acme", [NEW, PRIOR, NEW], ["vendor"])
+    await pg_records.purge_records("acme", "team", "vendor:acme", [NEW, PRIOR, NEW], ["vendor"])
     lock, delete, scrub, commit, wait = postgres
     assert lock[1] == pg_records._LOCK_KEYS and lock[2][2:] == (["vendor"], ["vendor:acme"])
     assert delete[1].startswith("DELETE FROM loom.records")
@@ -289,8 +317,8 @@ async def test_a_redaction_deletes_the_heads_and_scrubs_the_jobs_then_waits_out(
 async def test_a_redaction_of_no_record_or_an_unstorable_key_touches_nothing(
     postgres: list[Any],
 ) -> None:
-    await pg_records.purge("acme", "team", "vendor:acme", [], ["vendor"])
-    await pg_records.purge("acme", "team", "k\x00", [NEW], ["vendor"])
+    await pg_records.purge_records("acme", "team", "vendor:acme", [], ["vendor"])
+    await pg_records.purge_records("acme", "team", "k\x00", [NEW], ["vendor"])
     assert postgres == []
 
 
@@ -298,8 +326,10 @@ async def test_the_decision_purge_scrubs_what_it_read_and_every_head_it_deleted(
     postgres: list[Any],
 ) -> None:
     """A head a write committed after the purge's reads is deleted with the rest, and
-    its id scrubbed and answered so the ClickHouse deletes name it."""
-    gone = await pg_records.purge_decision_heads("acme", "team", ["decision:a"], [PRIOR])
+    its id scrubbed and answered so the ClickHouse deletes name it. A key Postgres cannot
+    store is in no row and costs the others nothing."""
+    keys = ["decision:a", "decision:\x00"]
+    gone = await pg_records.purge_decision_heads("acme", "team", keys, [PRIOR])
     assert gone == {"decision:a": {NEW}}
     lock, delete, scrub, commit, wait = postgres
     assert lock[2][2:] == (["decision"], ["decision:a"])

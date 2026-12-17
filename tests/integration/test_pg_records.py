@@ -3,11 +3,13 @@
 a resend collapses; the erasure step deletes a scope's heads a page at a time with their
 field rows and marks itself once; a user erasure of a shared job takes the user's record
 and its half of a conflict; a redaction and the decision purge delete heads and scrub
-the jobs' copies under the record lock, waiting out a send in flight; and the residue
-census counts heads and field rows."""
+the jobs' copies under the record lock, waiting out a send in flight; the record locks go
+in one order whatever the order given; and the residue census counts heads and field
+rows."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import os
@@ -16,6 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+import asyncpg
 import pytest
 
 from server.core import ch, jobs, pg
@@ -351,7 +354,7 @@ async def test_a_redaction_deletes_a_pending_record_and_waits_out_its_send(
     assert await pg_records.pending_records(org, NS, ["vendor:acme"], ["vendor"], other) == []
     _, (claimed,) = await jobs.claim_spread(pg_records.KIND, limit=1, lease_s=60)
 
-    await pg_records.purge(org, NS, "vendor:acme", [rid], ["vendor"])
+    await pg_records.purge_records(org, NS, "vendor:acme", [rid], ["vendor"])
     assert (await _count("loom.records", org), await _count("loom.record_fields", org)) == (0, 0)
     assert len(waited) == 1 and len(waited[0]) == 1 and waited[0][0] > 0
     assert await pg_records.pending_records(org, NS, ["vendor:acme"], ["vendor"], writer) == []
@@ -403,3 +406,52 @@ async def test_the_decision_purge_deletes_the_extractors_heads_and_their_pending
     assert await pg_records.decision_record_ids(org, NS, keys) == {}
     # A ready job has no run to wait out.
     assert waited == [[]]
+
+
+async def _granted_while_waiting(pid: int, taking: asyncio.Task[None]) -> int:
+    """How many advisory locks the session `pid` holds once it waits for another."""
+    for _ in range(200):
+        if taking.done():
+            await taking
+            raise AssertionError("the locks were taken with no wait")
+        rows = await pg.fetch(
+            "SELECT granted FROM pg_locks WHERE locktype = 'advisory' AND pid = $1", pid
+        )
+        if not all(r["granted"] for r in rows):
+            return sum(r["granted"] for r in rows)
+        await asyncio.sleep(0.05)
+    raise AssertionError("the session never waited for a record lock")
+
+
+async def test_the_record_locks_go_in_lock_key_order_whatever_the_order_given(
+    stores: str,
+) -> None:
+    """A holder of one key's lock stops a taker of two keys at that key. The taker then
+    holds the other key's lock only if that lock comes first, so both orders given take
+    the locks in one order, and two such transactions never wait in a cycle."""
+    org = unique_org("records")
+    pairs = [("vendor", "a"), ("vendor", "b")]
+    rows = await pg.fetch(
+        f"SELECT s, k, {pg_records.RECORD_LOCK_KEY} AS h "
+        "FROM unnest($3::text[], $4::text[]) AS t(s, k)",
+        org,
+        NS,
+        [s for s, _ in pairs],
+        [k for _, k in pairs],
+    )
+    first, last = [(r["s"], r["k"]) for r in sorted(rows, key=lambda r: r["h"])]
+    for given in ([first, last], [last, first]):
+        # Sessions outside the pool's places, which a CI run caps at one.
+        holder, taker = await asyncpg.connect(stores), await asyncpg.connect(stores)
+        try:
+            pid = await taker.fetchval("SELECT pg_backend_pid()")
+            async with taker.transaction():
+                async with holder.transaction():
+                    await pg_records.lock_keys(holder, org, NS, [last])
+                    taking = asyncio.create_task(pg_records.lock_keys(taker, org, NS, given))
+                    granted = await _granted_while_waiting(pid, taking)
+                await asyncio.wait_for(taking, 10)
+        finally:
+            await holder.close()
+            await taker.close()
+        assert granted == 1, given

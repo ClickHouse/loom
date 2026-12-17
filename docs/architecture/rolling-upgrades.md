@@ -7157,8 +7157,8 @@ full stop covers it.
      `tests/integration/test_record_schemas_pg.py` check the paths; the mixed-version gate
      does not check this rule.
 
-362. **Record heads live in Postgres under the Postgres authority** (`loom.records` with
-     its field rows in `loom.record_fields`, Postgres migration `067_records.sql`): N
+370. **Record heads live in Postgres under the Postgres authority** (`loom.records` with
+     its field rows in `loom.record_fields`, Postgres migration `071_records.sql`): N
      holds the tables, the `record.publish` publisher that sends a job's rows to
      `memory_records`, `memory_record_fields` and `memory_record_conflicts` in that
      order, the retention sweep of its finished jobs (`swept_record_jobs`), the erasure

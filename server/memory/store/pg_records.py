@@ -1,25 +1,11 @@
 """The active keyed records under the Postgres authority (`loom.records`, with their field
-rows in `loom.record_fields`), and the `record.publish` jobs that carry what a records
-commit owes the ClickHouse projection (docs/architecture/storage-layout.md, "Other
-heads").
+rows in `loom.record_fields`), and the `record.publish` jobs that carry a records commit's
+rows to the ClickHouse projection. The tables, the payload's layout and why a conflict row
+is split by side are in docs/architecture/storage-layout.md, "Other heads".
 
-A head is the one active record of (org, namespace, schema_name, memory_key); a record with
-no key has none and lives in the projection alone. A commit that supersedes or retires a
-record deletes its head, its field rows going with it, and puts the closed version in its
-job, so history stays in ClickHouse. A job's payload holds the exact rows the commit owes
-`loom.memory_records`, `loom.memory_record_fields` and `loom.memory_record_conflicts`, each
-record's under `memories[namespace][user_id][record_id]`, so the jobs' memory index reaches
-them by record id and by user: an erasure's fence and a redaction's scrub take a record's
-rows with its entry (`server/core/jobs.py`). A conflict row holds both records' values of a
-field, so it is split by side: the prior record's value sits under the prior record's entry
-and the rest under the new record's, and the publish loop sends a row only while the
-payload holds both halves. A scrub of either side's record or user then leaves no text of
-it in the job.
-
-Every writer of a key takes the key's record lock (`RECORD_LOCK_KEY`) for its transaction:
-a redaction and the decision purge take it before they delete heads, so a write of the key
-commits before them, and is deleted and scrubbed with the rest, or after them, and finds
-no head of the removed records to fold.
+A purge of a key's heads takes the key's record lock (`RECORD_LOCK_KEY`), as a writer of
+the key does, so a write commits before the purge, and is deleted and scrubbed with the
+rest, or after it, and finds no head of the removed records to fold.
 """
 
 from __future__ import annotations
@@ -39,6 +25,8 @@ KIND = "record.publish"
 RECORDS = "loom.memory_records"
 FIELDS = "loom.memory_record_fields"
 CONFLICTS = "loom.memory_record_conflicts"
+# The writer of the decision records the extractor mines (agent, user_id, session_id).
+_EXTRACTOR = (EXTRACTOR_AGENT, "-", "-")
 
 # The advisory lock of one record key (`$1` the org, `$2` the namespace, `s` the schema,
 # `k` the key): every writer of the key holds it for its transaction.
@@ -46,29 +34,19 @@ RECORD_LOCK_KEY = (
     "hashtextextended('records/' || $1::text || '/' || $2::text || '/' || s || '/' || k, 0)"
 )
 
-# The record locks of the (schema, key) pairs `$3`, `$4`, each once, in ascending key order,
-# so two holders of several never wait in a cycle: the sorted subquery feeds the locks one
-# row at a time.
+# The record locks of the (schema, key) pairs `$3`, `$4`, each once, in ascending order of
+# the lock key, so two holders of several never wait in a cycle: the sorted subquery feeds
+# the locks one row at a time.
 _LOCK_KEYS = (
     "SELECT count(pg_advisory_xact_lock(k)) FROM ("
     f"SELECT DISTINCT {RECORD_LOCK_KEY} AS k "
     "FROM unnest($3::text[], $4::text[]) AS t(s, k) ORDER BY 1) AS keys"
 )
 
-# The columns that hold a time, as ISO text in a payload.
-_TIMES = frozenset(
-    {
-        "valid_at",
-        "valid_to",
-        "created_at",
-        "updated_at",
-        "tombstoned_at",
-        "detected_at",
-        "resolved_at",
-    }
-)
-# A float that is not finite, which jsonb refuses as a number: its name in an object.
+# A float that is not finite, which jsonb refuses as a number, and a time, which jsonb has
+# no type for: each as text in an object under its tag, so any column decodes alone.
 _FLOAT = "$loom_float"
+_TIME = "$loom_time"
 # A conflict row's half that holds the prior record's value, kept under the prior record's
 # entry, with the columns that pair it with the rest of its row.
 _PRIOR_HALF = ("prior_value", "prior_memory_id")
@@ -90,7 +68,7 @@ def _encoded(row: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for col, val in row.items():
         if isinstance(val, datetime):
-            out[col] = to_naive_utc(val).isoformat()
+            out[col] = {_TIME: to_naive_utc(val).isoformat()}
         elif isinstance(val, float) and not math.isfinite(val):
             out[col] = {_FLOAT: str(val)}  # 'nan', 'inf' or '-inf'
         elif isinstance(val, UUID):
@@ -105,8 +83,8 @@ def _decoded(stored: Mapping[str, Any]) -> dict[str, Any]:
     for col, val in stored.items():
         if isinstance(val, dict) and set(val) == {_FLOAT}:
             out[col] = float(val[_FLOAT])
-        elif col in _TIMES and isinstance(val, str):
-            out[col] = datetime.fromisoformat(val)
+        elif isinstance(val, dict) and set(val) == {_TIME}:
+            out[col] = datetime.fromisoformat(val[_TIME])
         else:
             out[col] = pg.restore_text(val)
     return out
@@ -120,8 +98,8 @@ def encode_payload(
     """A `record.publish` job's payload: the `memory_records` rows a commit wrote (a
     superseded or retired version and the new record), the new record's field rows and
     its conflict rows, each value encoded for jsonb (text Postgres cannot store with
-    `pg.keep_text`, a float that is not finite by name, a time as ISO text). Every field
-    and conflict row names a record whose row the payload holds."""
+    `pg.keep_text`, a float that is not finite and a time under their tags). A field or
+    conflict row naming a record that `records` does not hold is a ValueError."""
     entries: dict[str, dict[str, Any]] = {}
     memories: dict[str, dict[str, dict[str, Any]]] = {}
     for row in records:
@@ -132,13 +110,22 @@ def encode_payload(
             by_user.setdefault(str(row["user_id"]), {})[rid] = entries[rid]
         entries[rid].setdefault("records", []).append(_encoded(row))
     for row in fields:
-        entries[str(row["record_id"])].setdefault("fields", []).append(_encoded(row))
+        _entry(entries, row["record_id"], "field").setdefault("fields", []).append(_encoded(row))
     for row in conflicts:
         rest = {col: val for col, val in row.items() if col not in _PRIOR_HALF}
         prior = {col: row[col] for col in (*_PAIRED_BY, *_PRIOR_HALF)}
-        entries[str(row["incoming_record_id"])].setdefault("conflicts", []).append(_encoded(rest))
-        entries[str(row["prior_record_id"])].setdefault("priors", []).append(_encoded(prior))
+        incoming = _entry(entries, row["incoming_record_id"], "conflict")
+        held = _entry(entries, row["prior_record_id"], "conflict")
+        incoming.setdefault("conflicts", []).append(_encoded(rest))
+        held.setdefault("priors", []).append(_encoded(prior))
     return {"memories": memories}
+
+
+def _entry(entries: dict[str, dict[str, Any]], record_id: Any, kind: str) -> dict[str, Any]:
+    entry = entries.get(str(record_id))
+    if entry is None:
+        raise ValueError(f"a {kind} row names record {record_id}, whose row the payload lacks")
+    return entry
 
 
 def decode_payload(
@@ -186,13 +173,20 @@ async def publish_rows(
 
 
 async def lock_keys(conn: Any, org: str, namespace: str, keys: Iterable[tuple[str, str]]) -> None:
-    """The record locks of the (schema, key) pairs, to the end of `conn`'s transaction."""
-    pairs = sorted(set(keys))
+    """The record locks of the (schema, key) pairs, to the end of `conn`'s transaction, in
+    the order `_LOCK_KEYS` takes them whatever the order given."""
+    pairs = list(keys)
     await conn.execute(_LOCK_KEYS, org, namespace, [s for s, _ in pairs], [k for _, k in pairs])
 
 
 def _storable(*values: Any) -> bool:
     return not pg.unstorable(list(values))
+
+
+def _storable_only(values: Iterable[str]) -> list[str]:
+    """The values Postgres can store: one it cannot is in no row, so it is left out
+    rather than costing the others their read."""
+    return [v for v in values if not pg.unstorable(v)]
 
 
 async def writer_heads(
@@ -204,30 +198,22 @@ async def writer_heads(
 ) -> list[Head]:
     """The heads of `keys` under `schemas` that `writer` (agent, user_id, session_id)
     wrote. A value Postgres cannot store finds none, as no row holds it."""
-    if not keys or not _storable(org, namespace, list(keys), list(schemas), list(writer)):
+    keys, schemas = _storable_only(keys), _storable_only(schemas)
+    if not keys or not schemas or not _storable(org, namespace, list(writer)):
         return []
     rows = await pg.fetch(
-        "SELECT schema_name, memory_key, record_id::text AS rid, memory_id::text AS mid, "
-        "version, record_json FROM loom.records WHERE org = $1 AND namespace = $2 "
+        "SELECT schema_name, memory_key, record_id::text AS record_id, "
+        "memory_id::text AS memory_id, version, record_json FROM loom.records "
+        "WHERE org = $1 AND namespace = $2 "
         "AND schema_name = ANY($3::text[]) AND memory_key = ANY($4::text[]) "
         "AND identity_agent = $5 AND user_id = $6 AND session_id = $7",
         org,
         namespace,
-        list(schemas),
-        list(keys),
+        schemas,
+        keys,
         *writer,
     )
-    return [
-        Head(
-            r["schema_name"],
-            r["memory_key"],
-            r["rid"],
-            r["mid"],
-            int(r["version"]),
-            r["record_json"],
-        )
-        for r in rows
-    ]
+    return [Head(**r) for r in rows]
 
 
 async def pending_records(
@@ -241,7 +227,8 @@ async def pending_records(
     namespace's ready and running `record.publish` jobs still owe ClickHouse, decoded: a
     record whose send failed is in no ClickHouse table yet. Read through the namespace's
     jobs (`jobs_by_namespace`); a finished job's rows have landed or were cancelled."""
-    if not keys or not _storable(org, namespace, list(keys), list(schemas), list(writer)):
+    keys, schemas = _storable_only(keys), _storable_only(schemas)
+    if not keys or not schemas or not _storable(org, namespace, list(writer)):
         return []
     agent, user_id, session_id = writer
     rows = await pg.fetch(
@@ -256,8 +243,8 @@ async def pending_records(
         org,
         namespace,
         KIND,
-        list(schemas),
-        list(keys),
+        schemas,
+        keys,
         user_id,
         agent,
         session_id,
@@ -265,7 +252,7 @@ async def pending_records(
     return [_decoded(r["row"]) for r in rows]
 
 
-async def purge(
+async def purge_records(
     org: str, namespace: str, memory_key: str, record_ids: Sequence[str], schemas: Sequence[str]
 ) -> None:
     """A redaction's Postgres step, before its ClickHouse purges: under the key's record
@@ -273,8 +260,10 @@ async def purge(
     scrubbed from every job that carries them, in one transaction; then the wait for the
     runs of those jobs that may still send them (`pg.wait_out`)."""
     ids = sorted({UUID(r) for r in record_ids})
-    if not ids or not _storable(org, namespace, memory_key):
+    schemas = _storable_only(schemas)
+    if not ids or not schemas or not _storable(org, namespace, memory_key):
         return
+    # A pooled transaction: one key's few records stay well inside its statement timeout.
     async with pg.transaction() as conn:
         await lock_keys(conn, org, namespace, [(s, memory_key) for s in schemas])
         await conn.execute(
@@ -282,15 +271,12 @@ async def purge(
             "AND schema_name = ANY($3::text[]) AND memory_key = $4 AND record_id = ANY($5::uuid[])",
             org,
             namespace,
-            list(schemas),
+            schemas,
             memory_key,
             ids,
         )
         leases = await jobs.scrub_memories(conn, org, [(namespace, i) for i in ids])
     await pg.wait_out(leases)
-
-
-_EXTRACTOR = (EXTRACTOR_AGENT, "-", "-")
 
 
 async def decision_record_ids(org: str, namespace: str, keys: Sequence[str]) -> dict[str, set[str]]:
@@ -312,8 +298,11 @@ async def purge_decision_heads(
     (their field rows with them), and `record_ids` and the deleted heads' ids scrubbed from
     every job that carries them, in one transaction; then the wait for those jobs' runs.
     Answers the deleted heads' record ids by key."""
-    if not keys or not _storable(org, namespace, list(keys)):
+    keys = _storable_only(keys)
+    if not keys or not _storable(org, namespace):
         return {}
+    # Its own session, with no statement timeout: a group locks and scrubs up to
+    # `GROUP_KEYS` keys' rows, where a redaction's `purge_records` has one key's.
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         await lock_keys(conn, org, namespace, [(SCHEMA_NAME, k) for k in keys])
         gone = await conn.fetch(
@@ -323,7 +312,7 @@ async def purge_decision_heads(
             org,
             namespace,
             SCHEMA_NAME,
-            list(keys),
+            keys,
             *_EXTRACTOR,
         )
         ids = {UUID(r) for r in record_ids} | {UUID(g["rid"]) for g in gone}

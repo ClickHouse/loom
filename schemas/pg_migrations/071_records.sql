@@ -1,14 +1,9 @@
--- Under the Postgres authority, the active keyed records
--- (server/memory/store/pg_records.py): one head per (org, namespace, schema_name,
--- memory_key), the record ClickHouse keeps active in loom.memory_records, with its field
--- rows in loom.record_fields. A record written with no key (memory_key '') has no head:
--- nothing supersedes, folds or locks it, so it lives in the ClickHouse projection alone.
--- A superseded or retired version is no row here: the commit that closes a record
--- deletes its head, its field rows with it, and puts the closed version in its
--- `record.publish` job, so history stays in ClickHouse (loom.memory_records,
--- loom.memory_record_versions). `record_json` is the sorted JSON string a record write
--- builds, not jsonb, and a field's `value_string` holds json.dumps of its text, which
--- Postgres stores for any string. Rows are inserted and deleted, never updated in place.
+-- Under the Postgres authority, the active keyed records and their field rows
+-- (server/memory/store/pg_records.py; docs/architecture/storage-layout.md, "Other heads").
+-- A record with no key (memory_key '') has no head: nothing supersedes, folds or locks it.
+-- `record_json` is the sorted JSON string a record write builds, not jsonb, and a field's
+-- `value_string` holds json.dumps of its text, which Postgres stores for any string. Rows
+-- are inserted and deleted, never updated in place.
 CREATE TABLE IF NOT EXISTS loom.records (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
@@ -34,7 +29,9 @@ CREATE TABLE IF NOT EXISTS loom.records (
 -- A user erasure's heads, read in pages in key order, and its residue count.
 CREATE INDEX IF NOT EXISTS records_by_user
     ON loom.records (org, user_id, namespace, schema_name, memory_key);
--- The namespaces holding a decision key, read across the org's namespaces.
+-- For the read of the namespaces holding a decision key across the org's namespaces
+-- (`records.namespaces_holding`, which reads ClickHouse until record writes commit heads
+-- here). The purge and the head reads stay within one namespace and use the primary key.
 CREATE INDEX IF NOT EXISTS records_decision_keys
     ON loom.records (org, memory_key, namespace) WHERE schema_name = 'decision';
 
