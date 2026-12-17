@@ -901,7 +901,7 @@ self-hosted replicated cluster, every replica its Replicated database lists, wha
 `LOOM_CH_CLUSTER` names; elsewhere, every server `LOOM_CH_CLUSTER` lists, such as ClickHouse
 Cloud's `default`. A server that does not answer, such as one restarting, is asked again
 every five seconds; one that still does not answer 90 minutes into the pass leaves its table
-masked, as a failed mask does.
+masked, as a failed mask does, or fails the pass when the read is one of the listings.
 
 Once it has gone through its tables, the pass stamps `storage_clear_at` on the receipt of
 each erasure completed before it started whose rows have left every table the erasure's saga
@@ -925,6 +925,8 @@ pass also removes the rows the retired-version purge masked.
 `loom.erasure.compaction_overdue_seconds` reports the seconds past the interval since the
 start of the last pass in which no table's mask failed, and `LoomErasureCompactionBehind`
 fires past two hours ([alerts](../../operations/alerts.md#loomerasurecompactionbehind)).
+Until a pass has gone through its tables, the gauge counts from the worker's first look, so
+a pass that never gets through, such as one whose listing a replica refuses, fires it too.
 
 ### Abandoned sagas
 
