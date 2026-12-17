@@ -1622,7 +1622,7 @@ _LEFT = (
 )
 # Waits for rows a pass holds before the step fails and the saga runs it again: a pass that
 # takes them again after each wait is one whose sends ClickHouse does not answer.
-_OUTBOX_WAITS = 3
+_OUTBOX_WAITS = 3  # not a setting: the saga's next run of the step is the next try
 
 
 async def delete_pg_task_outbox_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -1648,6 +1648,65 @@ async def delete_pg_task_outbox_by_namespace(org: str, namespace: str | Sequence
         # left with no send committed after the delete's snapshot; the next delete takes it.
         await pg.wait_out([] if left["left_s"] is None else [float(left["left_s"])])
     raise RuntimeError("the task event send pass still holds this namespace's events; retry")
+
+
+# A session erasure's fence: the session's extraction jobs (the one kind whose `session_id`
+# names a session, whose raw turns its request holds; `jobs_by_session`) locked in id order
+# and cancelled, each with the seconds a run of it may still send. One whose turn came under
+# its run's token (`turn`, `pg_extraction_jobs.take_turn`) may be calling a model until its
+# lease ends, as may one an earlier fence cancelled after its turn came, and a finished one
+# sent until its end. A ready job, or a claimed one still waiting its turn in its pass,
+# which its turn finds fenced, has only its last failed run's `fenced_until`, if any. The
+# cancel copies `jobs._CANCEL_SET` and the delete below `jobs._DELETE_IDS` with its kind
+# written in: keep them in step.
+_FENCE_SESSION = """
+WITH locked AS (
+    SELECT j.id, extract(epoch FROM CASE
+        WHEN j.state = 'ready' THEN j.fenced_until
+        WHEN j.state IN ('done', 'failed') THEN j.lease_until
+        WHEN j.state = 'running' AND (j.summary->>'turn')::bigint = j.token THEN j.lease_until
+        WHEN j.state = 'cancelled' AND (j.summary->>'turn')::bigint = j.token - 1
+            THEN j.lease_until
+        ELSE j.fenced_until
+        END - now()) AS left_s
+    FROM loom.jobs j
+    WHERE j.org = $1 AND j.namespace = $2 AND j.session_id = $3 AND j.kind = 'extraction'
+    ORDER BY j.id FOR UPDATE OF j
+), cancelled AS (
+    UPDATE loom.jobs j SET token = j.token + 1, state = 'cancelled',
+        finished_at = clock_timestamp(), updated_at = clock_timestamp(),
+        lease_until = CASE WHEN j.state = 'running' THEN j.lease_until ELSE clock_timestamp() END
+    FROM locked WHERE j.org = $1 AND j.id = locked.id AND j.state IN ('ready', 'running')
+)
+SELECT id, left_s FROM locked
+"""
+_DELETE_SESSION_JOBS = (
+    "WITH gone AS (DELETE FROM loom.jobs WHERE org = $1 AND kind = 'extraction' "
+    "AND id = ANY($2::uuid[]) RETURNING 1) SELECT count(*) FROM gone"
+)
+_SESSION_RESIDUE = (
+    "SELECT count(*) FROM loom.jobs j WHERE j.org = $1 AND j.namespace = $2 "
+    "AND j.session_id = $3 AND j.kind = 'extraction'"
+)
+_SESSION_ENQUEUED_AFTER = _SESSION_RESIDUE + " AND j.created_at > $4"
+
+
+async def delete_pg_cell_jobs_by_session(org: str, namespace: str, session_id: str) -> int:
+    """The session's extraction jobs out of `loom.jobs`, whatever their state, found by
+    `jobs_by_session`: each cancelled first, its token raised, so no turn starts on it and
+    a replay under way writes nothing more; then, once the replays under way can no longer
+    send, deleted, and the step marked, in one transaction. A claimed job still waiting its
+    turn is waited for only as long as its last failed run may still send. A run of the
+    step after a crash between the two finds the rest and waits again."""
+    if pg.unstorable((org, namespace, session_id)):
+        return 0
+    async with pg.transaction() as conn:
+        fenced = await conn.fetch(_FENCE_SESSION, org, namespace, session_id)
+    await pg.wait_out([float(r["left_s"]) for r in fenced if r["left_s"] is not None])
+    async with pg.transaction() as conn:
+        deleted = await conn.fetchval(_DELETE_SESSION_JOBS, org, [r["id"] for r in fenced])
+        await _mark_step(conn, org)
+    return int(deleted or 0)
 
 
 async def delete_pg_idempotency(org: str) -> int:
@@ -1737,8 +1796,9 @@ PG_CENSUS: dict[str, str] = {
 PG_NAMESPACE_ONLY = frozenset(
     "pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES, "loom.task_outbox")
 )
-# The one substrate of PG_CENSUS a session scope counts: the session's thread head.
-PG_SESSION = frozenset({"pg:loom.conversation_threads"})
+# The substrates of PG_CENSUS a session scope counts: its thread head and its extraction
+# jobs, since its other rows are ClickHouse's under either authority.
+PG_SESSION = frozenset({"pg:loom.conversation_threads", "pg:loom.jobs"})
 
 
 def pg_census(scope_type: str) -> dict[str, str]:
@@ -1835,6 +1895,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.cache_generations": (
         "a change counter per (org, kind) the process caches listen for; an org, a kind and "
         "a number, no content."
+    ),
+    "loom.mirror_deliveries": (
+        "what ClickHouse is owed of the security mirrors: an org, a table name, the owed "
+        "row's key values, lease times and a bounded error text; no content. Deleted once "
+        "the row lands, and with the org."
     ),
     "loom.graph_inflight": (
         "a random token and a start time per graph projection in flight; no content; "
@@ -2056,6 +2121,15 @@ async def _session_threads(org: str, scope_value: str) -> int:
     return int(n or 0)
 
 
+async def _session_jobs(org: str, scope_value: str) -> int:
+    """The session's extraction jobs."""
+    session = parse_session_scope(scope_value)
+    named = (org, session.namespace, session.session_id)
+    if pg.unstorable(named):
+        return 0  # no row holds what Postgres cannot store
+    return int(await pg.fetchval(_SESSION_RESIDUE, *named) or 0)
+
+
 async def pg_residue(
     org: str,
     scope_type: str,
@@ -2075,7 +2149,10 @@ async def pg_residue(
     if not pg.enabled():
         return {}
     if scope_type == "session":
-        return {"pg:loom.conversation_threads": await _session_threads(org, str(scope_value))}
+        return {
+            "pg:loom.conversation_threads": await _session_threads(org, str(scope_value)),
+            "pg:loom.jobs": await _session_jobs(org, str(scope_value)),
+        }
     census = pg_census(scope_type)
     out = dict.fromkeys(census, 0)
     arg: Any
@@ -2279,3 +2356,14 @@ async def pg_written_after(
         if drafts:
             total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
     return total
+
+
+async def pg_session_written_after(
+    org: str, namespace: str, session_id: str, after: datetime
+) -> int:
+    """The session's extraction jobs enqueued after `after`: what `pg_cell_jobs.delete`,
+    run again, would delete that was written then."""
+    named = (org, namespace, session_id)
+    if pg.unstorable(named):
+        return 0  # no row holds what Postgres cannot store
+    return int(await pg.fetchval(_SESSION_ENQUEUED_AFTER, *named, after) or 0)

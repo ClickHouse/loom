@@ -242,6 +242,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-vector-index",
         "process:knowledge-write",
         "process:loom",
+        # The decision_cascade worker's review leg (`decision_review.RECONCILE_ACTOR`).
+        "process:loom-review-reconcile",
         "process:memory-redact",
         "process:memory-refusals",
         "process:memory-vector-index",
@@ -265,8 +267,9 @@ def is_pipeline_actor(actor: str) -> bool:
 
 def class_from_trace(source_trace: str) -> str:
     """Class implied by a source_trace convention, or '' when it says nothing. The
-    trace of a bounded correction is read behind its `amend:` prefix."""
-    s = (source_trace or "").strip().removeprefix(AMEND_TRACE).strip()
+    trace of a bounded correction is read behind its `amend:` prefix, and that of a
+    set-aside version (a moved set-aside decision's) behind memory.set_aside's."""
+    s = trace_body(source_trace).strip().removeprefix(AMEND_TRACE).strip()
     for prefix, cls in _TRACE_PREFIXES:
         if s.startswith(prefix):
             return cls

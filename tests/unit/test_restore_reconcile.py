@@ -152,9 +152,10 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     ran = _names(replay._replayed(scope_type, "postgres"))
     # The replay answers' cache has a Postgres copy the restore brought back.
     assert ran == _names(steps) & replay.PG_STEPS
-    # Every Postgres-only step but the namespace's own (the suites' and the vector index
-    # state's), which have no user axis.
-    namespace_only = {"pg_suites.delete", "pg_vector_state.delete"}
+    # Every Postgres-only step but the namespace's own, which have no user axis: the
+    # suites', the vector index state's, and the unsent task events', each of which names
+    # user '-' (`steps_pg.PG_NAMESPACE_ONLY`).
+    namespace_only = {"pg_suites.delete", "pg_vector_state.delete", "pg_task_outbox.delete"}
     assert PG_ONLY_STEPS - namespace_only <= ran and "idempotency.delete" in ran
     assert ("pg_vector_state.delete" in ran) == (scope_type == "namespace")
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
@@ -345,6 +346,42 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     assert asked == [(("o", kind, scope, after, left), by_actor)]
 
 
+def test_later_writes_counts_a_session_s_extraction_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session's erasure counts the extraction jobs the session enqueued from the second
+    after it completed, and nothing once its jobs step is recorded."""
+    from server.erasure.store import pg_ledger, steps_pg
+
+    done = _now().replace(microsecond=0, tzinfo=None)  # as the ClickHouse ledger reads it
+    entry = {
+        "id": "e1",
+        "org": "o",
+        "scope_type": "session",
+        "scope_value": '{"namespace": "n", "session_id": "s"}',
+        "completed_at": done,
+    }
+    marked: set[str] = set()
+    asked: list[Any] = []
+
+    async def completed_since(restored: str, point: datetime) -> list[dict[str, Any]]:
+        return [entry]
+
+    async def pg_steps(org: str, erasure_id: str) -> set[str]:
+        return marked
+
+    async def session_written_after(*args: Any) -> int:
+        asked.append(args)
+        return 4
+
+    monkeypatch.setattr(replay, "completed_since", completed_since)
+    monkeypatch.setattr(pg_ledger, "pg_steps", pg_steps)
+    monkeypatch.setattr(steps_pg, "pg_session_written_after", session_written_after)
+    assert asyncio.run(_LATER_WRITES(_now())) == [(entry, 4)]
+    assert asked == [("o", "n", "s", done.replace(tzinfo=UTC) + timedelta(seconds=1))]
+    marked.add("pg_cell_jobs.delete")
+    asked.clear()
+    assert asyncio.run(_LATER_WRITES(_now())) == [] and asked == []
+
+
 def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -434,6 +471,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o", "namespace", ["b\x00"], after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o\x00", "user_id", "u1", after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o", "user_id", "u1", after, {"idempotency.delete"})) == 0
+    assert asyncio.run(steps_pg.pg_session_written_after("o", "n", "s\x00", after)) == 0
     assert not asked
 
 
@@ -659,7 +697,7 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
     resets = {ns: row["detail"] for (_, ns, slot), row in db.rows.items() if slot == vi.RESET}
     assert resets == dict.fromkeys(("a", "b", "pending"), {"reason": vi.RESET_RESTORE})
     actors = {db.rows[("o", ns, vi.RESET)]["actor"] for ns in resets}
-    assert actors == {"process:reconcile"}
+    assert actors == {"process:cli:reconcile"}
     out = capsys.readouterr().out
     assert "document vector indexes to build again: 3, searches scanning" in out
     assert "document vector indexes: reset" in out
@@ -697,7 +735,7 @@ def test_clickhouse_only_asks_no_index_to_be_built_again(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     with pytest.raises(ValueError, match="only a state Postgres holds"):
-        asyncio.run(_RESTORE_RESET(DOCUMENT_INDEX, actor="process:reconcile"))
+        asyncio.run(_RESTORE_RESET(DOCUMENT_INDEX, actor="process:cli:reconcile"))
     monkeypatch.setattr(index_state, "request_restore_reset", refused)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
     args = argparse.Namespace(
@@ -2438,7 +2476,8 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
     from server.erasure.app.saga_steps import SESSION_STEPS
     from server.erasure.store import ledger
 
-    replayed = [s for s in SESSION_STEPS if s[0] != "pg_threads.delete"]
+    pg_steps = ("pg_cell_jobs.delete", "pg_threads.delete")
+    replayed = [s for s in SESSION_STEPS if s[0] not in pg_steps]
     assert replay._replayed("session", "clickhouse") == replayed
     seen: list[tuple[str, tuple[str, ...]]] = []
     checkpoints: list[dict[str, Any]] = []
@@ -2467,7 +2506,9 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
     assert checkpoints[-1]["steps_completed"] == sorted(names)
 
 
-def test_a_postgres_restore_replays_the_session_thread_step_alone() -> None:
-    """A session's raw turns are only in ClickHouse, which a Postgres restore leaves; its
-    thread head is in Postgres, and the restore can bring it back."""
-    assert [n for n, _ in replay._replayed("session", "postgres")] == ["pg_threads.delete"]
+def test_a_postgres_restore_replays_the_session_postgres_steps_alone() -> None:
+    """A session's raw turns are ClickHouse's, which a Postgres restore leaves, but for its
+    extraction jobs; those and its thread head are in Postgres, and the restore can bring
+    them back."""
+    replayed = [n for n, _ in replay._replayed("session", "postgres")]
+    assert replayed == ["pg_cell_jobs.delete", "pg_threads.delete"]

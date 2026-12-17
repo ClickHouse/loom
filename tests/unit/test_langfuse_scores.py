@@ -8,10 +8,15 @@ it safe to call from inside a search.
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+from collections.abc import Callable
 from typing import Any
 
+import httpx
 import pytest
 
+from server.clients import _http
 from server.observability import langfuse_scores as scores
 
 
@@ -272,7 +277,7 @@ async def test_worker_survives_a_failing_post(monkeypatch: pytest.MonkeyPatch) -
 
     calls: list[dict[str, Any]] = []
 
-    def _boom(body: dict[str, Any]) -> None:
+    async def _boom(body: dict[str, Any]) -> None:
         calls.append(body)
         if len(calls) == 1:
             raise RuntimeError("langfuse 500")
@@ -294,7 +299,11 @@ async def test_open_breaker_drops_without_posting(
     _configure(monkeypatch)
     monkeypatch.setattr(scores, "_circuit_allow", lambda: False)
     posted: list[Any] = []
-    monkeypatch.setattr(scores, "_post_score", lambda b: posted.append(b))
+
+    async def _post(body: dict[str, Any]) -> None:
+        posted.append(body)
+
+    monkeypatch.setattr(scores, "_post_score", _post)
 
     scores._enqueue({"traceId": "t", "name": "x"})
     scores._enqueue({"traceId": "t", "name": "y"})
@@ -327,6 +336,78 @@ def test_breaker_opens_after_the_threshold_and_probes_after_the_cooldown(
         "consecutive_failures": 0,
         "dropped_while_open": 0,
     }
+
+
+_ADDRESS = "https://traces.operator.test"
+_SCORE = {"traceId": "0" * 32, "name": "retrieval_confidence", "value": 0.5}
+# Where the `Location` of a redirect points.
+_REDIRECTS_TO = {
+    "another host": "https://elsewhere.test/collect",
+    "another path of the same host": f"{_ADDRESS}/elsewhere/scores",
+    "https to http": "http://traces.operator.test/api/public/scores",
+}
+
+
+def _answered(
+    monkeypatch: pytest.MonkeyPatch,
+    seen: list[httpx.Request],
+    answer: Callable[[int], httpx.Response],
+) -> httpx.AsyncClient:
+    """The shared client as the factory builds it, over a transport that keeps each
+    request and answers the n-th with `answer(n)`; the score path's counters and its
+    breaker start from zero."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request.read()
+        seen.append(request)
+        return answer(len(seen))
+
+    client = _http._build(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(_http, "_client", client)
+    _configure(monkeypatch, langfuse_url=_ADDRESS, langfuse_admin_token="pk-1:sk-2")
+    for counter in ("_posted", "_failed", "_circuit_consecutive_failures"):
+        monkeypatch.setattr(scores, counter, 0)
+    monkeypatch.setattr(scores, "_circuit_state", "CLOSED")
+    return client
+
+
+@pytest.mark.parametrize("to", _REDIRECTS_TO)
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.asyncio
+async def test_a_score_post_answered_a_redirect_is_a_failed_post_and_nothing_is_sent_on(
+    status: int, to: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a score post answered a redirect sends a request to the address the
+    redirect names, on another host, on its own or over plain `http`, or counts the
+    score as posted."""
+    seen: list[httpx.Request] = []
+
+    def answer(n: int) -> httpx.Response:
+        if n == 1:
+            return httpx.Response(status, headers={"Location": _REDIRECTS_TO[to]})
+        return httpx.Response(200, json={"id": "made-up"})
+
+    async with _answered(monkeypatch, seen, answer):
+        await scores._post_one(_SCORE)
+    assert [(r.method, str(r.url)) for r in seen] == [("POST", f"{_ADDRESS}/api/public/scores")]
+    assert (scores._failed, scores._posted) == (1, 0)
+    assert scores.circuit_status()["consecutive_failures"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_score_post_sends_the_body_and_headers_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a score post answered 200 is not counted as posted, or its body is
+    not the score as JSON, or it lacks the basic credential or the content type."""
+    seen: list[httpx.Request] = []
+    async with _answered(monkeypatch, seen, lambda n: httpx.Response(200, json={"id": "x"})):
+        await scores._post_one(_SCORE)
+    assert (scores._failed, scores._posted) == (0, 1)
+    assert [(r.method, str(r.url)) for r in seen] == [("POST", f"{_ADDRESS}/api/public/scores")]
+    assert seen[0].content == json.dumps(_SCORE).encode()
+    assert seen[0].headers["Authorization"] == "Basic " + base64.b64encode(b"pk-1:sk-2").decode()
+    assert seen[0].headers["Content-Type"] == "application/json"
 
 
 def test_score_names_match_the_prompts_evaluate_gate() -> None:
@@ -411,7 +492,11 @@ async def test_drain_posts_the_backlog_then_stops_the_worker(
     monkeypatch.setattr(scores, "_circuit_allow", lambda: True)
     monkeypatch.setattr(scores, "_circuit_record", lambda ok: None)
     posted: list[str] = []
-    monkeypatch.setattr(scores, "_post_score", lambda b: posted.append(b["name"]))
+
+    async def _post(body: dict[str, Any]) -> None:
+        posted.append(body["name"])
+
+    monkeypatch.setattr(scores, "_post_score", _post)
     scores._enqueue({"traceId": "t", "name": "a"})
     scores._enqueue({"traceId": "t", "name": "b"})
     worker = scores._q.worker

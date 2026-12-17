@@ -119,10 +119,12 @@ class ErasureClient:
         requester: str,
         urgency: str = "normal",
         reference: str = "",
+        preview_sha256: str = "",
     ) -> dict[str, Any]:
         """Submit an erasure request. Returns the request payload with steps. `reference`
         is the request's ticket id, which status and list show; never the person's name
-        or email."""
+        or email. `preview_sha256`, for scope_type speaker only, is the hash the speaker
+        preview answered (`request_speaker_from_preview` sends it from a saved preview)."""
         payload = {
             "org": self._agent.org,
             "scope_type": scope_type,
@@ -132,6 +134,8 @@ class ErasureClient:
         }
         if reference:
             payload["reference"] = reference
+        if preview_sha256:
+            payload["preview_sha256"] = preview_sha256
         return await self._agent.transport.post("/v1/erasure.request", payload)
 
     async def request_speaker_from_preview(
