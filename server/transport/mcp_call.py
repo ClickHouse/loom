@@ -401,7 +401,7 @@ async def _call_tool(
     org's slot for a call whose token names no org → admission (traffic class,
     namespace rate tier, audit row and registration, read scope, policy) → the session
     run begins → a decision takes the caller's claimed run in its place → stamp
-    admitted trace identity → idempotency replay (only for an admitted caller) →
+    admitted trace identity → idempotency replay (as `gates.idempotency_check` admits) →
     capture consent (so a replay skips its lookup) → the handler → success telemetry →
     the response. The early rate charge and an org token's in-flight slot come before
     all of these (`mcp._charged_call`). Every phase that can end the call returns its
@@ -520,7 +520,7 @@ async def _call_tool(
             span_identity = None
             genai.set_identity(operation=op.name, capture_level="off")
 
-        # The replay cache is read only for an admitted caller.
+        # Read only for an admitted caller; an answer by a row's id needs its namespace's role.
         replay, idem_scope, idem_body_hash = await _idempotency_gate(call, name, client_idem_key)
         if replay is not None:
             return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
@@ -761,6 +761,7 @@ async def _bind_session_run(
     session_run_id = ""
     try:
         from server.auth.context import current_auth
+        from server.identity.domain.read_scope import pinned_user
         from server.observability.run_context import set_ledger_run, set_session_run
 
         if caller is not None:
@@ -771,8 +772,9 @@ async def _bind_session_run(
             # An assistant call opens no session run: it is labelled with its answer's id.
             session_run_id = answer_run()
         else:
-            subject = _mcp_runs.subject_of(current_auth())
-            set_session_run(_mcp_runs.session_label(mcp_session_id, defaults, subject))
+            auth = current_auth()
+            subject, pin = _mcp_runs.subject_of(auth), pinned_user(auth)
+            set_session_run(_mcp_runs.session_label(mcp_session_id, defaults, subject, pin))
         set_ledger_run(session_run_id)
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
@@ -1021,8 +1023,8 @@ async def _bind_caller_identity(
     # The assistant writes nothing, so its client's own agent holds no rows. A read it names
     # no agent for keeps the op's own default (`memory.ask` across agents, `mentor.brief`
     # the namespace's top writer); a read of one writer's rows (ASSISTANT_NAMED_AGENT_OPS)
-    # is refused for the missing `agent` rather than answering empty. `memory.get` keeps
-    # the client's agent and falls back to the row under any agent itself.
+    # is refused for the missing `agent` rather than answering empty. `memory.get` names
+    # none by default and falls back to the row under any agent itself.
     agent_field = op.input_model.model_fields.get("agent")
     if assistant_call() and not explicit_agent and agent_field is not None:
         if op.name in ASSISTANT_NAMED_AGENT_OPS:
@@ -1090,6 +1092,7 @@ async def _idempotency_gate(
         call.target,
         client_key,
         call.input_obj,
+        transport="mcp",
         unset=("run_id",) if call.stamped_run else (),
     )
     if replay.conflict:

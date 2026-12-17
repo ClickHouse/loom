@@ -184,8 +184,9 @@ async def test_reads_are_scoped_as_their_callers_rely_on() -> None:
     assert ch.sql[-1][1]["lim"] == 50
     assert await store.code_namespaces(ch=ch) == [("o", "c")]
     assert await store.served_heads("o", [], scope=WHOLE_NAMESPACE, ch=ch) == []
-    await store.served_heads("o", [("n", "k"), ("n", "k")], scope=WHOLE_NAMESPACE, ch=ch)
-    assert ch.sql[-1][1]["keys"] == [("n", "k")]
+    ident = ("n", "a", "-", "-", "k")
+    await store.served_heads("o", [ident, ident], scope=WHOLE_NAMESPACE, ch=ch)
+    assert ch.sql[-1][1]["idents"] == [ident]
     assert await store.queue_horizon(ch=ch) == 7
     assert await store.queue_tail(ch=ch) == (1, 2, "o", "n", "a", "-", "-", "k")
     assert await store.for_identities([], ch=ch) == []

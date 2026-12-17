@@ -13,6 +13,7 @@ import copy
 import json
 import logging
 import string
+import sys
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -250,15 +251,19 @@ async def _advisory_mentor(
     input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
 ) -> None:
     """The store names the plane this agent is not using, from its own ledger profile, at
-    session start. Cached per (org, namespace, agent); nothing rendered when no rule fires; a
-    failed read is an empty section, never an error. Nothing for a request narrowed to one
-    user or session: the profile counts every user's calls under the agent."""
+    session start. Cached per (org, namespace, agent) and calling token; nothing rendered
+    when no rule fires; a failed read is an empty section, never an error. Nothing for a
+    request narrowed to one user or session: the profile counts every user's calls under
+    the agent."""
+    from server.auth.context import current_auth
     from server.identity.app.request_scope import request_narrowed
     from server.insights.app import mentor as _mentor_svc
 
     if not wanted("mentor") or request_narrowed():
         return
-    profile = await _mentor_svc.mentor_profile(input.org, input.namespace, input.agent or "-")
+    profile = await _mentor_svc.mentor_profile(
+        input.org, input.namespace, input.agent or "-", auth=current_auth()
+    )
     # The section's budget, as `_PackState.put` reads it: a hint the budget has no room
     # for is left out whole, so `shown` names the hints the pack's section holds.
     budget = _section_budget(
@@ -291,6 +296,9 @@ class _PackState:
     truncated: bool = False
     shown_procedures: list[str] = field(default_factory=list)
     withheld_procedures: list[str] = field(default_factory=list)
+    # Per section, the characters it holds past its budget (`put`'s `extra_chars`): the
+    # guides `other_namespaces` serves beside its share.
+    extra_chars: dict[str, int] = field(default_factory=dict)
     # Per section, the stored row (namespace, memory_key) behind each item line, in line
     # order; None for an item that is no stored row. The rows whose line the rendered pack
     # still holds are what the op records as served (`served_rows`).
@@ -355,13 +363,16 @@ class _PackState:
         guidance: list[UseGuidance | None] | None = None,
         kinds: list[KindState | None] | None = None,
         discussion: list[DiscussionHit | None] | None = None,
+        extra_chars: int = 0,
     ) -> None:
         """`receipts` names what a read receipt records for each item line, in line
         order: a row of `rows` at the version its line was printed from, or the document
         passage a line holds. A section that passes none names its rows by key, for the
         notes of its read. `kinds` names, beside `guidance`, the kind state of each line's
         row, by line and never by key: two rows of one key share a citation. `discussion`
-        names, in line order, who said each line cited from a meeting or chat."""
+        names, in line order, who said each line cited from a meeting or chat.
+        `extra_chars` is what the section holds past its budget, which it is cut to with
+        them and, when served on top of `token_budget`, adds to the pack's."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -397,13 +408,13 @@ class _PackState:
             ]
         if name in RECALLED_SECTIONS:
             body = escape_data(body)
-        trimmed, was_truncated = _trim(
-            body,
-            _section_budget(input, name, default_section_tokens.get(name, 300)),
+        _budget_chars = (
+            _section_budget(input, name, default_section_tokens.get(name, 300)) + extra_chars
         )
+        trimmed, was_truncated = _trim(body, _budget_chars)
         self.sections[name] = trimmed
         self.truncated = self.truncated or was_truncated
-        _budget_chars = _section_budget(input, name, default_section_tokens.get(name, 300))
+        self.extra_chars[name] = extra_chars
         meta = {
             "source_count": source_count,
             "citations": citations or [],
@@ -818,7 +829,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
 
 # The other namespaces one pack serves, and the pinned rows of each. The section's budget
 # is split between the namespaces served: one served alone has room for five one-line
-# rows beside its guide, and each of three that have a guide for about two.
+# rows, and each of three for about two.
 _OTHER_NAMESPACES = 3  # not a setting: the section's token budget is the caller's knob
 _OTHER_NAMESPACE_PINS = 5  # not a setting: the section's token budget is the caller's knob
 # The taken-up namespaces one pack reads to find the ones to serve, at a guide read and
@@ -826,6 +837,9 @@ _OTHER_NAMESPACE_PINS = 5  # not a setting: the section's token budget is the ca
 _OTHER_NAMESPACES_READ = 9  # not a setting: bounds the guide and pin reads at eighteen statements
 # The namespaces the section's last line names of those it does not serve.
 _OTHER_NAMESPACES_NAMED = 5  # not a setting: keeps one line of the section short
+# The characters the section's guides share, head lines and joining newlines included
+# (`_other_guide_items`): a team's guide of a few sections whole when it is the only one.
+_OTHER_GUIDES_CHARS = 2_000  # not a setting: bounds the section at its budget plus this
 
 
 async def _taken_up_others(input: ContextPackInput) -> list[str]:
@@ -887,6 +901,31 @@ async def _other_namespaces_to_serve(
         read += len(batch)
     rest = [other.namespace for other in found[_OTHER_NAMESPACES:]] + taken[read:]
     return found[:_OTHER_NAMESPACES], rest
+
+
+def _other_guide_items(served: list[_OtherNamespace]) -> list[str]:
+    """Each served namespace's guide item ('' for none), in served order, from the one
+    allowance the guides share (`_OTHER_GUIDES_CHARS`), split evenly between the guides
+    left from the shortest up: a guide that fits its share is served whole, what it leaves
+    goes to the longer ones, and one past its share is cut with the call that reads it
+    whole."""
+    whole = {
+        i: _other_guide_item(other.namespace, other.guide, sys.maxsize)
+        for i, other in enumerate(served)
+        if other.guide.found
+    }
+    items = [""] * len(served)
+    left, guides = _OTHER_GUIDES_CHARS, len(whole)
+    for i in sorted(whole, key=lambda i: len(whole[i])):
+        # A share ends with the newline that joins the item to the next part.
+        room = left // guides - 1
+        cut = len(whole[i]) > room
+        items[i] = (
+            _other_guide_item(served[i].namespace, served[i].guide, room) if cut else whole[i]
+        )
+        left -= len(items[i]) + 1 if items[i] else 0
+        guides -= 1
+    return items
 
 
 def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
@@ -969,11 +1008,12 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     what a shared namespace's members agreed every session starts with. Pins only, never the
     newest rows, so the bytes change only when someone pins, unpins or edits a guide, a
     pin lapses, or a PR or issue a pin names merges or closes. The section's budget is
-    split evenly between the namespaces served, and a guide takes at most half of its
-    namespace's share; the namespaces whose pinned rows did not all fit are named in the
-    section's `pins_cut`. Nothing for a request narrowed to one user or session. A failed
-    guide or pin read raises, and the section is left out whole. A failed guidance read
-    leaves the pin's guidance `unknown` and is named in `degraded`."""
+    split evenly between the namespaces served for their pinned rows, and the guides are
+    served beside it from one allowance they share (`_other_guide_items`); the namespaces
+    whose pinned rows did not all fit are named in the section's `pins_cut`. Nothing for a
+    request narrowed to one user or session. A failed guide or pin read raises, and the
+    section is left out whole. A failed guidance read leaves the pin's guidance `unknown`
+    and is named in `degraded`."""
     from server.identity.app.request_scope import request_narrowed
 
     input = st.input
@@ -998,8 +1038,9 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     # One guidance read for the pins of every namespace served.
     listed = await _listed_guidance(input.org, [pin for other in served for pin in other.pins])
     start = 0
-    for other in served:
-        guide = _other_guide_item(other.namespace, other.guide, (room + 1) // 2)
+    # The guide items and the newline after each, served beside the shares.
+    guides_chars = 0
+    for other, guide in zip(served, _other_guide_items(served), strict=True):
         end = start + len(other.pins)
         packed = _other_pins(
             other.namespace,
@@ -1010,10 +1051,11 @@ async def _pack_other_namespaces(st: _PackState) -> None:
                 listed.upstream[start:end],
                 listed.trust[start:end],
             ),
-            room - (len(guide) + 1 if guide else 0),
+            room,
         )
         start = end
         if guide:
+            guides_chars += len(guide) + 1
             parts.append(guide)
             citations.append(f"guide:{other.namespace}/{other.guide.revision}")
             rows.append(None)  # a guide is no memory row: it has no receipt
@@ -1046,6 +1088,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
         kinds=kinds,
         source_count=len(rows),
         extra_meta={"namespaces": shown, "pins_cut": pins_cut},
+        extra_chars=guides_chars,
     )
 
 
@@ -2316,6 +2359,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         truncated=prefix.truncated,
         shown_procedures=list(prefix.shown_procedures),
         withheld_procedures=list(prefix.withheld_procedures),
+        extra_chars=dict(prefix.extra_chars),
         item_rows={name: list(rows) for name, rows in prefix.item_rows.items()},
         item_receipts={name: list(items) for name, items in prefix.item_receipts.items()},
         item_guidance={name: list(items) for name, items in prefix.item_guidance.items()},
@@ -2366,7 +2410,7 @@ def _render_checked_pack(
     blocks = _context_blocks(ordered, section_meta)
     # The sections served on top of `token_budget` lengthen the pack by what they hold,
     # so the home sections are cut where they are cut without them.
-    added = added_chars(ordered, ADDED_SECTIONS, st.default_section_tokens)
+    added = added_chars(ordered, ADDED_SECTIONS, st.default_section_tokens, st.extra_chars)
     for name, chars in added.items():
         section_meta[name]["added_chars"] = chars
     char_budget = int(input.token_budget) * 4 + sum(added.values())

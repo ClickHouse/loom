@@ -20,6 +20,7 @@ import typing
 from dataclasses import replace
 from typing import Any
 
+from server.auth.context import OrgScopeFilter
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import (
@@ -44,6 +45,7 @@ ADMIN_SCOPE = (
     " AND namespace NOT IN {ns_hidden:Array(String)}"
 )
 ADMIN_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": [NS], "ns_hidden": ["restricted"]}
+ADMIN_ORG_SCOPE = OrgScopeFilter(True, ADMIN_SCOPE, ADMIN_SCOPE_PARAMS, hidden=("restricted",))
 
 _UUID = "00000000-0000-0000-0000-000000000001"
 _DT = _dt.datetime(2026, 1, 1, tzinfo=_dt.UTC)
@@ -686,6 +688,43 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     await B.left_titled_threads(ORG, NS, writers, "imp_0123456789abcdef", threads=10, ch=ch)
 
 
+async def _thread_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The ClickHouse statements of the Postgres authority's thread heads: the titler's
+    opening turns and live-turn read, the untitle's and the retention walk's live-turn
+    read, the undo's left-titled scan, the boot copy's count and page, the export's read of
+    stamped rows and the rebuild's DDL. Postgres answers no row."""
+    from unittest import mock
+
+    from server.core import pg
+    from server.erasure.store import exports as erasure_exports
+    from server.knowledge.app import thread_rebuild
+    from server.knowledge.store import conversation_batches as B
+    from server.knowledge.store import pg_threads
+    from server.knowledge.store import thread_turns as T
+
+    by_user = c["by_user"]
+    await T.opening_turns(ORG, NS, "t1", limit=6, ch=ch)
+    await T.has_live_turn(ORG, NS, "t1", user_id="u1" if by_user else "-", ch=ch)
+    await T.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
+    writers = ["human:a@x.io", "process:tok"]
+    await B.left_titled_or_pending(
+        ORG, NS, writers, "imp_0123456789abcdef", pending=["t1"], after="t0", threads=10, ch=ch
+    )
+    await T.thread_row_count(ch=ch)
+    await T.copy_page((ORG, NS, "t1"), 5000, ch=ch)
+    no_rows = mock.AsyncMock(return_value=[])
+    with (
+        mock.patch.object(pg, "fetch", no_rows),
+        mock.patch.object(pg_threads, "copy_ended", mock.AsyncMock(return_value=True)),
+        mock.patch.object(pg_threads, "projected_page", no_rows),
+    ):
+        scope, value = ("user_id", "u1") if by_user else ("namespace", NS)
+        await erasure_exports.export_conversation_thread_heads(
+            ORG, scope, value, include_tombstoned=True, limit=100, ch=ch
+        )
+        await thread_rebuild.rebuild(ch)
+
+
 # A tombstoned message, so the writer's re-check tombstones its embedding.
 _CONVERSATION_ROWS = rows_by_substring({"max(tombstoned_at) AS gone": [{"n": 1, "gone": _DT}]})
 
@@ -1174,15 +1213,9 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await PF.scan_active_projection_failures(ch=ch, exclude_orgs=frozenset())
     await PF.scan_active_projection_failures(after=(_DT, _UUID), ch=ch, exclude_orgs=frozenset())
     await PF.mark_projection_failures_resolved(org=ORG, failure_ids=[_UUID], ch=ch)
-    await PF.list_projection_failures(
-        org=ORG, scope_where=ADMIN_SCOPE, scope_params=ADMIN_SCOPE_PARAMS, ch=ch
-    )
+    await PF.list_projection_failures(org=ORG, scope=ADMIN_ORG_SCOPE, ch=ch)
     await PF.mark_projection_failures_resolved(
-        org=ORG,
-        failure_ids=[_UUID],
-        scope_where=ADMIN_SCOPE,
-        scope_params=ADMIN_SCOPE_PARAMS,
-        ch=ch,
+        org=ORG, failure_ids=[_UUID], scope=ADMIN_ORG_SCOPE, ch=ch
     )
     await EQ.claim_batch(
         limit=10,
@@ -1913,12 +1946,14 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The grants `collection.create` reads to find another holder of the name, the
     member count `namespace.inventory` takes over a collection's lineage, the requests
     `grants.pending_for_me` reads, here an org admin's second window under a claim, and
-    the admins a draft skill's answer counts besides its contributors; `grants.list`
+    the admins a draft skill's answer names besides its contributors; `grants.list`
     reads through its handler."""
     from server.identity.store import grants as grants_repo
 
     await grants_repo.list_active(ORG, NS, ch=ch)
-    await grants_repo.count_active_admins(ORG, NS, excluding=["alice", "sa:nightly"], ch=ch)
+    await grants_repo.active_admin_subjects(
+        ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
+    )
     await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
     await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
@@ -2421,7 +2456,8 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a page of deleted documents (`knowledge.list deleted_only`): the
     page, with and without a cursor and prefixes, then the removal events of its
-    addresses and the retirement rows of its sources."""
+    addresses and the retirement rows of its sources; and the move row `knowledge.restore`
+    reads for one deleted address."""
     from server.knowledge.store import deletions, documents
 
     since = _dt.datetime(2026, 1, 1)
@@ -2435,10 +2471,11 @@ async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=51,
         ch=ch,
     )
-    await deletions.removal_events(ORG, NS, ["a.md", "b.md"], since, ch=ch)
+    await deletions.removal_events(ORG, NS, {"a.md": since, "b.md": since}, ch=ch)
     await deletions.retirements(
         ORG, NS, ["drive"], since=since, until=_dt.datetime(2026, 2, 1), ch=ch
     )
+    await deletions.moved_to(ORG, NS, "a.md", since, ch=ch)
 
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2713,7 +2750,7 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.would_run_erasures(ORG, NS, 7, gone, ch=ch)
     await store.still_held_wait_addresses(ORG, NS, 7, gone, limit=1000, ch=ch)
     await store.waiting_erasure_counts(ORG, [NS, other], ch=ch)
-    await store.waiting_erasure_of(ORG, NS, ["kb://a.md", "kb://b.md"], ch=ch)
+    await store.waiting_erasure_of(ORG, [NS, other], ["kb://a.md", "kb://b.md"], ch=ch)
     await store.deferred_counts(ORG, [NS, other], ch=ch)
     await store.deferred_on_document_targets(ORG, [NS, other], ch=ch)
     await store.deferred_causes(ORG, NS, ["0" * 64], ch=ch)
@@ -3742,6 +3779,12 @@ def cases() -> list[Case]:
             _conversations,
             {"filters": (False, True)},
             rows=_CONVERSATION_ROWS,
+        ),
+        Case(
+            "conversation_thread_heads",
+            "server.knowledge.store.thread_turns",
+            _thread_heads,
+            {"by_user": (False, True)},
         ),
         Case(
             "conversation_save_logged_turn",

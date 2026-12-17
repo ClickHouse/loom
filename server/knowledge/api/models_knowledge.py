@@ -1509,7 +1509,7 @@ class KnowledgeListInput(BaseModel):
     # every field. `namespace` and `source_uri` always ride, and so do the
     # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
     # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
-    # `steward`, `responsible`) unless null or an empty list. The Library page names the
+    # `steward`, `responsible`) unless null or an empty list. The Documents page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
@@ -1545,7 +1545,7 @@ class KnowledgeListInput(BaseModel):
     # Default off.
     mine: bool = False
     # Only documents holding text their original hid (white text, hidden runs, invisible PDF
-    # text): the Library's Holds hidden text. Not with `delimiter`. Default off.
+    # text): the Documents page's Holds hidden text. Not with `delimiter`. Default off.
     holds_hidden_text: bool = False
     # Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden
     # text (loom docs recheck-hidden reads it). Not with `delimiter`. Default off.
@@ -1655,6 +1655,9 @@ class _KnowledgeListEntry(ProjectedRow):
     # the delete's audit row, for namespace writers; '' for other callers, for a sync's
     # own delete and when no row names it.
     deleted_by: str = ""
+    # With `moved`: the namespace the move took it to, where it is restored or moved back
+    # from, when the caller may read it; "" otherwise.
+    moved_to: str = ""
     # Decisions the cascade retired for it (any age), in namespaces the caller may read.
     decisions_retired: int = 0
     # Of those, the ones a restore now brings back (retired less than 14 days ago, or not
@@ -1759,8 +1762,8 @@ class KnowledgeMoveInput(BaseModel):
 
     Each keeps its chunks and their vectors, its original file, its tables, its title,
     description and tags, its author and its date, and takes the sharing of the place it
-    goes to. Where it was, it is deleted as `knowledge.delete` leaves it, so
-    `knowledge.restore` there brings it back. Needs writer on both namespaces."""
+    goes to. Where it was, it is deleted, and `knowledge.restore` there answers `moved`: it is
+    restored, or moved back, from the place it went to. Needs writer on both namespaces."""
 
     org: str
     # Where the documents are.
@@ -1824,10 +1827,22 @@ class KnowledgeRestoreOutput(BaseModel):
     restored: bool
     # Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md).
     # `purged`: the document was deleted for good for privacy (`purge_cause`), so no copy
-    # is left to restore.
+    # is left to restore. `moved`: a move took it to another namespace (`moved_to`), its one
+    # restore point.
     reason: Literal[
-        "", "not_found", "live", "revision_mismatch", "not_restorable", "expired", "purged"
+        "",
+        "not_found",
+        "live",
+        "revision_mismatch",
+        "not_restorable",
+        "expired",
+        "purged",
+        "moved",
     ] = ""
+    # With reason `moved`: the namespace the document went to, where it is restored (from
+    # that namespace's Recently deleted, when it was deleted there) or moved back from, when
+    # the caller may read it; "" otherwise.
+    moved_to: str = ""
     # With reason `purged`: what removed it: retention, store_deleted, rule,
     # channel_change, optout or erasure; "" otherwise.
     purge_cause: Literal[

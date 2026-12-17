@@ -22,6 +22,7 @@ import logging
 import re
 from typing import Any
 
+from server.core.listed_names import quoted_scope
 from server.memory.domain import code_change
 from server.memory.store.code_links import LinkRow
 from server.observability import degradations
@@ -85,7 +86,7 @@ async def _authorized_code_target(search_input: Any, settings: Any) -> tuple[str
         if not verdict:
             _warn_once(
                 "code grounding skipped (the caller may not read the code target): %s",
-                PermissionError(f"{code_org}/{code_ns}"),
+                PermissionError(quoted_scope(code_org, code_ns)),
             )
             return ("", "")
         # Rows a build from a base copied are not readable until it publishes, to the

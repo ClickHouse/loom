@@ -117,6 +117,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    # The transports ask the history policy gate in every mode but `off`.
+    monkeypatch.setattr(settings, "policy_mode", "shadow")
 
     def _verify(token: str) -> AuthInfo:
         if token != "alice":
@@ -180,8 +182,15 @@ def test_the_call_is_classified(world: dict[str, Any], transport: str) -> None:
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
-def test_the_history_policy_gate_sees_the_call(world: dict[str, Any], transport: str) -> None:
+def test_the_history_policy_gate_sees_the_call(
+    world: dict[str, Any], transport: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admitted call does not reach the history policy gate with the pair
+    the role gate checked, or reaches it at all with `LOOM_POLICY_MODE=off`."""
     assert _run(world, transport)["policy"] == [("search.query", ORG, NS)]
+    world["seen"]["policy"].clear()
+    monkeypatch.setattr(settings, "policy_mode", "off")
+    assert _run(world, transport)["policy"] == []
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])

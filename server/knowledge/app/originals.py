@@ -214,13 +214,18 @@ async def move_to_bucket(held: blobs.Held, *, ch: _CHClient | None = None) -> bo
             operation="write",
         )
     try:
-        await blobs.switch_to(held, loc, ch=ch)
+        switched = await blobs.switch_to(held, loc, ch=ch)
     except Exception as e:  # the row may have landed: a failed insert is reported, not lost
         raise SwitchUnconfirmed(
             f"writing the row switching it to {loc.uri()} failed ({e}); check whether that row "
             "landed, and if it did, that no erasure of its namespace or a user ran then",
             moved=False,
         ) from e
+    if not switched:
+        # A write since the re-read restamped the catalog row, and the switch wrote
+        # nothing: no row names the object.
+        await _drop(loc)
+        return False
     return await _settle(held, since, loc, ch)
 
 

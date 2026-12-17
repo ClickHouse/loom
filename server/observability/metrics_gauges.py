@@ -1002,12 +1002,14 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     # Set by the compaction pass in the lease holder; past two hours, a table's mask keeps
-    # failing, so masked rows, erased ones among them, may outlive the pass in its parts.
+    # failing or passes fail before the end of their tables, so masked rows, erased ones
+    # among them, may outlive the pass in the tables' parts.
     meter.create_observable_gauge(
         name="loom.erasure.compaction_overdue_seconds",
         callbacks=[_compaction_overdue],
         description="Seconds past erasure_compaction_interval_hours since the start of the "
-        "last compaction pass in which no table's mask failed; 0 while on time",
+        "last compaction pass in which no table's mask failed, or since the first look "
+        "before any pass went through its tables; 0 while on time",
         unit="s",
     )
 
@@ -1309,11 +1311,15 @@ def _register_health_gauges(meter: Any) -> None:
         return [Observation(n, attributes={"cache": name}) for name, n in evictions()]
 
     # A count that keeps rising means a cache drops entries requests still read: its
-    # cap is below this process's working set (raise it in process_cache_entries).
+    # cap, or a holder's share of it (transport.mcp_agents), is below this process's
+    # working set (raise the cap in process_cache_entries).
     meter.create_observable_counter(
         name="loom.cache.evictions",
         callbacks=[_cache_evictions],
-        description="Live entries a process cache dropped for its cap since start, by cache",
+        description=(
+            "Live entries a process cache dropped for its cap, or for a holder's share of it "
+            "(transport.mcp_agents), since start, by cache"
+        ),
         unit="1",
     )
 
@@ -1532,8 +1538,8 @@ def set_purge_lag(lag_s: float) -> None:
 
 def set_compaction_due(due: float, *, fresh_for: float) -> None:
     """Record when the next compaction pass is due, an interval after the start of the last
-    one in which no table's mask failed (Unix seconds), reported for `fresh_for` seconds.
-    Never raises."""
+    one in which no table's mask failed, or after the first look until a pass has gone
+    through its tables (Unix seconds), reported for `fresh_for` seconds. Never raises."""
     global _compaction_due, _compaction_due_until
     try:
         with _worker_failure_lock:

@@ -263,11 +263,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
-        "Copy a private memory to scope=shared so other agents in the same "
-        "namespace can see it. Call on 'share this with the team' / 'make "
-        "this visible to other bots'. A definition: promote its namespace-wide "
-        "row (agent='-') with approved_sha256 set to the content_sha256 "
-        "memory.get served."
+        "Copy a private memory into the namespace's shared layer; memory.demote undoes it. "
+        "Call on 'share this with the team', not so another agent finds it: loom_search "
+        "already finds a private memory for every agent of the namespace. A definition: "
+        "promote its namespace-wide row (agent='-') with approved_sha256 set to the "
+        "content_sha256 memory.get served, "
+        "and loom_search serves it first when a query names its term."
     ),
     "memory.demote": (
         "Revert a shared memory back to private. Call on 'unshare X' / 'make X private again'."
@@ -315,7 +316,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "any descriptive slug), optional `title`/`description`/`tags`. "
         "`expected_revision: 0` stores only when no document is live at `source_uri`. "
         "To attach the original binary file: tell the user to open the "
-        "Library page, find the row at the returned `source_uri`, and "
+        "Documents page, find the row at the returned `source_uri`, and "
         "click 'Attach file'."
     ),
     "knowledge.search": (
@@ -452,7 +453,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "with grants.create."
     ),
     "namespace.join": (
-        "Self-join a namespace or ask its admins for a role, writer unless "
+        "Self-join a namespace or ask its admins for a role, viewer unless "
         "role names another. Viewer on an "
         "open namespace that is not restricted is granted at "
         "once, and a join for more than the caller holds waits for an admin's "
@@ -1057,9 +1058,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "hypothesis.record": (
         "Record a hypothesis: a claim the team expects to test, with what would show it "
-        "wrong. Re-recording the key revises it; pass status only to change its status. A "
-        "writer's first record of the key also reads the supports, validates or refutes links "
-        "already into it from experiment rows."
+        "wrong. Re-recording the key revises it; pass status only to change its status. "
+        "Experiments set its status through supports, validates or refutes links."
     ),
     "requirement.record": (
         "Record a standing requirement with its reasons, source and exception. Not a run's "
@@ -1070,6 +1070,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "pursues, with a reason (priority, constraint, scope, premise, other) and a note. The "
         "row stays served and findable with a set-aside label; it is not deleted and not "
         "refuted. restore: true takes it back."
+    ),
+    "experiment.record": (
+        "Record an experiment: what was tried, under which conditions, and its result. tests "
+        "links it to each hypothesis it tests with supports, refutes or inconclusive; a "
+        "supports or refutes outcome sets the hypothesis's status, naming this experiment."
+    ),
+    "memory.chain": (
+        "Read the typed path behind a memory (why: what it rests on and the evidence "
+        "for and against it) or in front of it (impact: what rests on it), up to 4 "
+        "edges, with each row's kind, status and label. Suggestions come apart and "
+        "are never reasons."
     ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
@@ -1113,8 +1124,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on a completed run they also count as positive evidence. A PROCEDURE "
         "key in memories_used also records a run in that procedure's ledger "
         "(ok = the run's outcome), so following a procedure and reporting it "
-        "here is what lets it evolve. loom fills "
-        "in what the run wrote and recalled from the run_id itself. Add a "
+        "here is what lets it evolve. loom fills in what the run wrote from "
+        "the run_id itself, and what it recalled only where the search trace "
+        "log is on. A second call keeps your first close's status and credits "
+        "only memories that close did not report, as used. Add a "
         "`reflection` (what_worked / what_failed / assumptions / lessons / "
         "improvements) for PROCESS learning: it is stored apart from facts "
         "and never surfaces in a plain memory search — ask for it with "

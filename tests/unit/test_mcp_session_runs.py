@@ -66,6 +66,8 @@ class _Ledger:
     def __init__(self) -> None:
         self.begins: list[Any] = []
         self.completes: list[Any] = []
+        # The server's name of each close (`closed_by`), in the order of `completes`.
+        self.closed_by: list[str] = []
         self.fail_begin = False
         # run_id -> the namespace its row was begun in.
         self.active: dict[str, str] = {}
@@ -84,8 +86,9 @@ class _Ledger:
     async def fetch(self, ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any] | None:
         return {"status": "active", "metadata": "{}"} if run_id in self.active else None
 
-    async def complete(self, ch: Any, inp: Any, existing: Any, **_: Any) -> None:
+    async def complete(self, ch: Any, inp: Any, existing: Any, **options: Any) -> None:
         self.completes.append(inp)
+        self.closed_by.append(options["closed_by"])
         self.active.pop(inp.run_id, None)
 
 
@@ -159,9 +162,12 @@ def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
 def test_the_label_is_the_id_of_the_sessions_run_and_empty_where_it_has_none() -> None:
     """One derivation: a call is labelled, and `run.begin` records a label, under the
     conditions the session has a run under."""
-    assert mcp_runs.session_label("s", DEFAULTS, CALLER.subject) == rid("s")
-    assert mcp_runs.session_label("s", DEFAULTS, "sa:t") == session_run_id(
+    assert mcp_runs.session_label("s", DEFAULTS, CALLER.subject, "") == rid("s")
+    assert mcp_runs.session_label("s", DEFAULTS, "sa:t", "") == session_run_id(
         "clickhouse", "sa:t", "s"
+    )
+    assert mcp_runs.session_label("s", DEFAULTS, "sa:t", "u1") == session_run_id(
+        "clickhouse", "sa:t", "s", "u1"
     )
     without = [
         ("", DEFAULTS),
@@ -173,7 +179,7 @@ def test_the_label_is_the_id_of_the_sessions_run_and_empty_where_it_has_none() -
         ("s", {**DEFAULTS, "agent": "-"}),
     ]
     for session_id, defaults in without:
-        assert mcp_runs.session_label(session_id, defaults, CALLER.subject) == ""
+        assert mcp_runs.session_label(session_id, defaults, CALLER.subject, "") == ""
         assert mcp_runs.run_id_for(session_id, defaults, CALLER) is None
     assert mcp_runs.run_id_for("s", DEFAULTS, CALLER) == rid("s")
     assert mcp_runs.run_id_for("s", DEFAULTS, None) is None
@@ -401,7 +407,7 @@ def test_a_sibling_worker_does_not_begin_the_sessions_run_again(ledger: _Ledger)
         await mcp_runs.ensure("sess-1", DEFAULTS, CALLER, now=101.0)
         await mcp_runs.drain_ledger_writes()
         assert len(ledger.begins) == 1
-        await mcp_runs.close_session("sess-1", "clickhouse", "-")
+        await mcp_runs.close_session("sess-1", "clickhouse", "-", "")
         await mcp_runs.ensure("sess-1", DEFAULTS, CALLER, now=103.0)
         await mcp_runs.drain_ledger_writes()
         assert len(ledger.begins) == 2
@@ -460,14 +466,14 @@ def test_failed_begins_are_capped_like_the_runs(ledger: _Ledger, monkeypatch) ->
 def test_close_session_completes_with_outcome_none(ledger: _Ledger) -> None:
     async def _run() -> None:
         await mcp_runs.ensure("s", DEFAULTS, CALLER, now=100.0)
-        assert await mcp_runs.close_session("s", "clickhouse", "-") is True
-        assert await mcp_runs.close_session("s", "clickhouse", "-") is False  # already gone
-        assert await mcp_runs.close_session("never-seen", "clickhouse", "-") is False
+        assert await mcp_runs.close_session("s", "clickhouse", "-", "") is True
+        assert await mcp_runs.close_session("s", "clickhouse", "-", "") is False  # already gone
+        assert await mcp_runs.close_session("never-seen", "clickhouse", "-", "") is False
         c = ledger.completes[0]
         assert (c.org, c.namespace, c.run_id) == ("clickhouse", "ns-a", rid("s"))
         assert c.status == "completed" and c.outcome == "none" and c.memories_used == []
         assert c.duration_ms == 0  # from the run's start, which every process shares
-        assert c.metadata == {"closed_by": "mcp_session_end"}  # the ledger holds the calls
+        assert ledger.closed_by == ["mcp_session_end"]  # the ledger holds the calls
         assert len(mcp_runs._RUNS) == 0
 
     asyncio.run(_run())
@@ -810,6 +816,7 @@ def test_delete_route_is_wired() -> None:
     src = inspect.getsource(mcp.attach)
     assert '@router.delete("/mcp"' in src
     assert "_mcp_runs.close_session(" in src and "_mcp_runs.subject_of(auth)" in src
+    assert "pinned_user(auth)" in src
     assert src.index("set_current_auth(auth)") < src.index("_mcp_runs.close_session(")
 
 
@@ -849,8 +856,8 @@ def test_a_delete_reaching_a_sibling_closes_the_run_by_id(ledger: _Ledger) -> No
         await mcp_runs.ensure("s", DEFAULTS, CALLER, now=0.0)
         await mcp_runs.drain_ledger_writes()
         mcp_runs.reset()  # the DELETE lands on a web process that never served it
-        assert await mcp_runs.close_session("s", "", "-") is False  # no org, no lookup
-        assert await mcp_runs.close_session("s", "clickhouse", "-") is True
+        assert await mcp_runs.close_session("s", "", "-", "") is False  # no org, no lookup
+        assert await mcp_runs.close_session("s", "clickhouse", "-", "") is True
         assert [(c.run_id, c.namespace) for c in ledger.completes] == [(rid("s"), "ns-a")]
 
     asyncio.run(_run())
@@ -899,11 +906,95 @@ def test_two_callers_sending_one_session_id_hold_two_runs(ledger: _Ledger) -> No
         await mcp_runs.drain_ledger_writes()
         assert a is not None and b is not None and a.run_id != b.run_id
         assert [x.namespace for x in ledger.begins] == ["ns-a", "ns-b"]
-        assert await mcp_runs.close_session("shared", "clickhouse", "bob") is True
+        assert await mcp_runs.close_session("shared", "clickhouse", "bob", "") is True
         assert [c.run_id for c in ledger.completes] == [b.run_id]
         assert mcp_runs.current(a.run_id) is a
 
     asyncio.run(_run())
+
+
+def test_two_end_users_of_one_subject_hold_two_runs(ledger: _Ledger) -> None:
+    """A session's run is one per org, subject, pinned end user and session id. Tokens of
+    one subject pinned to `u1`, pinned to `u2` and with no pin, on one session id, hold
+    three runs, each filed under its own user, and a close with one pin completes that
+    pin's run alone. The id of the token with no pin is the one the org, the subject and
+    the session id alone hash to. An id that holds no pin fails this at the count of ids."""
+    search = OPERATIONS_BY_NAME["memory.search"]
+    tokens = [_token(read_user_id="u1"), _token(read_user_id="u2"), _token()]
+
+    async def _run() -> None:
+        callers = [mcp_runs.Caller.of_call(token, search, {}) for token in tokens]
+        runs = [await mcp_runs.ensure("shared", DEFAULTS, caller, now=0.0) for caller in callers]
+        await mcp_runs.drain_ledger_writes()
+        ids = [run.run_id for run in runs if run is not None]
+        assert len(set(ids)) == 3
+        assert [(b.run_id, b.user_id) for b in ledger.begins] == list(
+            zip(ids, ("u1", "u2", "-"), strict=True)
+        )
+        assert ids[2] == session_run_id("clickhouse", "sa:t", "shared")
+        assert await mcp_runs.close_session("shared", "clickhouse", "sa:t", "u2") is True
+        assert [c.run_id for c in ledger.completes] == [ids[1]]
+        assert [mcp_runs.current(run_id) for run_id in ids] == [runs[0], None, runs[2]]
+
+    asyncio.run(_run())
+
+
+def test_the_stamp_the_label_and_the_close_of_a_pinned_token_name_one_run(
+    ledger: _Ledger,
+) -> None:
+    """For a token pinned to an end user, the run id stamped into a write, the label of
+    the session's reads, the run the ledger files the call under and the run its session
+    end completes are one id, and not the id of the same session for the subject with no
+    pin. The stamp, the label and the close each pass the pin on: one that leaves it out
+    fails here."""
+    from tests.unit.principals import acting_as
+
+    write = OPERATIONS_BY_NAME["memory.set"]
+
+    async def _run() -> None:
+        arguments = {"memory_key": "k", "value": "v"}
+        _, stamped = await _call(write, arguments)
+        stamp = arguments["run_id"]
+        assert stamped and stamp != rid("s")
+        assert stamp != session_run_id("clickhouse", "sa:t", "s")
+        assert run_context.current_session_run() == stamp
+        assert run_context.current_ledger_run() == stamp
+        assert [(b.run_id, b.user_id) for b in ledger.begins] == [(stamp, "u1")]
+        assert await mcp_runs.close_session("s", "clickhouse", "sa:t", "u1") is True
+        assert [c.run_id for c in ledger.completes] == [stamp]
+
+    with acting_as(_token(read_user_id="u1")):
+        asyncio.run(_run())
+
+
+def test_a_run_id_without_a_pin_hashes_the_org_subject_and_session_alone() -> None:
+    """A token with no pin, and a request with no token, have the run id the org, the
+    subject and the session id alone hash to: the two ids below are fixed values, not
+    computed here. A pinned token's id keeps the form every reader of a session run id
+    takes, and no session id that ends in the pin's text makes it."""
+    from server.tasks.domain.session_runs import is_session_run_id
+
+    assert session_run_id("o", "alice", "s") == "mcp-76177541e11d406f83fd31bc1f570d1534833cdd"
+    assert session_run_id("clickhouse", "-", "s") == "mcp-e0de13e497ce444fc907f1b44fd996436e6436c2"
+    assert session_run_id("o", "alice", "s", "") == session_run_id("o", "alice", "s")
+    pinned = session_run_id("o", "alice", "s", "u1")
+    assert is_session_run_id(pinned)
+    # Session ids that end in the pin's text, or in the bytes a fourth part is encoded with.
+    forged = ("su1", 's", "u1', 's","u1')
+    others = [
+        session_run_id("o", "alice", "s"),
+        session_run_id("o", "alice", "s", "u2"),
+        *(session_run_id("o", "alice", session) for session in forged),
+    ]
+    assert pinned not in others and len(set(others)) == len(others)
+
+
+def test_a_pinned_run_id_hashes_the_pin_as_its_last_part() -> None:
+    """A pinned token's run id hashes the pin after the org, the subject and the session
+    id, as a part of its own: the id below is a fixed value, not computed here. A pin
+    hashed at another place, or joined to the session id, fails it."""
+    pinned = session_run_id("o", "alice", "s", "u1")
+    assert pinned == "mcp-196cd2c890f60cd1a93b6277378668baa6022622"
 
 
 def test_a_failed_check_keeps_the_run_and_tries_again(ledger: _Ledger, monkeypatch) -> None:
@@ -942,7 +1033,7 @@ def test_a_delete_after_this_processs_begin_failed_still_asks_the_ledger(
         await mcp_runs.drain_ledger_writes()
         ledger.fail_begin = False
         ledger.active[rid("s")] = "ns-a"  # the sibling's begin
-        assert await mcp_runs.close_session("s", "clickhouse", "-") is True
+        assert await mcp_runs.close_session("s", "clickhouse", "-", "") is True
         assert [c.run_id for c in ledger.completes] == [rid("s")]
 
     asyncio.run(_run())
@@ -1120,7 +1211,7 @@ class _Session:
         monkeypatch.setattr(op_ledger, "_event_hold", None)
         monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", mcp_tools._emit_mcp_event)
         self.token = dataclasses.replace(probe["tokens"]["alice"], subject="svc-reader", **claims)
-        self.label = session_run_id("acme", "svc-reader", "c")
+        self.label = session_run_id("acme", "svc-reader", "c", claims.get("read_user_id", ""))
 
     async def call(self, op_name: str, **more: str) -> None:
         """One served call of `op_name`, naming `more` beside the document."""
@@ -1298,7 +1389,7 @@ def test_a_delete_closes_a_run_whose_calls_named_another_org(
         assert arguments["run_id"] == rid("s")
         if not warm:
             mcp_runs.reset()  # the DELETE lands on a process that never served it
-        assert await mcp_runs.close_session("s", "clickhouse", "-") is True
+        assert await mcp_runs.close_session("s", "clickhouse", "-", "") is True
         assert [(c.org, c.run_id) for c in ledger.completes] == [("clickhouse", rid("s"))]
 
     asyncio.run(_run())
@@ -1318,7 +1409,7 @@ def test_a_delete_the_ledger_did_not_answer_leaves_the_run_open(
             raise ConnectionError("ledger down")
 
         monkeypatch.setattr(h, "active_session_runs", _down)
-        assert await mcp_runs.close_session("s", "clickhouse", "-") is False
+        assert await mcp_runs.close_session("s", "clickhouse", "-", "") is False
         assert ledger.completes == [] and rid("s") in ledger.active
         assert mcp_runs.current(rid("s")) is None
 
@@ -1362,9 +1453,9 @@ def test_a_delete_closes_against_the_callers_quota(ledger: _Ledger, monkeypatch)
     seen: list[str] = []
     complete = ledger.complete
 
-    async def counted(ch: Any, inp: Any, existing: Any, **_: Any) -> None:
+    async def counted(ch: Any, inp: Any, existing: Any, **options: Any) -> None:
         seen.append(quota_key_var.get())
-        await complete(ch, inp, existing)
+        await complete(ch, inp, existing, **options)
 
     monkeypatch.setattr(h, "_complete", counted)
 
@@ -1372,7 +1463,7 @@ def test_a_delete_closes_against_the_callers_quota(ledger: _Ledger, monkeypatch)
         await mcp_runs.ensure("s", DEFAULTS, CALLER, now=0.0)
         await mcp_runs.drain_ledger_writes()
         set_quota_key("tenant-a")  # as the DELETE route sets it from the token
-        assert await mcp_runs.close_session("s", "clickhouse", "-") is True
+        assert await mcp_runs.close_session("s", "clickhouse", "-", "") is True
 
     asyncio.run(_run())
     assert seen == ["tenant-a"]
@@ -1405,7 +1496,7 @@ def test_a_loop_of_deletes_is_rate_limited_before_it_reads_the_ledger(monkeypatc
     monkeypatch.setattr(settings, "ratelimit_shared", "off")
     closes: list[str] = []
 
-    async def close_session(session_id: Any, org: str, subject: str) -> bool:
+    async def close_session(session_id: Any, org: str, subject: str, pinned_user: str) -> bool:
         closes.append(session_id)
         return False
 
@@ -1447,5 +1538,73 @@ def test_one_subjects_deletes_do_not_spend_anothers(monkeypatch) -> None:
         assert gates.session_end_rate_limit(token("alice"), "acme").allowed
         assert not gates.session_end_rate_limit(token("alice"), "acme").allowed
         assert gates.session_end_rate_limit(token("bob"), "acme").allowed
+    finally:
+        limiter.reset_all()
+
+
+def test_initialize_draws_a_slot_per_subject_and_the_orgs_bucket(monkeypatch) -> None:
+    """A handshake sent with a token draws a slot of its subject's own in the `default`
+    class and the bucket of the org it is given: one subject's burst ends in a refusal
+    while another subject of the org is admitted, the org's bucket refuses a third, and a
+    subject of another org is admitted. With no token the limiter is not asked."""
+    from server.auth.jwt import AuthInfo
+    from server.core import ratelimit
+    from server.core.ratelimit import Limit, get_limiter
+    from server.settings import settings
+    from server.transport import gates
+
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(settings, "ratelimit_shared", "off")
+
+    def token(subject: str, org: str = "acme") -> AuthInfo:
+        return AuthInfo(subject=subject, org=org, namespaces=(), roles=(), is_service_account=False)
+
+    assert ratelimit.op_class_for("context.pack") == "default"
+    limiter = get_limiter()
+    limiter.reset_all()
+    limiter.set_namespace_limit("mcp-initialize:alice", "default", Limit(capacity=2, rate=0.0))
+    limiter.set_org_limit("acme", "default", Limit(capacity=3, rate=0.0))
+    try:
+        burst = [gates.initialize_rate_limit(token("alice"), "acme") for _ in range(3)]
+        assert [rl.allowed for rl in burst] == [True, True, False]
+        assert burst[2].retry_after_s > 0
+        assert gates.initialize_rate_limit(token("bob"), "acme").allowed
+        assert not gates.initialize_rate_limit(token("carol"), "acme").allowed
+        assert gates.initialize_rate_limit(token("carol", "other"), "other").allowed
+        monkeypatch.setattr(ratelimit, "get_limiter", lambda: pytest.fail("the limiter was asked"))
+        assert gates.initialize_rate_limit(None, "acme") is None
+    finally:
+        limiter.reset_all()
+
+
+def test_initialize_draws_the_buckets_of_its_tokens_traffic_class(monkeypatch) -> None:
+    """A handshake draws the buckets of the traffic class its token names, as a tool call
+    does: a `bench` token's handshakes draw the subject's bench slot and leave its base
+    slot whole, which a token that names no class draws."""
+    from server.auth.jwt import AuthInfo
+    from server.core.ratelimit import Limit, get_limiter
+    from server.settings import settings
+    from server.transport import gates
+
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(settings, "ratelimit_shared", "off")
+
+    def admitted(traffic_class: str = "") -> bool:
+        token = AuthInfo(
+            subject="alice",
+            org="acme",
+            namespaces=(),
+            roles=(),
+            is_service_account=False,
+            traffic_class=traffic_class,
+        )
+        return gates.initialize_rate_limit(token, "acme").allowed
+
+    limiter = get_limiter()
+    limiter.reset_all()
+    limiter.set_namespace_limit("mcp-initialize:alice", "default", Limit(capacity=1, rate=0.0))
+    try:
+        assert [admitted("bench"), admitted("bench")] == [True, False]
+        assert [admitted(), admitted()] == [True, False]
     finally:
         limiter.reset_all()

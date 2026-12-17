@@ -508,7 +508,7 @@ export async function deleteNamespace(
 
 // ===== Consolidations =====
 
-/** How many runs the Consolidations tab reads, the op's own default: the op has no cursor,
+/** How many runs Health's consolidations section reads, the op's own default: the op has no cursor,
  *  so a read that answers this many may leave older runs out. */
 export const CONSOLIDATION_RUNS_LIMIT = 50;
 
@@ -576,6 +576,9 @@ export interface AdminUserRow {
   contact_email: string;
   grants: UserNamespaceGrant[];
   is_platform_admin: boolean;
+  /** An org admin of the org by its row; null where the deployment keeps no org admins,
+   *  absent from a server a release behind. */
+  is_org_admin?: boolean | null;
   last_active: string | null;
   has_password_auth: boolean;
 }
@@ -619,6 +622,12 @@ export async function adminListUsers(
     },
     opts.signal,
   );
+}
+
+/** Make or remove an org admin of `org`: the caller's own org, unless a platform admin calls.
+ *  A removal of the org's last org admin is refused (`reason: "last_org_admin"`). */
+export async function changeOrgAdmin(org: string, subject: string, admin: boolean): Promise<void> {
+  await post(admin ? "/v1/org.admin.add" : "/v1/org.admin.remove", { org, subject });
 }
 
 // ===== Erasure history =====

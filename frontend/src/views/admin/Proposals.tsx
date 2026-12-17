@@ -31,7 +31,7 @@ import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { actorKind } from "../../lib/tasks";
 import { actorName } from "../../lib/grantSubject";
 import { CITATIONS_NOT_FOUND, citationsMissed } from "../../lib/citationReasons";
-import { toast, toastError } from "../../components/Toast";
+import { toast, toastError, type ToastAction } from "../../components/Toast";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
 import { Alert } from "../../components/ui/Alert";
@@ -81,8 +81,23 @@ const HASH_NOT_LISTED =
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
-// The dashboard offers no reopen; the server's reopen decision brings a rejected fact back.
-const NO_UNDO = "This tab cannot undo a rejection: an API call puts a rejected fact back in the queue.";
+/** The toast's Undo of a rejection: each key waits again at the hash it was rejected with
+ *  (`reopen`), and `after` follows the answer, so the list is read again. */
+function undoRejection(scope: Scope, hashes: Record<string, string>, after: () => void): ToastAction {
+  return {
+    label: "Undo",
+    run: () => {
+      decideProposals(scope, Object.keys(hashes), "reopen", hashes)
+        .then((r) =>
+          r.decided > 0
+            ? toast("Back in the queue", "ok")
+            : toast("Not reopened: it was decided again since it was rejected", "info"),
+        )
+        .catch((e) => toastError("Undo failed", e))
+        .finally(after);
+    },
+  };
+}
 
 /** The most proposals one acceptance takes: each is read and shown whole before it is sent. */
 const ACCEPT_MAX = 20;
@@ -268,14 +283,25 @@ export function ProposalsPanel() {
   // Whether the namespace is the caller's own (namespace.get `own`): null until the one
   // read the panel makes when it opens answers. A failed read counts as not own.
   const [own, setOwn] = useState<boolean | null>(null);
+  // Whether the namespace requires independent review, so a reviewer's own proposal waits
+  // for another administrator: true until the read answers, after a failed read, and from
+  // a server that answers no `review_policy` (every proposal waited for another there). A
+  // namespace with no record holds no rule.
+  const [independent, setIndependent] = useState(true);
   useAbortableEffect(
     (signal, live) => {
       getNamespace(scope, { signal })
-        .then((info) => live() && setOwn(info?.own === true))
+        .then((info) => {
+          if (!live()) return;
+          setOwn(info?.own === true);
+          setIndependent(info !== null && info.review_policy !== "off");
+        })
         .catch(() => live() && setOwn(false));
     },
     [identity.org, identity.namespace],
   );
+  // The reviewer the hint on a proposal of their own names: nobody where they accept it.
+  const reviewer = independent ? subject : "";
 
   // The Mine switch is offered where the namespace is the caller's own, whatever the role,
   // and to a writer elsewhere, and it is on until the person turns it off. Null until the
@@ -622,7 +648,14 @@ export function ProposalsPanel() {
           const said = result?.status === "conflicted" ? `${accepted}; ${conflicts}.` : `${accepted}.`;
           toast(`${said} ${missed}`, "info", { stays: true });
         } else if (result?.status === "conflicted") toast(`${words.accept.done}; ${conflicts}`, "ok");
-        else toast(words[decision].done, "ok");
+        else if (decision === "reject")
+          toast(words.reject.done, "ok", {
+            action: undoRejection(scope, read, () => {
+              useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+              setReload((n) => n + 1);
+            }),
+          });
+        else toast(words.accept.done, "ok");
       }
     } catch (e) {
       toastError("Decision failed", e);
@@ -778,7 +811,7 @@ export function ProposalsPanel() {
           <>
             <ProposalFacts
               proposal={review.proposal}
-              reader={writerKeeps(review.proposal, own === true) ? "" : subject}
+              reader={writerKeeps(review.proposal, own === true) ? "" : reviewer}
               opinion={opinions.get(review.proposal.memory_id)}
               citations={review.citations}
               // The read by key opens that proposal's review, or says why it opens none.
@@ -821,7 +854,7 @@ export function ProposalsPanel() {
             aria-describedby={reasonHint}
           />
           <p id={reasonHint} className="m-0 mt-1 text-xs text-text-muted">
-            Optional. Kept on the rejected fact. {NO_UNDO}
+            Optional. Kept on the rejected fact.
           </p>
         </div>
         <ModalFooter>
@@ -858,7 +891,7 @@ export function ProposalsPanel() {
         key={batchNo}
         batch={batch}
         scope={scope}
-        reader={subject}
+        reader={reviewer}
         mine={mine === true}
         ownNamespace={own === true}
         keepTip={acceptReason === null && batch?.proposals.some(keepAttests) ? KEEP_ATTESTS : undefined}
@@ -1335,7 +1368,10 @@ const UNDECIDED = new Map([
   ["hash_required", "Not decided: the request named no text."],
   ["changed", "Changed since you read it. Read it again."],
   ["ambiguous", "Several proposals of this key hold the same text."],
-  ["not_independent", "You proposed this. Another administrator accepts it."],
+  [
+    "not_independent",
+    "You proposed this, and this namespace requires independent review. Another administrator accepts it.",
+  ],
   ["proposer_unknown", "No proposer is recorded, so it cannot be accepted. Reject it and propose it again."],
   ["value_refused", "An earlier deletion refuses this text. Delete the proposal."],
   ["checks_required", "A required suite's checks are not satisfied for this text."],
@@ -1494,6 +1530,14 @@ function BatchDialog({
             : [],
       });
       onAnswered(decided.map((p) => p.memory_id));
+      if (plan.decision === "reject" && decided.length > 0)
+        toast(`${DECISION_WORDS[mine ? "mine" : "all"].reject.done} ${decided.length}`, "ok", {
+          action: undoRejection(
+            scope,
+            Object.fromEntries(decided.map((p) => [p.memory_key, hashes[p.memory_key]])),
+            () => onAnswered([]),
+          ),
+        });
     } catch (e) {
       // No answer, so nothing is known to be decided: the plan stays open for another try.
       toastError("Decision failed", e);
@@ -1637,7 +1681,6 @@ function BatchDialog({
               <p id={reasonHint} className="m-0 mt-1 text-xs text-text-muted">
                 Optional. Kept on each rejected fact.
               </p>
-              <p className="m-0 mt-3 text-sm">{NO_UNDO}</p>
             </div>
           )}
         </>

@@ -26,6 +26,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.naming import SENTINEL
 from server.core.past_time import Instants
 from server.embedding import get_embedder
 from server.identity.app.policy_gate import gate_row
@@ -82,6 +83,7 @@ from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock, pg_delete_checks
 from server.memory.store.delete_checks import checked_state_sha256
 from server.memory.store.inserts import insert_memory_versions
+from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
@@ -91,7 +93,7 @@ from server.memory.store.rows import (
     version_over,
 )
 from server.observability import degradations
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -361,11 +363,74 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
 
 
 def same_user(row: Any, identity: Any) -> bool:
-    """A namespace-wide (`agent="*"`) lookup drops every identity filter in the repository,
-    so a row it returns is accepted only when it belongs to the caller's user. `user_id`
-    partitions memory (tests/integration/test_memory_get.py::test_per_user_isolation); the
-    agent does not."""
+    """Whether a row an any-agent (`agent="*"`) lookup returned belongs to the caller's
+    user. That lookup drops the identity filters in the repository, and only the scope it
+    is given (`user_scope`) narrows it to one user: the check keeps `user_id`'s partition
+    (tests/integration/test_memory_get.py::test_per_user_isolation) under any scope. After
+    a read under `user_scope` it cannot fail; it stays as the fail-closed backstop for a
+    lookup whose scope is widened. The agent does not partition memory."""
     return str(getattr(row, "user_id", "") or "") == str(getattr(identity, "user_id", "") or "")
+
+
+def user_scope(user_id: str) -> ReadFilters | None:
+    """The request's read scope narrowed to `user_id`'s rows: a lookup under the `*` agent
+    then reads the newest row of that user, not of the namespace, so another user's newer
+    row of a key never hides the caller's own. None, which a caller answers as a miss, when
+    the request's scope is already narrowed to another user: narrowing never widens it."""
+    requested = request_scope()
+    if requested.narrowed and requested.user_id != user_id:
+        return None
+    return ReadFilters(
+        scope=narrower(requested.scope, "own_user"),
+        user_id=user_id,
+        session_id=requested.session_id,
+    )
+
+
+async def _held_by_another_user(identity: Any, memory_key: str) -> str:
+    """The user_id a live row of `memory_key` is held under, for a caller that named no
+    user and holds no row of the key; '' when it named one or no such row lies inside its
+    read scope. The read keeps the request's scope, so it names no row the caller could
+    not read by naming that user."""
+    import server.memory.store as memory_repo
+    from server.observability.otel import traced
+
+    if identity.user_id != SENTINEL:
+        return ""
+    wide = identity.model_copy(update={"agent": "*"})
+    with traced("ch.query.memory", op="held_by_another_user", memory_key=memory_key):
+        row = await memory_repo.get_by_key(
+            wide, memory_key, fresh=True, include_expired=False, scope=request_scope()
+        )
+    held = str(getattr(row, "user_id", "") or "") if row is not None else ""
+    return held if held and held != identity.user_id else ""
+
+
+def _held_elsewhere(user_id: str) -> str:
+    return f"No row of this key without a user_id; it is live under user_id {user_id!r}."
+
+
+async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
+    """memory.get's answer for a key the caller's user holds no row of. A get under the
+    `*` agent already read the key across users, so nothing is asked again."""
+    held = "" if identity.agent == "*" else await _held_by_another_user(identity, memory_key)
+    why = f"{_held_elsewhere(held)} Send that user_id to read it." if held else ""
+    return MemoryGetOutput(found=False, next=why)
+
+
+def _nothing_deleted(user_id: str, held: str = "") -> MemoryDeleteOutput:
+    """memory.delete's answer when it deleted nothing: no row of the key for `user_id`, or,
+    for a call that named no user, the user_id `held` the key is live under."""
+    whose = "without a user_id" if user_id == SENTINEL else f"for user_id {user_id!r}"
+    why = (
+        _held_elsewhere(held)
+        if held
+        else f"No live row of this key {whose}, under any agent or session "
+        "(deleted already, or never written)."
+    )
+    return MemoryDeleteOutput(
+        tombstoned=False, found=False, version=next_version(), next=f"Nothing deleted. {why}"
+    )
 
 
 async def _point_lookup(
@@ -395,6 +460,9 @@ async def _point_lookup(
         )
     if row is not None or identity.agent == "*" or not wide:
         return row
+    scope = user_scope(identity.user_id)
+    if scope is None:
+        return None
     namespace_wide = memory_repo.Identity(
         org=identity.org,
         namespace=identity.namespace,
@@ -410,7 +478,7 @@ async def _point_lookup(
             fresh=True,
             strong=strong,
             include_expired=False,
-            scope=request_scope(),
+            scope=scope,
         )
     return row if row is not None and same_user(row, identity) else None
 
@@ -629,7 +697,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     )
     row = await _point_lookup(identity, input, usage=True)
     if row is None:
-        return MemoryGetOutput(found=False)
+        return await _get_miss(identity, input.memory_key)
 
     # `follow` serves the canonical a duplicate points to.
     resolved_from: str | None = None
@@ -788,19 +856,21 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
         user_id=input.user_id,
         session_id=input.session_id,
     )
+    # The caller's user's rows only, as memory.delete reads them: another user's newer
+    # row of the key neither hides the caller's own nor is unpinned in its place.
+    scope = user_scope(input.user_id)
+    if scope is None:
+        return MemoryUnpinOutput(unpinned=False, reason="not_found")
     existing = await memory_repo.get_by_key(
-        identity, input.memory_key, fresh=True, strong=True, scope=request_scope()
+        identity, input.memory_key, fresh=True, strong=True, scope=scope
     )
     if existing is None and identity.agent != "*":
-        wide = memory_repo.Identity(
-            org=input.org,
-            namespace=input.namespace,
-            agent="*",
-            user_id=input.user_id,
-            session_id=input.session_id,
-        )
         existing = await memory_repo.get_by_key(
-            wide, input.memory_key, fresh=True, strong=True, scope=request_scope()
+            identity.model_copy(update={"agent": "*"}),
+            input.memory_key,
+            fresh=True,
+            strong=True,
+            scope=scope,
         )
         if existing is not None and not same_user(existing, identity):
             existing = None
@@ -843,6 +913,14 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
     return MemoryUnpinOutput(unpinned=True, memory_id=str(head.memory_id), version=version)
 
 
+def note_webhook_shape() -> None:
+    """The shape of a delete announced to a webhook: `webhook_kinds` when its tombstone,
+    or an earlier write of the call, recomputed hypotheses (`lifecycle.hear_kind_changes`
+    noted `kinds`), since the last shape noted is the one judged."""
+    kinds = current_budget_shape() in ("kinds", "webhook_kinds")
+    note_budget_shape("webhook_kinds" if kinds else "webhook")
+
+
 async def handle_memory_delete(
     input: MemoryDeleteInput, *, expected_version: int | None = None
 ) -> MemoryDeleteOutput:
@@ -866,14 +944,9 @@ async def handle_memory_delete(
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    requested_scope = request_scope()
-    if requested_scope.narrowed and requested_scope.user_id != input.user_id:
-        return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
-    delete_scope = ReadFilters(
-        scope=narrower(requested_scope.scope, "own_user"),
-        user_id=input.user_id,
-        session_id=requested_scope.session_id,
-    )
+    delete_scope = user_scope(input.user_id)
+    if delete_scope is None:
+        return _nothing_deleted(input.user_id)
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # fresh: a delete right after a set must not no-op on a replica lag miss.
         existing = await memory_repo.get_by_key(
@@ -897,7 +970,12 @@ async def handle_memory_delete(
             existing = None  # the wide form ignores user_id; another user's row is not ours
     if existing is None:
         # Idempotent: deleting a non-existent row is a no-op — and says so.
-        return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
+        held = (
+            ""
+            if expected_version is not None
+            else await _held_by_another_user(identity, input.memory_key)
+        )
+        return _nothing_deleted(input.user_id, held)
     if expected_version is not None:
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
@@ -917,7 +995,7 @@ async def handle_memory_delete(
         # The tombstone is in: a retry finds no live row and returns found=False, so the
         # event is recorded whatever fails while retiring what was derived from it.
         if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
-            note_budget_shape("webhook")
+            note_webhook_shape()
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
@@ -1122,7 +1200,7 @@ async def finish_delete_check(
         # Here, where every finish of the delete passes (the call itself, a retry of
         # a deferred one, the delete_version_check worker).
         if await webhooks.announce([("memory.tombstoned", memory_change(existing, tombstone))]):
-            note_budget_shape("webhook")
+            note_webhook_shape()
     try:
         await _close_check(check)
     except Exception as e:  # noqa: BLE001 — a check left open runs again, harmlessly
@@ -1466,7 +1544,11 @@ async def _write_above(row: Any, *, tombstone: int, source_trace: str | None = N
     import server.memory.store as memory_repo
 
     if not pg.enabled():
-        await insert_memory_versions([_copy_above(row, tombstone, source_trace)], ch=get_client())
+        copy = _copy_above(row, tombstone, source_trace)
+        await insert_memory_versions([copy], ch=get_client())
+        # Over this delete's tombstone, as under Postgres `insert_versions_over_heads`
+        # hears it: an experiment counts again, a hypothesis is live over no live row.
+        await hear_new_rows([copy])
         return
     head = await _strong_head(row)
     if head is None or head.version != tombstone or head.tombstoned_at is None:
@@ -1771,19 +1853,28 @@ async def handle_memory_touch(
         user_id=input.user_id,
         session_id=input.session_id,
     )
+    # The caller's user's rows only, as memory.delete reads them: under `*` another user's
+    # newer row of a key does not take the new expiry.
+    scope = user_scope(input.user_id)
     if input.memory_keys:
         wanted = list(dict.fromkeys(k for k in input.memory_keys if k))
-        rows = await memory_repo.get_many_by_keys(
-            ident, wanted, ch=ch, strong=True, scope=request_scope()
+        rows = (
+            await memory_repo.get_many_by_keys(ident, wanted, ch=ch, strong=True, scope=scope)
+            if scope is not None
+            else []
         )
     else:
         wanted = [input.memory_key]
-        one = await memory_repo.get_by_key(
-            ident,
-            input.memory_key,
-            fresh=True,  # touch follows set
-            strong=True,  # the head feeds a write
-            scope=request_scope(),
+        one = (
+            await memory_repo.get_by_key(
+                ident,
+                input.memory_key,
+                fresh=True,  # touch follows set
+                strong=True,  # the head feeds a write
+                scope=scope,
+            )
+            if scope is not None
+            else None
         )
         if expected_version is not None:
             assert_head_at(one, expected_version)

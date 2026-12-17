@@ -8,23 +8,28 @@ are one keyed range read, and the same tuple is the keyset cursor. The
 
 The table is partitioned by the month of `created_at`; a `FINAL` read merges an edge's
 rows across the partitions, so a re-link or a tombstone written in a later month reads
-as the edge's last write. The watched-edge reads out of keys (`counted_edges`,
-`watched_edge_rows`) also read the tombstones and keep each edge's newest row
-themselves.
+as the edge's last write. The edge reads out of keys (`counted_edges`,
+`watched_edge_rows`, `edge_rows_out`) also read the tombstones and keep each edge's newest
+row themselves.
 
 The worklist walks a namespace's watched edges in windows of edge rows in key order
 (`window_end`, then `counted_edge_window`), and `memory.health` asks first whether the
 namespace holds one at all (`any_counted_edge`).
 
-A hypothesis's status is derived from every evidence edge into it (`evidence_into`), read
-a slice of keys at a time and each slice page by page on the sort key, so no status is
-derived from part of a key's edges.
+A hypothesis's status is derived from every evidence edge into it (`evidence_into`), and
+the hypotheses an experiment assesses are found from the edges out of it
+(`edge_rows_out`): both read a slice of keys at a time and each slice page by page on the
+sort key, so no status is derived from part of a key's edges and no hypothesis is missed.
+
+A chain walk reads one hop's edges in one statement (`chain_edges`): those out of the
+frontier on the sort key and those into it through the `to_key` bloom, each leg capped.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any, Final
+from collections import Counter
+from collections.abc import Collection, Sequence
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc
@@ -118,25 +123,18 @@ async def counted_edges(
     return [e for e in map(as_edge, _newest(rows)) if not e.tombstoned]
 
 
-# Every stored column of the watched edges out of one key, for an edge write that copies a
-# stored edge (a re-affirm, a re-point, a move), with every column `ops.edge_row` writes.
-_WATCHED_EDGE_ROWS_SQL = """
-        SELECT from_key, to_key, relation, label, explanation, evidence, confidence, weight,
-               author, run_id, created_at, tombstoned_at, declared_at
-        FROM loom.operator_edges FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND from_key = {key:String}
-          AND relation IN {watched:Array(String)}
-        """
-
-
 async def watched_edge_rows(
-    org: str, namespace: str, from_key: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    from_key: str,
+    *,
+    relations: Collection[str] = WATCHED,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The newest row of each `depends_on` and `derived_from` edge out of `from_key`, with
-    every stored column, tombstones included."""
-    params = {"org": org, "ns": namespace, "key": from_key, "watched": sorted(WATCHED)}
-    rows = await (ch or _default_client()).query_all(_WATCHED_EDGE_ROWS_SQL, params=params)
-    return _newest(rows)
+    """The newest row of each edge of `relations` (`depends_on` and `derived_from` unless
+    named) out of `from_key`, with every stored column, tombstones included: for an edge
+    write that copies a stored edge (a re-affirm, a re-point, a move)."""
+    return await edge_rows_out(org, namespace, [from_key], relations=relations, ch=ch)
 
 
 # The live watched edges into a key list: `to_key` has a bloom index.
@@ -264,6 +262,21 @@ _EVIDENCE_INTO_SQL = f"""
         """
 
 
+# A page of every stored column of the edges of `relations` out of a key slice, tombstones
+# included, with every column `ops.edge_row` writes, so a copy of a stored edge spreads its
+# row.
+_EDGE_ROWS_OUT_SQL = f"""
+        SELECT from_key, to_key, relation, label, explanation, evidence, confidence, weight,
+               author, run_id, created_at, tombstoned_at, declared_at
+        FROM loom.operator_edges FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND from_key IN {{keys:Array(String)}}
+          AND relation IN {{relations:Array(String)}} {_AFTER}
+        ORDER BY from_key, to_key, relation
+        LIMIT {{page:UInt32}}
+        """
+
+
 async def _paged(
     ch: _CHClient, sql: str, params: dict[str, Any], keys: Sequence[str]
 ) -> list[dict[str, Any]]:
@@ -296,3 +309,105 @@ async def evidence_into(
     params = {"org": org, "ns": namespace, "relations": sorted(EVIDENCE_RELATIONS)}
     rows = await _paged(ch or _default_client(), _EVIDENCE_INTO_SQL, params, keys)
     return [as_edge(r) for r in rows]
+
+
+async def edge_rows_out(
+    org: str,
+    namespace: str,
+    from_keys: Sequence[str],
+    *,
+    relations: Collection[str],
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The newest row of each edge of `relations` out of `from_keys`, with every stored
+    column, tombstones included: every page, so no edge out of a key is missed."""
+    keys = sorted({k for k in from_keys if k})
+    if not keys:
+        return []
+    params = {"org": org, "ns": namespace, "relations": sorted(relations)}
+    return _newest(await _paged(ch or _default_client(), _EDGE_ROWS_OUT_SQL, params, keys))
+
+
+CHAIN_LEG_ROWS: Final = 1000  # not a setting: the edges one leg of a chain hop reads
+
+# One hop of a chain walk: the live edges out of the frontier (the sort key) and into it
+# (the `to_key` bloom), each leg in parentheses so its LIMIT is its own. A leg leaves out
+# the relations whose upstream lies the other way (`NOT IN`), so a relation in neither
+# list, an unmapped verb included, is read on both. `relation` follows `to_key` in the sort
+# key, so `NOT IN` reads the granules an `IN` would.
+_CHAIN_EDGES = """
+(SELECT 'from' AS leg, from_key, to_key, relation, author, created_at, declared_at
+ FROM loom.operator_edges FINAL
+ WHERE org = {org:String} AND namespace = {ns:String}
+   AND from_key IN {keys:Array(String)} AND relation NOT IN {from_skip:Array(String)}/*only*/
+   AND tombstoned_at IS NULL
+ LIMIT {per:UInt32})
+UNION ALL
+(SELECT 'to' AS leg, from_key, to_key, relation, author, created_at, declared_at
+ FROM loom.operator_edges FINAL
+ WHERE org = {org:String} AND namespace = {ns:String}
+   AND to_key IN {keys:Array(String)} AND relation NOT IN {to_skip:Array(String)}/*only*/
+   AND tombstoned_at IS NULL
+ LIMIT {per:UInt32})
+"""
+_CHAIN_EDGES_SQL = _CHAIN_EDGES.replace("/*only*/", "")
+# `decision.chain`'s walk, which keeps to its own relations.
+_CHAIN_EDGES_ONLY_SQL = _CHAIN_EDGES.replace("/*only*/", " AND relation IN {only:Array(String)}")
+
+
+class ChainEdgeRead(NamedTuple):
+    """One hop's edges, each with the leg that read it: `from` out of a frontier key, `to`
+    into one; `cut` when a leg came back full, so edges past it went unread."""
+
+    edges: list[tuple[Literal["from", "to"], Edge]]
+    cut: bool
+
+
+async def chain_edges(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    from_skip: Collection[str],
+    to_skip: Collection[str],
+    only: Collection[str] | None = None,
+    *,
+    ch: _CHClient | None = None,
+) -> ChainEdgeRead:
+    """The live edges out of `keys` but those of a `from_skip` relation, and into `keys`
+    but those of a `to_skip` relation, each leg at most CHAIN_LEG_ROWS a slice of keys;
+    with `only`, of those relations alone. An empty list is a caller's mistake (ValueError):
+    `NOT IN []` and `IN []` would read every relation or none."""
+    if not from_skip or not to_skip or (only is not None and not only):
+        raise ValueError("chain_edges needs non-empty relation lists")
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "from_skip": sorted(from_skip),
+        "to_skip": sorted(to_skip),
+        "per": CHAIN_LEG_ROWS,
+    }
+    sql = _CHAIN_EDGES_SQL
+    if only is not None:
+        sql, params["only"] = _CHAIN_EDGES_ONLY_SQL, sorted(only)
+    edges: list[tuple[Literal["from", "to"], Edge]] = []
+    cut = False
+    for part in chunks(sorted(set(keys))):
+        read: list[tuple[Literal["from", "to"], Edge]] = [
+            ("from" if r["leg"] == "from" else "to", _chain_edge(r))
+            for r in await ch.query_all(sql, params | {"keys": part})
+        ]
+        cut = cut or CHAIN_LEG_ROWS in Counter(leg for leg, _ in read).values()
+        edges += read
+    return ChainEdgeRead(edges, cut)
+
+
+def _chain_edge(r: dict[str, Any]) -> Edge:
+    return Edge(
+        from_key=str(r["from_key"]),
+        to_key=str(r["to_key"]),
+        relation=str(r["relation"]),
+        written_at=as_aware_utc(r["created_at"]),
+        author=str(r["author"] or ""),
+        declared=as_aware_utc(r["declared_at"]),
+    )

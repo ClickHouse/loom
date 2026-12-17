@@ -6,6 +6,22 @@ import { invalidateShared } from "../lib/sharedReads";
 // A fresh Response per call: a body stream reads once.
 const health = (body: unknown) => vi.fn(async () => new Response(JSON.stringify(body)));
 
+const fakeLlm = { code: "fake_llm", severity: "warn", message: "The LLM is fake.", fix: "Set it." };
+// The body of a 503: ClickHouse did not answer the ping.
+const down = {
+  status: "degraded",
+  ch_ok: false,
+  problems: [
+    {
+      code: "clickhouse_unreachable",
+      severity: "error",
+      message: "ClickHouse did not answer this server's ping (OperationalError).",
+      fix: "Check LOOM_CH_HOST.",
+    },
+    fakeLlm,
+  ],
+};
+
 describe("ProblemsBanner", () => {
   beforeEach(() => {
     sessionStorage.clear();
@@ -13,6 +29,58 @@ describe("ProblemsBanner", () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  // Fails when an outage the page loaded during stays on screen after ClickHouse answers
+  // again, or when the banner keeps reading health once it has: it reads once a minute
+  // while it says degraded, and only then.
+  it("leads a ClickHouse outage's 503 with it, and clears once health answers again", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ status: "ok", problems: [] })));
+    fetch.mockImplementationOnce(async () => new Response(JSON.stringify(down), { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+    await act(async () => {
+      render(<ProblemsBanner />);
+    });
+    expect(screen.getByText(/Loom is degraded — 2 problems/)).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("ClickHouse did not answer");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(screen.queryByTestId("problems-banner")).not.toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails when the poll runs where nothing armed it: a degraded banner the reader
+  // dismissed, or an answer that is not degraded.
+  it("reads health once when the degraded banner is dismissed, or the status is ok", async () => {
+    vi.useFakeTimers();
+    const outage = vi.fn(async () => new Response(JSON.stringify(down), { status: 503 }));
+    vi.stubGlobal("fetch", outage);
+    const first = await act(async () => render(<ProblemsBanner />));
+    fireEvent.click(screen.getByRole("button", { name: /Dismiss for this session/ }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(outage).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    sessionStorage.clear();
+    invalidateShared();
+    const ok = health({ status: "ok", problems: [fakeLlm] });
+    vi.stubGlobal("fetch", ok);
+    await act(async () => {
+      render(<ProblemsBanner />);
+    });
+    expect(screen.getByText(/Loom is running with warnings — 1 problem/)).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(ok).toHaveBeenCalledTimes(1);
   });
 
   it("renders each warn/error problem with its fix, errors first, and hides info", async () => {

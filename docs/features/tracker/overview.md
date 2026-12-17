@@ -47,7 +47,7 @@ so the source's own tables and columns do not need those names.
 Optional structured records enable more operations: incidents, support cases, chat
 threads, component-risk snapshots, releases and release health, version history, CI
 checks, cloud instances and their relationships. These are typed table records, not file
-attachments. PDFs, Office files and arbitrary documents belong in the Library plane;
+attachments. PDFs, Office files and arbitrary documents belong in the knowledge plane;
 link their URLs from tracker rows when an issue needs to cite them.
 
 A repository may link several tracker namespaces in order. Number lookups use the first

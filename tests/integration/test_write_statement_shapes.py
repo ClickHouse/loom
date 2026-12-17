@@ -102,6 +102,14 @@ WRITES = [
     "knowledge.delete",
     "knowledge.restore",
     "run.begin",
+    "conversation.create",
+    "conversation.update",
+    "inbox.register",
+    "task.create",
+    "task.claim",
+    "task.pull",
+    "task.heartbeat",
+    "task.complete",
 ]
 # A snapshot named for one case of an op, and the op it sends.
 _WIRE_OP = {
@@ -112,7 +120,14 @@ _WIRE_OP = {
     "memory.set.proposed": "memory.set",
     "erasure.request.user_id": "erasure.request",
 }
-READS = ["memory.get", "memory.list", "memory.search", "knowledge.get", "knowledge.search"]
+READS = [
+    "memory.get",
+    "memory.list",
+    "memory.search",
+    "knowledge.get",
+    "knowledge.search",
+    "conversation.get",
+]
 _NS = "shapes"
 _KEYS = ["first", "second"]
 _BULK_ITEMS = 20
@@ -417,6 +432,88 @@ async def _run_begin(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     return [{**ident, "run_id": f"shapes-run-{n}", "goal": _text(n, 4)} for n in range(2)]
 
 
+def _threads(ident: dict[str, str], offset: int = 0) -> list[dict[str, Any]]:
+    """Two threads, each titled with a text of its own."""
+    return [
+        {**ident, "thread_id": f"thread-{i}", "title": _text(offset + i, 4), "metadata": {"n": i}}
+        for i in range(2)
+    ]
+
+
+async def _conversation_create(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return _threads(ident)
+
+
+async def _conversation_update(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two threads created: each body titles one again."""
+    for body in _threads(ident):
+        await call("conversation.create", body)
+    return _threads(ident, offset=10)
+
+
+async def _conversation_get(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A thread of two turns, read whole."""
+    thread = _threads(ident)[0]
+    await call("conversation.create", thread)
+    body = {**ident, "thread_id": thread["thread_id"]}
+    for i, role in enumerate(("user", "assistant")):
+        await call("conversation.append", {**body, "role": role, "content": _text(20 + i)})
+    return [body] * 2
+
+
+async def _inbox(call: Call, ident: dict[str, str]) -> None:
+    """The inbox `shapes`, worked by the caller's agent."""
+    await call("inbox.register", {**ident, "inbox": _NS, "owner_agent": ident["agent"]})
+
+
+async def _tasks(call: Call, ident: dict[str, str], n: int) -> list[str]:
+    """`n` tasks the caller posts to its inbox from the inbox's own namespace, each in
+    todo; their ids."""
+    await _inbox(call, ident)
+    ids = []
+    for i in range(n):
+        body = {**ident, "inbox": _NS, "kind": "fix", "title": _text(200 + i, 4)}
+        ids.append(str((await call("task.create", body))["task"]["task_id"]))
+    return ids
+
+
+async def _inbox_register(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return [{**ident, "inbox": f"{_NS}-{n}", "owner_agent": ident["agent"]} for n in range(2)]
+
+
+async def _task_create(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await _inbox(call, ident)
+    return [{**ident, "inbox": _NS, "kind": "fix", "title": _text(n, 4)} for n in range(2)]
+
+
+async def _task_claim(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return [{**ident, "task_id": task_id} for task_id in await _tasks(call, ident, 2)]
+
+
+async def _task_pull(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await _tasks(call, ident, 2)
+    return [{**ident, "inbox": _NS}] * 2
+
+
+async def _claimed(call: Call, ident: dict[str, str]) -> list[str]:
+    """Two tasks the caller's agent holds at fence 1."""
+    ids = await _tasks(call, ident, 2)
+    for task_id in ids:
+        await call("task.claim", {**ident, "task_id": task_id})
+    return ids
+
+
+async def _task_heartbeat(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return [{**ident, "task_id": task_id, "fence": 1} for task_id in await _claimed(call, ident)]
+
+
+async def _task_complete(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return [
+        {**ident, "task_id": task_id, "fence": 1, "outcome": {"n": n}}
+        for n, task_id in enumerate(await _claimed(call, ident))
+    ]
+
+
 # What each op needs stored, then its two request bodies: the one that fills the
 # caches and the one whose statements are read.
 _BODIES: dict[str, Bodies] = {
@@ -441,11 +538,20 @@ _BODIES: dict[str, Bodies] = {
     "knowledge.delete": _knowledge_delete,
     "knowledge.restore": _knowledge_restore,
     "run.begin": _run_begin,
+    "inbox.register": _inbox_register,
+    "task.create": _task_create,
+    "task.claim": _task_claim,
+    "task.pull": _task_pull,
+    "task.heartbeat": _task_heartbeat,
+    "task.complete": _task_complete,
     "memory.get": _same_read({"memory_key": _KEYS[0]}),
     "memory.list": _same_read({}),
     "memory.search": _same_read({"query": _text(100, 4)}),
     "knowledge.get": _knowledge_get,
     "knowledge.search": _knowledge_search,
+    "conversation.create": _conversation_create,
+    "conversation.update": _conversation_update,
+    "conversation.get": _conversation_get,
 }
 
 # Registries a process reads again once its copy is older than a period: the read is

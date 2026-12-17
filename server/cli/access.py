@@ -161,15 +161,12 @@ def _invalid_namespace_names(names: list[str]) -> list[str]:
 
 def _cmd_mint_token(args: argparse.Namespace) -> int:
     from server.auth import keyring
-    from server.core.principals import BLANK_SUBJECT, RESERVED_SUBJECT, is_reserved_subject
+    from server.core.principals import subject_refusal
 
-    if not args.subject or args.subject != args.subject.strip():
-        # Before the keyring read, as for a reserved subject below.
-        print(f"  ✗ {BLANK_SUBJECT}: {args.subject!r}", file=sys.stderr)
-        return 2
-    if is_reserved_subject(args.subject):
+    reason = subject_refusal(args.subject)
+    if reason:
         # Before the keyring read: no such token can be minted, connected or not.
-        print(f"  ✗ {RESERVED_SUBJECT}: {args.subject!r}", file=sys.stderr)
+        print(f"  ✗ {reason}: {args.subject!r}", file=sys.stderr)
         return 2
     refused = _platform_admin_refusal(args) if args.platform_admin else None
     if refused:

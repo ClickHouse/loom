@@ -587,11 +587,16 @@ async def _read_peers(
 ) -> list[dict[str, Any]]:
     """The peers `check_on_commit` reads for a write when its caller passed none: its
     nearest rows inside the writer's `scope`, and for a type not identified by its key
-    the pinned rows outside it too."""
+    the pinned rows outside it too. Under the Postgres authority the scoped rows are
+    their heads, as `peer_rows` reads them for memory.set: ClickHouse's copy of a key
+    revised since can still hold the bytes the key no longer does."""
+    from server.core import pg
+
     # Excludes our own memory_key (`_own_keys`) and filters peers by embedding_dim so
     # cosineDistance gets equal-length arrays — mixed-embedder rows in a namespace else
     # raise SIZES_OF_ARRAYS.
     ch = get_client()
+    from_heads = pg.enabled()
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -602,10 +607,14 @@ async def _read_peers(
         "dim": len(embedding),
     }
     if memory_type not in KEY_IDENTIFIED_TYPES:
-        return await _scoped_and_pinned_peers(ch, params, scope, write_scope=write_scope)
+        return await _scoped_and_pinned_peers(
+            ch, params, scope, write_scope=write_scope, from_heads=from_heads
+        )
     if scope is None:
         return []
-    return await nearest_peer_rows(ch, params, scope, write_scope=write_scope)
+    return await nearest_peer_rows(
+        ch, params, scope, write_scope=write_scope, from_heads=from_heads
+    )
 
 
 async def check_on_commit(
@@ -1311,11 +1320,12 @@ async def mark_restaters(
     """Flag each restater in `peer_values` (id -> the value it was judged by) `conflicted`
     against the row that replaced the value it restates, one-sided: the restater names the
     successor, and the successor is never written, so a resolve of the restater decides it
-    alone (`conflicts_ops._sides`). A restater that is retired, pinned, holds another value
-    by now, or is already flagged against the successor is left as it is; nothing is
-    written once the successor no longer holds `successor_sha` (`successor_moved`). The
-    caller holds each restater's key write lock (`restates`), so the restater is read and
-    written with no other locking writer between, and lands at its read version + 1."""
+    alone (`conflicts_ops._sides`). A restater that is retired, pinned, a distilled event,
+    holds another value by now, or is already flagged against the successor is left as it
+    is; nothing is written once the successor no longer holds `successor_sha`
+    (`successor_moved`). The caller holds each restater's key write lock (`restates`), so
+    the restater is read and written with no other locking writer between, and lands at
+    its read version + 1."""
     import server.memory.store as memory_repo
 
     flagged: dict[str, FlaggedRestater] = {}
@@ -1329,6 +1339,10 @@ async def mark_restaters(
             held = True
             return True  # read with the restaters to learn whether its guard held
         if row.status not in ("active", "conflicted") or row.pinned:
+            return True
+        if memory_stage.is_distilled_event(row.source_trace):
+            # The conflict resolver releases an event's pairs once and reads it no more, so
+            # a one-sided flag on it would stay (an undecided row `candidates` leaves out).
             return True
         if memory_repo.stored_value_text(row) != peer_values.get(mid):
             return True  # revised since it was judged

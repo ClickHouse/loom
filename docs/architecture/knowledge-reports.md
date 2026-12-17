@@ -906,10 +906,10 @@ reference, and the reporter cannot add evidence to it there (rule 145).
 ## Dashboard
 
 The dashboard files a report from three controls: **Report a problem…**, on a memory, a
-document opened in the Library, a document passage, a row of a run's read list and a
+document opened on the Documents page, a document passage, a row of a run's read list and a
 definition on the Review queue's Definitions tab, and as **Report this result…** in a
 **Schema check** section whose check is in state `drift`; **Report missing knowledge…**,
-under a search on the Recall page and beside the count of the Library's **Find a
+under a search on the Recall page and beside the count of the Documents page's **Find a
 passage**; and a correction request in the stewardship review dialog.
 
 **Report a problem…** opens one dialog wherever it is pressed. It takes the kind
@@ -923,10 +923,10 @@ writer of that namespace. What names the revision depends on where the dialog op
 | Opened from                                           | The report names                                                                                                                                                                                                                                                                                      |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A memory's **More** menu                              | The row on screen under its identity tuple, with the `version_text` and `content_sha256` the drawer's `memory.get` served. The dialog reads nothing.                                                                                                                                                  |
-| A hit of the Library's **Find a passage**             | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                                                                                                                                                                  |
+| A hit of the Documents page's **Find a passage**      | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                                                                                                                                                                  |
 | A row of a run's **What this run read**               | The item as it reads now: the dialog reads it with `memory.get` (under every agent) or `knowledge.get` and sends that revision, with the run's id as `run_id` when the run's namespace holds the item.                                                                                                |
 | A definition on the **Definitions** tab               | The row saved for the whole namespace (agent, user and session `-`) at the text on screen: the dialog reads it with `memory.get`, files nothing when its `content_sha256` is not the claim's, and sends that read's `version_text`.                                                                   |
-| A document's preview in the Library                   | The `doc_id` and the revision the preview's `knowledge.get` served, which at a record time, or for a revision picked in the preview, are those of that read. The dialog reads nothing. While the preview holds no document, the dialog reads it with `knowledge.get` and names the revision it finds. |
+| A document's preview on the Documents page            | The `doc_id` and the revision the preview's `knowledge.get` served, which at a record time, or for a revision picked in the preview, are those of that read. The dialog reads nothing. While the preview holds no document, the dialog reads it with `knowledge.get` and names the revision it finds. |
 | **Report this result…** in a **Schema check** section | What the section's host names, the document's preview or the memory's drawer, as in their rows, with `evidence` `schema_check:<result id>` of the newest result.                                                                                                                                      |
 
 A memory's version is sent as the decimal text the read served and never passes through a
@@ -972,7 +972,7 @@ read. The query is in no field. The report is filed in the namespace the search 
 entry is offered for a search at another time, for a ranked search that failed, or for an
 answer whose response carried no request id.
 
-The Library's **Find a passage** offers the same control beside the count of a passage
+The Documents page's **Find a passage** offers the same control beside the count of a passage
 search whose answer is on screen and whose response carried a request id, with passages
 or with none. Its `search` holds the `X-Request-Id` of that response, `op`
 `knowledge.search`, up to 8 `degraded` entries and up to 20 of the documents the answer
@@ -1040,13 +1040,13 @@ deleted or the caller cannot read it. A resolved report with no target shows wha
 resolved with: the memory, shared memory or document the reference names, a memory row's
 agent, and the revision the server read there, a memory's as the time it was written.
 The reference's key opens the item: a `memory` reference the row under its agent and no
-user or session, a `document` reference the document in the Library. No op serves a
+user or session, a `document` reference the document on the Documents page. No op serves a
 shared copy by its key, so a `shared` reference opens the memory at the key under any
 agent, which its tooltip says.
 Where the server left out the reporter's words and
 the maintainer's reason, the dialog says why: the item cannot be read, or the document
 changed since the report was filed. A memory opens in the memory drawer under the
-identity tuple the read answered, and a document the caller reads opens in the Library.
+identity tuple the read answered, and a document the caller reads opens on the Documents page.
 
 Under the related reports the dialog lists the corrections opened on the report, read
 with `knowledge.corrections.list` (`report_id`, 20 rows) under the caller's token, so an
@@ -1183,7 +1183,7 @@ dialog closes, a toast says "Resolved", and the report and the list are read aga
 
 ### Removal requests in the dashboard
 
-**Ask to remove…** shows in the Library's preview of a meeting transcript or a chat
+**Ask to remove…** shows in the Documents page's preview of a meeting transcript or a chat
 thread, from the server's discussion fields, on the namespace's own copy only: a mirrored
 copy, served without properties, is removed where its source is held. It also shows in
 the row menu of a transcript of one of the namespace's recording sources and of a Slack
@@ -1208,12 +1208,12 @@ For an admin the dialog shows the requester's email, the document a decision cit
 (which opens it), the note in place of the problem, and, while the request is open, these
 in place of Resolve and Dismiss:
 
-| Control                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Start a speaker preview    | opens the Erasures tab of the Audit log on a speaker preview of the requester's email, and the erasure it starts names the request as `report_id`. A requester with no verified email gets a line that says to add their email or Slack member ID in the preview.                                                                                                                                                                                     |
-| Exclude from its source…   | for a document of a source: the Library's exclusion of the item. The `document` rule's dry run opens the exclusion dialog on deleting for good; a rule the admin adds records `rule_added`, deleting for good `deleted_for_good`, and a source that takes no rules the restorable exclusion, recorded as `excluded`. On a Slack thread, deleting for good adds the `document` rule, which matches the thread at its address as a `thread` rule would. |
-| Done by a speaker erasure… | lists the namespace's ten newest speaker erasures among the org's 1,000 newest erasures, read 100 at a time, and records the one chosen as `speaker_erasure`; when the search stops at 1,000 it says that older erasures are not listed.                                                                                                                                                                                                              |
-| Decline…                   | a reason of 1 to 500 characters, sent as `declined` with `action: "dismiss"`.                                                                                                                                                                                                                                                                                                                                                                         |
+| Control                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Start a speaker preview    | opens the Erasures tab of Holds and erasures on a speaker preview of the requester's email, and the erasure it starts names the request as `report_id`. A requester with no verified email gets a line that says to add their email or Slack member ID in the preview.                                                                                                                                                                                       |
+| Exclude from its source…   | for a document of a source: the Documents page's exclusion of the item. The `document` rule's dry run opens the exclusion dialog on deleting for good; a rule the admin adds records `rule_added`, deleting for good `deleted_for_good`, and a source that takes no rules the restorable exclusion, recorded as `excluded`. On a Slack thread, deleting for good adds the `document` rule, which matches the thread at its address as a `thread` rule would. |
+| Done by a speaker erasure… | lists the namespace's ten newest speaker erasures among the org's 1,000 newest erasures, read 100 at a time, and records the one chosen as `speaker_erasure`; when the search stops at 1,000 it says that older erasures are not listed.                                                                                                                                                                                                                     |
+| Decline…                   | a reason of 1 to 500 characters, sent as `declined` with `action: "dismiss"`.                                                                                                                                                                                                                                                                                                                                                                                |
 
 A request stored `taken` says what it waits on: the erasure, or Loom's removal of the
 item. A refusal shows the server's words, and a stale read reads the report again as the

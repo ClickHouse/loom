@@ -322,6 +322,11 @@ test("an adapter or policy that throws, and one that never finishes, give the al
   const cases = [
     [{ "lib/adapters/claude-code.mjs": "throw new Error('adapter failed to load');\n" }, false],
     [{ "lib/code-policy.mjs": "export async function judge() { throw new Error('policy failed'); }\n" }, false],
+    // The module that writes a refusal's text: a policy that refuses, and no refusal printed.
+    [
+      { "lib/host-text.mjs": "throw new Error('host text failed to load');\n", "lib/code-policy.mjs": DENYING_POLICY },
+      false,
+    ],
     [{ "lib/code-policy.mjs": STALLING_MODULE }, true],
     [{ "lib/adapters/claude-code.mjs": `${STALLING_MODULE}await new Promise(() => {});\n` }, true],
   ];

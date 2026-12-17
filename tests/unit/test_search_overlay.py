@@ -1,6 +1,7 @@
 """Under the Postgres authority a search reads its namespaces' gap, every revision
-ClickHouse may not hold yet, before any leg (`pg_memory.gap`), and scores the search
-documents the lanes will send for it beside the fact leg instead of waiting for them
+ClickHouse may not hold yet and, on self-managed replicas, every one whose clear left an
+unconfirmed marker, before any leg (`pg_memory.gap`), and scores the search documents the
+lanes will send or sent for them beside the fact leg instead of waiting for them
 (`server.memory.app.search.overlay`)."""
 
 from __future__ import annotations
@@ -78,8 +79,10 @@ def _gap_row(
     *,
     parked: bool = False,
     head: Any = _HEAD,
+    marked: int = 0,
 ) -> Any:
-    return pg_memory.GapRow(seq, targets, parked, row, staged, row if head is _HEAD else head)
+    head = row if head is _HEAD else head
+    return pg_memory.GapRow(seq, targets, parked, row, staged, head, marked)
 
 
 def test_an_owed_document_with_staged_vectors_is_overlaid_at_its_version() -> None:
@@ -181,9 +184,13 @@ class _PG:
         self.calls.append((sql, args))
         if "memory_journal" not in sql:
             return self.records
-        # The journal's statement: a row for each delivery asked for.
+        # The journal's statement: a row for each revision asked for.
         asked = set(zip(args[1], args[2], strict=True))
-        return [r for r in self.records if (r["namespace"], r["seq"]) in asked]
+        rows: dict[tuple[str, int], dict[str, Any]] = {}
+        for r in self.records:
+            if (r["namespace"], r["seq"]) in asked:
+                rows.setdefault((r["namespace"], r["seq"]), r)
+        return list(rows.values())
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.calls.append((sql, args))
@@ -214,9 +221,34 @@ def _record(namespace: str, seq: int | None, row: dict[str, Any] | None, **over:
         "embedding": pg_memory.bfloat16_bytes(staged.embedding),
         "key_embedding": pg_memory.bfloat16_bytes(staged.key_embedding),
         "conflict_checked_at": None,
-        "marked": None,
+        "marker": None,
+        "doc_marker": None,
     }
     return {**record, **over}
+
+
+def _marker(
+    namespace: str, marker: int, seq: int | None, target: int, row: Any = None, **over: Any
+) -> Any:
+    """A marker as the gap statement returns it, `target` the one it marks, with the journal
+    row of its revision for the second statement, which finds a search document's marker
+    again; a direct write's names no revision."""
+    document = seq is not None and target & pg_memory.SEARCH_DOC
+    return _record(
+        namespace,
+        seq,
+        row,
+        marker=marker,
+        doc_marker=marker if document else None,
+        generation=None,
+        targets=target,
+        parked=False,
+        owing=None,
+        **over,
+    )
+
+
+_SELF_MANAGED = unconfirmed.Listing("c", False, {})
 
 
 @pytest.fixture
@@ -238,47 +270,249 @@ async def test_the_deliveries_and_the_markers_are_read_in_one_statement(
     postgres: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The owed and the parked deliveries, each through its own index, and the newest
-    unconfirmed marker of the namespaces, from one snapshot: a marker read on its own could
+    unconfirmed marker of each namespace, from one snapshot: a marker read on its own could
     miss a delivery cleared, and marked, between the two. A namespace with nothing owed
     still answers. The journal rows of the gap come from a second statement, by the commit
-    times the first read, with the markers of their namespaces read again. On
-    SharedMergeTree a marker makes the pass read sequentially."""
+    times the first read. On SharedMergeTree a marker makes the pass read sequentially, and
+    only the newest of each namespace is read."""
     monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", True, {}))
     postgres.records = [
-        _record("n", 3, _row("k", 10), marked=7),
-        _record("m", None, None, marked=7),
+        _record("n", 3, _row("k", 10)),
+        _record("m", None, None),
+        _marker("n", 7, 2, pg_memory.SEARCH_DOC),
     ]
     overlays, sequential = await overlay.admit("o", ["n", "m"], None)
     (sql, args), (journal, sent) = postgres.calls
     assert pg_memory._OWED_DELIVERY in sql and pg_memory._PARKED_DELIVERY in sql
-    assert unconfirmed.TABLE in sql and "u.namespace = mn.namespace" in sql
+    assert unconfirmed.TABLE in sql and "u.namespace = n.namespace" in sql
     assert "memory_journal" not in sql and "memory_vector_stage" not in sql
-    assert args == ("o", ["n", "m"], pg_memory.SEARCHED, 3)
-    assert "j.committed_at = ANY($4::timestamptz[])" in journal and unconfirmed.TABLE in journal
+    assert args == ("o", ["n", "m"], pg_memory.SEARCHED, 3, 1)
+    assert "j.committed_at = ANY($4::timestamptz[])" in journal
+    assert pg_memory._DOC_MARKER in journal
     assert sent == ("o", ["n"], [3], [_NOW])
     assert sequential is True and list(overlays) == ["n"]
     (document,) = overlays["n"].documents
     assert document["embedding"] == pg_memory.bfloat16_floats(pg_memory.bfloat16_bytes(_vector(5)))
 
 
-async def test_a_marker_only_the_journals_statement_saw_makes_the_pass_sequential(
-    postgres: _PG, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("clear", "documents", "confirmed"),
+    [
+        ("marked", [10], []),
+        ("confirmed", [], []),
+        ("marked, stage gone", [], [("o", ["n"], 9, {})]),
+    ],
+)
+async def test_a_delivery_cleared_between_the_statements(
+    postgres: _PG,
+    monkeypatch: pytest.MonkeyPatch,
+    clear: str,
+    documents: list[int],
+    confirmed: list[Any],
 ) -> None:
-    """A delivery cleared between the two statements took its staged vectors with it, so
-    ClickHouse serves its row: the marker its clear left counts as the first statement's."""
-    monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", True, {}))
+    """On self-managed replicas, a delivery the first statement read as owed and cleared
+    before the second: a clear that left a marker kept the staged vectors, which the overlay
+    scores; a confirmed one took them, and every replica shows the row ClickHouse serves. A
+    clear that left a marker and took them too (a build that keeps no stage for a marker,
+    or a lost stage) has its namespace confirmed up to the marker the second statement
+    found. A marker found there makes the read sequential."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    seen: list[tuple[Any, ...]] = []
+
+    async def _confirm(
+        org: str, namespaces: Any, marked: int, behind: Any, *_: Any, **__: Any
+    ) -> None:
+        seen.append((org, list(namespaces), marked, dict(behind)))
+
+    monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
     first = _record("n", 3, _row("k", 10))
     postgres.records = [first]
     fetch = postgres.fetch
 
     async def _cleared_between(sql: str, *args: Any) -> list[dict[str, Any]]:
         if "memory_journal" in sql:
-            postgres.records = [{**first, "embedding": None, "key_embedding": None, "marked": 8}]
+            cleared: dict[str, Any] = {"committed_at": None}
+            if clear != "confirmed":
+                cleared["doc_marker"] = 9
+            if clear != "marked":
+                cleared |= {"embedding": None, "key_embedding": None}
+            postgres.records = [{**first, **cleared}]
         return await fetch(sql, *args)
 
     monkeypatch.setattr(pg, "fetch", _cleared_between)
     overlays, sequential = await overlay.admit("o", ["n"], None)
-    assert sequential is True and overlays["n"].documents == ()
+    assert sequential is (clear != "confirmed")
+    assert [d["version"] for d in overlays["n"].documents] == documents
+    assert seen == confirmed
+    assert pg_memory._DOC_MARKER in postgres.calls[-1][0]
+
+
+async def _no_confirm(*_: Any, **__: Any) -> None:
+    raise AssertionError("every marker of the namespace is overlaid: nothing is confirmed")
+
+
+async def test_on_self_managed_replicas_a_marked_revision_is_scored_from_its_kept_stage(
+    postgres: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write whose clear left its markers, its memory row's and its search document's:
+    its revision is read through the markers, with the commit time that names its journal
+    partition, and its document is scored from the vectors its marker kept. Nothing is
+    confirmed; the pass reads sequentially, as a marker makes it."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    monkeypatch.setattr(pg_validation, "wait_confirmed", _no_confirm)
+    postgres.records = [
+        _record("n", None, None),
+        _marker("n", 8, 3, pg_memory.SEARCH_DOC, _row("k", 10)),
+        _marker("n", 7, 3, pg_memory.MEMORY_ROW, _row("k", 10)),
+    ]
+    overlays, sequential = await overlay.admit("o", ["n"], None)
+    (sql, args), (journal, sent) = postgres.calls
+    assert "m.committed_at" in sql and "memory_revisions" not in sql
+    assert args == ("o", ["n"], pg_memory.SEARCHED, 3, 5)
+    assert sent == ("o", ["n"], [3], [_NOW])
+    assert sequential is True
+    (document,) = overlays["n"].documents
+    assert (document["memory_key"], document["version"]) == ("k", 10)
+    assert overlays["n"].replaced == {KEY: 10}
+
+
+async def test_a_marked_target_and_an_owed_one_of_a_revision_are_one_gap_row(
+    postgres: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delivery still owing its memory row whose search document's clear was marked:
+    one revision, owing both, read from the journal once."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    monkeypatch.setattr(pg_validation, "wait_confirmed", _no_confirm)
+    postgres.records = [
+        _record("n", 3, _row("k", 10), targets=pg_memory.MEMORY_ROW),
+        _marker("n", 7, 3, pg_memory.SEARCH_DOC),
+    ]
+    gap = await pg_memory.gap("o", ["n"], 2, _SELF_MANAGED)
+    ((sent, args),) = [c for c in postgres.calls if "memory_journal" in c[0]]
+    assert args[1:3] == (["n"], [3])
+    (row,) = gap.rows["n"]
+    assert (row.targets, row.marked) == (pg_memory.SEARCHED, pg_memory.SEARCH_DOC)
+    assert gap.markers == {"n": 7} and gap.unread == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("case", "confirmed"),
+    [("stage lost", True), ("head deleted", False), ("journal row gone", True)],
+)
+async def test_a_marked_revision_the_overlay_cannot_score_is_confirmed(
+    postgres: _PG, monkeypatch: pytest.MonkeyPatch, case: str, confirmed: bool
+) -> None:
+    """Its stage was lost, or its journal row is past the horizon: ClickHouse's document
+    of it may be on one replica only, and the overlay has none to score in its place, so
+    its namespace's markers are confirmed, as at the barrier. One whose key's head serves
+    no document needs none."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    seen: list[tuple[Any, ...]] = []
+
+    async def _confirm(
+        org: str, namespaces: Any, marked: int, behind: Any, *_: Any, **__: Any
+    ) -> None:
+        seen.append((org, list(namespaces), marked, dict(behind)))
+
+    monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
+    row: Any = _row("k", 10)
+    over: dict[str, Any] = {"embedding": None, "key_embedding": None}
+    if case == "head deleted":
+        over |= {"head_seq": 4, "head": _head(_row("k", 11, tombstoned_at=_NOW))}
+    elif case == "journal row gone":
+        row, over = None, {}
+    postgres.records = [
+        _record("n", None, None),
+        _marker("n", 7, 3, pg_memory.SEARCH_DOC, row, **over),
+    ]
+    _, sequential = await overlay.admit("o", ["n"], None)
+    assert seen == ([("o", ["n"], 7, {})] if confirmed else []) and sequential is True
+
+
+async def test_a_direct_writes_marker_is_confirmed_beside_the_overlay(
+    postgres: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A direct write's marker names no revision the overlay could score: its namespace's
+    markers are confirmed, as at the barrier, while its owed revisions are overlaid and
+    nothing owed is waited for. Another namespace's markers are not."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    confirmed: list[tuple[Any, ...]] = []
+
+    async def _confirm(
+        org: str, namespaces: Any, marked: int, behind: Any, *_: Any, **__: Any
+    ) -> None:
+        confirmed.append((org, list(namespaces), marked, dict(behind)))
+
+    monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
+    postgres.records = [
+        _record("n", 3, _row("k", 10)),
+        _record("m", None, None),
+        _marker("n", 7, None, pg_memory.MEMORY_ROW),
+        _marker("m", 9, 5, pg_memory.SEARCH_DOC, _row("j", 4)),
+    ]
+    overlays, sequential = await overlay.admit("o", ["n", "m"], None)
+    assert confirmed == [("o", ["n"], 7, {})]
+    assert sequential is True and sorted(overlays) == ["m", "n"]
+
+
+@pytest.mark.parametrize("markers", [3, 5])
+async def test_markers_past_the_cap_are_confirmed_not_overlaid(
+    postgres: _PG, monkeypatch: pytest.MonkeyPatch, markers: int
+) -> None:
+    """More marked revisions than LOOM_PG_SEARCH_OVERLAY_ROWS, or more markers than the
+    read takes (twice the cap and one): the namespace is not overlaid, and its markers are
+    confirmed; it holds no owed delivery, so nothing is waited for."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    confirmed: list[tuple[Any, ...]] = []
+
+    async def _confirm(
+        org: str, namespaces: Any, marked: int, behind: Any, *_: Any, **__: Any
+    ) -> None:
+        confirmed.append((org, list(namespaces), marked, dict(behind)))
+
+    monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
+    seqs = [1, 2, 3] if markers == 3 else [1, 1, 2, 2, 3]
+    postgres.records = [
+        _record("n", None, None),
+        *(
+            _marker("n", 10 + i, seq, pg_memory.SEARCH_DOC, _row(f"k{seq}", seq))
+            for i, seq in enumerate(seqs)
+        ),
+    ]
+    overlays, sequential = await overlay.admit("o", ["n"], None)
+    assert confirmed == [("o", ["n"], 9 + markers, {})]
+    assert overlays == {} and sequential is True
+    assert not any("memory_journal" in sql for sql, _ in postgres.calls)
+
+
+@pytest.mark.parametrize("parked", [False, True])
+async def test_markers_past_the_cap_beside_deliveries_leave_the_deliveries_overlaid(
+    postgres: _PG, monkeypatch: pytest.MonkeyPatch, parked: bool
+) -> None:
+    """Two marked revisions beside one delivery, owed or parked, pass
+    LOOM_PG_SEARCH_OVERLAY_ROWS together but not alone: the delivery is overlaid, nothing is
+    waited for or named parked, and only the markers are confirmed."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    confirmed: list[tuple[Any, ...]] = []
+
+    async def _confirm(
+        org: str, namespaces: Any, marked: int, behind: Any, *_: Any, **__: Any
+    ) -> None:
+        confirmed.append((org, list(namespaces), marked, dict(behind)))
+
+    monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
+    postgres.records = [
+        _record("n", 3, _row("k", 10), parked=parked, owing=not parked),
+        _marker("n", 11, 1, pg_memory.SEARCH_DOC, _row("k1", 1)),
+        _marker("n", 12, 2, pg_memory.SEARCH_DOC, _row("k2", 2)),
+    ]
+    degradations.begin()
+    overlays, sequential = await overlay.admit("o", ["n"], None)
+    assert confirmed == [("o", ["n"], 12, {})] and sequential is True
+    assert [d["version"] for d in overlays["n"].documents] == [10]
+    ((_, args),) = [c for c in postgres.calls if "memory_journal" in c[0]]
+    assert args[1:3] == (["n"], [3])
+    assert degradations.current() == []
 
 
 async def test_a_delivery_carried_forward_between_the_statements_is_read_at_its_copy(
@@ -328,26 +562,6 @@ async def test_on_one_server_the_gap_reads_no_marker(postgres: _PG) -> None:
     (sql, args), (journal, _) = postgres.calls
     assert unconfirmed.TABLE not in sql + journal and len(args) == 4
     assert sequential is False and list(overlays) == ["n"]
-
-
-async def test_on_self_managed_replicas_a_marker_is_confirmed_before_the_legs(
-    postgres: _PG, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A replica may not show yet what another acknowledged: the markers up to the newest
-    the gap read saw are confirmed, as at the barrier, and nothing owed is waited for."""
-    monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", False, {}))
-    confirmed: list[tuple[Any, ...]] = []
-
-    async def _confirm(
-        org: str, namespaces: Any, marked: int, behind: Any, *_: Any, **__: Any
-    ) -> None:
-        confirmed.append((org, list(namespaces), marked, dict(behind)))
-
-    monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
-    postgres.records = [_record("n", 3, _row("k", 10), marked=7)]
-    overlays, sequential = await overlay.admit("o", ["n"], None)
-    assert confirmed == [("o", ["n"], 7, {})]
-    assert sequential is True and list(overlays) == ["n"]
 
 
 async def test_an_erased_revision_is_not_overlaid(postgres: _PG) -> None:

@@ -1350,6 +1350,25 @@ class ErasureOps:
         )
 
 
+class ExperimentOps:
+    """The `experiment.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def record(
+        self, body: _ops.ExperimentRecordBody | None = None, /, **options: Any
+    ) -> _ops.ExperimentRecordOutput:
+        """`experiment.record`."""
+        return cast(
+            "_ops.ExperimentRecordOutput",
+            await self._agent.call("experiment.record", body, **options),
+        )
+
+
 class ExtractionPolicyOps:
     """The `extraction_policy.*` operations."""
 
@@ -2757,6 +2776,14 @@ class MemoryOps:
             "_ops.MemoryBulkSetOutput", await self._agent.call("memory.bulk_set", body, **options)
         )
 
+    async def chain(
+        self, body: _ops.MemoryChainBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChainOutput:
+        """`memory.chain`."""
+        return cast(
+            "_ops.MemoryChainOutput", await self._agent.call("memory.chain", body, **options)
+        )
+
     async def changes(
         self, body: _ops.MemoryChangesBody | None = None, /, **options: Any
     ) -> _ops.MemoryChangesOutput:
@@ -3917,6 +3944,22 @@ class OrgOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def admin_add(
+        self, body: _ops.OrgAdminChangeBody | None = None, /, **options: Any
+    ) -> _ops.OrgAdminChangeOutput:
+        """`org.admin.add`."""
+        return cast(
+            "_ops.OrgAdminChangeOutput", await self._agent.call("org.admin.add", body, **options)
+        )
+
+    async def admin_remove(
+        self, body: _ops.OrgAdminChangeBody | None = None, /, **options: Any
+    ) -> _ops.OrgAdminChangeOutput:
+        """`org.admin.remove`."""
+        return cast(
+            "_ops.OrgAdminChangeOutput", await self._agent.call("org.admin.remove", body, **options)
+        )
+
     async def create(
         self, body: _ops.OrgCreateBody | None = None, /, **options: Any
     ) -> _ops.OrgClaimed:
@@ -5072,6 +5115,7 @@ _GROUPS: dict[str, Any] = {
     "decision": DecisionOps,
     "entity": EntityOps,
     "erasure": ErasureOps,
+    "experiment": ExperimentOps,
     "extraction_policy": ExtractionPolicyOps,
     "facts": FactsOps,
     "grants": GrantsOps,
@@ -5130,6 +5174,7 @@ class OpsClient:
     decision: DecisionOps
     entity: EntityOps
     erasure: ErasureOps
+    experiment: ExperimentOps
     extraction_policy: ExtractionPolicyOps
     facts: FactsOps
     grants: GrantsOps

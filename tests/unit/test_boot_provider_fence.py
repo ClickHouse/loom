@@ -234,6 +234,10 @@ async def test_under_postgres_the_boot_checks_the_deployment_before_its_files(
         calls.append("pointed")
         return 0
 
+    async def require() -> bool:
+        calls.append("required")
+        return True
+
     async def drop_leftover(client: object) -> None:
         calls.append(("leftover dropped", client))
 
@@ -242,18 +246,19 @@ async def test_under_postgres_the_boot_checks_the_deployment_before_its_files(
     monkeypatch.setattr(pg_profile, "start", start)
     monkeypatch.setattr(pg_journal, "prepare", prepare)
     monkeypatch.setattr(pg_memory, "point_old_deliveries", point)
+    monkeypatch.setattr(pg_journal, "require_commit_times", require)
     monkeypatch.setattr(restore_backlog, "drop_leftover", drop_leftover)
     monkeypatch.setattr(boot, "SKIPPED_PG_MIGRATIONS", ())
     await boot.start_postgres(ch)
-    # Each older build's delivery is pointed at the journal once its partition exists, and
-    # a reconcile's leftover scratch table dropped before a worker can erase.
-    assert calls == [
-        ("checked", ch),
-        "started",
-        "prepared",
-        "pointed",
-        ("leftover dropped", ch),
-    ]
+    # Each older build's delivery is pointed at the journal once its partition exists, a
+    # delivery's commit time is required once every one is pointed, and a reconcile's
+    # leftover scratch table dropped before a worker can erase.
+    left = ("leftover dropped", ch)
+    assert calls == [("checked", ch), "started", "prepared", "pointed", "required", left]
+    calls.clear()
+    monkeypatch.setattr(boot.settings, "boot_migrate", False)
+    await boot.start_postgres(ch)  # a process that does not migrate leaves the column
+    assert calls == [("checked", ch), "started", "prepared", "pointed", left]
 
     async def refuse(client: object) -> None:
         raise pg.AuthorityMismatch("another deployment")

@@ -396,6 +396,8 @@ async def _write(
             sources=[p.source for p in batch if p.source is not None],
             policy=policy,
             on_commit=answer.mark_committed,
+            # A hypothesis row brought back holds its old version's status tags.
+            reinstates=True,
         )
         # Each row holds the pairs of the value it went back to.
         graph_write_marks.note_rows(p.row for p in batch)

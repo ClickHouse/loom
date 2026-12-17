@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import time
 import uuid
+from typing import Any
 
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit_sync, unique_org
 
 ORG = unique_org("policy")
 
@@ -271,3 +272,191 @@ def test_an_update_by_id_is_judged_by_the_rules_of_the_rows_namespace(
         assert denied["enforced"] is (mode == "enforce")
         assert denied["determining_rules"] == ["no-update-by-id"]
     _post(client, "policy.delete", {"org": ORG, "namespace": ns, "policy_id": "no-update-by-id"})
+
+
+def _denials_of(
+    client: httpx.Client, ns: str, operation: str, agent: str, *, wait_s: float = 20.0
+) -> list[dict]:
+    """The `deny` rows the namespace's ledger lists for `operation` under `agent`. A
+    decision row is written after its call is answered, so the read waits for one, up to
+    `wait_s`."""
+    until = time.monotonic() + wait_s
+    while True:
+        r = _post(client, "policy.decisions", {"org": ORG, "namespace": ns, "decision": "deny"})
+        rows = r.json()["rows"] if r.status_code == 200 else []
+        found = [d for d in rows if (d["operation"], d["agent"]) == (operation, agent)]
+        if found or time.monotonic() >= until:
+            return found
+        time.sleep(0.5)
+
+
+def test_a_cap_by_agent_counts_the_calls_of_an_op_whose_input_takes_no_agent(
+    client: httpx.Client, ns: str
+) -> None:
+    """`blacklist.list` takes no `agent`: a call that sends one is recorded under it, and
+    a rule keyed by agent reads the calls recorded under the agent the call sends. In
+    `enforce`, a cap of two calls an hour refuses a later call of that agent with a
+    structured 403 that names the rule, and the namespace's decisions for the op carry
+    that agent; in `shadow`, every call is served and the would-be denial lands there
+    under that agent; in `off`, nothing is recorded."""
+    rule = {
+        "policy_id": "list-cap",
+        "effect": "forbid",
+        "actions": ["blacklist.list"],
+        "condition": {
+            "op": "count_within",
+            "within": "1h",
+            "operation": ["blacklist.list"],
+            "cmp": "gte",
+            "value": 2,
+        },
+    }
+    # The rule is stored before the namespace's first call, so every replica reads it.
+    r = _post(client, "policy.set", {"org": ORG, "namespace": ns, **rule})
+    assert r.status_code == 200, r.text
+    mode = _post(client, "policy.list", {"org": ORG, "namespace": ns}).json()["mode"]
+    agent = f"bot-{uuid.uuid4().hex[:6]}"
+    body = {"org": ORG, "namespace": ns, "agent": agent}
+
+    def listed() -> httpx.Response:
+        return past_rate_limit_sync(lambda: _post(client, "blacklist.list", body))
+
+    if mode == "off":
+        assert [listed().status_code for _ in range(3)] == [200, 200, 200]
+        dec = _post(client, "policy.decisions", {"org": ORG, "namespace": ns}).json()["rows"]
+        assert dec == []
+    else:
+        # An earlier call's row may still sit in another worker's emitter queue, so the
+        # cap is reached within a deadline, not at a fixed call.
+        until = time.monotonic() + 20.0
+        refused: httpx.Response | None = None
+        recorded: list[dict] = []
+        while refused is None and not recorded and time.monotonic() < until:
+            r = listed()
+            if r.status_code == 403:
+                refused = r
+                continue
+            assert r.status_code == 200, r.text
+            if mode == "shadow":
+                recorded = _denials_of(client, ns, "blacklist.list", agent, wait_s=0)
+            time.sleep(0.2)
+        assert (refused is not None) is (mode == "enforce"), "a call of the agent over its cap"
+        if refused is not None:
+            detail = refused.json()["detail"]
+            assert detail["code"] == "POLICY_FORBIDDEN"
+            assert detail["decision"] == "deny"
+            assert detail["determining_rules"] == ["list-cap"]
+            assert detail["errors"] == []
+        denied = _denials_of(client, ns, "blacklist.list", agent)
+        assert denied, _decisions_of(client, ns, "blacklist.list")
+        assert (denied[0]["mode"], denied[0]["enforced"]) == (mode, mode == "enforce")
+        assert denied[0]["determining_rules"] == ["list-cap"]
+        every = _decisions_of(client, ns, "blacklist.list")
+        assert {d["agent"] for d in every} == {agent}, every
+    _post(client, "policy.delete", {"org": ORG, "namespace": ns, "policy_id": "list-cap"})
+
+
+_UNKNOWN = ["protected history unavailable"]
+
+
+def _decided_with(
+    client: httpx.Client, ns: str, operation: str, agent: str, errors: list[str]
+) -> list[dict]:
+    """The decisions the namespace's ledger lists for `operation` under `agent` that carry
+    exactly `errors`. A decision row is written after its call is answered, so the read
+    waits for one, up to a deadline."""
+    until = time.monotonic() + 20.0
+    while True:
+        r = _post(client, "policy.decisions", {"org": ORG, "namespace": ns})
+        rows = r.json()["rows"] if r.status_code == 200 else []
+        found = [
+            d
+            for d in rows
+            if (d["operation"], d["agent"], d["errors"]) == (operation, agent, errors)
+        ]
+        if found or time.monotonic() >= until:
+            return found
+        time.sleep(0.5)
+
+
+def test_a_marked_call_makes_a_breadth_leaf_keyed_by_agent_unknown_for_the_agent_it_is_recorded_under(
+    client: httpx.Client, ns: str, ch_client: Any
+) -> None:
+    """`blacklist.list` takes no `agent`: a call that sends one is recorded under it. A
+    `breadth_within` leaf keyed by agent is unknown while a marked call sits in its window
+    under the agent the judged call is recorded under. In `enforce`, the call of that
+    agent after the marked one answers a structured 403 with the reason and no rule, and
+    the namespace's ledger holds a `deny` row of that agent with the reason; in `shadow`,
+    the call is served and an `allow` row carries the reason; in `off`, nothing is
+    recorded. A call that sends another agent is served in every mode."""
+    rule = {
+        "policy_id": "breadth-by-agent",
+        "effect": "forbid",
+        "actions": ["blacklist.list"],
+        # The count is never over a million: the rule refuses only where its leaf is unknown.
+        "condition": {
+            "op": "breadth_within",
+            "within": "1h",
+            "key": "agent",
+            "cmp": "gt",
+            "value": 1_000_000,
+        },
+    }
+    # The rule is stored before the namespace's first call, so every replica reads it.
+    r = _post(client, "policy.set", {"org": ORG, "namespace": ns, **rule})
+    assert r.status_code == 200, r.text
+    mode = _post(client, "policy.list", {"org": ORG, "namespace": ns}).json()["mode"]
+    agent, other = (f"bot-{uuid.uuid4().hex[:6]}" for _ in range(2))
+
+    def listed(sent: str) -> httpx.Response:
+        body = {"org": ORG, "namespace": ns, "agent": sent}
+        return past_rate_limit_sync(lambda: _post(client, "blacklist.list", body))
+
+    first = listed(agent)
+    assert first.status_code == 200, first.text
+    ch_client.insert(
+        "loom.agent_events_private",
+        [[ORG, ns, agent, "-", "-", "blacklist.list", uuid.uuid4().hex, 1, True, "request", 1]],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "operation",
+            "request_id",
+            "latency_ms",
+            "success",
+            "kind",
+            "mirror_marked",
+        ],
+    )
+    second = listed(agent)
+    if mode == "enforce":
+        assert second.status_code == 403, second.text
+        detail = second.json()["detail"]
+        assert detail["code"] == "POLICY_FORBIDDEN"
+        assert detail["message"] == "blacklist.list denied: protected history unavailable"
+        assert detail["decision"] == "deny"
+        assert detail["determining_rules"] == detail["enforcing_rules"] == []
+        assert detail["errors"] == _UNKNOWN
+        (judged,) = detail["rules"]
+        assert (judged["policy_id"], judged["holds"]) == ("breadth-by-agent", None)
+        (leaf,) = judged["leaves"]
+        assert (leaf["error"], leaf["value"]) == (_UNKNOWN[0], None)
+    else:
+        assert second.status_code == 200, second.text
+    served = listed(other)
+    assert served.status_code == 200, served.text
+
+    if mode == "off":
+        dec = _post(client, "policy.decisions", {"org": ORG, "namespace": ns}).json()["rows"]
+        assert dec == []
+    else:
+        (unknown,) = _decided_with(client, ns, "blacklist.list", agent, _UNKNOWN)
+        assert unknown["decision"] == ("deny" if mode == "enforce" else "allow")
+        assert (unknown["mode"], unknown["enforced"]) == (mode, mode == "enforce")
+        assert unknown["determining_rules"] == []
+        (known,) = _decided_with(client, ns, "blacklist.list", other, [])
+        assert (known["decision"], known["enforced"]) == ("allow", False)
+    _post(client, "policy.delete", {"org": ORG, "namespace": ns, "policy_id": "breadth-by-agent"})

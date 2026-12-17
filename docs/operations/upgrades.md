@@ -468,13 +468,11 @@ Upgrading to the first release after 1.4 does not roll: it is
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 23);
    `LOOM_DOCUMENT_OBJECT_STORE=s3`, since the previous build reads a bucket row's empty
    `data` and answers its download `410 BLOB_GONE` (rule 9); and
-   `LOOM_PG_PAYLOAD_CLEAR_ENABLED`, no sooner than one clearing horizon after the new
-   build serves alone, since the previous build does not stamp a late delivery (rule 43);
-   and `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, since the previous build's git jobs
-   could write the mirror's packs through a tier checkout (rule 64). Save a local
-   embedder in Admin › Models only then as well, when the previous build cannot read
-   one: a process of that build refuses to start on one, and one already running stops
-   applying model changes (rule 177).
+   `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, since the previous build's git jobs could write
+   the mirror's packs through a tier checkout (rule 64). Save a local embedder in Admin ›
+   Models only then as well, when the previous build cannot read one: a process of that
+   build refuses to start on one, and one already running stops applying model changes
+   (rule 177).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
    that moves from a build whose cached `code.ask` answers do not name the memory they
    quoted (one before `086_code_answer_memory_scope.sql`) to one that does, a roll
@@ -807,7 +805,23 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 [memory writer fence cutover](#memory-writer-fence-cutover) these steps leave out.
 
 1. While the old build serves, run steps 1 and 2 of the
-   [upgrade procedure](#upgrade-procedure).
+   [upgrade procedure](#upgrade-procedure). Under the Postgres authority, also list the
+   unfinished erasures whose scope is a namespace list or of a type the new build does not
+   know:
+
+   ```sql
+   SELECT org, id, scope_type, scope_value
+   FROM loom.erasure_ledger
+   WHERE completed_at IS NULL
+     AND scope_type NOT IN ('user_id', 'namespace', 'session', 'speaker')
+   ```
+
+   A `namespace_list` value is a JSON array of namespace names, or an object with a
+   `namespaces` array. While an unfinished row holds a scope type the new build does not
+   know, or a namespace list that does not read so, the new build's first boot stops before
+   it copies the working-memory blocks, its log naming the row's org, and nothing serves
+   until the row is corrected: correct it before step 3.
+
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
 3. Stop every process of the old build, each with its grace period so it drains:
@@ -880,29 +894,54 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue among them; a boot would do both under the startup probe's budget. No
-   sync state is read before that copy ends (rules 322 and 370 of [rolling
-   upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that size the
-   sync states and the learnings queue). A boot runs a step still open, as after a
-   `--target` migrate, before it is ready, and resumes one stopped by its startup probe or a
-   timeout from the last page it recorded ([how a table
+   learnings queue and the conversation threads among them; a boot would do both under the
+   startup probe's budget, and refuses to copy more than 1,000,000 conversation thread rows,
+   naming `loom migrate`. No sync state is read before their copy ends (rules 322 and 370 of
+   [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
+   size the sync states and the learnings queue). The working-memory blocks' copy takes
+   about five minutes for a million live blocks; count them on ClickHouse with
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The thread
+   copy prints a line per million rows, `SELECT count() FROM loom.conversation_threads`
+   gives their number, and with both stores on one host it copied 1,000,000 rows in 34
+   seconds; a network between them slows it, and its first lines give the rate. A boot runs
+   a step still open, as after a `--target` migrate, before it is ready, and resumes one
+   stopped by its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
-   If a step fails, `loom migrate`'s error names it. A router runs `loom router migrate` and
-   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
-   before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
-   new build's fingerprint of its unchanged configuration, which no longer lists its
-   end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
-   with the cell's settings and a file of `version: 1` alone
-   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it
-   the cell's processes stay unready, their reason naming that command. A platform end-user
-   issuer's token for an org placed nowhere now goes to the first cell, which places the org
-   on itself, where a later cell that alone listed the issuer placed it before: set every
-   platform end-user issuer on the first cell too, with the value the other cells have,
-   before its processes start, or such an org's first sign-in answers 401. If the first boot
-   fails or stalls, never start the old build to take the new one out, as step 3 of the
-   upgrade procedure does on a rolling upgrade: the old build would serve on a partly
-   migrated schema. Stop the new build as rollback step 2 does, then start it again once the
-   cause is fixed, or roll back (below).
+   If a step fails, `loom migrate`'s error names it. The step that copies the originals'
+   catalog rows and upload records ([rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules), rule 417) writes one row per
+   namespace and original and one per uploader of each, at about 25,000 rows a second. A
+   router runs `loom router migrate` and starts on the new build before the cells ([the org
+   registry](#the-org-registry)). Then, before any process of a cell with
+   `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the new build's fingerprint of its
+   unchanged configuration, which no longer lists its end-user issuers: run the new build's
+   `loom cell update --cell <cell> --config <file>` with the cell's settings and a file of
+   `version: 1` alone ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules),
+   rule 254). Without it the cell's processes stay unready, their reason naming that
+   command. A platform end-user issuer's token for an org placed nowhere now goes to the
+   first cell, which places the org on itself, where a later cell that alone listed the
+   issuer placed it before: set every platform end-user issuer on the first cell too, with
+   the value the other cells have, before its processes start, or such an org's first
+   sign-in answers 401. If the first boot fails or stalls, never start the old build to take
+   the new one out, as step 3 of the upgrade procedure does on a rolling upgrade: the old
+   build would serve on a partly migrated schema. Stop the new build as rollback step 2
+   does, then start it again once the cause is fixed, or roll back (below). Under the
+   Postgres authority the first boot also copies the live tasks into Postgres before any
+   process serves (the one-time step `tasks_copied`): the processes booting together share
+   the copy, an inbox at a time and an inbox of more than a million row versions in 16
+   parts. In a local test one process copied about 15,000 tasks a second and four together
+   about 35,000. Count the tasks while the old build serves:
+
+   ```sql
+   SELECT count() FROM loom.tasks FINAL WHERE is_deleted = 0
+   ```
+
+   Above about 5 million, raise `probes.startup.failureThreshold` and the `--timeout` below
+   so the startup budget covers the copy at the rate of one process.
+
+   Until the one-time step that copies the service-account tokens and bots has passed, a
+   command that reads or writes them refuses and names `loom migrate`, rather than miss a
+   row not yet copied.
 
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
@@ -1465,24 +1504,6 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
-Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
-than one clearing horizon after the newer build serves alone again; once a clearing pass
-has run, run `loom reconcile` only with a build that carries
-`010_revision_delivered_at.sql`, start the deployment on that build after it, and roll
-back only once the newer build owes no claimable delivery for a cleared revision, which
-this returns as 0 (rule 43):
-
-```sql
-SELECT count(*) FROM loom.memory_deliveries d
-JOIN loom.memory_revisions r USING (org, namespace, seq)
-WHERE r.row IS NULL AND NOT d.settled AND d.lease_until <> 'infinity';
-```
-
-Until it does, let the newer build deliver them. The previous build never claims a
-parked delivery, so a parked one may stay. While the previous build serves, a retry
-leaves out the cleared revisions
-([Postgres operations](postgres.md#what-the-boot-checks)), and no `loom reconcile` runs:
-it would release reconcile's holds to the previous build.
 Before rolling a prepared cell (one with a `loom.cell_first` row) back to a build
 without the [cell](../architecture/cells.md) org triggers, stop every pod of the newer
 build, then run only the trigger drop of

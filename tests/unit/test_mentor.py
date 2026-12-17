@@ -39,6 +39,7 @@ from server.transport import mcp_call, mcp_op, mcp_outcome, mcp_primer, mcp_tool
 from server.transport.mcp_op import OP_MENTION
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses
+from tests.unit.mentor_seed import seed_profile
 
 # The requests the plugin's hooks send for their two rows (the plugin's tests hold the hooks
 # to them).
@@ -90,15 +91,15 @@ M_DOCS = "FROM loom.documents"
 M_RECS = "FROM loom.memory_records"
 # The agent-scoped shape read: documents and checkpoints this agent wrote.
 M_SHAPES = "AS json_prefix"
-# The hot read key's live value length, the agent's subjects and their grants.
+# The hot read key's live value length.
 M_HOTCHARS = "AS hot_key_chars"
 # Reliance: what run.complete credited, and whether reads answered.
 M_RELY = "AS credited_keys"
 M_MISS = "AS keys_asked"
-M_SUBJECTS = "SELECT DISTINCT subject"
-M_GRANTS = "FROM loom.namespace_grants FINAL"
-# The `code.*` calls of the agent's subjects in its readable code namespaces.
+# The `code.*` calls of the agent's subjects in the caller's readable code namespaces.
 M_CODE_CALLS = "startsWith(operation, 'code.')"
+# The reads the agent's subjects filed under every agent (`*`, `-`).
+M_EVERY_AGENT_READS = "agent IN ('', '-', '*')"
 
 
 def _usage(**ops: int) -> list[dict[str, Any]]:
@@ -134,9 +135,8 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
         "json_prefix": 0,
         "episodic_blobs": 0,
         "hot_key_chars": 0,
-        "subjects": [],
-        "granted": [],
         "code_calls": [],
+        "every_agent_reads": 0,
         "credited_keys": 0,
         "credited_chunk_keys": 0,
         "credited_unresolvable": 0,
@@ -193,8 +193,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
             {k: f[k] for k in ("credited_keys", "credited_chunk_keys", "credited_unresolvable")}
         ],
         M_MISS: [{"keys_asked": f["keys_asked"], "keys_missed": f["keys_missed"]}],
-        M_SUBJECTS: [{"subject": s} for s in f["subjects"]],
-        M_GRANTS: [{"namespace": n} for n in f["granted"]],
+        M_EVERY_AGENT_READS: [{"n": f["every_agent_reads"]}],
     }
 
 
@@ -208,6 +207,26 @@ def _fresh(monkeypatch: pytest.MonkeyPatch):
 
 
 _last_ch: _CH | None = None
+
+
+def gate_lists(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, bool | None] | None = None
+) -> None:
+    """Stands in for the gate `code.repos` lists by: each configured entry of the org is
+    listed as `answers` says (True readable, False request-only, None hidden), and an
+    entry it does not name as readable. The entries are read at each call, so a case that
+    replaces them afterwards is honoured and a registry that raises still raises."""
+    from server.code.app import repos as _listing
+    from server.code.domain.index import repos as _repos
+
+    async def _gates(auth: Any, org: str, namespaces: Any = None) -> dict[str, bool | None]:
+        return {
+            str(c.namespace): (answers or {}).get(str(c.namespace), True)
+            for c in _repos.configured_repos()
+            if str(c.org) == org
+        }
+
+    monkeypatch.setattr(_listing, "listing_gates", _gates)
 
 
 def _wire(
@@ -233,6 +252,7 @@ def _wire(
             for i in range(repos)
         ],
     )
+    gate_lists(monkeypatch)
     # With a source, org `o` is the tracker org: the sources are that org's.
     monkeypatch.setattr(settings, "tracker_org", "o" if qa else "", raising=False)
     monkeypatch.setattr(_sources, "endpoints", lambda: {"qa": object()} if qa else {})
@@ -241,7 +261,7 @@ def _wire(
 
 
 def _profile(**kw: Any) -> mentor_rules.MentorProfile | None:
-    return asyncio.run(m.mentor_profile("o", "ns", kw.pop("agent", "a"), **kw))
+    return asyncio.run(m.mentor_profile("o", "ns", kw.pop("agent", "a"), auth=None, **kw))
 
 
 def _assert_rendered_cleanly(text: str) -> None:
@@ -525,27 +545,34 @@ def _ledger_call(operation: str, key: str = "", **args: str) -> str:
     )
 
 
+class _LocalLedger:
+    """A client that runs each statement by clickhouse-local over the ledger's two tables
+    holding these calls (inserts)."""
+
+    def __init__(self, rows: list[str]) -> None:
+        self.rows = rows
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        tables = [ddl("agent_events"), ddl("agent_events_private")]
+        return run([*tables, *self.rows], sql, params)
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        found = await self.query_all(sql, params)
+        return found[0] if found else None
+
+
 def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
     """The profile reads of `claude-code` over those calls, run by clickhouse-local."""
     from server.insights.store import mentor as store
-
-    class _Local:
-        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-            tables = [ddl("agent_events"), ddl("agent_events_private")]
-            return run([*tables, *rows], sql, params)
-
-        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-            found = await self.query_all(sql, params)
-            return found[0] if found else None
 
     return store.ProfileReads(
         "o",
         "ns",
         "claude-code",
         7 * 86400,
-        ops={"sets": sets, "gets": mentor_rules.GETS, "searches": (), "packs": ()},
+        ops={"sets": sets, "gets": mentor_rules.GETS, "searches": (), "packs": (), "reads": ()},
         limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
-        ch=_Local(),
+        ch=_LocalLedger(rows),
     )
 
 
@@ -586,6 +613,116 @@ def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() ->
     usage, facts, codes = profile(hook_keys="no/such/key")
     assert usage["memory.get"] == 55 and facts == {"keys_asked": 60, "keys_missed": 53}
     assert {"recall_by_key_only", "reads_miss"} <= codes
+
+
+def _calls(
+    n: int, agent: str, subject: str, operation: str, namespace: str = "ns", args: str = "map()"
+) -> str:
+    """`n` calls `subject` made under `agent` in four named sessions, as one insert."""
+    return (
+        "INSERT INTO loom.agent_events (org, namespace, agent, subject, session_id, operation, "
+        f"kind, success, args, request_id, ts) SELECT 'o', '{namespace}', '{agent}', "
+        f"'{subject}', concat('s', toString(number % 4)), '{operation}', 'request', 1, {args}, "
+        f"generateUUIDv4(), now() FROM numbers({n})"
+    )
+
+
+def _read_on_ledger(
+    monkeypatch: pytest.MonkeyPatch, *rows: str
+) -> tuple[dict[str, int], dict[str, Any], set[str]]:
+    """Agent `a`'s calls, its reads of every agent and its outcomes over these calls, run
+    by clickhouse-local, and the codes of the hints they fire."""
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _LocalLedger(list(rows)))
+    read = m._Read("o", "ns", "a", 7 * 86400)
+
+    async def steps() -> None:
+        await read.usage_by_op()
+        await read.every_agent_reads()
+        await read.outcomes()
+
+    asyncio.run(steps())
+    hints = mentor_rules.evaluate_rules(read.usage, read.sessions, read.facts, agent="a")
+    return read.usage, read.facts, {h.code for h in hints}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_agents_reads_of_every_agent_count_as_its_reads_of_its_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client bound to an agent that searches with `agent: "*"` (the SDKs' `Agent`, MCP's
+    cross-agent reads) files each search under `*`. Run by clickhouse-local, the searches
+    its subject made there count for `writes_never_read`; another subject's do not, nor do
+    writes under `*`, another agent's reads or reads in another namespace. `usage` stays
+    the agent's own calls."""
+    writes = _calls(40, "a", "user:ana", "memory.set")
+    noise = (
+        _calls(5, "*", "user:ana", "memory.set"),
+        _calls(5, "b", "user:ana", "memory.search"),
+        _calls(5, "*", "user:ana", "memory.search", namespace="other"),
+    )
+    usage, facts, codes = _read_on_ledger(
+        monkeypatch, writes, *noise, _calls(10, "*", "user:ana", "memory.search")
+    )
+    assert usage == {"memory.set": 40} and facts["every_agent_reads"] == 10
+    assert "writes_never_read" not in codes
+    usage, facts, codes = _read_on_ledger(
+        monkeypatch, writes, *noise, _calls(10, "*", "user:bo", "memory.search")
+    )
+    assert facts["every_agent_reads"] == 0 and "writes_never_read" in codes
+    # With authentication off no subject is recorded: the reads that carry none count.
+    _, facts, codes = _read_on_ledger(
+        monkeypatch, _calls(40, "a", "", "memory.set"), _calls(10, "-", "", "memory.get")
+    )
+    assert facts["every_agent_reads"] == 10 and "writes_never_read" not in codes
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_agents_searches_across_agents_leave_its_abstain_share_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`search_abstains` weighs the agent's abstentions against its own searches, both from
+    its own rows: 5 of its 10 searches abstained, whatever its 30 searches under `*` did."""
+    abstained = _calls(5, "a", "user:ana", "memory.search", args="map('out_abstain', 'true')")
+    answered = _calls(5, "a", "user:ana", "memory.search")
+    across = _calls(30, "*", "user:ana", "memory.search")
+    usage, facts, codes = _read_on_ledger(monkeypatch, abstained, answered, across)
+    assert usage == {"memory.search": 10} and facts["abstains"] == 5
+    assert facts["every_agent_reads"] == 30 and "search_abstains" in codes
+
+
+def test_the_reads_of_every_agent_feed_writes_never_read_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count of the reads the agent's subjects filed under `*` or `-` is a fact only
+    `writes_never_read` reads. The agent `-` holds those rows as its own and sends no such
+    read. When the read fails, `skipped` names it and `writes_never_read` is not told; the
+    usage and the other hints stand."""
+
+    def told(answer: Any, agent: str = "a") -> tuple[mentor_rules.MentorProfile, _CH]:
+        m.reset_cache()
+        store = _store(_usage(memory__set=40), 4)
+        store[M_EVERY_AGENT_READS] = answer
+        ch = _wire(monkeypatch, store)
+        p = _profile(agent=agent)
+        assert p is not None
+        return p, ch
+
+    p, ch = told([{"n": 10}])
+    assert p.usage == {"memory.set": 40} and p.facts["every_agent_reads"] == 10
+    assert "writes_never_read" not in _codes(p)
+    sql = next(s for s in ch.sqls if M_EVERY_AGENT_READS in s)
+    params = ch.params[ch.sqls.index(sql)]
+    assert "subject IN (SELECT DISTINCT subject FROM " in sql and "ORDER BY subject LIMIT 8)" in sql
+    assert params["reads"] == list(mentor_rules.READS) and params["agent"] == "a"
+    none_read, _ = told([{"n": 0}])
+    assert {"writes_never_read", "no_session_pack"} <= _codes(none_read)
+    p, ch = told([{"n": 10}], agent="-")
+    assert p.facts["every_agent_reads"] == 0 and "writes_never_read" in _codes(p)
+    assert not any(M_EVERY_AGENT_READS in s for s in ch.sqls)
+    p, _ = told(OSError("down"))
+    assert "every_agent_reads: OSError" in p.skipped and "every_agent_reads" not in p.facts
+    assert p.usage == none_read.usage
+    assert _codes(p) == _codes(none_read) - {"writes_never_read"}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -660,7 +797,7 @@ def test_profile_cache_keeps_windows_separate_from_the_default(
     assert month is not None and month.window_seconds == 30 * 86400
 
     reads = len(ch.sqls)
-    assert m.cached_profile("o", "ns", "a") is default
+    assert m.cached_profile("o", "ns", "a", auth=None) is default
     assert _profile(window_seconds=3600) is hour
     assert _profile(window_seconds=30 * 86400) is month
     assert len(ch.sqls) == reads
@@ -673,14 +810,14 @@ def test_profile_is_cached_per_agent_and_a_failure_is_remembered_briefly(
     clock = [1000.0]
     monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    asyncio.run(m.mentor_profile("o", "ns", "a"))
+    asyncio.run(m.mentor_profile("o", "ns", "a", auth=None))
     n = len(ch.sqls)
-    asyncio.run(m.mentor_profile("o", "ns", "a"))
+    asyncio.run(m.mentor_profile("o", "ns", "a", auth=None))
     assert len(ch.sqls) == n  # cache hit
-    asyncio.run(m.mentor_profile("o", "ns", "b"))
+    asyncio.run(m.mentor_profile("o", "ns", "b", auth=None))
     assert len(ch.sqls) > n  # another agent is another profile
     clock[0] += 3601
-    asyncio.run(m.mentor_profile("o", "ns", "a"))
+    asyncio.run(m.mentor_profile("o", "ns", "a", auth=None))
     assert len(ch.sqls) > 2 * n - 1  # expired → re-read
 
     # A total failure: None, remembered for FAILURE_TTL_SECONDS, no re-read inside it.
@@ -694,12 +831,12 @@ def test_profile_is_cached_per_agent_and_a_failure_is_remembered_briefly(
 
     monkeypatch.setattr(m, "_compute", _boom)
     clock[0] = 5.0
-    assert asyncio.run(m.mentor_profile("o", "ns", "a")) is None
+    assert asyncio.run(m.mentor_profile("o", "ns", "a", auth=None)) is None
     clock[0] = 6.0
-    assert asyncio.run(m.mentor_profile("o", "ns", "a")) is None
+    assert asyncio.run(m.mentor_profile("o", "ns", "a", auth=None)) is None
     assert len(calls) == 1  # the failure is remembered
     clock[0] = 5.0 + m.FAILURE_TTL_SECONDS + 1
-    assert asyncio.run(m.mentor_profile("o", "ns", "a")) is None
+    assert asyncio.run(m.mentor_profile("o", "ns", "a", auth=None)) is None
     assert len(calls) == 2  # and read again once it lapsed
 
 
@@ -766,7 +903,7 @@ async def _burst(ch: _HeldCH) -> dict[tuple[str, str, str], asyncio.Task[Any]]:
     """The first call of `_BURST` namespaces: the warm-ups it started, each waiting in
     its first read."""
     for i in range(_BURST):
-        m.warm_profile("o", f"ns-{i}", "a")
+        m.warm_profile("o", f"ns-{i}", "a", auth=None)
     started = dict(m._inflight)
     for _ in range(10):
         if ch.reading == len(started):
@@ -789,8 +926,8 @@ def test_warm_ups_in_flight_are_bounded(
         assert ch.reading == ch.peak == 8
         ch.release.set()
         await asyncio.gather(*started.values())
-        # A warm-up's reads run one after another, so the reads in flight never pass
-        # the warm-ups in flight.
+        # The agent's reads run one after another and the gate is a stand-in here, so the
+        # reads in flight never pass the warm-ups in flight.
         assert ch.peak == 8 and not m._inflight
 
     asyncio.run(_scenario())
@@ -814,15 +951,15 @@ def test_a_warm_up_that_was_not_started_runs_on_a_later_call(
         started = await _burst(ch)
         assert skipped not in started
         # No place is free yet: a repeat of the call starts nothing either.
-        m.warm_profile(*skipped)
+        m.warm_profile(*skipped, auth=None)
         assert skipped not in m._inflight
         ch.release.set()
         await asyncio.gather(*started.values())
-        m.warm_profile(*skipped)
+        m.warm_profile(*skipped, auth=None)
         await m._inflight[skipped]
 
     asyncio.run(_scenario())
-    profile = m.cached_profile(*skipped)
+    profile = m.cached_profile(*skipped, auth=None)
     assert profile is not None and profile.namespace == skipped[1]
 
 
@@ -840,7 +977,7 @@ def test_a_warm_up_that_was_not_started_caches_nothing(monkeypatch: pytest.Monke
 
     asyncio.run(_scenario())
     assert len(started) == 8 and len(m._cache) == 8
-    assert all((*identity, m.WINDOW_SECONDS_DEFAULT) in m._cache for identity in started)
+    assert all((*identity, m.WINDOW_SECONDS_DEFAULT, None, "") in m._cache for identity in started)
 
 
 @pytest.mark.parametrize(("pool", "limit"), [(64, 8), (8, 1), (4, 1), (0, 8)])
@@ -880,7 +1017,7 @@ def test_a_request_statement_gets_its_slot_during_a_burst_of_warm_ups(
 
     async def _scenario() -> None:
         for i in range(_BURST):
-            m.warm_profile("o", f"ns-{i}", "a")
+            m.warm_profile("o", f"ns-{i}", "a", auth=None)
         warm_ups = list(m._inflight.values())
         await asyncio.sleep(0.05)  # mid-burst: the first reads hold their slots
         try:
@@ -953,10 +1090,10 @@ def test_the_pack_section_names_ops_for_the_mcp_listing_rendered_whole() -> None
 
 
 def test_top_hint_line_reads_only_the_cache() -> None:
-    assert m.top_hint_line("o", "ns", "a") == ""
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
-    assert "code_index_unused text" in m.top_hint_line("o", "ns", "a")
-    assert "mentor.brief" in m.top_hint_line("o", "ns", "a")
+    assert m.top_hint_line("o", "ns", "a", auth=None) == ""
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    assert "code_index_unused text" in m.top_hint_line("o", "ns", "a", auth=None)
+    assert "mentor.brief" in m.top_hint_line("o", "ns", "a", auth=None)
 
 
 # --- the per-call channel --------------------------------------------------------
@@ -1002,14 +1139,14 @@ def test_the_startup_recall_gets_no_call_hint_and_uses_none_up() -> None:
 
     from server.observability.consumer import mark_startup_recall
 
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
 
     def recall() -> tuple[str, str] | None:
         mark_startup_recall()
         return _call("context.pack", {}, {}, session="recall")
 
     assert contextvars.copy_context().run(recall) is None
-    kept = m._kept("o", "ns", "a")
+    kept = m._kept("o", "ns", "a", None)
     assert kept is not None and kept.shown == set()
     hint = _call("context.pack", {}, {}, session="recall")
     assert hint is not None and hint[0] == "code_index_unused"
@@ -1021,6 +1158,13 @@ def test_the_dashboard_and_the_assistant_get_no_call_hint() -> None:
         args = {"memory_key": "deploy_window", "consumer": consumer}
         assert _call("memory.get", args, miss, session=f"silent-{consumer}") is None
     assert _call("memory.get", {"memory_key": "deploy_window"}, miss, session="loud") is not None
+
+
+def test_get_miss_says_nothing_when_the_answer_names_the_user_that_holds_the_key() -> None:
+    """A miss whose answer names the user the key is live under is no "no row at that
+    key": the answer's own `next` says how to read it."""
+    held = {"found": False, "next": "No row of this key without a user_id; ..."}
+    assert _call("memory.get", {"memory_key": "deploy_window"}, held, session="held") is None
 
 
 def test_get_miss_fires_once_per_session() -> None:
@@ -1112,19 +1256,20 @@ def test_a_caller_with_no_session_is_counted_under_its_org_namespace_and_agent()
         assert hint is not None and hint[0] == "get_miss"
 
 
-def test_a_sessions_entry_holds_a_bounded_number_of_key_names() -> None:
+def test_a_sessions_state_counts_the_sets_of_a_bounded_number_of_keys() -> None:
     """A key the session set before its entry was full keeps its count and reaches
-    `set_churn`; a key first set once the entry is full is not held or counted."""
+    `set_churn`; a key first set once the entry is full is not counted."""
     stored = {"memory_id": "1"}
     hot = {"memory_key": "hot", "value": "v"}
     assert _call("memory.set", hot, stored) is None
     for i in range(mentor_rules.SET_KEYS_MAX + 10):
         assert _call("memory.set", {"memory_key": f"k{i}", "value": "v"}, stored) is None
-    held = m._session("o", "ns", "-", "s1")["set_keys"]
-    assert len(held) == mentor_rules.SET_KEYS_MAX and "hot" in held
+    held = m._session("o", "ns", "-", "s1")["set_counts"]
+    digest = mentor_rules._set_key_digest
+    assert len(held) == mentor_rules.SET_KEYS_MAX and digest("hot") in held
     late = {"memory_key": "late", "value": "v"}
     assert [_call("memory.set", late, stored) for _ in range(6)] == [None] * 6
-    assert len(held) == mentor_rules.SET_KEYS_MAX and "late" not in held
+    assert len(held) == mentor_rules.SET_KEYS_MAX and digest("late") not in held
     assert [_call("memory.set", hot, stored) for _ in range(3)] == [None] * 3
     churn = _call("memory.set", hot, stored)
     assert churn is not None and churn[0] == "set_churn" and "5 times" in churn[1]
@@ -1187,10 +1332,10 @@ def test_run_over_budget_says_nothing_about_a_closed_run(status: str) -> None:
 def test_search_abstain_points_at_the_plane_the_namespace_has() -> None:
     # No cached profile: nothing to say, and a background read is scheduled (not run here).
     assert _call("memory.search", {"query": "q"}, {"abstain": True, "hits": []}) is None
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 2, "documents": 0}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 2, "documents": 0}))
     hint = _call("memory.search", {"query": "q"}, {"abstain": True}, session="s2")
     assert hint is not None and hint[0] == "search_abstain_code" and "code.symbol" in hint[1]
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "documents": 7}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "documents": 7}))
     hint = _call("memory.search", {"query": "q"}, {"abstain": True}, session="s3")
     assert hint is not None and hint[0] == "search_abstain_knowledge" and "7 documents" in hint[1]
     # A search that answered says nothing.
@@ -1200,7 +1345,7 @@ def test_search_abstain_points_at_the_plane_the_namespace_has() -> None:
 def test_profile_hints_ride_calls_once_each_up_to_the_session_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(*[_h(f"r{i}") for i in range(8)]))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(*[_h(f"r{i}") for i in range(8)]))
     monkeypatch.setattr(settings, "mentor_max_hints_per_session", 3, raising=False)
     seen = []
     for _ in range(6):
@@ -1417,8 +1562,8 @@ def test_a_call_whose_namespace_the_gate_did_not_check_is_told_nothing_and_holds
     op = OPERATIONS_BY_NAME["memory.verify"]
     assert op.skip_namespace_authz and "namespace" in op.input_model.model_fields
     warmed: list[tuple[str, ...]] = []
-    monkeypatch.setattr(m, "warm_profile", lambda *identity: warmed.append(identity))
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    monkeypatch.setattr(m, "warm_profile", lambda *identity, **_k: warmed.append(identity))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
     by_id = {"org": "o", "namespace": "ns", "agent": "a", "memory_id": "m1"}
 
     def admitted_under_no_namespace() -> tuple[list[tuple[str, str] | None], str]:
@@ -1431,7 +1576,7 @@ def test_a_call_whose_namespace_the_gate_did_not_check_is_told_nothing_and_holds
         return told, ledger.current_hint_code()
 
     told, published = contextvars.copy_context().run(admitted_under_no_namespace)
-    kept = m._kept("o", "ns", "a")
+    kept = m._kept("o", "ns", "a", None)
     assert kept is not None
     assert (told, published, len(m._sessions), kept.shown, warmed) == (
         [None, None],
@@ -1447,7 +1592,7 @@ def test_a_call_whose_namespace_the_gate_checked_is_told_its_hints(transport: st
     from server.operations.registry import OPERATIONS_BY_NAME
 
     assert not OPERATIONS_BY_NAME["memory.list"].skip_namespace_authz
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
     here = {"org": "o", "namespace": "ns", "agent": "a"}
     try:
         of_the_profile = _told(transport, "memory.list", here, {"items": []})
@@ -1504,8 +1649,9 @@ def test_a_sessions_hints_are_counted_for_each_user_of_a_namespace(
         assert misses == ["get_miss", "get_miss", None, None]
     finally:
         ledger.set_hint_context("")
-    assert m._session("o", "ns", "u1", "s1")["set_keys"] == {"hot": 5}
-    assert m._session("o", "ns", "u2", "s1")["set_keys"] == {"hot": 1}
+    digest = mentor_rules._set_key_digest("hot")
+    assert m._session("o", "ns", "u1", "s1")["set_counts"] == {digest: 5}
+    assert m._session("o", "ns", "u2", "s1")["set_counts"] == {digest: 1}
 
 
 @_transports
@@ -2107,13 +2253,13 @@ def test_shape_detectors() -> None:
 
 
 def test_stack_trace_written_as_a_memory_is_pointed_at_the_plane_the_namespace_has() -> None:
-    m._cache_put(
+    seed_profile(
         ("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 1, "tracker_sources": ["qa"]})
     )
     hint = _call("memory.set", {"memory_key": "crash/1", "value": _CH_TRACE}, {"memory_id": "1"})
     assert hint is not None and hint[0] == "set_stack_trace"
     assert "code.trace" in hint[1] and "tracker.similar" in hint[1]
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "tracker_sources": []}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "tracker_sources": []}))
     hint = _call(
         "memory.set", {"memory_key": "crash/2", "value": _TRACE}, {"memory_id": "1"}, session="s2"
     )
@@ -2126,12 +2272,12 @@ def test_stack_trace_written_as_a_memory_is_pointed_at_the_plane_the_namespace_h
 
 
 def test_an_issue_number_in_a_write_points_at_tracker_item_or_records() -> None:
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"tracker_sources": ["qa"]}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"tracker_sources": ["qa"]}))
     hint = _call(
         "memory.set", {"memory_key": "pr-81234", "value": "CI red on #81234"}, {"memory_id": "1"}
     )
     assert hint is not None and hint[0] == "set_issue_reference" and "tracker.item" in hint[1]
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"tracker_sources": []}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"tracker_sources": []}))
     hint = _call(
         "memory.set",
         {"memory_key": "note", "value": "see /pull/512"},
@@ -2155,7 +2301,7 @@ def test_an_issue_number_in_a_write_points_at_tracker_item_or_records() -> None:
 
 
 def test_an_identifier_query_to_memory_is_redirected_when_the_index_exists() -> None:
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 2}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 2}))
     hint = _call(
         "memory.search", {"query": "StorageSharedMergeTree::merge"}, {"abstain": False, "hits": []}
     )
@@ -2181,7 +2327,7 @@ def test_an_identifier_query_to_memory_is_redirected_when_the_index_exists() -> 
         is None
     )
     # No index: the abstain rule speaks instead, or nothing.
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "documents": 0}))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(facts={"repos": 0, "documents": 0}))
     assert (
         _call("memory.search", {"query": "handle_memory_set"}, {"abstain": True}, session="s4")
         is None
@@ -2223,9 +2369,11 @@ def test_code_index_availability_is_the_readable_repos_not_the_org_total(
             ),
         ],
     )
+    # The org's one entry is hidden from the caller; the other org's is never asked about.
+    gate_lists(monkeypatch, {"code-private": None})
     p = _profile()
     assert p is not None
-    assert p.facts["repos"] == 0 and p.facts["repos_total"] == 1
+    assert p.facts["repos"] == 0
     assert "code_index_unused" not in _codes(p)
     assert ch.sqls  # the read happened
     m.reset_cache()
@@ -2267,7 +2415,7 @@ def test_call_hint_ops_cover_every_per_call_code() -> None:
 
 
 def test_a_profile_hint_is_said_once_per_agent_not_once_per_session() -> None:
-    m._cache_put(
+    seed_profile(
         ("o", "ns", "a"), 10**12, _fake_profile(_h("duplicates_written"), _h("runs_unused", "info"))
     )
     first = _call("memory.list", {}, {"items": []}, session="s1")
@@ -2278,7 +2426,7 @@ def test_a_profile_hint_is_said_once_per_agent_not_once_per_session() -> None:
     )  # the next code, not the same one again
     assert _call("memory.list", {}, {"items": []}, session="s3") is None
     # A recomputed profile starts a fresh "already said" set.
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("duplicates_written")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("duplicates_written")))
     again = _call("memory.list", {}, {"items": []}, session="s4")
     assert again is not None and again[0] == "duplicates_written"
     # Per-call rules stay per session.
@@ -2287,7 +2435,7 @@ def test_a_profile_hint_is_said_once_per_agent_not_once_per_session() -> None:
 
 
 def test_profile_hints_ride_only_calls_about_the_agents_work() -> None:
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("facts_graph_unused", "info")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("facts_graph_unused", "info")))
     assert _call("ui.vitals", {}, {"ok": True}, session="t1") is None
     assert _call("cost.budget_status", {}, {"ok": True}, session="t1") is None
     assert _call("grants.pending_for_me", {}, {"rows": []}, session="t1") is None
@@ -2296,7 +2444,7 @@ def test_profile_hints_ride_only_calls_about_the_agents_work() -> None:
 
 
 def test_the_dashboards_own_traffic_is_never_mentored() -> None:
-    m._cache_put(("o", "ns", "loom-ui"), 10**12, _fake_profile(_h("documents_as_memories")))
+    seed_profile(("o", "ns", "loom-ui"), 10**12, _fake_profile(_h("documents_as_memories")))
     assert (
         m.call_hint(
             "memory.get",
@@ -2327,7 +2475,7 @@ def test_handshake_warms_the_profile_when_nothing_is_cached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     warmed: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(m, "warm_profile", lambda o, n, a: warmed.append((o, n, a)))
+    monkeypatch.setattr(m, "warm_profile", lambda o, n, a, **_k: warmed.append((o, n, a)))
 
     async def _defaults(auth: Any, client_name: Any) -> dict[str, str]:
         return {"org": "o", "namespace": "ns", "agent": "a"}
@@ -2336,7 +2484,7 @@ def test_handshake_warms_the_profile_when_nothing_is_cached(
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
     assert asyncio.run(mcp_primer._mentor_line(None)) == ""
     assert warmed == [("o", "ns", "a")]
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
     line = asyncio.run(mcp_primer._mentor_line(None))
     assert "code_index_unused" in line and len(warmed) == 1
 
@@ -2405,7 +2553,7 @@ def test_the_initialize_instructions_mark_each_op_once_with_a_mentor_line(
 
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
     text = "keep it with working_memory.set" + mentor_rules._unlisted(("working_memory.set",))
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("scratch_unused", text=text)))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("scratch_unused", text=text)))
     joined = asyncio.run(mcp_primer._initialize_instructions(None, "core"))
     assert "keep it with working_memory.set" in joined
     assert (
@@ -2508,7 +2656,7 @@ def test_the_handshake_mentor_line_names_ops_for_its_listing(
     note = mentor_rules._unlisted(("working_memory.set",))
     assert note
     text = "keep it with working_memory.set" + note
-    m._cache_put(("o", "ns", "a"), 10**12, _fake_profile(_h("scratch_unused", text=text)))
+    seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("scratch_unused", text=text)))
     core = asyncio.run(mcp_primer._mentor_line(None, None, "core"))
     coding = asyncio.run(mcp_primer._mentor_line(None, None, "coding"))
     assert "keep it with working_memory.set (via loom_op)" in core and "(call " not in core
@@ -2672,68 +2820,41 @@ def _tiers(*specs: tuple[str, str, str]) -> list[SimpleNamespace]:
     ]
 
 
-def test_code_index_counts_distinct_repos_the_agents_principal_may_read(
+def test_code_index_counts_distinct_repos_the_listing_shows_as_readable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Nine release tiers of one repository are one repo, and `standard` is
-    not a read right: the plane is available through the
-    grants the agent's subjects hold — a service account's creator's too."""
+    """Nine release tiers of one repository are one repo, and an entry `code.repos`
+    lists request-only or hides is not counted."""
     from server.code.domain.index import repos as _repos
 
+    tiers = [(f"code-ch-26-{n}", "acme/ch", "standard") for n in range(1, 10)]
     entries = _tiers(
-        ("code-ch-26-6", "acme/ch", "standard"),
-        ("code-ch-26-7", "acme/ch", "standard"),
-        ("code-ch-26-8", "acme/ch", "standard"),
-        ("code-go", "acme/go", "standard"),
-        ("code-private", "acme/private", "restricted"),
+        *tiers, ("code-go", "acme/go", "standard"), ("code-private", "acme/private", "restricted")
     )
-    ch = _wire(
-        monkeypatch,
-        _store(
-            _usage(memory__set=40, memory__search=30),
-            5,
-            subjects=["sa:bot-1"],
-            granted=["code-ch-26-7", "code-ch-26-8", "ns"],
-        ),
-    )
-    monkeypatch.setattr(_repos, "configured_repos", lambda: entries)
-    p = _profile()
-    assert p is not None
-    assert p.facts["repos"] == 1 and p.facts["repo_entries"] == 2
-    assert p.facts["repos_total"] == 5
+
+    def counted(answers: dict[str, bool | None]) -> mentor_rules.MentorProfile:
+        m.reset_cache()
+        _wire(monkeypatch, _store(_usage(memory__set=40, memory__search=30), 5))
+        monkeypatch.setattr(_repos, "configured_repos", lambda: entries)
+        gate_lists(monkeypatch, answers)
+        p = _profile()
+        assert p is not None
+        return p
+
+    p = counted({"code-go": False, "code-private": None})
+    assert p.facts["repos"] == 1 and p.facts["repo_entries"] == 9
     hint = p.hint("code_index_unused")
     assert hint is not None and hint.text.startswith("1 indexed repo and 0 code.* calls")
     assert "acme/" not in hint.text
-    grants_sql = next(s for s in ch.sqls if M_GRANTS in s)
-    assert "inherit_creator_grants" in grants_sql and "loom.service_accounts FINAL" in grants_sql
-    m.reset_cache()
-    # No grant anywhere: standard entries alone do not make the plane available.
-    _wire(monkeypatch, _store(_usage(memory__set=40, memory__search=30), 5, subjects=["sa:bot-1"]))
-    monkeypatch.setattr(_repos, "configured_repos", lambda: entries)
-    p = _profile()
-    assert p is not None and p.facts["repos"] == 0 and "code_index_unused" not in _codes(p)
-    m.reset_cache()
-    # Four distinct repos: counted, none named.
-    _wire(
-        monkeypatch,
-        _store(
-            _usage(memory__set=40, memory__search=30),
-            5,
-            subjects=["u1"],
-            granted=["code-ch-26-8", "code-go", "code-py", "code-rs"],
-        ),
-    )
-    monkeypatch.setattr(
-        _repos,
-        "configured_repos",
-        lambda: (
-            entries + _tiers(("code-py", "acme/py", "standard"), ("code-rs", "acme/rs", "standard"))
-        ),
-    )
-    p = _profile()
-    assert p is not None and p.facts["repos"] == 4
+    # Nothing listed as readable: configured entries alone do not make the plane available.
+    p = counted(dict.fromkeys((c.namespace for c in entries), False))
+    assert p.facts["repos"] == 0 and p.facts["repo_entries"] == 0
+    assert "code_index_unused" not in _codes(p)
+    # Three distinct repos: counted, none named.
+    p = counted({})
+    assert p.facts["repos"] == 3 and p.facts["repo_entries"] == 11
     hint = p.hint("code_index_unused")
-    assert hint is not None and hint.text.startswith("4 indexed repos and 0 code.* calls")
+    assert hint is not None and hint.text.startswith("3 indexed repos and 0 code.* calls")
     assert "acme/" not in hint.text
 
 
@@ -2742,48 +2863,57 @@ def test_the_models_code_calls_in_a_readable_code_namespace_count_as_use(
 ) -> None:
     """A model's own `code.*` call over MCP names no agent, so the ledger holds it under
     (code namespace, '-'): the agent's rows never see it. It counts by the token subject,
-    in the code namespaces the agent may read. A plugin hook's calls, over HTTP, do not."""
+    for the subjects the agent called under, in the code namespaces `code.repos` lists to
+    the caller as readable. A plugin hook's calls, over HTTP, do not."""
     from server.code.domain.index import repos as _repos
 
     entries = _tiers(("code-a", "acme/a", "standard"), ("code-b", "acme/b", "standard"))
-    monkeypatch.setattr(_repos, "configured_repos", lambda: entries)
     calls = [{"operation": "code.symbol", "n": 4}, {"operation": "code.search", "n": 2}]
 
-    def run_with(**facts: Any) -> tuple[mentor_rules.MentorProfile, _CH]:
+    def run_with(
+        answers: dict[str, bool | None], code_calls: list[dict[str, Any]]
+    ) -> tuple[mentor_rules.MentorProfile, _CH]:
         m.reset_cache()
         ch = _wire(
             monkeypatch,
-            _store(_usage(memory__set=40, memory__search=30), 5, subjects=["sa:bot-1"], **facts),
+            _store(_usage(memory__set=40, memory__search=30), 5, code_calls=code_calls),
         )
         monkeypatch.setattr(_repos, "configured_repos", lambda: entries)
+        gate_lists(monkeypatch, answers)
         p = _profile()
         assert p is not None
         return p, ch
 
-    p, ch = run_with(granted=["code-a", "code-b"], code_calls=calls)
+    p, ch = run_with({}, calls)
     assert "code_index_unused" not in _codes(p)
     assert p.usage["code.symbol"] == 4 and p.usage["code.search"] == 2
     assert p.usage["memory.set"] == 40
     sql = next(s for s in ch.sqls if M_CODE_CALLS in s)
     params = ch.params[ch.sqls.index(sql)]
     assert "namespace IN {code_ns:Array(String)}" in sql
-    assert "subject IN {subjects:Array(String)}" in sql
+    # The subjects are the agent's, read inside the statement: the process holds none.
+    # The first eight by name; the rows that carry no subject count for a caller bound to
+    # no principal, as this one is.
+    assert "subject IN (SELECT DISTINCT subject FROM " in sql
+    assert "AND (subject != '' OR {no_subject:Bool}) ORDER BY subject LIMIT 8)" in sql
+    assert "subjects" not in params and params["no_subject"] is True
     assert "LIMIT 400" in sql and "ts >= now() - INTERVAL" in sql
     # A hook's calls come over HTTP: only the model's own, over MCP, are counted.
     assert "AND transport = 'mcp'" in sql
-    # The agent's own rows are `op_counts`'s: the one agent test is the exclusion.
-    assert sql.count("agent = {agent:String}") == 1 and "AND NOT (namespace = {ns:String}" in sql
-    assert sorted(params["code_ns"]) == ["code-a", "code-b"]
-    assert params["subjects"] == ["sa:bot-1"] and params["org"] == "o"
-    # Only the namespaces the agent may read are asked for.
-    p, ch = run_with(granted=["code-a"], code_calls=calls)
+    # The agent is named twice: by the subjects read, and to leave out its own rows, which
+    # are `op_counts`'s.
+    assert sql.count("agent = {agent:String}") == 2 and "AND NOT (namespace = {ns:String}" in sql
+    assert params["code_ns"] == ["code-a", "code-b"]
+    assert (params["org"], params["ns"], params["agent"]) == ("o", "ns", "a")
+    # Only the namespaces listed as readable are asked for.
+    p, ch = run_with({"code-b": False}, calls)
     params = next(q for s, q in zip(ch.sqls, ch.params, strict=True) if M_CODE_CALLS in s)
     assert params["code_ns"] == ["code-a"]
-    # Rows under another subject are never returned: the read is keyed on the agent's own.
-    p, _ = run_with(granted=["code-a"], code_calls=[])
+    # No call there: the hint is told.
+    p, _ = run_with({"code-b": None}, [])
     assert "code_index_unused" in _codes(p) and p.usage == {"memory.set": 40, "memory.search": 30}
     # No readable code namespace: no read at all.
-    p, ch = run_with(granted=[], code_calls=calls)
+    p, ch = run_with({"code-a": False, "code-b": None}, calls)
     assert not any(M_CODE_CALLS in s for s in ch.sqls) and "code.search" not in p.usage
 
 
@@ -2849,7 +2979,7 @@ def test_an_expired_profile_starts_its_warm_up_again(monkeypatch) -> None:
         read.append(agent)
 
     monkeypatch.setattr(m, "mentor_profile", profile)
-    m._cache_put(("o", "ns", "a"), 3600, _fake_profile())
+    seed_profile(("o", "ns", "a"), 3600, _fake_profile())
 
     async def call() -> None:
         _call("memory.get", {"memory_key": "k"}, {"found": False})
@@ -2867,14 +2997,14 @@ def test_the_least_recently_read_profile_leaves_with_its_shown_codes(monkeypatch
     with it: the agent's next profile starts a fresh set."""
     monkeypatch.setattr(m._cache, "_maxsize", 2)
     shown = {"shown_codes": ["x"]}
-    m._cache_put(("o", "ns", "a1"), 3600, _fake_profile(agent="a1", facts=shown))
-    m._cache_put(("o", "ns", "a2"), 3600, _fake_profile(agent="a2", facts=shown))
-    assert m.cached_profile("o", "ns", "a1") is not None  # a2 is now the least recent
-    m._cache_put(("o", "ns", "a3"), 3600, _fake_profile(agent="a3", facts=shown))
-    assert m.cached_profile("o", "ns", "a2") is None
-    assert [m._kept("o", "ns", a).shown for a in ("a1", "a3")] == [{"x"}, {"x"}]  # type: ignore[union-attr]
-    m._cache_put(("o", "ns", "a2"), 3600, _fake_profile(agent="a2"))
-    assert m._kept("o", "ns", "a2").shown == set()  # type: ignore[union-attr]
+    seed_profile(("o", "ns", "a1"), 3600, _fake_profile(agent="a1", facts=shown))
+    seed_profile(("o", "ns", "a2"), 3600, _fake_profile(agent="a2", facts=shown))
+    assert m.cached_profile("o", "ns", "a1", auth=None) is not None  # a2 is now the least recent
+    seed_profile(("o", "ns", "a3"), 3600, _fake_profile(agent="a3", facts=shown))
+    assert m.cached_profile("o", "ns", "a2", auth=None) is None
+    assert [m._kept("o", "ns", a, None).shown for a in ("a1", "a3")] == [{"x"}, {"x"}]  # type: ignore[union-attr]
+    seed_profile(("o", "ns", "a2"), 3600, _fake_profile(agent="a2"))
+    assert m._kept("o", "ns", "a2", None).shown == set()  # type: ignore[union-attr]
 
 
 def test_every_profile_ledger_read_leaves_the_inspectors_out() -> None:
@@ -2886,7 +3016,13 @@ def test_every_profile_ledger_read_leaves_the_inspectors_out() -> None:
         "ns",
         "a",
         3600,
-        ops={"sets": m.SETS, "gets": m.GETS, "searches": m.SEARCHES, "packs": m.PACKS},
+        ops={
+            "sets": m.SETS,
+            "gets": m.GETS,
+            "searches": m.SEARCHES,
+            "packs": m.PACKS,
+            "reads": m.READS,
+        },
         limits={"ttl": 60, "large": 1, "huge": 2, "advisory": 3, "clip": 4, "episodic_chars": 5},
         ch=ch,
     )
@@ -2924,35 +3060,52 @@ def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
 def test_a_profile_whose_repository_fact_failed_is_remembered_briefly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import dataclasses
+    """The agent's read keeps its time either way; the entry of a caller whose repository
+    fact was not decided is asked again after `FAILURE_TTL_SECONDS`."""
+    from server.code.domain.index import repos as _repos
 
     m.reset_cache()
     computed: list[int] = []
-    profile = _fake_profile()
+    asked: list[int] = []
+    unread = [False]
 
     async def _compute(*a: Any, **k: Any) -> Any:
         computed.append(1)
-        return profile
+        return _fake_profile()
+
+    def _entries() -> list[Any]:
+        asked.append(1)
+        if unread[0]:
+            raise _repos.RegistryUnread("the registry is not read yet")
+        return []
 
     monkeypatch.setattr(m, "_compute", _compute)
+    monkeypatch.setattr(_repos, "configured_repos", _entries)
+    gate_lists(monkeypatch)
     clock = [5.0]
     monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
-    def read_at(t: float) -> None:
+    def read_at(t: float) -> mentor_rules.MentorProfile | None:
         clock[0] = t
-        asyncio.run(m.mentor_profile("o", "ns", "a"))
+        return asyncio.run(m.mentor_profile("o", "ns", "a", auth=None))
 
-    read_at(5.0)
-    read_at(5.0 + m.FAILURE_TTL_SECONDS + 1)
-    assert len(computed) == 1  # a whole profile is kept for the full TTL
+    whole = read_at(5.0)
+    assert whole is not None and whole.facts["repos"] == 0 and whole.skipped == ()
+    decided = len(asked)
+    assert read_at(5.0 + m.FAILURE_TTL_SECONDS + 1) is whole
+    assert len(asked) == decided  # a whole profile is kept for the full TTL
     m.reset_cache()
-    profile = dataclasses.replace(profile, skipped=("repos: RegistryUnread",))
-    read_at(5.0)
-    read_at(6.0)
-    assert len(computed) == 2  # still cached inside the short TTL
-    read_at(5.0 + m.FAILURE_TTL_SECONDS + 1)
-    assert len(computed) == 3
+    unread[0] = True
+    short = read_at(5.0)
+    assert short is not None and short.skipped == ("repos: RegistryUnread",)
+    assert "repos" not in short.facts
+    undecided = len(asked)
+    assert read_at(6.0) is short
+    assert len(asked) == undecided  # still cached inside the short TTL
+    assert read_at(5.0 + m.FAILURE_TTL_SECONDS + 1) is not short
+    assert len(asked) == undecided + 1  # the gate is asked again
+    assert len(computed) == 2  # one read of the agent for each of the two caches
     m.reset_cache()
 
 
@@ -3035,7 +3188,10 @@ _ECHOES: dict[str, Callable[[str], str]] = {
         {"tracker_tagged_sets": 12, "tracker_sources": [v, v + "-ci", v + "-qa"]},
     ),
     "set_churn": lambda v: _call_rule_hint(
-        mentor_rules._rule_set_churn, "memory.set", {"memory_key": v}, st={"set_keys": {v: 9}}
+        mentor_rules._rule_set_churn,
+        "memory.set",
+        {"memory_key": v},
+        st={"set_counts": {mentor_rules._set_key_digest(v): 9}},
     ),
     "search_identifier_query": lambda v: _call_rule_hint(
         mentor_rules._rule_search_identifier,

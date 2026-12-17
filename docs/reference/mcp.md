@@ -17,11 +17,11 @@ and others) with `loom install` or by hand is in
 
 ## Endpoint
 
-| Request                          | Does                                                                                                                                                                                                                                                                                                                                                                         |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message that is not refused is answered that way with an `id` too. |
-| `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`.                                                                                                                                                                                                          |
-| `GET /mcp/server-card`           | The [MCP Server Card](https://modelcontextprotocol.io/seps/2127-mcp-server-cards), for discovery before a client connects. No token.                                                                                                                                                                                                                                         |
+| Request                          | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message that is not refused is answered that way with an `id` too. An `initialize` sent with a verified token is rate-limited in the `default` class, per subject within the org's budget: past the cap it is answered a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s` and `status: 429`, and it is assigned no session id. An `initialize` sent with no verified token draws no limit. |
+| `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `GET /mcp/server-card`           | The [MCP Server Card](https://modelcontextprotocol.io/seps/2127-mcp-server-cards), for discovery before a client connects. No token.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 The card holds the registry name, title, description, links and icon, this build's `version` and one `streamable-http` remote. The remote's `url` is this host's `/mcp`: `LOOM_PUBLIC_BASE_URL`, an org host's own address, or the request's Host when no public URL is set. It names the optional `Authorization` header and the protocol versions the server serves. The answer is `application/mcp-server-card+json` with `Access-Control-Allow-Origin: *`.
 
@@ -310,20 +310,46 @@ What a client gets with and without a plugin is in
   a header of any other value is read as no header, on `POST /mcp` and `DELETE /mcp`,
   so no response echoes it and `initialize` assigns an id as for a client that sent
   none. A client may send any id of that form, so the server reads an id together with
-  the caller that sends it: the token's org claim (`*` for an org-wide token) and its
-  subject, and one caller for every request with no verified token. The agent a
-  session's client name gave it, whether the reading rule of `loom_search` was sent, and
-  the positive check of a run `X-Loom-Run-Id` claims are kept for that caller and that
-  id together: under the same id a token of another org claim or subject has its own of
-  each, as under an id nobody used. `DELETE /mcp` drops the caller's own kept agent and
-  reading-rule mark. The session's implicit run is kept for the org the caller acts in,
-  its subject and the id (the Implicit run item below). The client's `clientInfo.name`
+  the caller that sends it: the token's org claim (`*` for an org-wide token), its
+  subject and the end user it is pinned to (`read_user_id`), and one caller for every
+  request with no verified token. A token with no pin and a token of the same subject
+  pinned to an end user are two callers; two tokens of one org claim, subject, pin and
+  root (the root of a token's chain, which the share below names) are one. The agent a
+  session's client name gave it, whether the reading rule of
+  `loom_search` was sent, and the positive check of a run `X-Loom-Run-Id` claims are kept
+  for that caller and that id together: under the same id a token of another org claim or
+  subject, or one pinned to another end user, has its own of each, as under an id nobody
+  used. `DELETE /mcp` drops the caller's own kept agent and reading-rule mark. A client
+  therefore sends the same token, or tokens minted for the same end user, on every
+  request of a session. The session's implicit run is kept for the org the caller acts
+  in, its subject, the pinned end user and the id (the Implicit run item below). The
+  client's `clientInfo.name`
   is kept for the caller's session and becomes the `agent` of later calls, slugified
   (`Cursor` → `cursor`; absent → `claude-desktop`). A name that is blank or cannot be
   listed (the rule for a name under [Errors](#errors)) names no client: the session
   writes as the agent it already has, else the agent its id names, else the default
   agent. The kept agent, the reading-rule mark and the claimed-run check are kept
-  in-process and bounded.
+  in-process and bounded. The kept agents count toward the share of a holder: the
+  token's org claim, the root of its chain and the end user it is pinned to. The root is
+  the person at the root of a token, or the workload trust of an agent: the first of the
+  token's `parent_subjects`, else its `creator` claim, else its subject. Under the same
+  org claim, the sessions of a token minted from another (`service_accounts.create`,
+  `personal_tokens.create`, and `admin/token.mint` with auth on) count with those of the
+  person who minted it and of that person's other tokens, and the sessions of the agents
+  of one workload trust count with one another, with those of the trust's own token and
+  with those of every token minted from an agent's. Every request with no verified token
+  is one holder. A holder keeps the agents of at most a sixty-fourth of the cache's cap,
+  and at least one: 64 in each server process at the default cap of 4,096 entries, which
+  `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`. The agents of one
+  workload trust therefore keep the agents of one share of sessions in each server
+  process in all, and a fleet that keeps more raises that cap. An `initialize` that keeps
+  an agent under an id not yet kept
+  lists the cache once, so its cost grows with the cap. For a holder at that share, such
+  an `initialize` drops the holder's own least recently used session first, whichever of
+  its tokens opened it; one under an id already kept lists nothing and drops none. A
+  session whose kept agent was dropped writes as the agent its id names, else the default
+  agent, until it sends `initialize` again: a session under an id the server assigned is
+  named by its id and loses nothing, and it takes a place in the share of its holder.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
@@ -404,7 +430,7 @@ What a client gets with and without a plugin is in
   refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
   `<repository or namespace>@<branch>`, which a code call resolves on both transports
   (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
-- **Implicit run.** One run per (org, token subject, session), begun in the
+- **Implicit run.** One run per (org, token subject, pinned end user, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
   names its own run, `code.*`, which acts as the deployment's code identity,
@@ -834,12 +860,23 @@ cause and fix, is in the [errors reference](./errors.md).
   limited call whose wait hint is at most `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`
   (default 2 s) sleeps that long once and checks the same buckets again; a
   longer hint or a second refusal answers `RATE_LIMITED` with `retry_after_s`
-  (`LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S=0` never waits).
+  (`LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S=0` never waits). An `initialize` sent with a
+  verified token draws a slot of its subject's own and its org's bucket in the `default`
+  class ([rate limits](./http-api.md#rate-limits)), once for each `initialize` entry of
+  a batch, before a session id is assigned, an agent kept or the caller's profile read.
+  Past the limit it is refused at once, with no wait: a JSON-RPC error whose `data`
+  holds `code: "RATE_LIMITED"`, `retry_after_s` and `status: 429`. It keeps no agent
+  and files no ledger row. The other entries of its batch keep their answers and run
+  without the session the handshake would have opened. An `initialize` sent with no
+  verified token draws nothing.
 - **Audit**: ops declared `audit=True` write the same `loom.audit_log` rows.
 - **Idempotency**: MCP has no idempotency header, so an idempotent op takes
   `_idempotency_key` (or `idempotency_key`) in its arguments. It is removed
   before validation and replays exactly as the HTTP `Idempotency-Key` does: only
-  after authorization, and only to the principal that stored it.
+  after authorization, and only to the caller that stored it (its org, subject and
+  pinned end user). The stored answer of a call addressed by a row's id is served once
+  the caller holds the op's role on the namespace that held the row; otherwise the call
+  runs and its result carries no `_meta.idempotentReplay`.
 
 ## Exporting the action schema
 

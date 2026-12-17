@@ -15,6 +15,7 @@ from server.core import grant_cache
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import AuthInsufficientError, CollectionNameTakenError, ValidationError
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import validate_namespace_name
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.identity.api.models import NamespaceRegisterInput
@@ -190,10 +191,22 @@ def _title_names(title: str, own: str, name: str, held: str) -> bool:
     return name == held and collection_names.spells(title)
 
 
-def _token_writes(org: str, namespace: str) -> bool:
-    """A token that writes only its `ns_write` set is handed nothing outside it."""
+def _claim_shortfall(org: str, namespace: str) -> str:
+    """What the token's own claim must say before it is handed `namespace`, '' when it says
+    it: a token that writes only its `ns_write` set is handed nothing outside it, and a
+    token with a role map (`ns_roles`) nothing its map does not name at writer: it is its
+    own ceiling, as `namespace.register` holds it. Its map and claim, not the gate's check,
+    which refuses every collection nobody holds a grant on yet."""
     auth = current_auth()
-    return auth is None or not auth.write_namespaces or auth.can_write(org, namespace)
+    if auth is None:
+        return ""
+    if auth.has_ns_roles():
+        role = auth.effective_role(org, namespace)
+        if role is None or role.value < Role.WRITER.value:
+            return "its role map (ns_roles) must name it as writer"
+    if auth.write_namespaces and not auth.can_write(org, namespace):
+        return "its write set (ns_write) must include it"
+    return ""
 
 
 async def _titled_sibling(
@@ -209,7 +222,7 @@ async def _titled_sibling(
     for kid in sorted(kids, key=lambda k: k["namespace"]):
         name = kid["namespace"]
         own = labels.get(name, {}).get("title", "")
-        if not _title_names(title, own, name, held) or not _token_writes(org, name):
+        if not _title_names(title, own, name, held) or _claim_shortfall(org, name):
             continue
         # A tree row with no directory row is a create cut short, not a collection.
         with own_write_reads():  # a create on another replica a moment ago
@@ -237,7 +250,7 @@ async def _suggestion(org: str, namespace: str, parent: str, caller: str) -> str
     """A free name like `namespace`, or ''. Read without claims: a hint."""
     base = namespace.removeprefix(COLLECTION_PREFIX)
     for name in collection_names.name_candidates(org, caller, parent, base):
-        if name == namespace or not _token_writes(org, name):
+        if name == namespace or _claim_shortfall(org, name):
             continue
         if await _name_state(org, name, parent, caller) == _FREE:
             return name
@@ -248,7 +261,9 @@ async def handle_collection_create(input: CollectionCreateInput) -> CollectionCr
     org, parent = input.org, input.parent
     caller = resolve_subject()
     if parent and not await _may(Role.WRITER, org, parent):
-        raise AuthInsufficientError(f"{caller!r} cannot add a collection to {org}/{parent}")
+        raise AuthInsufficientError(
+            f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
+        )
     if input.derive_name:
         return await _create_titled(input, caller)
     return await _create_named(input, caller)
@@ -257,8 +272,10 @@ async def handle_collection_create(input: CollectionCreateInput) -> CollectionCr
 async def _create_named(input: CollectionCreateInput, caller: str) -> CollectionCreateOutput:
     org, namespace, parent = input.org, input.namespace, input.parent
     _check_name(namespace)
-    if not _token_writes(org, namespace):
-        raise AuthInsufficientError(f"this token may not write {org}/{namespace}")
+    if shortfall := _claim_shortfall(org, namespace):
+        raise AuthInsufficientError(
+            f"this token may not write {quoted_scope(org, namespace)}: {shortfall}"
+        )
     async with account_change(org, namespace), collections_change(org):
         state = await _name_state(org, namespace, parent, caller)
         if state == _MINE:
@@ -292,11 +309,11 @@ async def _create_titled(input: CollectionCreateInput, caller: str) -> Collectio
     every = list(collection_names.name_candidates(org, caller, parent, title))
     # The name the title spells; an untitled collection by it is the title's.
     plain = every[0]
-    names = [n for n in every if _token_writes(org, n)]
-    if not names:  # a token scoped by ns_write lists none of them
+    names = [n for n in every if not _claim_shortfall(org, n)]
+    if not names:  # a token whose claim lists none of them
         raise AuthInsufficientError(
-            f"this token writes only the namespaces it lists in {org}; give the collection "
-            "one of those as its name"
+            f"this token may not write {org}/{plain}, the name the title gives: "
+            f"{_claim_shortfall(org, plain)}; give the collection a name its claim lists"
         )
     for i, namespace in enumerate(names):
         # The first name tried is always claimed: an untitled collection there
@@ -357,7 +374,9 @@ async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOu
     org, namespace, parent = input.org, input.namespace, input.parent
     caller = resolve_subject()
     if parent and not await _may(Role.WRITER, org, parent):
-        raise AuthInsufficientError(f"{caller!r} cannot add a collection to {org}/{parent}")
+        raise AuthInsufficientError(
+            f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
+        )
     async with collections_change(org):
         current = await collections_repo.fetch(org, namespace)
         if current is None:

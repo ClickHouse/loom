@@ -755,6 +755,11 @@ def build_embedding_row(**overrides: Any) -> dict[str, Any]:
     return row
 
 
+# The row's dates and concepts that a copy's search document, and one a Postgres lane
+# publishes, carry beyond `search_document_row`'s.
+ROW_SIGNALS = ("concepts", "temporal_anchor", "temporal_confidence", "mentioned_at")
+
+
 def search_document_row(
     memory_row: Mapping[str, Any],
     *,

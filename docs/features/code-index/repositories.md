@@ -172,11 +172,11 @@ Rules:
 - A private repository's token is stored encrypted with a key derived from
   `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
   unusable until a maintainer enters them again.
-- `code.repo.remove` retires the registry rows, deletes the namespace and erases what
-  Loom stores in it, the `code_*` rows and any memories and documents, through a
-  resumable erasure saga. Copies an external trace backend holds are not erased; an
-  `erasure.request` with scope `namespace` erases them. The mirror is deleted when no
-  other branch uses it.
+- `code.repo.remove` retires the registry rows, clearing the stored token, deletes the
+  namespace and erases what Loom stores in it, the `code_*` rows and any memories and
+  documents, through a resumable erasure saga. Copies an external trace backend holds
+  are not erased; an `erasure.request` with scope `namespace` erases them. The mirror is
+  deleted when no other branch uses it.
 - An admin of an operator-configured entry (`LOOM_CODE_REPOS_JSON` or `LOOM_CODE_REPO`)
   retires it the same way. The retirement is a removed page row for the namespace in
   `loom.code_repos`, so every replica stops listing, indexing and serving the entry
@@ -306,10 +306,24 @@ What the pass does with the option:
   kept until the first pass that compares again after the hold is released. An entry
   whose remote names no host, owner and name has no id: the pass writes no document and
   retires every one it wrote, until the remote names an id again.
-- The document under the new id is a new document. At an address that held none it
-  starts at revision 1, and nothing kept by address carries from the former one: what a
-  person set on it with `knowledge.update_metadata` (`check`, `auto_anchors`), its marks,
-  and the links that name its address. A
+- The document under the new id is a new document: at an address that held none it
+  starts at revision 1. It keeps what was set on the former one, in the same write: its
+  protection, the hidden-text choice and the `check` and `auto_anchors` switches of
+  `knowledge.update_metadata`, with the names and times they were set with. Its marks,
+  the links that name its address, readers' reports, read receipts and a legal hold
+  stay with the former address. A former document that was under legal hold when the
+  pass read the namespace's holds keeps its settings and gives none to the document
+  under the new id; one whose erasure a released hold still owes gives none either;
+  and while the namespace's holds or its waiting erasures cannot be read no former
+  document gives any. A document that is already live under the new id keeps its own
+  settings, so a setting changed there after the move stays.
+  Not kept either: a setting changed on the former document after its file's write read
+  it under the write's claim; the settings of documents the pass retired before the id
+  changed; and those of
+  a former document that is live when a pass first writes its file once the move has
+  ended (a path the globs select only since, or a file that was empty, whose former
+  document a hold kept through the move or `knowledge.restore` brought back), since
+  such a pass reads no former address. A
   [protected prefix](../living-documents.md#protected-prefixes) that names the id is set
   again. A get of the former address answers `found: false`, as for any deleted
   document, and a former document that `knowledge.restore` brings back is retired again
@@ -327,7 +341,8 @@ What the pass does with the option:
   A pass that resumes after one that stopped between a file's write and that retirement
   holds that file's former document, one more, until it has written every file. A file
   whose former document is under legal hold counts as a new document, since the held
-  one is kept; so does a file with no former document.
+  one is kept; so does a file whose former document an erasure still waits on, which
+  is retired once every file is written, and a file with no former document.
 - At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
   past it, in path order, are left out and counted in `documents.left_out`. A file
   larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a
@@ -655,7 +670,8 @@ the same edits from a terminal, are in [repository groups](repository-groups.md)
 Every operation that takes a repository reference (`repo`, `repos`, `repo_name`,
 `document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
 `--repo` and `--source-repo` options of the `loom` commands the Python SDK serves read
-the value by one rule. Characters that render as nothing are removed wherever they stand
+the value by one rule, and so do the coding-agent plugins for a checkout's remotes and
+the repository their settings name (`LOOM_REPO_REMOTE`, `LOOM_CODE_REPO`, `code_repo`). Characters that render as nothing are removed wherever they stand
 and the white space around the value is stripped. Then the user info of a URL with a
 scheme is cut, after any remote-helper prefix: the authority up to its last `@` and,
 where a `:` in the authority is followed by anything but a port, the text through the
@@ -664,8 +680,13 @@ next `@`, so `https://user:pass/word@host/owner/name` is read as
 it, or with digits alone or nothing between the `:` and it, reads as a host and a path
 and is kept as written, and so is one that opens with a `[` that does not close right
 before its `:`. A value is read as a URL only when it starts with its scheme (after any
-remote-helper prefix); any other text, a `user:password@host/owner/name` without a
-scheme included, is kept as written. Nothing else changes: an `owner/name`, a
+remote-helper prefix). Any other text is read as written, except one that holds an `@`
+and, after any remote-helper prefix, either `://` or a `:` followed by an `@` with no
+`/`, `\` or `:` between them: the rule cannot tell where a user info in it would end,
+so the value is refused. Write it as a URL that starts with its scheme, or as
+`login@host:path`; a `host:path` whose path starts with a part that holds an `@`
+(`host:name@v2`) is written as a URL (`ssh://host/name@v2`).
+Nothing else changes: an `owner/name`, a
 `host/owner/name`, a `repo:<id>`, a code namespace and a local path are read as written,
 and `user@host:path` keeps its login, which names an SSH account. In a URL whose port is
 not a number, an `@` after the port ends a user info: `https://host:x/owner/name@v2.git`
@@ -673,7 +694,24 @@ is read as `https://v2.git`, which names no repository.
 
 What Loom stores, matches, answers and quotes in a refusal is the value read, and the
 repository id it derives from a remote is the id of that remote without its user info.
-A reference of more than 1,024 characters is refused. Three kinds of value are not read
+A reference of more than 1,024 characters is refused, and so is one that is not read as
+a URL and may hold user info. The second refusal reads
+`a repository reference that may hold user info is written as a URL that starts with its scheme, such as ssh://login@host/path`,
+and neither holds a part of the value. An operation answers it as a 422
+`VALIDATION_FAILED`, and `loom decisions extract --repo` exits 2 before it connects. A
+`loom` command the Python SDK serves that sends the value as it read it shows the
+refusal of the operation it calls. `loom why`, `loom catch-up` and `loom runs` with no
+action send the `host/owner/name` of the checkout's remote or of the value, or else a
+value that holds neither `://` nor an `@` as given. `loom pr decisions` sends the
+`host/owner/name` of the value, of gh's default repository or of the checkout's remote.
+The coding-agent plugins send `host/owner/name`, `owner/name` or `repo:<id>`. Where a
+`loom docs` command looks up the repository of the checkout's origin, an origin the
+operation refuses is read as a checkout of a repository this server does not index. A
+stored value that would be refused is answered as an empty text: `session.brief_get`
+leaves it out of `repos`, and `repo` of `session.brief_list`, a skill's
+`origin.source.repo` and an instruction reference's `repo_name` are `""`.
+
+Three kinds of value are not read
 by this rule. Registering a remote is stricter: `code.repo.add` and
 `code.repo.remote_branches` refuse an HTTPS URL with a user name, and any URL with a
 password, a query or a fragment, and take the access token in its own field. A tracker

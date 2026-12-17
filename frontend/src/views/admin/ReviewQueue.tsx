@@ -20,10 +20,9 @@ import {
   listUnsuperseded,
   auditInstant,
   restoreMemory,
-  getMemoryById,
   isSingleUser,
+  openConflicts,
   autoResolveReasonText,
-  type MemoryById,
   type AutoResolvedRow,
   type ConflictRow,
   type ReviewCounts,
@@ -38,6 +37,7 @@ import {
   parseAuditSubject,
   type AuditEntry,
 } from "../../api";
+import { hasAutoResolved } from "../../api/audit";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { listReviewQueue } from "../../api/reviewQueue";
 import { CuratorPanel } from "./Curator";
@@ -66,7 +66,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
-import { formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
+import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { ApiError } from "../../lib/errors";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
@@ -74,12 +74,7 @@ import { callReason } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import {
-  sharedHasAutoResolved,
-  sharedReviewCount,
-  sharedSkillDraftCount,
-  sharedUpstreamProbe,
-} from "../../lib/sharedReads";
+import { sharedReviewCount, sharedSkillDraftCount, sharedUpstreamProbe } from "../../lib/sharedReads";
 import { useRowNav } from "../../lib/useRowNav";
 import {
   acceptAdds,
@@ -89,6 +84,7 @@ import {
   TAB as UPSTREAM_TAB,
 } from "../../lib/upstream";
 import { useRestingOn } from "../../lib/useRestingOn";
+import { useMemoryById } from "../../lib/useMemoryById";
 import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
 
@@ -223,12 +219,20 @@ function MeetingsTrigger({ probe }: { probe: MeetingsProbe | null }) {
       <span className="inline-flex items-center gap-1.5">
         <Icon name="chat" size="sm" aria-hidden="true" />
         {QUEUE_TABS.meetings_chat}
-        {count > 0 && <span className="tabular-nums">{count}</span>}
+        {count > 0 && <span className="tabular-nums">{fmtInt(count)}</span>}
       </span>
     </Tabs.Trigger>
   );
   if (probe?.unavailable) return <Unavailable reason={MEETINGS_UNAVAILABLE}>{trigger}</Unavailable>;
   return probe && count > 0 ? <Tip content={queueTip(probe)}>{trigger}</Tip> : trigger;
+}
+
+/** A tab's waiting count, from the sidebar badge's latest answer; none when it is unknown or
+ *  0. Proposals has none: for a writer, and in the caller's own namespace, its tab opens on
+ *  the proposals that wait for the caller's review, fewer than the badge counts. */
+function Waiting({ of }: { of: "conflicts" | "skillDrafts" | "documentDrafts" }) {
+  const n = useStore((s) => s.adminBadges?.[of]);
+  return n ? <span className="tabular-nums">{fmtInt(n)}</span> : null;
 }
 
 function isQueueTab(v: string | null): v is QueueTab {
@@ -253,11 +257,17 @@ export function ReviewQueue() {
   // content reduces noise; they reappear at the next probe (a namespace load, or for
   // Exceptions an allow).
   // The probe's answers seed the panels, so opening a tab does not ask the same question
-  // a second time.
-  const [probedLearnings, setProbedLearnings] = useState<LearningEntry[] | null>(null);
-  const [probedExceptions, setProbedExceptions] = useState<AllowlistRow[] | null>(null);
-  const hasLearnings = (probedLearnings?.length ?? 0) > 0;
-  const hasExceptions = (probedExceptions?.length ?? 0) > 0;
+  // a second time; a failed probe seeds nothing, so the panel reads and says what failed.
+  const [probedLearnings, setProbedLearnings] = useState<LearningEntry[] | "failed" | null>(null);
+  const [probedExceptions, setProbedExceptions] = useState<AllowlistRow[] | "failed" | null>(null);
+  // A tab its probe hides still opens, once the probe answers, when the address asks for it
+  // (a link, a reload): its panel says why it is empty, or why its read failed. Another pick
+  // hides it again.
+  const askedTab = useUrlParam("tab");
+  const learningRows = Array.isArray(probedLearnings) ? probedLearnings : null;
+  const exceptionRows = Array.isArray(probedExceptions) ? probedExceptions : null;
+  const hasLearnings = (learningRows?.length ?? 0) > 0 || (askedTab === "learnings" && probedLearnings !== null);
+  const hasExceptions = (exceptionRows?.length ?? 0) > 0 || (askedTab === "exceptions" && probedExceptions !== null);
   // The probe's yes/no, tagged with the namespace it read: the reset after a namespace
   // switch runs a tick after the first render of the new namespace, which must not show
   // the previous namespace's tab.
@@ -279,13 +289,14 @@ export function ReviewQueue() {
     callReason("memory.auto_retirements", queueRole, whoami, identity.namespace) ??
     callReason("audit.list", queueRole, whoami, identity.namespace);
   const roleKnown = !!whoami && !queueRole.loading;
-  const showAuto = hasAuto || (autoReason !== null && roleKnown);
+  const showAuto =
+    hasAuto || (autoReason !== null && roleKnown) || (askedTab === "auto" && probedAuto?.scope === scopeKey);
   // Upstream changes shows while notes wait (a count above 0 or a cut count), and after a
   // failed count, as Proposals and Duplicates show after a failed read. Read only for a role
   // known to reach memory.health; the address keeps it open (below).
   const upstreamReadable = callReason("memory.health", queueRole, whoami, identity.namespace) === null;
   const [probedUpstream, setProbedUpstream] = useState<{ shown: boolean; scope: string } | null>(null);
-  const upstreamAsked = useUrlParam("tab") === "upstream";
+  const upstreamAsked = askedTab === "upstream";
   // The Meetings and chat tab's count, read for every role: its op is a viewer's read.
   const [probedMeetings, setProbedMeetings] = useState<MeetingsProbe | null>(null);
   const meetings = probedMeetings?.scope === scopeKey ? probedMeetings : null;
@@ -422,8 +433,8 @@ export function ReviewQueue() {
   };
   const tabOffered = offered[tab];
   const tabPending = pending[tab];
-  // A tab that is not offered (its probe found nothing, or its access went) hands the page
-  // back to Conflicts, in the address too.
+  // A tab that is not offered (its probe found nothing and the address does not ask for it,
+  // or its access went) hands the page back to Conflicts, in the address too.
   useEffect(() => {
     if (tabOffered || tabPending) return;
     setTab("conflicts");
@@ -464,7 +475,7 @@ export function ReviewQueue() {
           if (live()) setProbedLearnings(r.rows || []);
         })
         .catch(() => {
-          if (live()) setProbedLearnings([]);
+          if (live()) setProbedLearnings("failed");
         });
     },
     [identity.org, identity.namespace],
@@ -481,25 +492,25 @@ export function ReviewQueue() {
         })
         .catch(() => {
           // A probe after a decision that fails keeps what the one before it found.
-          if (live()) setProbedExceptions((held) => held ?? []);
+          if (live()) setProbedExceptions((held) => held ?? "failed");
         });
     },
     [identity.org, identity.namespace, allowed],
   );
   useAbortableEffect(
-    (_signal, live) => {
+    (signal, live) => {
       setProbedAuto(null);
       if (!autoReadable) {
         setAutoOpened(false);
         return;
       }
-      // The same question the sidebar asks, so the page and the sidebar share one read.
-      sharedHasAutoResolved({ org: identity.org, namespace: identity.namespace })
+      hasAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal })
         .then((found) => {
           if (live()) setProbedAuto({ found, scope: scopeKey });
         })
         .catch(() => {
-          // A refused or failed check offers no tab, so a held `tab=auto` goes back to Conflicts.
+          // A refused or failed check finds none: the tab opens only for an address that asks
+          // for it, and its panel's own read then says what failed.
           if (live()) setProbedAuto({ found: false, scope: scopeKey });
         });
     },
@@ -593,6 +604,7 @@ export function ReviewQueue() {
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
           <TabTrigger value="conflicts" icon="warning">
             {QUEUE_TABS.conflicts}
+            <Waiting of="conflicts" />
           </TabTrigger>
           <MeetingsTrigger probe={meetings} />
           {hasLearnings && (
@@ -615,9 +627,11 @@ export function ReviewQueue() {
           </TabTrigger>
           <TabTrigger value="skills" icon="puzzle-piece">
             {QUEUE_TABS.skills}
+            <Waiting of="skillDrafts" />
           </TabTrigger>
           <TabTrigger value="document_drafts" icon="document">
             {QUEUE_TABS.document_drafts}
+            <Waiting of="documentDrafts" />
           </TabTrigger>
           <TabTrigger value="duplicates" icon="copy">
             {QUEUE_TABS.duplicates}
@@ -669,7 +683,7 @@ export function ReviewQueue() {
         {hasLearnings && (
           <Tabs.Content value="learnings">
             <LearningsPanel
-              initialPending={seedsUsed.learnings ? null : probedLearnings}
+              initialPending={seedsUsed.learnings ? null : learningRows}
               onSeedUsed={() => setSeedsUsed((u) => ({ ...u, learnings: true }))}
               resolves={resolves}
             />
@@ -680,7 +694,7 @@ export function ReviewQueue() {
             <p className="m-0 text-sm text-text-muted">{autoReason}</p>
           </Tabs.Content>
         )}
-        {!autoReason && hasAuto && autoOpened && (
+        {!autoReason && showAuto && autoOpened && (
           // Kept mounted once opened, so its loaded pages and Undo outcomes survive a tab
           // switch; a namespace switch drops it with the probe.
           <Tabs.Content value="auto" forceMount className="data-[state=inactive]:hidden">
@@ -691,7 +705,7 @@ export function ReviewQueue() {
         {hasExceptions && (
           <Tabs.Content value="exceptions">
             <AllowlistPanel
-              initial={seedsUsed.exceptions ? null : probedExceptions}
+              initial={seedsUsed.exceptions ? null : exceptionRows}
               onSeedUsed={() => setSeedsUsed((u) => ({ ...u, exceptions: true }))}
             />
           </Tabs.Content>
@@ -797,11 +811,44 @@ const CONFLICT_PAGE = 50;
 // Why a restater whose `conflict_with` the read scope cut offers no decision.
 const CUT_PEER_REASON =
   "It names a memory outside your read scope, which a decision may change. Decide it with a token that reads the whole namespace.";
-const EMPTY_CONFLICT_BACKLOG: ConflictBacklog = {
-  pending_judgement: { plugin_captured: 0, caller_written: 0, unknown: 0 },
-  resolver_judged: { plugin_captured: 0, caller_written: 0, unknown: 0 },
-  cosine_only: { plugin_captured: 0, caller_written: 0, unknown: 0 },
-};
+
+/** One conflict on the page: a row, and `peer`, the loaded row it names that names it back. */
+interface QueuedConflict {
+  key: string;
+  row: ConflictRow;
+  peer?: ConflictRow;
+}
+
+/** The conflicts the loaded rows hold, as a person counts them and the server's
+ *  `open_conflicts` does: two rows that name each other are one, at the one listed first; a
+ *  row that several rows name back is one with each; a row no loaded row names back is one
+ *  on its own. */
+function conflictsOf(rows: ConflictRow[]): QueuedConflict[] {
+  const at = new Map(rows.map((r, i) => [r.memory_id, i]));
+  return rows.flatMap((row, i) => {
+    const back = [...new Set(row.conflict_with)].flatMap((id) => {
+      const j = at.get(id) ?? i;
+      return j !== i && rows[j].conflict_with.includes(row.memory_id) ? [j] : [];
+    });
+    if (back.length === 0) return [{ key: row.memory_id, row }];
+    return back.filter((j) => j > i).map((j) => ({ key: `${row.memory_id}/${rows[j].memory_id}`, row, peer: rows[j] }));
+  });
+}
+
+/** Where the selection at `i` of `before` sits in `after`: the same conflict, else the next
+ *  line from `i` on that is still listed, or else keeps one of its memories (a line whose key
+ *  changed when a partner loaded or left), else the last line. */
+function follow(before: QueuedConflict[], after: QueuedConflict[], i: number): number {
+  const same = after.findIndex((q) => q.key === before[i]?.key);
+  if (same >= 0) return same;
+  const ids = (q: QueuedConflict) => [q.row.memory_id, ...(q.peer ? [q.peer.memory_id] : [])];
+  for (const q of before.slice(i)) {
+    const kept = after.findIndex((a) => a.key === q.key);
+    const next = kept >= 0 ? kept : after.findIndex((a) => ids(a).some((id) => ids(q).includes(id)));
+    if (next >= 0) return next;
+  }
+  return Math.max(after.length - 1, 0);
+}
 
 function ConflictsPanel({
   onCount,
@@ -819,6 +866,8 @@ function ConflictsPanel({
   // holds in all.
   const [next, setNext] = useState<number | null>(null);
   const [total, setTotal] = useState<number | null>(null);
+  // The line whose two memories trade sides, so either can be side A: the one decided.
+  const [swapped, setSwapped] = useState<string | null>(null);
   const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
   const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
   const [resolverCursor, setResolverCursor] = useState<string | null>(null);
@@ -874,7 +923,8 @@ function ConflictsPanel({
     setLoadingResolver(false);
   }
   // The last page removes Load more, which held the focus: it goes to the first conflict
-  // that page added, else the last one in the queue.
+  // that page added, else the last one in the queue (a page can add none: its rows can pair
+  // with rows on hand).
   const queueBox = useRef<HTMLDivElement>(null);
   // The queue's keys are one tab stop, as every row list (lib/useRowNav).
   const queueNav = useRowNav({ enabled: (rows?.length ?? 0) > 0 });
@@ -891,9 +941,9 @@ function ConflictsPanel({
   const readsOut = useRef(new Set<Set<string>>());
   // The count is read fresh (no replica's cache) and a resolve answers the namespace's
   // count after its writes, which the queue takes as is; a count read still out then is
-  // older, and its answer is dropped. From a server a release behind, which answers no
-  // count, each count read out collects the rows decisions take meanwhile instead and
-  // subtracts them from its answer.
+  // older, and its answer is dropped. After a resolve that answers no count, each count read
+  // out collects the conflicts decisions take meanwhile instead and subtracts them from its
+  // answer.
   const countsOut = useRef(new Set<{ taken: number; stale: boolean }>());
   const countRefresh = useRef(0);
   // The namespace on screen as of the latest render, for a resolve's count.
@@ -940,7 +990,7 @@ function ConflictsPanel({
       sharedReviewCount({ org: identity.org, namespace: identity.namespace }, true)
         .then((r) => {
           if (!live()) return;
-          if (!countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
+          if (!countHere.stale) setTotal(Math.max((openConflicts(r) ?? 0) - countHere.taken, 0));
           if (!countHere.stale && countHere.taken === 0) setBacklog(r.backlog ?? null);
           onCount(countHere.stale || countHere.taken > 0 ? null : r);
         })
@@ -969,17 +1019,18 @@ function ConflictsPanel({
     </div>
   );
 
+  /** Takes the rows in `gone` off every list; answers how many conflicts left the page. */
   const removeResolvedRows = (gone: Set<string>) => {
     for (const out of readsOut.current) for (const id of gone) out.add(id);
     const shown = rowsNow.current ?? [];
     for (const c of shown) if (gone.has(c.memory_id)) decidedAt.current.set(c.memory_id, c.version);
-    const dropped = shown.filter((c) => gone.has(c.memory_id)).length;
-    const before = (i: number) => shown.slice(0, i).filter((c) => gone.has(c.memory_id)).length;
+    const before = conflictsOf(shown);
+    const after = conflictsOf(shown.filter((c) => !gone.has(c.memory_id)));
     setRows((prev) => prev && prev.filter((c) => !gone.has(c.memory_id)));
-    // Keep the selected row if it survives. Its slot otherwise holds the next row,
-    // or clamps to the previous row when the removal reached the end.
-    setIndex((i) => Math.max(Math.min(i - before(i), shown.length - dropped - 1), 0));
-    return dropped;
+    // Keep the selected conflict if it survives, else the next one that keeps a memory, or
+    // clamp to the previous one when the removal reached the end.
+    setIndex((i) => follow(before, after, i));
+    return before.length - after.length;
   };
 
   const refreshCounts = (myVisit: number, myQueue: string, refreshTotal: boolean) => {
@@ -992,7 +1043,7 @@ function ConflictsPanel({
     fresh
       .then((r) => {
         if (visit.current !== myVisit || queueNow.current !== myQueue || request !== countRefresh.current) return;
-        if (refreshTotal && !countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
+        if (refreshTotal && !countHere.stale) setTotal(Math.max((openConflicts(r) ?? 0) - countHere.taken, 0));
         if (!countHere.stale && countHere.taken === 0) setBacklog(r.backlog ?? null);
         onCount(countHere.stale || countHere.taken > 0 ? null : r);
       })
@@ -1016,7 +1067,6 @@ function ConflictsPanel({
   const loadMore = async () => {
     if (next === null || !rows) return;
     const myVisit = visit.current;
-    focusAdded.current = rows.length;
     const goneHere = new Set<string>();
     readsOut.current.add(goneHere);
     setLoadingMore(true);
@@ -1027,11 +1077,20 @@ function ConflictsPanel({
       );
       if (visit.current !== myVisit) return;
       // Against the rows as they are now: a conflict decided while this read was out stays gone.
-      setRows((prev) => {
-        if (!prev) return prev;
+      const added = r.rows.filter((c) => !goneHere.has(c.memory_id) && undecided(c));
+      const joined = (prev: ConflictRow[]) => {
         const have = new Set(prev.map((c) => c.memory_id));
-        return [...prev, ...r.rows.filter((c) => !have.has(c.memory_id) && !goneHere.has(c.memory_id) && undecided(c))];
-      });
+        return [...prev, ...added.filter((c) => !have.has(c.memory_id))];
+      };
+      setRows((prev) => prev && joined(prev));
+      // A new row can pair with one listed earlier, adding a line above the selected one:
+      // the selection follows its conflict.
+      const shown = rowsNow.current ?? [];
+      const before = conflictsOf(shown);
+      const after = conflictsOf(joined(shown));
+      const had = new Set(before.map((q) => q.key));
+      focusAdded.current = after.findIndex((q) => !had.has(q.key));
+      setIndex((i) => follow(before, after, i));
       setNext(r.next_before_version);
     } catch (e) {
       toastError("Couldn't load more conflicts", e, { read: true });
@@ -1056,27 +1115,37 @@ function ConflictsPanel({
       <>
         <BacklogSummary backlog={backlog} />
         {bulkOutcome}
-        <QueueTable rows={[]} current={null} onPick={() => {}} loading />
+        <QueueTable conflicts={[]} current={null} onPick={() => {}} loading />
       </>
     );
   if (rows.length === 0) {
     return (
       <>
-        <BacklogSummary backlog={backlog ?? EMPTY_CONFLICT_BACKLOG} />
+        <BacklogSummary backlog={backlog} />
         {bulkOutcome}
         <ListState
           kind="empty"
           icon="secure"
           title="No conflicts"
-          description="A conflict appears when two memories with the same key disagree — your agent saying 'user lives in X' once and 'user lives in Y' later. None right now means your agent's been consistent."
+          description="A conflict is two memories that say nearly the same thing with different values, such as “the user lives in Paris” and “the user lives in Berlin”. Their keys can differ: deploy.region and deploy.primary_region can conflict. None right now means no two memories here are flagged against each other."
         />
       </>
     );
   }
 
-  // A guard: the cursor can outrun the rows only between two batched updates.
-  const at = Math.min(index, rows.length - 1);
-  const current = rows[at];
+  // One conflict per pair (`conflictsOf`); the cursor walks them. A guard: it can outrun
+  // them only between two batched updates.
+  const queued = conflictsOf(rows);
+  const at = Math.min(index, queued.length - 1);
+  const picked = queued[at];
+  const flip = picked.peer !== undefined && swapped === picked.key;
+  const current = flip && picked.peer ? picked.peer : picked.row;
+  const other = flip ? picked.row : picked.peer;
+  // A decision is about this memory: it settles every conflict the memory is in, so the
+  // other lines that hold it go with it.
+  const alsoWith = queued
+    .filter((q) => q !== picked && [q.row, q.peer].includes(current))
+    .map((q) => (q.row === current ? q.peer : q.row)?.memory_key ?? "");
 
   const byId = new Map(rows.map((r) => [r.memory_id, r]));
   const suggestions = new Map<
@@ -1283,21 +1352,24 @@ function ConflictsPanel({
   // the settled and retired peers, often first. A note row whose `conflict_with` the read
   // scope cut, with no loaded peer naming it back, shows no side B: the open conflict may
   // be the cut peer, which a decision would write unseen, so none is offered here.
+  // A conflict of two rows that name each other is decided against the other row of its pair.
   const restate = restateOf(current, restates, rows);
   const note = restate ? null : restateNoteOf(current, restates);
-  const open = note
-    ? current.conflict_with?.find((id) =>
-        rows.some((p) => p.memory_id === id && p.conflict_with.includes(current.memory_id)),
-      )
-    : undefined;
+  const open =
+    other?.memory_id ??
+    (note
+      ? current.conflict_with?.find((id) =>
+          rows.some((p) => p.memory_id === id && p.conflict_with.includes(current.memory_id)),
+        )
+      : undefined);
   const cut = note !== null && !open && current.conflict_with_hidden === true;
   const peerId =
     restate?.successorId ??
     open ??
     (cut ? undefined : (current.conflict_with?.find((id) => id !== note?.successorId) ?? current.conflict_with?.[0]));
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
-  // The server's count is cached for a minute; it is never less than the rows on hand.
-  const held = total === null ? null : Math.max(total, rows.length);
+  // The server's count is cached for a minute; it is never less than the conflicts on hand.
+  const held = total === null ? null : Math.max(total, queued.length);
 
   const decide = async (decision: ResolveDecision) => {
     if (decideReason) return;
@@ -1334,15 +1406,15 @@ function ConflictsPanel({
       // An emptied page with more past it reads the queue again (the decided flag).
       decided.current = true;
       const dropped = removeResolvedRows(gone);
-      if (typeof res.total === "number" && queueNow.current === myQueue) {
+      const counted = openConflicts(res);
+      if (counted !== null && queueNow.current === myQueue) {
         // The resolve's own count, made after its writes, for the namespace on screen.
-        const total = res.total;
         for (const out of countsOut.current) out.stale = true;
-        setTotal(total);
-      } else if (typeof res.total !== "number") {
-        // A server a release behind: the rows taken off the screen come off the count as it
-        // is now (another answer may have changed it meanwhile); a peer on a page not
-        // loaded comes off at the next count read. On this visit the decided row was on
+        setTotal(counted);
+      } else if (counted === null) {
+        // A resolve whose count failed: the conflicts taken off the screen come off the count
+        // as it is now (another answer may have changed it meanwhile); a peer on a page not
+        // loaded comes off at the next count read. On this visit the decided conflict was on
         // screen even if an earlier answer took it off.
         const taken = sameVisit ? Math.max(dropped, 1) : dropped;
         setTotal((t) => (t === null ? t : Math.max(t - taken, 0)));
@@ -1362,7 +1434,7 @@ function ConflictsPanel({
   return (
     <div>
       <div className="mb-3 text-sm text-text-muted tabular">
-        Conflict {at + 1} of {(held ?? rows.length).toLocaleString()} · resolve in order
+        Conflict {at + 1} of {(held ?? queued.length).toLocaleString()} · resolve in order
       </div>
       <BacklogSummary backlog={backlog} />
       {!suggestionsAsked && (
@@ -1371,6 +1443,13 @@ function ConflictsPanel({
             {loadingResolver ? "Loading suggestions…" : "Show resolver suggestions"}
           </Button>
         </div>
+      )}
+      {suggestionsAsked && uniqueSuggestions.length === 0 && (
+        <p role="status" className="m-0 mb-4 text-sm text-text-muted">
+          {resolverCursor
+            ? "The resolver's newest judgements hold no suggestion for these conflicts."
+            : "The resolver has no suggestion for these conflicts."}
+        </p>
       )}
       {selectableSuggestions.length > 0 && (
         <Panel className="mb-4">
@@ -1482,14 +1561,18 @@ function ConflictsPanel({
             {cut ? "It names a memory outside your read scope." : "Deciding it here clears that flag too."}
           </p>
         )}
+        {alsoWith.length > 0 && (
+          <p className="m-0 mb-3 text-sm">
+            A decision here settles this memory's conflicts with {alsoWith.join(", ")} too.
+          </p>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
           <Side
             label="A · this memory"
             memKey={current.memory_key}
             value={current.value}
-            version={current.version}
             pinned={current.pinned}
-            createdAt={current.created_at}
+            writtenAt={current.created_at}
             sensitive={current.sensitivity === "high"}
           />
           <PeerSide
@@ -1500,6 +1583,16 @@ function ConflictsPanel({
             }
           />
         </div>
+        {picked.peer && (
+          <Button
+            type="secondary"
+            htmlType="button"
+            className="mb-4"
+            onClick={() => setSwapped(flip ? null : picked.key)}
+          >
+            Swap A and B
+          </Button>
+        )}
         <TextAreaField
           label="Reason for the decision"
           value={reason}
@@ -1521,9 +1614,9 @@ function ConflictsPanel({
             iconLeft="slide-in"
             onClick={() => {
               setReason("");
-              setIndex((i) => Math.min(rows.length - 1, i + 1));
+              setIndex((i) => Math.min(queued.length - 1, i + 1));
             }}
-            disabled={busy || at >= rows.length - 1}
+            disabled={busy || at >= queued.length - 1}
           >
             Skip
           </Button>
@@ -1586,16 +1679,16 @@ function ConflictsPanel({
         label="Queue"
         level={2}
         className="mt-6"
-        caption={held === null ? `${rows.length} loaded` : `${rows.length} of ${held} loaded`}
+        caption={held === null ? `${queued.length} loaded` : `${queued.length} of ${held} loaded`}
       />
       <div ref={queueBox}>
         <div ref={queueNav}>
           <QueueTable
-            rows={rows}
-            current={current.memory_id}
-            onPick={(picked) => {
-              if (picked !== at) setReason("");
-              setIndex(picked);
+            conflicts={queued}
+            current={picked.key}
+            onPick={(i) => {
+              if (i !== at) setReason("");
+              setIndex(i);
             }}
             busy={loadingMore}
             picking={!busy}
@@ -1618,29 +1711,32 @@ function ConflictsPanel({
   );
 }
 
+/** The memories in conflict by where they stand with the resolver and where they came from;
+ *  nothing while every count is zero. */
 function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
   if (!backlog) return null;
   const states = [
-    ["Awaiting resolver judgement", backlog.pending_judgement],
-    ["Resolver judged, still conflicted", backlog.resolver_judged],
-    ["Cosine-only", backlog.cosine_only],
+    ["Waiting for the resolver", backlog.pending_judgement],
+    ["Judged by the resolver, still open", backlog.resolver_judged],
+    ["Flagged by similarity alone", backlog.cosine_only],
   ] as const;
+  if (states.every(([, c]) => c.plugin_captured + c.caller_written + c.unknown === 0)) return null;
   return (
     <Panel className="mb-4">
-      <h2 className="m-0 mb-2 text-base">Conflict backlog · conflicted rows</h2>
+      <h2 className="m-0 mb-2 text-base">Memories in conflict, by where they stand</h2>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {states.map(([label, counts]) => (
           <section key={label} aria-label={label}>
             <h3 className="m-0 text-sm">{label}</h3>
             <p className="m-0 text-sm text-text-muted tabular">
-              {counts.plugin_captured.toLocaleString()} captured · {counts.caller_written.toLocaleString()}{" "}
-              caller-written · {counts.unknown.toLocaleString()} unknown
+              {fmtInt(counts.plugin_captured)} captured in coding sessions · {fmtInt(counts.caller_written)} written by
+              a person · {fmtInt(counts.unknown)} from an unknown source
             </p>
           </section>
         ))}
       </div>
       <p className="m-0 mt-2 text-xs text-text-muted">
-        These are row counts. A conflict pair may contain more than one row.
+        These count memories, not conflicts: a memory can be in more than one conflict.
       </p>
     </Panel>
   );
@@ -1686,7 +1782,6 @@ function RevisionHint({ memoryId }: { memoryId: string }) {
       <div ref={region} role="status" tabIndex={-1} className="outline-none">
         {hint === "gone" && "This conflict is no longer open."}
         {Array.isArray(hint) && hint.length === 0 && "No suggestion for this conflict."}
-        {Array.isArray(hint) && hint.length > 0 && <p className="text-text-muted">“Target” in a reason means A.</p>}
         {Array.isArray(hint) &&
           hint.map((s) => (
             <p key={s.decision}>
@@ -1698,17 +1793,18 @@ function RevisionHint({ memoryId }: { memoryId: string }) {
   );
 }
 
-/** The conflicts on hand, one row each; the one being decided is the active row, and a
- *  key opens that conflict. The first read is the table's header over a skeleton. */
+/** The conflicts on hand, one row each, named by the keys of their memories; the one being
+ *  decided is the active row, and a key opens that conflict. The first read is the table's
+ *  header over a skeleton. */
 function QueueTable({
-  rows,
+  conflicts,
   current,
   onPick,
   loading = false,
   busy = false,
   picking = true,
 }: {
-  rows: ConflictRow[];
+  conflicts: QueuedConflict[];
   current: string | null;
   onPick: (index: number) => void;
   loading?: boolean;
@@ -1722,15 +1818,10 @@ function QueueTable({
       aria-busy={loading || busy || undefined}
       noDataMessage={loading ? <TableSkeleton label="Loading conflicts" /> : undefined}
       size="sm"
-      headers={[
-        { label: "Key" },
-        { label: "Version", width: "90px" },
-        { label: "Pinned", width: "90px" },
-        { label: "Written", width: "120px" },
-      ]}
-      rows={rows.map((c, i) => ({
-        id: c.memory_id,
-        isActive: c.memory_id === current,
+      headers={[{ label: "Key" }, { label: "Pinned", width: "90px" }, { label: "Written", width: "120px" }]}
+      rows={conflicts.map(({ key, row: c, peer }, i) => ({
+        id: key,
+        isActive: key === current,
         items: [
           {
             label: (
@@ -1741,16 +1832,15 @@ function QueueTable({
                 size="sm"
                 weight="mono"
                 className="min-w-0 max-w-full truncate text-left"
-                aria-current={c.memory_id === current || undefined}
+                aria-current={key === current || undefined}
                 aria-disabled={!picking || undefined}
                 onClick={() => picking && onPick(i)}
               >
-                {c.memory_key}
+                {peer ? `${c.memory_key} and ${peer.memory_key}` : c.memory_key}
               </Link>
             ),
           },
-          { label: <span className="tabular">v{c.version}</span> },
-          { label: c.pinned ? "Pinned" : <span className="text-text-muted">—</span> },
+          { label: c.pinned || peer?.pinned ? "Pinned" : <span className="text-text-muted">—</span> },
           { label: <ListTime time={c.created_at} quiet className="text-text-muted" /> },
         ],
       }))}
@@ -2566,34 +2656,18 @@ function PeerSide({
 }) {
   const identity = useIdentity();
   const listed = peerId ? rows.find((r) => r.memory_id === peerId) : undefined;
-  const [fetched, setFetched] = useState<{ id: string; row: MemoryById | null } | null>(null);
-  useAbortableEffect(
-    (signal, live) => {
-      if (!peerId || listed) return;
-      // The card never shows a high peer's value, so the answer never carries one.
-      getMemoryById(identity.org, peerId, { signal, omit_high_value: true })
-        .then((r) => {
-          if (live()) setFetched({ id: peerId, row: r.found ? r : null });
-        })
-        .catch(() => {
-          if (live()) setFetched({ id: peerId, row: null });
-        });
-    },
-    [identity.org, peerId, !!listed],
-  );
-  const read = fetched && fetched.id === peerId ? fetched.row : null;
+  const read = useMemoryById(identity.org, listed ? undefined : peerId).row;
   const peer = listed ?? read;
   if (!peer) {
-    return <Side label={label} memKey="—" value={null} version={null} peerId={peerId} />;
+    return <Side label={label} memKey="—" value={null} peerId={peerId} />;
   }
   return (
     <Side
       label={label}
       memKey={peer.memory_key}
       value={peer.value}
-      version={peer.version}
       pinned={peer.pinned}
-      createdAt={peer.created_at ?? undefined}
+      writtenAt={peer.created_at}
       // A high peer's value is read by key in Memories, as side A's is.
       sensitive={peer.sensitivity === "high"}
     />
@@ -2604,18 +2678,17 @@ function Side({
   label,
   memKey,
   value,
-  version,
   pinned,
-  createdAt,
+  writtenAt,
   peerId,
   sensitive,
 }: {
   label: string;
   memKey: string;
   value: unknown;
-  version: number | null;
   pinned?: boolean;
-  createdAt?: string;
+  /** When the memory was first written (`created_at`). */
+  writtenAt?: string | null;
   peerId?: string;
   sensitive?: boolean;
 }) {
@@ -2639,9 +2712,12 @@ function Side({
         )}
       </div>
       <div className="flex items-center gap-2 text-xs text-text-muted tabular">
-        {version != null && <span>v{version}</span>}
         {pinned && <span>Pinned</span>}
-        {createdAt && <ListTime time={createdAt} quiet />}
+        {writtenAt && (
+          <span>
+            Written <ListTime time={writtenAt} quiet />
+          </span>
+        )}
       </div>
       {resting && <div className="mt-1.5 text-xs text-text-muted">{restOnThis(resting.n)}</div>}
     </Panel>

@@ -33,9 +33,10 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
-import { withoutUserInfo } from "./code-shunt.mjs";
+import { INVISIBLE_CLASS, withoutTrailingSlashes, withoutUserInfo } from "./code-shunt.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
+import { escaped, hostAnswer } from "./host-text.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
@@ -328,12 +329,12 @@ function tokenFileToken() {
   }
 }
 
-/** The Loom bearer token and the lookup that supplied it (`kind`: "env",
- *  "agent", "option", "config", "file", or "" for none), in this order: env,
- *  an agent's exchanged token, the install option, the file
+/** The first token the sources hold and the lookup that supplied it (`kind`:
+ *  "env", "agent", "option", "config", "file", or "" for none), in this order:
+ *  env, an agent's exchanged token, the install option, the file
  *  LOOM_API_KEY_FILE names, ~/.loom/config.json, and with that variable
  *  unset ~/.loom/token. */
-export function tokenLookup() {
+function foundToken() {
   const fromEnv = (process.env.LOOM_API_KEY || "").trim();
   if (fromEnv) return { token: fromEnv, kind: "env" };
   // An agent signs in as itself or not at all: never as a credential a person left here.
@@ -354,6 +355,31 @@ export function tokenLookup() {
   return { token: fromFile, kind: fromFile ? "file" : "" };
 }
 
+// Whether this process has written a refusal line to standard error.
+let _refusalWritten = false;
+
+/** The Loom bearer token and the lookup that supplied it: `{ token, kind }`
+ *  for the first source that holds one (`foundToken`), `kind` "" for none.
+ *  That source decides: a token a header cannot carry (`tokenRefusal`) is
+ *  answered as `{ token: "", kind, refusal }`, and no later source stands in.
+ *  The refusal line goes to standard error once a process. A host's process
+ *  (markHostProcess) writes nothing: its standard error is the host's own
+ *  screen and its lookup runs at every tool call. */
+export function tokenLookup() {
+  const found = foundToken();
+  const refusal = tokenRefusal(found.token, found.kind);
+  if (!refusal) return found;
+  if (!_hostProcess && !_refusalWritten) {
+    _refusalWritten = true;
+    try {
+      process.stderr.write(`${refusal}\n`);
+    } catch {
+      // nowhere to say it: the caller still gets the refusal
+    }
+  }
+  return { token: "", kind: found.kind, refusal };
+}
+
 export function resolveToken() {
   return tokenLookup().token;
 }
@@ -363,6 +389,22 @@ export function tokenSourceName(kind) {
   if (kind === "config") return loomConfigPath();
   if (kind === "file") return loomTokenPath();
   return { env: "LOOM_API_KEY", agent: "the workload-token exchange", option: "the plugin's install option" }[kind];
+}
+
+// What a line shows escaped in the path of a source: the control characters,
+// the two line separators and the characters that render as nothing.
+const NOT_SHOWN = new RegExp(`[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029${INVISIBLE_CLASS}]`, "gu");
+
+/** The line that refuses `token`, which the lookup `kind` found, as a header
+ *  value: it names the source and holds no part of the token. "" for a token
+ *  whose every character is U+0020 to U+007E, and for no token. Nothing is
+ *  stripped here: a lookup answers a token without the white space at its
+ *  ends. A character in the path of a source that is a control or renders as
+ *  nothing is written escaped. */
+export function tokenRefusal(token, kind) {
+  if (/^[\x20-\x7e]*$/.test(String(token || ""))) return "";
+  const source = String(tokenSourceName(kind)).replace(NOT_SHOWN, escaped);
+  return `Loom: the token from ${source} must be printable ASCII: it holds a line break or another character outside printable ASCII`;
 }
 
 // --- an agent with no Loom token of its own ------------------------------------
@@ -656,11 +698,8 @@ export function repoIdentity(remoteUrl) {
   u = u.replace(/^[^@/]+@/, ""); // git@ / user@
   u = u.replace(/:(\d+)?\//, "/"); // host:port/ → host/ ; host:owner → host/owner
   u = u.replace(/:/, "/");
-  u = u
-    .replace(/\/+$/, "")
-    .replace(/\.git$/i, "")
-    .replace(/\/+$/, "")
-    .toLowerCase();
+  u = withoutTrailingSlashes(u).replace(/\.git$/i, "");
+  u = withoutTrailingSlashes(u).toLowerCase();
   const parts = u.split("/").filter(Boolean);
   if (parts.length < 3) return null;
   const canonical = parts.slice(0, 3).join("/");
@@ -898,15 +937,20 @@ function scopeFor(cwd, top = gitToplevel(cwd)) {
   const mode = (process.env.LOOM_PROJECT_SCOPE || "tag").trim();
   // Identity defaults derive from the token's own claims, so a user only
   // needs a token — no LOOM_ORG / LOOM_NAMESPACE to export. Explicit env
-  // still wins. A wildcard ('*') namespace claim is skipped (not a real
-  // workspace) so we fall back to the 'coding' default.
+  // still wins. The namespace is where the server saves the token's calls
+  // that name none: its `saves_to` claim, else its first namespace that is
+  // not the wildcard ('*'), else the 'coding' default.
   const claims = decodeTokenClaims(resolveToken());
-  const claimNs = Array.isArray(claims.namespaces) ? claims.namespaces.find((n) => n && n !== "*") : "";
+  const claimNs = typeof claims.saves_to === "string" ? claims.saves_to : "";
+  const firstNs = Array.isArray(claims.namespaces) ? claims.namespaces.find((n) => n && n !== "*") : "";
   // An agent's identity is its own token's: never the scope a person saved here.
   const cfg = agentMode() ? {} : loomConfig();
-  const org = (process.env.LOOM_ORG || String(cfg.org || "") || claims.org || "default").trim();
-  const agent = (process.env.LOOM_AGENT || String(cfg.agent || "") || hookClient()).trim();
-  const baseNs = (process.env.LOOM_NAMESPACE || String(cfg.namespace || "") || claimNs || "coding").trim();
+  // The first source with a value: a blank one is unset (the doctor's intended_namespace).
+  const first = (...values) => values.map((v) => String(v ?? "").trim()).find(Boolean) || "";
+  const env = process.env;
+  const org = first(env.LOOM_ORG, cfg.org, claims.org, "default");
+  const agent = first(env.LOOM_AGENT, cfg.agent, hookClient());
+  const baseNs = first(env.LOOM_NAMESPACE, cfg.namespace, claimNs, firstNs, "coding");
   if (mode === "namespace") {
     return { org, namespace: project, agent, project, repo, relDir, tags: repo ? [`repo:${repo.id}`] : [] };
   }
@@ -1383,8 +1427,9 @@ function quoted(value, replacement) {
 
 /** `text` with private keys, cloud/GitHub/GitLab/Slack/OpenAI/Anthropic
  *  tokens, secret assignments, bearer and basic credentials, URL passwords,
- *  JWTs and the resolved token itself replaced. */
-export function redactSecrets(text, token = resolveToken()) {
+ *  JWTs and the token itself replaced: by default the one the sources hold
+ *  (`foundToken`), whether or not a header can carry it. */
+export function redactSecrets(text, token = foundToken().token) {
   let s = String(text ?? "");
   if (token && token.length >= 8) s = s.split(token).join("[redacted]");
   s = s
@@ -1403,7 +1448,7 @@ export const REDACT_MARGIN = 16 * 1024;
 
 /** `redactSecrets` over the head of `text` its caller keeps (`max` chars, plus
  *  a margin): a multi-megabyte tool output is not scanned only to be cut. */
-export function redactHead(text, max, token = resolveToken()) {
+export function redactHead(text, max, token = foundToken().token) {
   const s = String(text ?? "");
   let cut = max + REDACT_MARGIN;
   // A secret split by the cut is not matched and stays, unredacted, at the
@@ -1422,7 +1467,7 @@ export function redactHead(text, max, token = resolveToken()) {
 /** `redactSecrets` over the end of `text` its caller keeps (`max` chars, plus
  *  a margin), as `redactHead` does for the start. A secret split by the cut
  *  is not matched and stays at the very start, so the margin is dropped. */
-export function redactTail(text, max, token = resolveToken()) {
+export function redactTail(text, max, token = foundToken().token) {
   const s = String(text ?? "");
   const cut = max + REDACT_MARGIN;
   return s.length <= cut ? redactSecrets(s, token) : redactSecrets(s.slice(-cut), token).slice(REDACT_MARGIN);
@@ -1606,9 +1651,11 @@ export async function runHooksTogether(raw, urls, payload, waits, { alongside = 
   return answers;
 }
 
-/** Print a hook's answer for the host: one line of JSON. */
+/** Print a hook's answer for the host: one line of JSON, every text in it
+ *  with what is not drawn as its escape and a replaced tool input as given
+ *  (lib/host-text.mjs). */
 export function printHookAnswer(answer, done) {
-  process.stdout.write(JSON.stringify(answer) + "\n", done);
+  process.stdout.write(JSON.stringify(hostAnswer(answer)) + "\n", done);
 }
 
 /** With LOOM_HOOK_DEBUG=on, the first line of an error `script` swallowed,

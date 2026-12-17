@@ -36,14 +36,16 @@ For `own_session`, supply a `session_id` as well.
 
 ### Health and keys
 
-| Method and path                            | Auth | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------------------------ | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/health`                           | none | Liveness: 200 when ClickHouse answers, 503 when it does not; the body carries subsystem state and the problem list. `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity` adds per-subsystem checks; `capacity` answers only an unscoped platform admin, and `capacity_org` with `capacity_namespace` observes one scope ([capacity observations](../architecture/cells.md#capacity-observations)). |
-| `GET /v1/.well-known/jwks.json`            | none | The public keys of the keyring's RS256 signing keys; `{"keys": []}` while every key is HS256.                                                                                                                                                                                                                                                                                                                                             |
-| `GET /v1/.well-known/openid-configuration` | none | The OIDC discovery document of the issuer of the identity tokens Loom signs for an inference gateway (`LOOM_INFERENCE_TOKEN_AUDIENCE`); 404 while it signs none.                                                                                                                                                                                                                                                                          |
+| Method and path                            | Auth | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------ | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/health`                           | none | The status and alerting answer: 200 when this process's ClickHouse ping answers, 503 when it does not (a full pool fails it too); the body carries subsystem state and the problem list. `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity` adds per-subsystem checks; `capacity` answers only an unscoped platform admin, and `capacity_org` with `capacity_namespace` observes one scope ([capacity observations](../architecture/cells.md#capacity-observations)). |
+| `GET /v1/health/live`                      | none | Liveness: the process is up and its event loop answers. No ClickHouse call, so a ClickHouse outage or a full pool restarts no healthy replica.                                                                                                                                                                                                                                                                                                                                                                 |
+| `GET /v1/health/ready`                     | none | Readiness: 200 only when every required check passes, 503 with the failing checks otherwise. ClickHouse and the migrations are startup gates, read until they first pass, so a ClickHouse outage keeps a started replica in rotation until, with auth required, the revocation snapshot or the signing keyring is older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; then every replica answers 503.                                                                                                          |
+| `GET /v1/.well-known/jwks.json`            | none | The public keys of the keyring's RS256 signing keys; `{"keys": []}` while every key is HS256.                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `GET /v1/.well-known/openid-configuration` | none | The OIDC discovery document of the issuer of the identity tokens Loom signs for an inference gateway (`LOOM_INFERENCE_TOKEN_AUDIENCE`); 404 while it signs none.                                                                                                                                                                                                                                                                                                                                               |
 
-The health body, its problem codes and how to use it as a readiness check are
-in [Monitoring](../operations/monitoring.md).
+The health body, its problem codes and which probe reads which path are in
+[Monitoring](../operations/monitoring.md#health-checks).
 
 `?include=events` adds `events`, the answering process's own counts: `agent_events`
 (the ledger's queue depth and the rows it lost), `stream` (the same for the events
@@ -229,8 +231,8 @@ curl -sX POST "$LOOM/v1/memory.set" \
   `memory.search_trace`, `memory.ask`, `memory.update`, `search.query` or
   `knowledge.search` may also leave out `namespace` and `agent`: it runs in the
   install's namespace (`LOOM_DEFAULT_NAMESPACE`). With no agent, `memory.set`,
-  `memory.append_batch` and `memory.bulk_set` write as agent `http`; `memory.get` and
-  `memory.delete` try the key under agent `http`, then under any agent of the same user; `memory.list` reads
+  `memory.append_batch` and `memory.bulk_set` write as agent `http`; `memory.delete`
+  tries the key under agent `http`, then under any agent of the same user; `memory.list` reads
   every agent's rows of the call's user and session (`-` when it names none) and
   `memory.history` every agent's, user's and session's versions of the key, as on
   MCP; a `memory.history` that names a `user_id` or `session_id` names its agent
@@ -238,8 +240,9 @@ curl -sX POST "$LOOM/v1/memory.set" \
   recorded with no agent, which the dashboard's agents list leaves out;
   `memory.list` and `memory.history` read only rows with no agent; `memory.get` and
   `memory.delete` try the key under `-`, then under any agent of the same user. An
-  op whose agent is optional and left out acts across every agent: a search reads
-  every agent's rows, and `memory.update` finds the key in the whole namespace. A
+  op whose agent is optional and left out takes its default: a search reads every
+  agent's rows, `memory.update` finds the key in the whole namespace, and `memory.get`
+  tries the key under `-`, then under any agent of the same user. A
   key that misspells one of these (`namepsace`) is taken as naming it, so that field
   is not filled and, where the op requires it, the call is refused. Every other op
   names its own namespace and agent. A call with a token (one the Python SDK finds by
@@ -301,8 +304,12 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   names the repository for any `code.*` call that names none, the `code.repo.*` writes
   included.
 - An idempotent replay is looked up only after authorization and policy admit
-  the call, so a stored answer never reaches another principal. A replayed call
-  judged in its handler is served from the stored answer and asks no rule.
+  the call, so a stored answer never reaches another principal; its key also holds the
+  end user the token is pinned to, so it never reaches another end user of the same
+  subject. The stored answer of a call addressed by a row's id is served once the
+  caller holds the op's role on the namespace that held the row; otherwise the call
+  runs as one sent with no key ([Idempotency](#idempotency)). A replayed call judged in
+  its handler is served from the stored answer and asks no rule.
 - The history policy step of this sequence judges a call by the rules of the
   namespace the role gate checked the caller's role on, and of no other. The
   history policy of a call addressed by a row's id, and of a copy into a
@@ -314,7 +321,9 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   `audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` by
   an admin of the namespace and `namespace.register` of a namespace that is
   registered are judged in their handler, for the namespace they name, and
-  `code.draft_doc` for the namespace it writes to. The refusal is the same
+  `code.draft_doc` for the namespace it writes to. A `blacklist.sweep` with a
+  namespace's pattern is judged at this step for the namespace it names and in
+  its handler for the pattern's namespace. The refusal is the same
   `403 POLICY_FORBIDDEN`.
 - A rate limiter or traffic classifier that fails lets the request through and
   logs the failure: an outage of that machinery degrades fairness, not
@@ -583,12 +592,24 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 `Idempotency-Key` header (`server/core/idempotency.py`):
 
 - The first successful response is stored in `loom.idempotency` for 24 hours,
-  keyed by the caller's org and subject, the op and the key.
+  keyed by the caller's org, its subject and the end user its token is pinned to
+  (`read_user_id`), the op and the key.
 - A retry with the same key and the same body gets the stored body with
   `X-Idempotent-Replay: true`. The same key with a different body is
   `409 IDEMPOTENT_CONFLICT`.
+- A retry is the same caller's when it is sent under a token of the same org and
+  subject pinned to the same end user, or with no pin when the first call had none.
+  Under any other token of the subject the call runs and stores its own answer.
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
+- The stored answer of a call addressed by a row's id (`memory.update_by_id`,
+  `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
+  `decision.review`) records the namespace that held the row. A retry gets it once
+  its caller holds the op's role on that namespace, wherever the row is by then.
+  Otherwise the call runs as one sent with no key: the handler answers, as for an
+  id no namespace holds where the caller does not reach the row, with no
+  `X-Idempotent-Replay`, and the stored answer stays for a caller the namespace
+  admits.
 - The header is ignored on ops that are not idempotent.
 - A `read` op and an op of kind `idempotent, no replay` in the
   [operations reference](./operations.md#reading-the-table) store no answer: a call
@@ -662,7 +683,10 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
   `LOOM_RATELIMIT_CLASS_FRACTIONS` (default `{"bench": 0.5}`), so a benchmark
   never spends production's budget.
 - `POST /v1/admin/ratelimit.set` installs a per-namespace or per-org override
-  for one op class; its `capacity` is at least 1, the token one call costs. It is
+  for one op class; its `capacity` is at least 1, the token one call costs. A
+  `namespace` override names no org and applies to the namespace of that name in every
+  org: it is installed or cleared with auth off, or by a caller that every org of the
+  namespace directory admits, and any other caller answers 403 `AUTH_INSUFFICIENT`. It is
   stored in `loom.runtime_overrides` and every process adopts it within
   `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it survives a restart;
   `clear: true` removes it. Bucket fill stays per host.

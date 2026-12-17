@@ -9,6 +9,7 @@ import { DECLARATION, observe } from "./lib/sessionProtection";
 export { ApiError } from "./lib/errors";
 // The two code-plane shapes the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeIndexStatus, CodeRepoSummary } from "./api/code";
+import type { KindState } from "./api/kinds";
 import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
@@ -300,6 +301,9 @@ export interface MemoryListEntry extends FactScopeFields {
   // replica a release behind sends neither.
   said_by?: string;
   stage?: MemoryStage;
+  // The row's kind and state: on a requirement, hypothesis or experiment row, and on a
+  // decision while it is set aside. A replica a release behind sends none.
+  kind_state?: KindState;
   // Only on a list with `known_as_of` or `as_of`: `value` or `redacted`, when the version
   // listed was recorded, what happened to the key since (`current`, `changed`, `deleted`),
   // and `refused` when the text matches a deletion and is not served.
@@ -945,6 +949,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** Who said it and its stage, as on a list entry. */
   said_by?: string;
   stage?: MemoryStage;
+  /** The row's kind and state, as on a list entry. */
+  kind_state?: KindState;
   /** The tags a person's edit or pin writes to decide a row that reads undecided by its
    *  tags; empty for any other row. */
   kept_tags?: string[];
@@ -1209,10 +1215,10 @@ export interface ConflictRow {
   capture_origin?: "claude-code" | "codex" | "";
 }
 
-/** The namespace's Review queue counts from one read: `total` conflicted and `proposals`
- *  pending (absent from a server that does not count them). `fresh` counts now instead of
- *  answering from the replica's minute-long cache (the review queue, and the sidebar's read
- *  after a decision; its minute polls take the cache). */
+/** The namespace's Review queue counts from one read: `total` conflicted rows,
+ *  `open_conflicts` open conflicts and `proposals` pending (absent from a server that does not count them). `fresh`
+ *  counts now instead of answering from the replica's minute-long cache (the review queue,
+ *  and the sidebar's read after a decision; its minute polls take the cache). */
 export function countReview(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts & { fresh?: boolean } = {},
@@ -1226,9 +1232,17 @@ export function countReview(
 
 export interface ReviewCounts {
   total?: number | null;
+  /** Two conflicted rows that name each other count once, as a person decides them. */
+  open_conflicts?: number | null;
   proposals?: number | null;
   backlog?: ConflictBacklog | null;
 }
+
+/** The open conflicts a count says wait, as a person counts them, or the conflicted rows
+ *  from a replica a release behind, which answers no `open_conflicts`; null when it says
+ *  neither. */
+export const openConflicts = (r: Pick<ReviewCounts, "total" | "open_conflicts">): number | null =>
+  r.open_conflicts ?? r.total ?? null;
 
 export interface ConflictSourceCounts {
   plugin_captured: number;
@@ -1283,6 +1297,8 @@ export interface ClaimReleaseResponse {
 export interface MyNamespaceEntry {
   namespace: string;
   role: "viewer" | "writer" | "admin" | "jwt";
+  /** On a `jwt` row, the role the token holds there; null when it holds none or it was not read. */
+  token_role?: "viewer" | "writer" | "admin" | null;
   status?: "active" | "pending";
   pending_role?: "viewer" | "writer" | "admin" | null;
   pending_since?: string | null;

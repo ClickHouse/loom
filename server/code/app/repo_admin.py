@@ -75,6 +75,7 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.core.listed_names import quoted_name
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -1148,7 +1149,8 @@ async def _require_widening(input: Any, subject: str, ch: Any) -> None:
         return  # auth off: no principal to hold a grant
     if not await maintainers.holds_own_admin(ch, input.org, input.namespace, subject):
         raise AuthInsufficientError(
-            f"{input.namespace} is restricted and you hold no admin grant of your own there "
+            f"{quoted_name(input.namespace)} is restricted and you hold no admin grant of "
+            "your own there "
             "(a copy that does not come from one of the repository's operator entries does "
             "not count); ask one of its admins"
         )

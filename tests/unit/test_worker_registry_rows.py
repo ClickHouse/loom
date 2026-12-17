@@ -35,7 +35,7 @@ _POSTGRES_ROWS = {
     "pg_retention_sweep",
     "knowledge_pg_retention_sweep",
     "auth_pg_retention_sweep",
-    "pg_payload_clear",
+    "tasks_pg_retention_sweep",
     "org_usage_recount",
     "usage_reconcile",
     "worker_account_link_sweep",

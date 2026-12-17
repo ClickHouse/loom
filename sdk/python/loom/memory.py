@@ -1133,8 +1133,9 @@ class MemoryClient:
 
         `proposed=True` stores the fact as a proposal (`status: "proposed"`):
         not served by default, served to a read that passes `include_proposed`,
-        live once a human administrator who is not its proposer accepts it
-        (`memory.proposal_decide`); a key that holds an accepted fact raises a
+        live once a human administrator accepts it (`memory.proposal_decide`):
+        its proposer only from the dashboard, the CLI or an SDK, where the
+        namespace's `review_policy` is `off`; a key that holds an accepted fact raises a
         `LoomError` with code `KEY_HOLDS_FACT` (409). `citations` go only with
         `proposed` (422 otherwise), at most 10, each `{"ref": {"key": <a
         knowledge hit's source_uri>, "version": <its revision>}, "quote": "<the
@@ -2647,8 +2648,10 @@ class MemoryClient:
         """Lifecycle of deferred `set_from_messages(defer=True)` batches in
         scope: `batches: [{queue_id, status, attempts, written, last_error,
         ...}]`, `pending`, `failed`. `status` filters to one of
-        pending | running | done | failed; `queue_id` to one batch."""
-        payload: dict[str, object] = dict(self._identity(user_id, session_id, agent_id=agent_id))
+        pending | running | done | failed; `queue_id` to one batch. Every
+        agent's batches unless `agent_id` names one."""
+        identity = self._identity(user_id, session_id, agent_id=agent_id or "*")
+        payload: dict[str, object] = dict(identity)
         if queue_id:
             payload["queue_id"] = queue_id
         if status:
@@ -2780,7 +2783,7 @@ class MemoryClient:
         explain: bool | None = None,
         **extra: Any,
     ) -> MemorySearchResult:
-        """Search this agent's memory: ranked hits over the searchable types
+        """Search the namespace's memories: ranked hits over the searchable types
         (`semantic`, `procedural`, `preference`; episodic and profile rows are
         not embedded), each with cosine `distance` and `similarity`.
 
@@ -2942,7 +2945,7 @@ class MemoryClient:
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
-            "agent": agent_id or self._agent.agent,
+            "agent": agent_id or "*",
             "query": query,
             "scope": scope,
             "top_k": top_k,

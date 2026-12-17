@@ -17,6 +17,7 @@ import shutil
 import tempfile
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -1044,6 +1045,45 @@ async def test_org_admin_rows_grant_revoke_and_grant_again(first_cell: Any) -> N
     assert await org_admins.is_admin("acme", "ann")
 
 
+async def test_two_org_admins_removing_each_other_leave_the_org_one(first_cell: Any) -> None:
+    """Ann removes Bob while Bob removes Ann, each keeping one (`org.admin.remove`): both
+    wait on the org's admin rows, one removal commits, and the other, reading the rows
+    again under the lock, refuses as the last org admin's."""
+    await pg.execute("INSERT INTO loom.tenancy (org) VALUES ('acme') ON CONFLICT DO NOTHING")
+    for subject in ("ann", "bob"):
+        await org_admins.grant("acme", subject)
+    # Two pooled connections open before the lock is taken.
+    await asyncio.gather(*(pg.fetchval("SELECT pg_sleep(0.2)") for _ in range(2)))
+    holder = await _connect(settings.pg_dsn)
+    try:
+        tx = holder.transaction()
+        await tx.start()
+        await holder.execute("SELECT 1 FROM loom.org_admins WHERE org = 'acme' FOR UPDATE")
+        removals = [
+            asyncio.create_task(org_admins.revoke("acme", subject, keep_one=True))
+            for subject in ("bob", "ann")
+        ]
+        for _ in range(200):
+            waiting = await holder.fetchval(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                "AND query LIKE '%org_admins%FOR UPDATE%' AND pid <> pg_backend_pid()"
+            )
+            if waiting >= 2:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("the two removals never waited on the admin rows together")
+        await tx.commit()
+        results = await asyncio.gather(*removals, return_exceptions=True)
+    finally:
+        await holder.close()
+    refused = [r for r in results if isinstance(r, PreconditionFailedError)]
+    assert len(refused) == 1, results
+    assert refused[0].extra["reason"] == "last_org_admin"
+    assert sum(isinstance(r, datetime) for r in results) == 1, results
+    assert len(await org_admins.admins("acme")) == 1
+
+
 async def test_a_role_read_after_a_postgres_removal_mints_a_writer_and_takes_no_lease(
     first_cell: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1238,18 +1278,11 @@ async def test_a_restore_that_rewound_a_suspension_carries_it_back(first_cell: A
 
 
 async def _seed(org: str, *, counters: int, audit: dict[str, Any] | None = None) -> None:
-    """Rows of `org` in five of the cell's batch tables: one revision whose delivery owes
-    its audit row (`audit`, else one naming only its hash), `counters` usage counters, the
-    16 shards of its memories count and an idempotency fence."""
+    """Rows of `org` in five of the cell's batch tables: one journal row whose delivery
+    owes its audit row (`audit`, else one naming only its hash), `counters` usage counters,
+    the 16 shards of its memories count and an idempotency fence."""
     audit_sql = "coalesce($2::jsonb, jsonb_build_object('row_hash', $1 || '-1'))"
     committed_at = await pg.fetchval("SELECT now()")
-    await pg.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ($1, 'ns', 1, '-', "
-        f"gen_random_uuid(), 1, 'h', 'a', 'direct', '{{}}'::jsonb, {audit_sql})",
-        org,
-        audit,
-    )
     # The journal row the delivery points at, which holds the audit row it owes.
     await pg.execute(
         "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
@@ -1332,7 +1365,7 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     assert await org_registry.work_refused() == ["acme"]
 
     # The job's Postgres step, in batches of 100: acme's rows go, other's stay; the
-    # revision's owed audit row moves to the outbox.
+    # delivery's owed audit row moves to the outbox.
     for org, n in (("acme", 150), ("other", 3)):
         await _seed(org, counters=n)
     monkeypatch.setattr(settings, "org_delete_batch_rows", 100)

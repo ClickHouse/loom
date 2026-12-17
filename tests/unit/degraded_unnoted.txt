@@ -371,6 +371,7 @@ server/memory/app/code_links.py::sweep_unlinkable::1                            
 server/memory/app/code_renames.py::revise::1                                           logged_only_nonanswer
 server/memory/app/conflict_resolver.py::_act_on_verdicts::2                            logged_only_nonanswer
 server/memory/app/conflict_resolver.py::_after_retire::1                               logged_only_nonanswer
+server/memory/app/conflict_resolver.py::_release_event_pairs::2                        logged_only_nonanswer
 server/memory/app/conflict_resolver.py::judge::timeout::1                              logged_only_nonanswer  # the conflict resolver worker: the first answer stands, the rest stays owed
 server/memory/app/conflicts.py::_policy_before_gate::1                                 settings
 server/memory/app/conflicts.py::_substitution_verdict::1                               settings
@@ -501,6 +502,7 @@ server/memory/app/intent_marks.py::flush::1                                     
 server/memory/app/key_supersession.py::supersede_same_key_rows::1                      write
 server/memory/app/kind_edges.py::link_structural::1                                    noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
+server/memory/app/kind_status.py::after_erased_user::1                                 write
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/fanout.py::_prepare_knowledge::1                         noted_by_caller  # _leg_error notes the knowledge leg
 server/memory/app/move.py::_redirect_source::1                                         write

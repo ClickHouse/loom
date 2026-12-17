@@ -27,7 +27,7 @@ from server.insights.api.models_ops import (
 )
 from server.insights.store import ops as ops_store
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
-from server.memory.app.projection_failures import TEXT_REASON
+from server.memory.app.projection_failures import ABANDONED_SEP, TEXT_REASON
 
 log = logging.getLogger(__name__)
 
@@ -492,13 +492,24 @@ def _probe_error(check: str, e: Exception) -> str:
 
 async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
-    op mix, procedure plane, workers) and report each as ok, warn or fail."""
+    op mix, procedure plane, workers) and report each as ok, warn or fail. With a
+    `namespace`, its counts are that namespace's: read only where the gate admits the
+    caller there, so a restricted namespace or a repository needs its own grant."""
     import asyncio
 
+    from server.auth.authz import check_authorized
+    from server.auth.context import current_auth
     from server.core.ch import get_client
+    from server.core.errors import AuthInsufficientError
     from server.memory.app.snapshot_rows import persisted_columns
+    from server.operations.base import Role
     from server.workers.status import get_registry, shown_worker_row
 
+    if input.namespace:
+        try:
+            await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
+        except PermissionError as e:
+            raise AuthInsufficientError(str(e)) from e
     ch = get_client()
     checks: list[OpsHealthCheck] = []
 
@@ -657,10 +668,6 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     return OpsHealthOutput(checks=checks, worker_status=worker_status, overall=overall)
 
 
-# What `abandon` appends to a failure's stored message, before the retry's reason.
-_ABANDONED_SEP = "; abandoned: "
-
-
 def _shown_error_message(message: str, status: str, error_type: str) -> str:
     """A projection failure's message as the list shows it: a reason Loom recorded as
     text (`error_type` "-") whole, else only the reason a retry abandoned it with,
@@ -668,7 +675,7 @@ def _shown_error_message(message: str, status: str, error_type: str) -> str:
     or the server's address; `error_type` names its kind."""
     if error_type == TEXT_REASON:
         return message
-    _, sep, reason = message.rpartition(_ABANDONED_SEP)
+    _, sep, reason = message.rpartition(ABANDONED_SEP)
     if sep and status == "abandoned":
         return f"abandoned: {reason}"
     return ""
@@ -711,8 +718,7 @@ async def handle_projection_failures_list(
             projection=input.projection,
             status=input.status,
             limit=input.limit,
-            scope_where=scope.where,
-            scope_params=scope.params,
+            scope=scope,
         )
         if scope.accessible
         else []
@@ -733,8 +739,7 @@ async def handle_projection_failures_resolve(
         await mark_projection_failures_resolved(
             org=input.org,
             failure_ids=input.failure_ids,
-            scope_where=scope.where,
-            scope_params=scope.params,
+            scope=scope,
         )
         if scope.accessible
         else 0
@@ -756,8 +761,7 @@ async def handle_projection_failures_retry(
             namespace=input.namespace,
             projection=input.projection,
             limit=input.limit,
-            scope_where=scope.where,
-            scope_params=scope.params,
+            scope=scope,
         )
         if scope.accessible
         else []

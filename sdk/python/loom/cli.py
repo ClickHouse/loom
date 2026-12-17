@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
-rename-plan | suites | definitions | learnings | stewardship | tasks | git-hook | runs |
-guardrails | why | pr | catch-up | questions`:
+rename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |
+runs | guardrails | why | pr | catch-up | questions`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -95,6 +95,10 @@ for every repository you can read, a repository group or one repository
 `loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a
 page at a time, and with `--patch` the whole diff for `git apply`, made without the files
 the checkout changed (`loom rename-plan --help`).
+
+`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print
+where a name is defined, what calls it and what a file declares, from the code index, one
+place a line (`loom lookup --help`).
 
 `loom suites list` prints a namespace's regression suites and `loom suites show` one
 with its cases and waiting drafts, or with `--out` the file `loom suites publish`
@@ -200,7 +204,6 @@ import argparse
 import asyncio
 import json
 import math
-import os
 import sys
 from collections.abc import Sequence
 from typing import Any, NamedTuple, Protocol
@@ -224,6 +227,7 @@ from loom import (
     cli_holds,
     cli_instructions,
     cli_learnings,
+    cli_lookup,
     cli_memory,
     cli_namespace,
     cli_output,
@@ -284,6 +288,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("docs", cli_docs),
     ("agent-use", cli_agent_use),
     ("rename-plan", cli_rename),
+    ("lookup", cli_lookup),
     ("suites", cli_suites),
     ("definitions", cli_definitions),
     ("learnings", cli_learnings),
@@ -382,19 +387,13 @@ def _take_tokens(
 
 
 def _server(args: argparse.Namespace) -> str | None:
-    """--server, else LOOM_BASE_URL, else the server `loom login` signed in
-    to. None with --profile: that profile's session names its own server. None for a
-    command that takes no --server: it calls none."""
+    """--server, else `credentials.call_server()`. None with --profile: that profile's session
+    names its own server. None for a command that takes no --server: it calls none."""
     if not hasattr(args, "server"):
         return None
     if args.profile:
         return str(args.server) if args.server else None
-    return (
-        args.server
-        or os.environ.get("LOOM_BASE_URL")
-        or credentials.signed_in_server()
-        or credentials.DEFAULT_SERVER
-    ).rstrip("/")
+    return str(args.server or credentials.call_server()).rstrip("/")
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
@@ -766,7 +765,7 @@ def build_parser(prog: str = "loom") -> argparse.ArgumentParser:
     for name, help_text in (
         ("login", "sign in on any browser with a one-time code"),
         ("logout", "end the session on the server and forget it here"),
-        ("whoami", "show who the stored session signs you in as"),
+        ("whoami", "show who the server verifies you as, with the credential a call sends"),
     ):
         p = sub.add_parser(
             name, help=help_text, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1050,10 +1049,9 @@ def _run(args: argparse.Namespace) -> int:
     # A declared command's capsule withholds an answer it cannot observe.
     except cli_output.FAILURES as e:
         if args.cmd == "connect":
-            login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
             print(
                 "loom connect: could not read your provider dashboard link. "
-                f"Check your server and sign-in with `{login}`.",
+                f"Check your server and sign-in: {cli_output.sign_in(args)}.",
                 file=sys.stderr,
             )
         else:

@@ -1,5 +1,6 @@
-"""MCP transport: each web process's cache of the one implicit run per token and
-`Mcp-Session-Id`, which the ledger owns (docs/features/runs.md tells the whole story)."""
+"""MCP transport: each web process's cache of the one implicit run per token subject,
+end user the token is pinned to and `Mcp-Session-Id`, which the ledger owns
+(docs/features/runs.md tells the whole story)."""
 
 from __future__ import annotations
 
@@ -69,13 +70,15 @@ _LABELLED_READS = frozenset(
 
 @dataclass(frozen=True)
 class Caller:
-    """Whose session it is: the token's subject, which binds the run id, and the
-    user and session the call acts as, which the run row is filed under; "-"
-    for each with no auth."""
+    """Whose session it is: the token's subject and the end user it is pinned to, which
+    bind the run id, and the user and session the call acts as, which the run row is
+    filed under; "-" for the subject, the user and the session with no auth, and "" for
+    the pin of a token that has none."""
 
     subject: str = "-"
     user_id: str = "-"
     session_id: str = "-"
+    pinned_user: str = ""
 
     @classmethod
     def of_call(cls, auth: Any, op: Any, arguments: dict[str, Any]) -> Caller | None:
@@ -84,7 +87,7 @@ class Caller:
         reads the op's input, so a key the input does not declare is not read here
         either: it never changes who the caller is."""
         from server.core.errors import AuthInsufficientError, IdentityIncompleteError
-        from server.identity.domain.read_scope import resolve_read_filters
+        from server.identity.domain.read_scope import pinned_user, resolve_read_filters
 
         declared = op.input_model.model_fields
         named = {k: v for k, v in arguments.items() if k in declared}
@@ -101,6 +104,7 @@ class Caller:
             subject=subject_of(auth),
             user_id=(scope.user_id if scope.narrowed else None) or "-",
             session_id=(scope.session_id if scope.scope == "own_session" else None) or "-",
+            pinned_user=pinned_user(auth),
         )
 
 
@@ -112,7 +116,8 @@ def subject_of(auth: Any) -> str:
 class CallerSession(NamedTuple):
     """The key of a session's kept agent, its reading-rule mark and its claimed run's
     check: the caller and the session id together. A session id is the client's choice,
-    so the same id under a token of another org claim or subject is another key."""
+    so the same id under a token of another org claim or subject, or one pinned to another
+    end user, is another key."""
 
     # The token's own org claim ("*" for a token of every org, "" for a token with none)
     # and subject, as the token carries them. Both are "" with no verified token, so every
@@ -122,13 +127,31 @@ class CallerSession(NamedTuple):
     subject: str
     # The `Mcp-Session-Id`; "" when the request names none.
     session_id: str
+    # The end user the token is pinned to (`read_scope.pinned_user`); "" for a token with
+    # no pin and with no verified token.
+    pinned_user: str
+    # Whose share of what is kept the session counts under, the root of the token's chain:
+    # the first of its `parent_subjects` (the person a token was minted from, directly or
+    # through another minted token, or the workload trust of an agent), else its `creator`,
+    # else its subject; "" with no verified token. It follows from the token, so two tokens
+    # of one org claim, subject, pin and root are one caller.
+    holder: str
 
 
 def caller_session(auth: AuthInfo | None, session_id: str | None) -> CallerSession:
     """The caller's session a request names: the one place a `CallerSession` is built.
-    `auth` is the request's verified token, None when it has none."""
-    org, subject = ("", "") if auth is None else (auth.org, auth.subject)
-    return CallerSession(org, subject, session_id or "")
+    `auth` is the request's verified token, None when it has none. Every mint that signs a
+    parent chain puts the root first (`delegation.delegate`, `oauth._machine_tokens`), so
+    the tokens under one root name one holder."""
+    from server.identity.domain.read_scope import pinned_user
+
+    if auth is None:
+        org = subject = root = ""
+    else:
+        org, subject = auth.org, auth.subject
+        chain = getattr(auth, "parent_subjects", ())
+        root = str(next(iter(chain), "") or getattr(auth, "creator", "") or subject)
+    return CallerSession(org, subject, session_id or "", pinned_user(auth), root)
 
 
 @dataclass
@@ -150,8 +173,10 @@ class SessionRun:
     begin_task: asyncio.Task[None] | None = None
 
 
-# Keyed by run id (two callers sending one session id hold two runs). A run the cap
-# drops begins again on its session's next call here, which joins the run.
+# Keyed by run id, a hash of the org the caller acts in, its subject, the end user its
+# token is pinned to and the session id (two callers sending one session id hold two
+# runs). A run the cap drops begins again on its session's next call here, which joins
+# the run.
 _RUNS: TtlCache[str, SessionRun] = TtlCache(
     math.inf, name="transport.mcp_runs", maxsize=SESSION_RUN_CAP, fresh_s=CHECK_INTERVAL_S
 )
@@ -216,18 +241,21 @@ def current(run_id: str) -> SessionRun | None:
     return _RUNS.get(run_id)
 
 
-def session_label(session_id: str | None, defaults: dict[str, str] | None, subject: str) -> str:
+def session_label(
+    session_id: str | None, defaults: dict[str, str] | None, subject: str, pinned_user: str
+) -> str:
     """The id of the session's run, which its reads are labelled with, without beginning
-    the run. '' when the session has none: with no session id, or with no default org,
-    namespace or agent. `run.begin` records it on the run it opens. It is the same on
-    every web process: the wait after a failed begin is this process's alone
+    the run. `subject` and `pinned_user` are the token's subject and the end user it is
+    pinned to ('' for none). '' when the session has none: with no session id, or with no
+    default org, namespace or agent. `run.begin` records it on the run it opens. It is the
+    same on every web process: the wait after a failed begin is this process's alone
     (`run_id_for`), and another process labels the session's reads meanwhile."""
     if not session_id or not defaults:
         return ""
     org, namespace, agent = (str(defaults.get(k) or "") for k in ("org", "namespace", "agent"))
     if any(v in ("", "-") for v in (org, namespace, agent)):
         return ""
-    return session_run_id(org, subject, session_id)
+    return session_run_id(org, subject, session_id, pinned_user)
 
 
 def run_id_for(
@@ -242,7 +270,7 @@ def run_id_for(
     while a failed begin waits out CHECK_INTERVAL_S on this process."""
     if caller is None:
         return None
-    run_id = session_label(session_id, defaults, caller.subject)
+    run_id = session_label(session_id, defaults, caller.subject, caller.pinned_user)
     if not run_id:
         return None
     now = time.monotonic() if now is None else now
@@ -372,15 +400,16 @@ async def drain_ledger_writes() -> None:
         await asyncio.gather(*_PENDING, return_exceptions=True)
 
 
-async def close_session(session_id: str | None, org: str, subject: str) -> bool:
+async def close_session(session_id: str | None, org: str, subject: str, pinned_user: str) -> bool:
     """`DELETE /mcp`: the client ended the session; close its run, the one its id
-    names for this token in its org (`session_run_id`), whichever web process
-    served it. A close the ledger did not answer is left to the idle sweep."""
+    names for this token's subject and pinned end user in its org (`session_run_id`),
+    whichever web process served it. A close the ledger did not answer is left to the
+    idle sweep."""
     if not session_id or not org:
         return False
     from server.core.background import detached_task
 
-    run_id = session_run_id(org, subject, session_id)
+    run_id = session_run_id(org, subject, session_id, pinned_user)
     run = _RUNS.pop(run_id, None)
     begin = run.begin_task if run is not None else None
     closing = _close(org, run_id, begin, quota_key_var.get())

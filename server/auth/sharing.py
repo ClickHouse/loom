@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import grant_cache
 from server.core.errors import BACKEND_NOT_NOW
-from server.core.listed_names import quoted_scope
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.principals import (
     COLLECTION_PREFIX,
     EVERYONE,
@@ -363,7 +363,7 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
         # "collection" comes from the reserved prefix this gate runs on, not from a lookup.
         # Built where a refusal is raised: an admitted call measures no name.
         where = quoted_scope(org, namespace)
-        return f"principal {auth.subject!r} cannot access the collection {where}"
+        return f"principal {quoted_name(auth.subject)} cannot access the collection {where}"
 
     noted = authz.wielding_admits(auth)  # it passes any collection wielded
     # Another org's caller, and someone else's personal collection (which takes no grant),
@@ -390,8 +390,9 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     # grants are read for (the token's own subject; a new token is capped to it).
     grant = f"a grant of at least {role_name} on it or a collection above it"
     needs = claim_cap(auth, org, namespace, required_role)
+    holder = quoted_name(auth.subject)
     notes = (
-        [needs, f"{auth.subject!r} must hold {grant} (directly, through a group or to everyone)"]
+        [needs, f"{holder} must hold {grant} (directly, through a group or to everyone)"]
         if needs
         else [f"a collection needs {grant}"]
     )
@@ -401,8 +402,8 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
         authz.unwielded_note(
             # The gate knows no transport: the MCP screen says how its connection reaches
             # the op.
-            f"{words()}: {', and '.join(notes)}; collection.list (or the dashboard's Library) "
-            "lists the ones you can read",
+            f"{words()}: {', and '.join(notes)}; collection.list (or the dashboard's "
+            "Documents page) lists the ones you can read",
             noted,
             auth,
         )

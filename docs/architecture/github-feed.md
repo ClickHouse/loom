@@ -31,7 +31,10 @@ are operator-attested configuration: a successful GET, token prefix or
 endpoint-permission header cannot certify absence of write grants.
 An unidentified host token is not eligible for a read-only live probe. The token is
 sealed with the existing secret-root mechanism in the team's
-feed configuration table. No token appears in arguments, output or contract views.
+feed configuration table. `loom secrets reseal` cannot reach that table: each write of
+the repository row seals the token again under the current root, so after a root-secret
+rotation a feed's token opens without the previous root once a turn has written its row.
+No token appears in arguments, output or contract views.
 The CLI receives the database writer password through a named environment variable;
 it does not persist that password. GitHub requests use GET, and one POST that mints an
 installation token, on the fixed `https://api.github.com` origin. They refuse redirects,

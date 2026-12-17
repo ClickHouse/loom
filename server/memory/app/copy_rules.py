@@ -10,7 +10,8 @@ live rules holds and two saves of one id are ordered: the second sees the first'
 conditions select, the destination's rows at their keys and the copies the rule's runs
 proposed. A preview writes nothing. A run writes each new match as a proposal under the
 owner's name (`copy_ops.copy_one`), up to the rule's bound of undecided proposals, so
-the destination's review decides every copy and the owner cannot accept their own. On a
+the destination's review decides every copy, and the owner accepts their own only where
+its review rule is off, on their own call (`reviewers.reviews_own`). On a
 single-user server only this machine reaches, the one user saves and runs rules
 (`server.auth.single_user.single_user_subject`) and, with no second person, decides the
 copies too (`reviewers.Reviewer.single_user`). Runs of one rule write one at a time,
@@ -53,6 +54,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import request_id_var
 from server.identity.app.namespace import refuse_unwritable_name
 from server.identity.app.request_scope import request_scope
@@ -177,7 +179,8 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
     # The same answer whether the source exists or not.
     if not await row_in_scope(input.org, input.from_namespace, Role.VIEWER):
         raise await scope_refusal(
-            f"{owner!r} cannot read {input.org}/{input.from_namespace}; cannot copy from it",
+            f"{quoted_name(owner)} cannot read "
+            f"{quoted_scope(input.org, input.from_namespace)}; cannot copy from it",
             Role.VIEWER,
             input.org,
             input.from_namespace,
@@ -264,9 +267,12 @@ async def _refuse_without_standing(
         raise ValidationError("a scheduled run never reads a restricted namespace", reason=reason)
     if reason == "owner_lost_access":
         raise AuthInsufficientError(
-            f"a scheduled run reads with its owner's grants: {owner} needs a viewer grant on "
-            f"{org}/{source} and a writer grant on {org}/{destination}; access from a token's "
-            "claims or a role is not enough",
+            # No apostrophe of its own before the last name: the ledger row's quoted-span
+            # rule would pair one with the quote of a name.
+            f"a scheduled run reads with the grants of its owner: {quoted_name(owner)} needs "
+            f"a viewer grant on {quoted_scope(org, source)} and a writer grant on "
+            f"{quoted_scope(org, destination)}; access from the claims of a token or a role "
+            "is not enough",
             reason=reason,
         )
     if reason == "owner_revoked":
@@ -448,7 +454,7 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
     # caller need not be the owner.
     if not await row_in_scope(input.org, source, Role.VIEWER):
         raise await scope_refusal(
-            f"the caller cannot read {input.org}/{source}, the source of copy rule "
+            f"the caller cannot read {quoted_scope(input.org, source)}, the source of copy rule "
             f"{input.rule_id!r}",
             Role.VIEWER,
             input.org,

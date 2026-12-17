@@ -21,6 +21,7 @@ from server.core import cell_ch, pg, unconfirmed
 from server.core.ch import query_tag
 from server.core.repo_base import _default_client
 from server.core.unconfirmed import Marker, Stored
+from server.memory.store import pg_memory
 from server.observability import pg_pipeline
 
 # system.query_log's log_comment of a confirm.
@@ -141,7 +142,7 @@ async def settle(stored: Sequence[Stored], listing: unconfirmed.Listing) -> list
     gone = {
         s.id for s, versions in zip(stored, seen, strict=True) if _settled(s, versions, bound_s)
     }
-    await unconfirmed.delete([s for s in stored if s.id in gone])
+    await pg_memory.delete_markers([s for s in stored if s.id in gone])
     return [s for s in stored if s.id not in gone]
 
 

@@ -88,7 +88,12 @@ are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
 `LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
 [MCP reference](../../reference/mcp.md#toolsets).
 
-**CLI.** There is no client CLI for the search and read ops; `loom agent-use` prints the
+**CLI.** `loom lookup def <name>`, `loom lookup callers <name>` and
+`loom lookup outline <path>` print the places `code.symbol`, `code.callers` and
+`code.outline` answer, one `path:line` a line, and exit 3 for an ambiguous name and 4 when
+the index holds nothing to print ([CLI reference](../../reference/cli.md#commands));
+`loom call <op>` reaches every other search and read op and prints its answer as JSON.
+`loom agent-use` prints the
 adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
 `loom code …` (`init`, `backfill`,
 `reconcile`, `compact`, `reembed`, `backfill-prs`, `scip-full`, `scip-delta`, `warm`,
@@ -794,7 +799,7 @@ is the repository's trunk code namespace unless `namespace` (`--namespace`) name
 another; on the trunk, writing needs maintainer. An SDK `Agent` sends its own namespace on
 every call, so a call through one sends `namespace: ""` to write to the trunk. Every write
 is a draft, the first version included, whatever the namespace's review policy: no search
-returns it until a person publishes it from the Library or with `loom docs publish`. The
+returns it until a person publishes it from the Documents page or with `loom docs publish`. The
 drafts caps of [agent drafts](../living-documents.md#agent-drafts) apply, counted on the
 caller. With an `X-Loom-Code-Scope` MCP connection, a call that names no `repo` drafts
 from the scope's repository.

@@ -836,9 +836,9 @@ back, no side B and no decision: a later flag may be the id cut, which a resolve
 so a token that reads the whole namespace decides it. The queue compares
 `conflict_with`, not the version: a later flag or unlink of the row writes at its read
 version + 1, which an epoch-nanosecond version read as a JSON number does not show.
-`memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the session primer's
-conflicts line and the Review queue badge read, cached per read scope for
-`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
+`memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the
+session primer's conflicts line reads, and `total` beside the Review queue badge's
+`open_conflicts`, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
 
 **After the response.** The probe's reads run before the write answers; the mark and
 its audit row run in a task after it (`after_write.schedule`), at most
@@ -1115,8 +1115,8 @@ For a Claude Code or Codex session, `_ingest_off_record.off_view` reads the sess
 (`server/cli/client_state.py`, the Python reader of the record described above) and the
 offhold file, then the run ledgers through `run.list`: the import's target namespace, and
 the namespace the plugin records to when it differs (`ledger_scope`, resolved once per
-command: `LOOM_NAMESPACE`, `~/.loom/config.json`, the token's first concrete namespace,
-else `coding`; under `LOOM_PROJECT_SCOPE=namespace`, `LOOM_PROJECT_NAME`, else each
+command: `LOOM_NAMESPACE`, `~/.loom/config.json`, the token's `saves_to`, its first
+concrete namespace, else `coding`; under `LOOM_PROJECT_SCOPE=namespace`, `LOOM_PROJECT_NAME`, else each
 session's project namespace). It fails closed: an unreadable record, an offhold file, a
 ledger that cannot be read (an HTTP error, a full page of 200 runs, a value of the wrong
 type), or a ledger off mark with more spans than the record holds skips the session
@@ -1145,7 +1145,9 @@ and the titler's refusal mark removed, and reconciles again
 titles turns that reach the thread later. No later page reaches a thread whose turns are
 all gone, so the call that reads the batch's last page also blanks, ten per call, the
 titles a call that stopped after its mutation left (`left_titled_threads`). It answers
-`more` while turns or such titles remain.
+`more` while turns or such titles remain. Under the Postgres authority it blanks the
+thread's head instead (`pg_threads.untitle`), and that scan also takes the threads whose
+head's publication is still pending, keeping those whose head shows the titler's work.
 A batch of `t` turns in `n` threads takes at least max(⌈t/700⌉, ⌈n/10⌉) calls, one waited
 mutation each; the CLI sends them one after another, so 2,000 short sessions take at least
 200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads,

@@ -327,6 +327,12 @@ class CallContext:
     # Verified token subject ('' when auth is off). Breadth pins exposures by
     # actor and their coarse event participation by subject.
     actor: str = ""
+    # The agent, user and session a breadth leaf keyed by one of them pins, where they
+    # are not the three above: a read files its exposure row under the labels of its
+    # validated input (`*` for a search that names no agent), and its ledger row under
+    # the ones the call sent. The leaf counts the exposure rows under these and reads
+    # the marked calls recorded under these and under the three above.
+    exposed_as: tuple[str, str, str] | None = None
 
     def key_clause(self, key: KeyKind) -> tuple[str, dict[str, Any]]:
         """The pin: which slice of the trace this leaf may see."""
@@ -429,8 +435,22 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
 EXPOSURES_TABLE = "loom.memory_exposures"
 
 
+# A breadth leaf keyed by agent, user or session: the column both reads pin, the
+# parameter of the exposure read, and the label's place in a context's three.
+_BREADTH_PINS = {
+    "agent": ("agent", "p_agent", 0),
+    "user": ("user_id", "p_user", 1),
+    "session": ("session_id", "p_session", 2),
+}
+
+
 def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | None:
-    """Read ordinary exposures and coarse marked participation under the same pin."""
+    """Count ordinary exposures and read coarse marked participation in one statement.
+    A leaf keyed by actor pins both reads to the token's subject. A leaf keyed by agent,
+    user or session pins the count to the label the exposure rows carry
+    (`ctx.exposed_as`, else the context's own), and the marker to that label and the one
+    the call's ledger row is filed under: a marked read files no exposure row, and its
+    ledger row carries the label the call sent."""
     params: dict[str, Any] = {
         "p_org": ctx.org,
         "p_ns": ctx.namespace,
@@ -449,15 +469,14 @@ def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | Non
         pin = "actor = {p_actor:String}"
         history_pin = "subject = {p_actor:String}"
         params["p_actor"] = ctx.actor
-    elif leaf.key == "agent":
-        pin = history_pin = "agent = {p_agent:String}"
-        params["p_agent"] = ctx.agent
-    elif leaf.key == "session":
-        pin = history_pin = "session_id = {p_session:String}"
-        params["p_session"] = ctx.session_id
     else:
-        pin = history_pin = "user_id = {p_user:String}"
-        params["p_user"] = ctx.user_id
+        column, parameter, at = _BREADTH_PINS[leaf.key]
+        filed = (ctx.agent, ctx.user_id, ctx.session_id)
+        exposed = (ctx.exposed_as or filed)[at]
+        pin = f"{column} = {{{parameter}:String}}"
+        history_pin = f"{column} IN {{p_recorded:Array(String)}}"
+        params[parameter] = exposed
+        params["p_recorded"] = sorted({exposed, filed[at]})
     if leaf.operation:
         common.append("operation IN {p_ops:Array(String)}")
         params["p_ops"] = list(leaf.operation)

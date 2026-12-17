@@ -106,6 +106,7 @@ import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
 import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
+import { ProposeToNamespaceDialog } from "../flows/ProposeToNamespaceDialog";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
 import { ThreadReplayDialog, type ReplayThread } from "./ThreadReplayDialog";
@@ -201,6 +202,9 @@ import {
   type OpenRow,
 } from "./UpstreamChangesSection";
 import { RestsOnPicker } from "./RestsOnPicker";
+import { SectionEmpty } from "./SectionEmpty";
+import { WhyPanel } from "./WhyPanel";
+import { kindLabel, pursuit, setAsideWords } from "../lib/kinds";
 import { EntityChipIdentity } from "./EntityChipIdentity";
 import { DecisionHost } from "./entityDecisions";
 import { BusyButton } from "./ui/BusyButton";
@@ -241,7 +245,7 @@ const AskToRemoveDialog = lazy(() =>
 // The served revisions of the memory are read when their section opens: the chunk loads then.
 const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
 
-type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links";
+type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links" | "why";
 const SECTIONS_KEY = "loom_inspector_sections_v1";
 const SECTIONS_KEPT_MS = 7 * 24 * 3600_000;
 // Set when the server answered that it does not know the served-revisions read: the
@@ -255,6 +259,7 @@ const CLOSED: Record<SectionId, boolean> = {
   evidence: false,
   served: false,
   links: false,
+  why: false,
 };
 
 /** The versions one read of the History section asks for. */
@@ -324,10 +329,6 @@ function memoryLine(key: string, agent: string | undefined, identity: Identity):
     named(identity.session_id) ? `session ${exact(identity.session_id ?? "")}` : "",
   ].filter(Boolean);
   return `memory ${exact(key)}${under.length ? ` (${under.join(", ")})` : ""}`;
-}
-
-function SectionEmpty({ children }: { children: React.ReactNode }) {
-  return <div className="text-xs text-text-muted">{children}</div>;
 }
 
 interface InspectorProps {
@@ -440,6 +441,9 @@ export function MemoryInspector({
   // A report of the memory, filed in a dialog over the drawer. It holds the row and the
   // revision it was opened on, as the stewardship dialog holds its row.
   const [reportOf, setReportOf] = useState<Pick<ReportProblemProps, "target" | "read" | "owner"> | null>(null);
+  // A proposal of the memory to another namespace, made in a dialog over the drawer. It holds
+  // the row and the key it was opened on, as the stewardship dialog holds its row.
+  const [proposing, setProposing] = useState<{ source: Identity; key: string; row: MemoryDetail } | null>(null);
   // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
   const [askingRemoval, setAskingRemoval] = useState(false);
   // The source conversation, replayed in a dialog over the drawer.
@@ -450,10 +454,10 @@ export function MemoryInspector({
   const [renaming, setRenaming] = useState(false);
   const [namespaceTags, setNamespaceTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState("");
-  // The drawer reads what is open. History, related, provenance, lineage, evidence and
-  // links are disclosures, closed by default; a section reads once when it is opened, and which
-  // ones a person keeps open is remembered for the session so their next card opens the
-  // same way.
+  // The drawer reads what is open. History, related, provenance, lineage, evidence, links
+  // and why are disclosures, closed by default; a section reads once when it is opened (why
+  // at each opening, as its panel mounts with it), and which ones a person keeps open is
+  // remembered for the session so their next card opens the same way.
   const [sections, setSections] = useState<Record<SectionId, boolean>>(
     // Over the closed set: a state remembered before a section existed holds no entry for it.
     () => ({ ...CLOSED, ...readSession<Partial<Record<SectionId, boolean>>>(SECTIONS_KEY, SECTIONS_KEPT_MS) }),
@@ -546,6 +550,7 @@ export function MemoryInspector({
   // A dialog over the drawer owns the keys and the outside clicks while it is open.
   const dialogOver =
     copyOpen ||
+    proposing !== null ||
     stewardOf !== null ||
     reportOf !== null ||
     askingRemoval ||
@@ -1290,7 +1295,7 @@ export function MemoryInspector({
     if (!detail) return;
     const ok = await confirmAction({
       title: `Share ${memoryKey} with every agent in ${identity.namespace}?`,
-      message: "This value becomes the namespace's shared memory under the key, replacing any shared there now.",
+      message: `This value becomes the namespace's shared memory under the key, replacing any shared there now. It stays in ${identity.namespace}: Propose to namespace… offers it to another namespace for review.`,
       confirmLabel: "Share",
     });
     if (!ok) return;
@@ -1676,13 +1681,20 @@ export function MemoryInspector({
           reason: copyReason,
           onSelect: handOff(() => setCopyOpen(true)),
         },
+        // Reviewed in the other namespace, where Copy to lands live: the target list holds
+        // only the namespaces the person writes.
+        !repository && {
+          label: "Propose to namespace…",
+          icon: "share",
+          onSelect: handOff(() => setProposing({ source: identity, key: memoryKey, row: detail })),
+        },
         !repository &&
           (detail.lock_mode
             ? { label: "Unlock", icon: "lock", reason: lockReason, onSelect: onUnlock }
             : { label: "Lock…", icon: "lock", reason: lockReason, onSelect: handOff(() => setReasonDialog("lock")) }),
         !repository &&
           shareable && {
-            label: "Share with every agent",
+            label: "Share with every agent here",
             icon: "users",
             reason: shareReason,
             onSelect: () => void onShare(),
@@ -1761,6 +1773,7 @@ export function MemoryInspector({
     menuId,
   );
   const scopeText = detail?.found ? scopeBadge(detail) : "";
+  const kindState = detail?.found ? detail.kind_state : undefined;
 
   return (
     <Dialog.Root
@@ -1812,6 +1825,19 @@ export function MemoryInspector({
                 decision={detail?.memory_type === "decision" ? detail : undefined}
               />
               {detail?.stage === "undecided" && <UndecidedBadge />}
+              {kindState && (
+                <>
+                  <Badge
+                    size="sm"
+                    state={pursuit(kindState) ? "warning" : "neutral"}
+                    text={[kindState.kind, kindState.status].filter(Boolean).join(" · ")}
+                  />
+                  {/* A set-aside row's words are in its Status row. */}
+                  {pursuit(kindState) === "refuted" && (
+                    <span className="text-xs text-text-muted">{kindLabel(kindState)}</span>
+                  )}
+                </>
+              )}
               {scopeText && <Badge size="sm" state="neutral" text={scopeText} />}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
@@ -2001,7 +2027,7 @@ export function MemoryInspector({
                     />
                   )}
                   {!editing && detail.memory_type === "decision" && detail.memory_id && (
-                    <ReviewHistory key={detail.memory_id} org={identity.org} memoryId={detail.memory_id} />
+                    <ReviewHistory key={`history-${detail.memory_id}`} org={identity.org} memoryId={detail.memory_id} />
                   )}
                 </section>
 
@@ -2082,7 +2108,10 @@ export function MemoryInspector({
                         )}
                       </>
                     ) : (
-                      <Row label="Status" value={statusLabel(detail.status)} />
+                      <Row
+                        label="Status"
+                        value={[statusLabel(detail.status), setAsideWords(kindState)].filter(Boolean).join(" · ")}
+                      />
                     )}
                     <Row label="Created" value={detail.created_at ? relativeTime(detail.created_at) : "—"} />
                     {detail.updated_at && detail.updated_at !== detail.created_at && (
@@ -2676,6 +2705,17 @@ export function MemoryInspector({
                   )}
                 </Disclosure>
 
+                <Disclosure id="why" title="Why" icon="tree-structure" open={sections.why} onToggle={toggleSection}>
+                  <WhyPanel
+                    // Keyed by the memory, so another one opened reads its own chain, why first, and by
+                    // its status, as only a live row has a chain: a row restored in place reads it again.
+                    key={`${identity.namespace}/${memoryKey}/${detail.status ?? ""}`}
+                    scope={identity}
+                    memoryKey={memoryKey}
+                    onOpen={openRow}
+                  />
+                </Disclosure>
+
                 {/* A check binds content the namespace shares: one user's or one session's
                     memory and a sensitive one have none, as they take no steward. A trunk's
                     review takes none either. */}
@@ -2790,6 +2830,14 @@ export function MemoryInspector({
             </footer>
           )}
           <CopyToNamespaceDialog open={copyOpen} onOpenChange={setCopyOpen} source={identity} memoryKey={memoryKey} />
+          {proposing && (
+            <ProposeToNamespaceDialog
+              onClose={() => setProposing(null)}
+              source={proposing.source}
+              memoryKey={proposing.key}
+              row={proposing.row}
+            />
+          )}
           {stewardOf && (
             <Suspense fallback={null}>
               <StewardshipDialog

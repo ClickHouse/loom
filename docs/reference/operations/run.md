@@ -62,7 +62,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `model` | `str` | `''` | The model the agent runs on; stored as given, empty when not given. |
 | `consumer` | `str` | `''` | The calling integration's tag, recorded on the ledger row. |
 | `role` | `str` | `''` | The agent's role in a multi-agent run — planner, executor, critic, or the team's own word. |
-| `metadata` | `dict[str, Any]` | *(computed)* | Free-form key/values stored on the run, except `session_run`, which only the server writes (one sent is dropped); `role`, when set, is added to it. |
+| `metadata` | `dict[str, Any]` | *(computed)* | Free-form key/values stored on the run, except `session_run` and `closed_by`, which only the server writes (one sent is dropped); `role`, when set, is added to it. |
 | `budget_usd` | `float` | `0.0` | Model spend in USD the run may reach; needs a session_id (0 = none, kept on a re-sent begin of the same run_id). |
 | `budget_seconds` | `int` | `0` | Seconds the run may take (0 = none, kept on a re-sent begin of the same run_id). |
 | `requirements` | `list[Requirement]` | *(computed)* | What the run must achieve, at most 20 `{id, text}` items with ids unique in the run (a repeated id is refused, 422). |
@@ -144,9 +144,9 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `outcome` | `Literal['', 'positive', 'negative', 'none']` | `''` | Outcome applied to memories_used. "" derives from status: completed → positive, failed → negative, cancelled → none. |
 | `weight` | `int` | `1` | Event count each usage, evidence or harm event for `memories_used` carries (1–100). |
 | `duration_ms` | `int` | `0` | Wall-clock override; 0 = computed from started_at. |
-| `metadata` | `dict[str, Any]` | *(computed)* | Key/values merged into the run's stored metadata; keys given here win, except the server's own `session_run`, `retain` and `store_writes`. |
+| `metadata` | `dict[str, Any]` | *(computed)* | Key/values merged into the run's stored metadata; keys given here win, except the server's own `session_run`, `closed_by`, `retain` and `store_writes`. |
 | `reflection` | `RunReflection \| None` | `None` | Optional process learning, written as a `reflection` memory (see RunReflection). |
-| `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`). |
+| `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`), or on a close after the client's own the mode its last close applied, which is not applied again. |
 | `summary` | `RunSummary \| None` | `None` | What the run did and dropped, stored on the run. |
 | `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50, stored as `run.progress` stores them. |
 | `commits` | `list[CommitIn]` | *(computed)* | The commits the run made, at most 50, stored as `run.progress` stores them. |
@@ -157,6 +157,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `status` | `Literal['active', 'completed', 'failed', 'cancelled']` | The status the run was closed with. |
 | `duration_ms` | `int` | Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`. |
+| `already_closed` | `bool` | True when the run's client had closed it already: `status` is that close's, which stands, this call ended the run at its own time and credited only the memories no close of the run had reported, as used. |
 | `used_applied` | `int` | memories_used keys that resolved to a live memory row (each got `used`). |
 | `undelivered` | `int` | memories_used keys left uncredited because memories_delivered did not name them. |
 | `evidence_applied` | `int` | rows that also received a positive-outcome evidence event. |
@@ -188,10 +189,9 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `found` | `bool` | False when no run with this id exists in the namespace; every other field is then empty. |
-| `run` | `RunRow \| None` | The run row; `None` when not found. |
-| `recalled` | `int` | Live derivations (not stored on the row): what the run recalled, wrote, observed and cost. |
+| `run` | `RunRow \| None` | The run row, its `memories_written` read live; `None` when not found. |
+| `recalled` | `int` | Live derivations (not stored on the row): what the run recalled, observed and cost. |
 | `recalled_keys` | `list[str]` | Keys memory.search returned under the run plus keys the hooks reported as served; empty when neither is known. |
-| `memories_written` | `list[str]` | Keys written under this run's id, read live from `loom.memory`. |
 | `observations` | `int` | Episodic observations (`observe.record`) tagged with this run's id. |
 | `turns` | `int` | The session's turns in loom.agent_turn_usage (the plugin's Stop hook writes them) made while the run was open; 0 when the run has no session or the hook is not installed. |
 | `unpriced_turns` | `int` | Those turns whose model the price table does not know: each costs 0, so `cost_usd` and a cost budget leave them out. |
@@ -287,7 +287,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `offset` | `int` | `0` | Runs to skip before the page (0-100,000); default 0, the first page. |
 | `order_by` | `Literal['started_desc', 'started_asc', 'duration_desc', 'duration_asc', 'relied_on_desc', 'relied_on_asc']` | `'started_desc'` | Sort by start time, duration (0 while active) or memories relied on; default newest first. |
 | `q` | `str` | `''` | Only runs whose goal, run id or agent holds this text, in any case; "" is no filter. |
-| `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds runs that neither relied on nor wrote a memory, unless they went off the record. |
+| `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds closed runs that neither relied on nor wrote a memory, unless they went off the record. |
 | `grade` | `Literal['', 'ungraded', 'graded', 'pass', 'fail']` | `''` | `ungraded` / `graded` / a verdict (`pass`, `fail`); "" = every run. |
 | `served_key` | `str` | `''` | Only the runs whose read receipts name this item: a memory key, a document's source URI or a skill's name, by `served_kind`. "" is no filter. |
 | `served_kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `served_key` names; default `memory`. |
