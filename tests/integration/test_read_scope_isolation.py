@@ -43,7 +43,9 @@ from typing import Any
 import httpx
 import pytest
 
+from server.erasure.api.models_speaker import SpeakerIdentifiersInput
 from server.identity.api.models import NamespaceSnapshotOutput
+from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
 from server.memory.api.models_kinds import MemorySetAsideInput
@@ -64,7 +66,8 @@ _OK = {200, 404}
 # a schema check's declared columns, an amended period's two ends, a consolidation's
 # previewed clusters, a tune's selected drafts, a comparison's two versions, a plan's
 # repository, an import's batch id, a hook's events, an offer's id, a legal hold's id,
-# a suppression entry's id).
+# a suppression entry's id, a removal's target, a hold's targets, the namespaces named,
+# a speaker's identifiers).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -137,7 +140,14 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     },
     # memory.apply: its target names one key, so its model accepts the body and the answer
     # is the gate's.
-    "target": {ApplyTarget: {"keys": ["canary"]}},
+    # knowledge.reports.request_removal: one document, so its model accepts the body.
+    "target": {ApplyTarget: {"keys": ["canary"]}, RemovalTarget: {"source_uri": "doc://canary"}},
+    # knowledge.legal_hold.place: one document held.
+    "targets": {list: [{"kind": "document", "value": "doc://canary"}]},
+    # erasure.speaker_preview and code.repo.remove_all: the namespaces named.
+    "namespaces": {list: ["canary"]},
+    # erasure.speaker_preview: one person, by email.
+    "identifiers": {SpeakerIdentifiersInput: {"emails": ["canary@example.com"]}},
     # namespace.restore: an empty snapshot, which restores nothing if the refusal regressed;
     # knowledge.source.worker.put: its text, one string.
     "payload": {
