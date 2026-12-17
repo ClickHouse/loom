@@ -585,7 +585,7 @@ and a slice that raised is noted as the pass's failure, which takes the supervis
 wait.
 
 The worker never deletes and never takes a source's turn lease: the governance pass
-removes the candidates (step 3 of [the pass](#the-governance-pass)), decided on each
+removes the candidates (step 4 of [the pass](#the-governance-pass)), decided on each
 document's head. A document whose head is gone is removed (the record closes, with no
 tombstone); a live head is removed only when it still carries the source's tag and, if the
 record names a document id, that id; any other is cancelled, since the sync writes a

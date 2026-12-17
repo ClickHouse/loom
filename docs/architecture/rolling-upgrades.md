@@ -7707,6 +7707,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      stored, so a rollback needs no step. `tests/unit/test_ch_params.py` and
      `tests/unit/test_context_restricted_resolution.py` check N's side, and the
      mixed-version gate does not check this rule.
+
 397. **A recording source follows Zoom's deletions** (no migration: rule 334's
      `follow_store` column and a `loom.code_index_state` row per checked source under
      `knowledge_source_store_check:`): N takes `follow_store` and `start_store_check` on
