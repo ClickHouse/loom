@@ -242,6 +242,10 @@ alerts:
     # publication lanes take what a stopped writer left once its lease ends, so only a
     # ClickHouse that refuses or does not answer keeps one owed this long for a minute.
     deliveryOldestPendingSeconds: 2
+    # Seconds the oldest task event not in ClickHouse may wait (LoomTaskEventsBehind):
+    # twice what one failed send holds it, LOOM_TASK_EVENT_SEND_LEASE_SECONDS plus the
+    # insert bound (15 + LOOM_CH_TIMEOUT_WRITE_S + 5), 2 x (30 + 80).
+    taskEventsOldestPendingSeconds: 220
     # Seconds with no delivery backlog reading from any process (LoomBacklogNotRead):
     # three LOOM_OTEL_METRICS_EXPORT_INTERVAL_S periods, 3 x 60.
     backlogNotReadSeconds: 180
