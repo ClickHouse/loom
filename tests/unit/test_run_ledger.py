@@ -1888,6 +1888,22 @@ def test_a_clients_close_after_the_servers_applies_the_default_retain(env, monke
     assert (out.already_closed, out.retain, applied) == (False, "demote", ["demote"])
 
 
+@pytest.mark.parametrize("closer", ['["idle"]', '{"by": "idle"}'])
+def test_a_closed_by_that_is_no_text_is_a_clients_close(env, closer: str) -> None:
+    """Fails when a `closed_by` an older build stored as a client sent it, a list or an
+    object, fails the close instead of reading as a client's: the stored close stands."""
+    fake, events, h = env
+    fake.one.append(
+        _run_row(status="completed", completed_at=T0, metadata=f'{{"closed_by": {closer}}}')
+    )
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(org="o", namespace="n", run_id="r1", status="failed")
+        )
+    )
+    assert (out.already_closed, out.status) == (True, "completed") and events == []
+
+
 def test_a_closed_by_the_server_never_writes_is_a_clients_close(env) -> None:
     """Fails when a `closed_by` a client stored, such as `sdk_close`, makes its run take
     another close as its first: the stored close stands."""

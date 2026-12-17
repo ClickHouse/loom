@@ -3,7 +3,7 @@
 Loom records the searches that found nothing a caller could use and groups them, once a
 day, into knowledge gaps: the questions several people asked that the namespace's memory
 and documents do not answer. An admin reads them with `knowledge.gaps.list` and on the
-Library page. The **Draft definition** action queues a private candidate from currently eligible
+Documents page. The **Draft definition** action queues a private candidate from currently eligible
 questions. An admin reviews it before publication; [definition drafts](definition-drafts.md)
 describes the claim, privacy and promotion rules.
 
@@ -237,7 +237,7 @@ the deployment's capture level when the namespace has not chosen) it answers an 
 list with `capturing` false and no build time, and the tile says recording searches is
 off. It lists what users asked, so it does not honour a read-narrowed token
 (`honours_read_scope` in `server/identity/domain/read_scope.py` refuses the
-`knowledge.gaps.` prefix). The Library page shows a gaps tile for a namespace the viewer
+`knowledge.gaps.` prefix). The Documents page shows a gaps tile for a namespace the viewer
 administers, on a deployment that records misses.
 
 `knowledge.gaps.draft` and the curator's [question walk](curator.md#the-question-walk)

@@ -310,8 +310,8 @@ _INSTEAD: dict[str, str] = {
         "locked. Don't look for another route, token or credential to unlock it yourself"
     ),
     "knowledge.draft_decide": (
-        "this needs the user: a person publishes or rejects document drafts in the "
-        f"Library. {_NO_WORKAROUND}"
+        "this needs the user: a person publishes or rejects document drafts on the "
+        f"Documents page. {_NO_WORKAROUND}"
     ),
     "memory.copy_rule.set": _COPY_RULE_PERSON,
     "memory.copy_rule.delete": _COPY_RULE_PERSON,
@@ -326,8 +326,9 @@ _INSTEAD: dict[str, str] = {
     ),
     "knowledge.source.set_retention": (
         "only a namespace admin changes a source's retention, with `loom sources retention` "
-        "(the SDK CLI), and cancels a pending deletion there or in the dashboard's Library → "
-        "Sources: tell the user, and read the retention with knowledge.source.inspect"
+        "(the SDK CLI), and cancels a pending deletion there or under Sources on the "
+        "dashboard's Documents page: tell the user, and read the retention with "
+        "knowledge.source.inspect"
     ),
     "knowledge.source.set_rules": (
         "only a person adds or removes a source's exclusion rules, in the dashboard (Privacy "

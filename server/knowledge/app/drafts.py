@@ -775,7 +775,7 @@ def dashboard_origin() -> str:
 
 
 def review_link(namespace: str, source_uri: str, draft_id: str) -> str:
-    """Where a person reviews the draft: the Library path on the host the write came in
+    """Where a person reviews the draft: the Documents page's path on the host the write came in
     on, an org host or else the public base URL (a bare path when none is set), where
     the person's dashboard session is."""
     path = drafts.review_path(namespace, source_uri, draft_id, collection=is_collection(namespace))

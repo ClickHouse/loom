@@ -31,7 +31,7 @@ the repositories their reach does not cover (`repositories_hidden`) and the coll
 they may not read (`sharing.readable`; a platform admin reads every collection). The
 preview answers titles, addresses and turns, so an org admin who names a namespace outside
 that view is refused with the words of a missing grant, "Previewing an erasure needs admin
-on {namespace}.", the same answer as for a namespace that does not exist, and `["*"]`
+on '{namespace}'.", the same answer as for a namespace that does not exist, and `["*"]`
 leaves such namespaces out. When the restricted namespaces or the repositories cannot be
 told, the view admits nothing: a named namespace the caller is not admin of is refused,
 and `["*"]` answers "cannot preview {org}: namespace classification unavailable". The

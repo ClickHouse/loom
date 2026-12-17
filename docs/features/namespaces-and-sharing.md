@@ -195,13 +195,13 @@ the [tokens and grants guide](../guides/tokens-and-grants.md).
 A memory stays in the namespace it was written in. These are the ways to put it, or a
 document, in front of more agents:
 
-| To                                       | In the dashboard                                                    | Operation                                        | Reviewed                                                                                                                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Share a memory in this namespace         | the memory drawer's **Share with every agent here**                 | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
-| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                       | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
-| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                    | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
-| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page           | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
-| Share documents                          | a collection's **Share** in the [Library](dashboard.md#the-library) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
+| To                                       | In the dashboard                                                | Operation                                        | Reviewed                                                                                                                                                                                        |
+| ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
+| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
+| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
+| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
+| Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
 
 **Propose to namespace…** lists the memory namespaces you can write, other than the
 memory's own: a repository and a collection take no proposals. The proposal keeps the key
@@ -730,7 +730,7 @@ member's own namespace starts with the team's standing rules without asking for 
   the creator, so its row offers no action. A session that runs in the namespace itself
   reads all of it, taken up or not. A visit also takes up a collection the caller
   reaches with no grant of their own (through an ancestor collection's grant, a group's
-  or the org's): **Take it up** on the collection in the Library records one. A grant
+  or the org's): the collection's **Take it up** on the Documents page records one. A grant
   someone sent counts only once the caller visited after it.
 - **How many.** The first three, in the search's order (a scoped token's namespace
   order, otherwise by name), that have a guide or a pinned row. One the pack read and
@@ -1965,6 +1965,14 @@ leave out a coding-agent plugin's reads of a repository's test cost row (key `re
 command conventions row (key `repo:<id>/command-flags/shell`) and command cost row (key
 `repo:<id>/command-cost/shell`), which its prompt hook sends under the session's agent;
 the ladder below counts them, as rows the ledger records under the agent.
+A search, get or pack across agents is filed under `*`, or `-` when it names no agent (the SDKs'
+`Agent` searches every agent's rows, and MCP's cross-agent reads are filed under `*`), so the
+agent's calls do not hold it. `writes_never_read` alone adds to the agent's reads the ones made in
+the namespace by the subjects the agent called under: at most eight of them, the first by name, and
+with authentication off, where no subject is recorded, the reads that carry none. No other rule
+and no count in `usage` includes them. When they cannot be read, `skipped` names
+`every_agent_reads` and `writes_never_read` is not told. The agent `*` or `-` holds those rows as
+its own.
 `context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 A call carries a hint only for a namespace the role gate checked or the namespace its handler admitted the caller

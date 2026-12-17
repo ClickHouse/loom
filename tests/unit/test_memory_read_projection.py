@@ -63,6 +63,7 @@ _REVIEW_FIELDS = {
 _NOT_ON_A_PLAIN_READ = {
     "canonical_key",
     "resolved_from",
+    "next",
     "coverage",
     "instruction_refs",
     "events",

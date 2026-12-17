@@ -91,10 +91,10 @@ async function library(page: Page, state: "open" | "outdated"): Promise<Record<s
 
 test("the Has draft filter leads to the review, and a person publishes the text read", async ({ page }) => {
   const decided = await library(page, "open");
-  await page.goto("/library");
+  await page.goto("/documents");
   await page.getByRole("button", { name: "Has draft" }).first().click();
   await expect(page.getByText("Draft waiting").first()).toBeVisible();
-  await page.goto(`/library?doc=${encodeURIComponent(URI)}&draft=${DRAFT_ID}`);
+  await page.goto(`/documents?doc=${encodeURIComponent(URI)}&draft=${DRAFT_ID}`);
   const review = page.getByRole("dialog", { name: `Draft of ${URI}` });
   await expect(review.getByText("Point the deploy step at the new script")).toBeVisible();
   await expect(review.getByRole("heading", { name: "Published revision 4" })).toBeVisible();
@@ -119,7 +119,7 @@ test("the Has draft filter leads to the review, and a person publishes the text 
 
 test("a person rejects a draft with a note", async ({ page }) => {
   const decided = await library(page, "open");
-  await page.goto(`/library?doc=${encodeURIComponent(URI)}&draft=${DRAFT_ID}`);
+  await page.goto(`/documents?doc=${encodeURIComponent(URI)}&draft=${DRAFT_ID}`);
   const review = page.getByRole("dialog", { name: `Draft of ${URI}` });
   await review.getByRole("button", { name: "Reject" }).click();
   await expect(review.getByText("Say why the draft is rejected")).toBeVisible();
@@ -132,7 +132,7 @@ test("a person rejects a draft with a note", async ({ page }) => {
 
 test("an outdated draft offers only Reject", async ({ page }) => {
   await library(page, "outdated");
-  await page.goto(`/library?doc=${encodeURIComponent(URI)}&draft=${DRAFT_ID}`);
+  await page.goto(`/documents?doc=${encodeURIComponent(URI)}&draft=${DRAFT_ID}`);
   const review = page.getByRole("dialog", { name: `Draft of ${URI}` });
   await expect(review.getByText("Revision 5 was published after this draft was made")).toBeVisible();
   await expect(review.getByRole("button", { name: "Reject" })).toBeVisible();

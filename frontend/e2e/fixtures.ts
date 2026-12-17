@@ -2935,7 +2935,7 @@ export const ROUTES = [
   "/repositories",
   "/repositories?session=sess-e2e",
   "/flow",
-  "/library",
+  "/documents",
   "/skills",
   "/conversations",
   "/graph",
