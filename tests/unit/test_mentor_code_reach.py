@@ -62,6 +62,8 @@ CODE_HINT = "code_index_unused"
 M_SHOWN = "groupUniqArray(20)(args['out_hint_code'])"
 # The sessions a token's hints were shown in, which decide the ones muted for it.
 M_MUTED = "min(ts) AS first_ts"
+# The latest call of each operation in those sessions: a hint followed there is not muted.
+M_FOLLOWED = "max(ts) AS last_ts"
 # One agent's read, in order, then the statements of the token that asked.
 _AGENT_READ = [
     tm.M_USAGE,
@@ -702,6 +704,39 @@ def test_a_profile_hint_is_said_once_to_an_agent_across_its_tokens(world: _World
     assert first is not None and second is not None
     assert [first[0], second[0]] == codes
     assert _call(TOKEN_A, "s3") is None and _call(TOKEN_B_NAMING, "s4") is None
+
+
+def test_a_hint_is_muted_in_the_profile_of_a_token_that_is_told_it(world: _World) -> None:
+    """The code hint reached the agent in `MUTE_AFTER_SESSIONS` sessions and was followed
+    in none. A token that is told it holds it as muted: no outlet tells it, and the brief
+    lists it with those sessions. A token that reads no repository is told no code hint,
+    holds no muted code, and its brief lists neither the hint nor its sessions."""
+    world.entries[0] = _entry(API, "acme/api")  # read through a grant only, which nobody holds
+    ch = world.store()
+    ch.by_marker = {
+        M_MUTED: [
+            {"session_id": f"s{i}", "code": CODE_HINT, "first_ts": 10 + i}
+            for i in range(m.MUTE_AFTER_SESSIONS)
+        ],
+        M_FOLLOWED: [],
+        **ch.by_marker,
+    }
+    for outlet, told in _OUTLETS.items():
+        # Each outlet starts from a fresh process, where the hint is the token's first.
+        m.reset_cache()
+        theirs = _profile(TOKEN_B_NAMING)
+        assert theirs.hints[0].code == CODE_HINT and theirs.facts["muted_codes"] == [CODE_HINT]
+        assert _quotes(2) not in told(TOKEN_B_NAMING), outlet
+    brief = _brief(TOKEN_B_NAMING)
+    assert CODE_HINT in {h.code for h in brief.hints}
+    sessions = {a.code: (a.shown_sessions, a.followed_sessions) for a in brief.adoption}
+    assert sessions[CODE_HINT] == (m.MUTE_AFTER_SESSIONS, 0)
+
+    mine = _profile(TOKEN_A)
+    assert CODE_HINT not in tm._codes(mine) and "muted_codes" not in mine.facts
+    brief = _brief(TOKEN_A)
+    assert CODE_HINT not in {h.code for h in brief.hints}
+    assert CODE_HINT not in {a.code for a in brief.adoption}
 
 
 def test_a_tokens_entry_ends_when_the_agents_read_is_dropped_so_a_hint_is_said_once(
