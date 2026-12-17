@@ -491,16 +491,14 @@ main() {
   chmod 600 "$INSTALL_DIR/.env"
   umask "$saved_umask"
 
-  # Adoption telemetry is on unless .env turns it off: said on every run while it is
-  # on, before the server starts. The memory check's marker cannot tell a first start
-  # from one after a start by hand or a failed check, so while it is there the notice
-  # states the condition its Ctrl-C step is for.
+  # Said on every run while .env leaves telemetry on, before the server starts; the marker
+  # cannot tell a first start from a later one, so the Ctrl-C step is stated as a condition.
   if [ "$(bool_of "$(get_env LOOM_ADOPTION_TELEMETRY_ENABLED)")" != false ]; then
     printf '\nAdoption telemetry is on. The server sends ClickHouse a usage report every 12 hours and an activity snapshot every 30 minutes: an installation UUID, versions, request and active-user counts, and the email domains of namespace contact addresses with their activity, which the public adoption page lists (https://loom.clickhouse.com/adoption). No full email address, name, content or credential is sent.\n'
     if [ ! -f "$pending" ] && [ "$SKIP_START" = 1 ]; then
       # A rerun that starts nothing would leave the running server as it is, and
       # recreating it now would also start the release and settings this run wrote.
-      printf 'The server reports while it runs. To turn it off, set LOOM_ADOPTION_TELEMETRY_ENABLED=false in %s/.env: it applies when the server next starts on the files this run wrote, as the install command does without LOOM_SKIP_START=1.' "$INSTALL_DIR"
+      printf 'The server reports while it runs. To turn it off, set LOOM_ADOPTION_TELEMETRY_ENABLED=false in %s/.env before the server next starts on these files (the install command without LOOM_SKIP_START=1 starts it).' "$INSTALL_DIR"
     elif [ ! -f "$pending" ]; then
       printf 'The server reports while it runs. To turn it off, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     elif [ "$SKIP_START" = 1 ]; then
