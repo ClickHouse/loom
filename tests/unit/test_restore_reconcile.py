@@ -93,17 +93,15 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`reconcile` copies the registry and the grants to their heads if it must, rebuilds
-    the registry's mirror and empties ClickHouse's grants; no Postgres or ClickHouse
-    here."""
-    from server.core import mode_steps, pg_grants, pg_registry
+    """`reconcile` copies the registry and the grants to their heads if it must and rebuilds
+    the registry's mirror; no Postgres or ClickHouse here."""
+    from server.core import mode_steps, pg_registry
 
     async def nothing(*args: Any) -> int:
         return 0
 
     monkeypatch.setattr(mode_steps, "run_once", nothing)
     monkeypatch.setattr(pg_registry, "rebuild_mirror", nothing)
-    monkeypatch.setattr(pg_grants, "empty_clickhouse", nothing)
 
 
 @pytest.fixture(autouse=True)

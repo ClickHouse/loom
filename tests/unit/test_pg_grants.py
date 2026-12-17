@@ -1,6 +1,7 @@
 """The grants' Postgres head (`server.core.pg_grants`): its schema against the ClickHouse
 table it replaces, the values a writer may store, the copy's sanitizing, the statements it
-writes, and the ClickHouse-only paths, which send what they always sent."""
+writes, the reads that bind what ClickHouse would lower or a list longer than one ClickHouse
+parameter carries, and the ClickHouse-only paths, which send what they always sent."""
 
 from __future__ import annotations
 
@@ -19,15 +20,15 @@ ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "069_namespace_grants.sql"
 
 
-def _clickhouse_columns() -> list[tuple[str, str]]:
+def _clickhouse_columns() -> list[str]:
     text = (ROOT / "schemas" / "schema.sql").read_text()
     head = "CREATE TABLE IF NOT EXISTS loom.namespace_grants\n(\n"
     body = text.split(head, 1)[1].split("\n)", 1)[0]
     out = []
     for line in body.splitlines():
-        m = re.match(r"\s*`(\w+)` (.+?)(?: DEFAULT .*)?,?$", line)
+        m = re.match(r"\s*`(\w+)` ", line)
         assert m, line
-        out.append((m.group(1), m.group(2).rstrip(",")))
+        out.append(m.group(1))
     return out
 
 
@@ -39,9 +40,7 @@ def _postgres_columns() -> list[str]:
 
 
 def test_the_head_has_the_clickhouse_columns_in_its_order() -> None:
-    clickhouse = _clickhouse_columns()
-    assert [c for c, _ in clickhouse] == _postgres_columns()
-    assert clickhouse == list(pg_grants.COLUMNS)
+    assert _clickhouse_columns() == _postgres_columns() == list(pg_grants.NAMES)
 
 
 def test_the_head_is_keyed_and_indexed_as_its_readers_read_it() -> None:
@@ -64,7 +63,6 @@ def test_a_writer_row_takes_the_clickhouse_defaults_in_whole_seconds() -> None:
     assert values["status"] == "active"
     assert values["granted_by"] == ""
     assert values["revoked_at"] is None and values["pending_role"] is None
-    assert pg_grants.as_row(values)["granted_at"] == datetime(2030, 1, 2, 3, 4, 5)
 
 
 def test_a_writer_row_refuses_what_postgres_cannot_hold() -> None:
@@ -83,7 +81,57 @@ def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
     assert "ON CONFLICT (org, namespace, subject) DO UPDATE SET" in sql
     assert "pending_role = EXCLUDED.pending_role" in sql  # a column left out takes its default
     assert "subject = EXCLUDED" not in sql
-    assert sql.endswith("version = GREATEST(g.version + 1, EXCLUDED.version)")
+    assert sql.endswith("version = GREATEST(g.version + 1, EXCLUDED.version) RETURNING subject")
+    versioned = pg_grants._UPSERT_VERSIONED
+    assert "pending_role = EXCLUDED.pending_role" in versioned
+    assert versioned.endswith(
+        "version = EXCLUDED.version WHERE g.version < EXCLUDED.version RETURNING subject"
+    )
+
+
+class _Writing:
+    """A `grant_cache.writing` transaction: its connection answers each row's upsert with
+    the subject when it landed, None when a newer row stood."""
+
+    def __init__(self, stored: dict[str, int]) -> None:
+        self.stored = stored  # subject -> version
+        self.conn = self
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+        self.changes: list[tuple[str, list[str]]] = []
+
+    async def fetchval(self, sql: str, *args: Any) -> str | None:
+        self.sent.append((sql, args))
+        subject = args[pg_grants._WRITTEN.index("subject")]
+        if sql == pg_grants._UPSERT_VERSIONED and self.stored.get(subject, -1) >= args[-1]:
+            return None
+        return str(subject)
+
+    def changing(self, org: str, subjects: list[str]) -> None:
+        self.changes.append((org, subjects))
+
+
+async def test_a_versioned_write_keeps_its_version_and_yields_to_a_newer_row() -> None:
+    # An import's grant versioned at its read, and a revoke written after that read.
+    w = _Writing({"a@x.io": 50, "b@x.io": 5})
+    rows = [_row(subject="a@x.io", version=10), _row(subject="b@x.io", version=10)]
+    assert await pg_grants.put(w, rows, versioned=True) == 1  # type: ignore[arg-type]
+    assert [args[-1] for _, args in w.sent] == [10, 10]
+    assert w.changes == [("acme", ["b@x.io"])]  # only the row that landed moves the maps
+
+
+async def test_a_write_lets_postgres_version_each_row() -> None:
+    w = _Writing({"a@x.io": 50})
+    assert await pg_grants.put(w, [_row(subject="a@x.io", version=10)]) == 1  # type: ignore[arg-type]
+    ((sql, args),) = w.sent
+    assert sql == pg_grants._UPSERT and len(args) == len(pg_grants._WRITTEN)
+
+
+async def test_a_versioned_write_refuses_a_version_postgres_cannot_hold_before_any_row() -> None:
+    w = _Writing({})
+    rows = [_row(subject="a@x.io", version=1), _row(subject="b@x.io", version=2**63)]
+    with pytest.raises(ValidationError, match="version"):
+        await pg_grants.put(w, rows, versioned=True)  # type: ignore[arg-type]
+    assert w.sent == []
 
 
 async def test_a_read_naming_text_postgres_cannot_store_matches_nothing(
@@ -94,10 +142,21 @@ async def test_a_read_naming_text_postgres_cannot_store_matches_nothing(
 
     monkeypatch.setattr(pg, "fetch", refused)
     monkeypatch.setattr(pg, "fetchval", refused)
-    assert await pg_grants.rows("SELECT 1 WHERE $1 = $1", "a\x00") == []
+    assert await pg.fetch_rows("SELECT 1 WHERE $1 = $1", "a\x00") == []
+    assert await pg.fetch_rows("SELECT 1 WHERE $1 = ANY($2)", "a", ["b", "\ud800"]) == []
     assert await pg_grants.exists("subject = $1", "\ud800") is False
     assert await pg_grants.count("subject = $1", "a\x00") == 0
     assert await pg_grants.granted_namespaces("acme", ["a\x00"]) == []
+
+
+async def test_a_read_returns_times_naive_utc(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        at = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+        return [{"granted_at": at, "revoked_at": None, "subject": "a"}]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    (row,) = await pg.fetch_rows("SELECT 1")
+    assert row == {"granted_at": datetime(2030, 1, 2, 3, 4, 5), "revoked_at": None, "subject": "a"}
 
 
 class _Conn:
@@ -142,11 +201,8 @@ class _CH:
         self.params.append(params)
         return self.pages.pop(0) if self.pages else []
 
-    async def execute(self, sql: str) -> None:
-        self.sent.append(sql)
 
-
-async def test_the_copy_pages_in_key_order_and_then_empties_clickhouse() -> None:
+async def test_the_copy_pages_in_key_order_and_leaves_clickhouse_as_it_is() -> None:
     # The page ends on a row the copy skips: its key still goes in the cursor, which jsonb
     # stores, and the next page reads past it.
     ch = _CH([[_row(subject="a"), _row(subject="b\x00")]])
@@ -155,8 +211,9 @@ async def test_the_copy_pages_in_key_order_and_then_empties_clickhouse() -> None
     assert isinstance(first.last, str) and "\x00" not in first.last
     assert (await step.page(first.last)).insert is None
     assert ch.params[-1]["sub"] == "b\x00"
-    await step.clear()
-    assert ch.sent[-1] == pg_grants.EMPTY_CLICKHOUSE
+    # The rows stay, frozen, for a copy after a Postgres restore to before this one.
+    assert step.clear is None
+    assert all(sql.startswith("SELECT") for sql in ch.sent)
 
 
 # -- ClickHouse-only: what it sends, as ever ---------------------------------------------
@@ -218,22 +275,214 @@ async def test_postgres_reads_the_live_grant_leg_of_in_use_from_the_head(
     assert "namespace_grants" not in ch.reads[0]
 
 
-@pytest.mark.parametrize("store, emptied", [("clickhouse", True), ("postgres", False)])
-async def test_a_reconcile_empties_clickhouse_grants_only_after_a_clickhouse_restore(
-    monkeypatch: pytest.MonkeyPatch, store: str, emptied: bool
+async def test_a_reconcile_runs_the_grants_copy_and_sends_clickhouse_nothing(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.cli import restore
     from server.core import mode_steps
 
-    ran: list[str] = []
+    ran: list[tuple[str, Any]] = []
 
     async def run_once(name: str, step: Any) -> None:
-        ran.append(name)
-
-    async def empty(ch: Any) -> None:
-        ran.append("emptied")
+        ran.append((name, step.clear))
 
     monkeypatch.setattr(mode_steps, "run_once", run_once)
-    monkeypatch.setattr(pg_grants, "empty_clickhouse", empty)
-    await restore._grants_head(_CH([]), store, [])  # type: ignore[arg-type]
-    assert ran == ["head_copied:namespace_grants", *(["emptied"] if emptied else [])]
+    ch = _CH([])
+    await restore._grants_head(ch, [])
+    assert ran == [("head_copied:namespace_grants", None)]
+    assert ch.sent == []
+
+
+# -- Postgres-mode reads ------------------------------------------------------------------
+
+
+class _Fetches:
+    """`pg.fetch`, recording each statement and its arguments, answering `rows`."""
+
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+        self.rows = rows or []
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def __call__(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.sent.append((sql, args))
+        return self.rows
+
+    async def fetchval(self, sql: str, *args: Any) -> int:
+        self.sent.append((sql, args))
+        return 1
+
+
+async def test_postgres_lowers_a_spelling_as_clickhouse_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse's lower() folds ASCII letters alone: Python's lower() would fold 'Å' too."""
+    from server.identity.store import grants
+
+    fetch = _Fetches()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    await grants.granted_spelling("acme", "ÅSA@X.IO")
+    await grants.stored_spellings("acme", "ns", ["ÅKE@x.io"])
+    (spelled_sql, spelled), (stored_sql, stored) = fetch.sent
+    assert 'lower(subject) = lower($2::text COLLATE "C")' in spelled_sql
+    assert spelled == ("acme", "ÅSA@X.IO")
+    assert 'ANY(SELECT lower(s COLLATE "C") FROM unnest($3::text[]) AS s)' in stored_sql
+    assert stored == ("acme", "ns", ["ÅKE@x.io"])
+
+
+async def test_an_unstorable_spelling_leaves_out_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An excluded spelling no row can hold excludes nothing: the read still runs."""
+    from server.identity.store import grants
+
+    fetch = _Fetches()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchval", fetch.fetchval)
+    assert await grants.held_by_another("acme", "ns", ["Ann@x.io", "a\x00"]) is True
+    assert await grants.count_active_admins("acme", "ns", excluding=["\ud800", "Bob"]) == 1
+    assert [args[2] for _, args in fetch.sent] == [["ann@x.io"], ["bob"]]
+
+
+@pytest.mark.claim_cap  # the grant map's own read, not the suite's empty one
+async def test_a_one_spelling_subject_reads_its_grant_map_from_postgres_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import ch, grant_cache
+
+    def no_clickhouse() -> Any:
+        raise AssertionError("a ClickHouse read for a subject with no ties")
+
+    fetch = _Fetches([{"namespace": "ns", "rank": 2}])
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(ch, "get_client", no_clickhouse)
+    for subject in ("agent:bot", "sa:ci", "group:eng", "*"):
+        found = await grant_cache._read("acme", subject)
+        assert found.ranks == {"ns": 2} and found.held == (subject,)
+        assert found.spellings == frozenset([subject])
+        assert fetch.sent[-1][1] == ("acme", [subject], [])
+
+
+class _Spellings:
+    """ClickHouse, answering the person map of the spellings each statement binds."""
+
+    def __init__(self) -> None:
+        self.bound: list[list[str]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.bound.append(params["spellings"])
+        return [{"spelling": s, "person": "person:" + s} for s in params["spellings"]]
+
+
+async def test_the_people_read_binds_its_spellings_a_chunk_a_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace that thousands were ever granted: no statement's parameter passes the
+    field ClickHouse takes (`ch_params`)."""
+    from server.core import ch_params
+    from server.identity.store import grants
+
+    subjects = [f"user{i:05}@example.com" for i in range(6000)] + ["agent:bot"]
+    monkeypatch.setattr(pg, "fetch", _Fetches([{"subject": s} for s in subjects]))
+    ch = _Spellings()
+    found, persons = await grants._persons("acme", ["ns"], ch)  # type: ignore[arg-type]
+    assert len(ch.bound) > 1
+    assert all(ch_params.fits(chunk) for chunk in ch.bound)
+    assert sorted(s for chunk in ch.bound for s in chunk) == sorted(subjects[:-1])
+    assert persons[0] == "person:user00000@example.com" and persons[-1] == "agent:bot"
+
+
+async def test_the_membership_visits_bind_no_namespace_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.identity.app import namespace_membership
+
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class Visits:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append((sql, params))
+            return []
+
+    at = datetime(2030, 1, 1)
+    rows = [
+        {"namespace": f"ns{i}", "joined_at": at, "granted_by": "b", "subject": "a"}
+        for i in range(3)
+    ]
+    monkeypatch.setattr(pg, "fetch", _Fetches(rows))
+    found = await namespace_membership._pg_membership_rows(Visits(), "acme", ["a", "A"])
+    ((sql, params),) = sent
+    assert params == {"org": "acme", "visitors": ["a", "A"]}
+    assert "namespace IN" not in sql
+    assert [r["is_new"] for r in found] == [1, 1, 1]
+
+
+async def test_the_token_list_binds_its_admin_namespaces_a_chunk_a_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A maintainer of many branches: each statement binds what one parameter carries, and
+    the newest 200 of all their rows come back once each."""
+    from server.core import ch, ch_params
+    from server.identity.app import me_service_accounts
+
+    admin_ns = [f"repo-with-a-long-name/branch-{i:05}" for i in range(4000)]
+    bound: list[list[str]] = []
+
+    class Tokens:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert "arrayJoin({admin_ns:Array(String)})" in sql
+            bound.append(params["admin_ns"])
+            # The caller's own token comes back from every statement.
+            own = {"sa_subject": "sa:own", "created_at": datetime(2030, 1, 1)}
+            return [own] + [
+                {"sa_subject": "sa:" + ns, "created_at": datetime(2029, 1, 1)}
+                for ns in params["admin_ns"][:150]
+            ]
+
+    async def granted(org: str, subjects: Any, where: str) -> list[str]:
+        return admin_ns
+
+    monkeypatch.setattr(pg_grants, "granted_namespaces", granted)
+    monkeypatch.setattr(ch, "get_client", lambda: Tokens())
+    rows = await me_service_accounts._listed_by_admin_ns("acme", ["ann@x.io"])
+    assert len(bound) > 1 and all(ch_params.fits(chunk) for chunk in bound)
+    assert len(rows) == 200 and rows[0]["sa_subject"] == "sa:own"
+    assert len({r["sa_subject"] for r in rows}) == 200
+
+
+class _Mutations:
+    """ClickHouse under an erasure step: the count each step sends, and its delete."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, int]:
+        self.sent.append((" ".join(sql.split()), params))
+        return {"n": 0}
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_user_erasure_deletes_the_frozen_clickhouse_rows_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    from server.erasure.store import steps_principals
+
+    deleted: list[tuple[str, str]] = []
+
+    async def delete_subject(org: str, subject: str) -> int:
+        deleted.append((org, subject))
+        return 3
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_grants, "delete_subject", delete_subject)
+    ch = _Mutations()
+    n = await steps_principals.delete_grant_rows_of_user("acme", "u1", ch=ch)  # type: ignore[arg-type]
+    ((sql, params),) = ch.sent
+    assert params == {"org": "acme", "p": "user:u1"}
+    if postgres:
+        assert (n, deleted) == (3, [("acme", "user:u1")])
+        assert "AND (subject = {p:String} OR granted_by = {p:String})" in sql
+    else:
+        assert (n, deleted) == (0, [])
+        assert sql.endswith("WHERE org = {org:String} AND subject = {p:String}")

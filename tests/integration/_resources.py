@@ -253,7 +253,7 @@ async def stored_grants(ch: Any, org: str) -> list[dict[str, Any]]:
 
     if pg.enabled():
         columns = ", ".join(pg_grants.NAMES)
-        return await pg_grants.rows(f"SELECT {columns} FROM {pg_grants.TABLE} WHERE org = $1", org)
+        return await pg.fetch_rows(f"SELECT {columns} FROM {pg_grants.TABLE} WHERE org = $1", org)
     sql = (
         "SELECT * FROM loom.namespace_grants FINAL WHERE org = {org:String}"
         " SETTINGS select_sequential_consistency = 1"

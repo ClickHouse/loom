@@ -372,7 +372,7 @@ async def _reconcile(
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
     await _rebuild_namespaces_mirror(ch, steps)
-    await _grants_head(ch, store, steps)
+    await _grants_head(ch, steps)
     if store == "clickhouse":
         # No rows: a revision held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
@@ -447,17 +447,16 @@ async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
     print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
 
 
-async def _grants_head(ch: Any, store: Restored, steps: list[StepTime]) -> None:
+async def _grants_head(ch: Any, steps: list[StepTime]) -> None:
     """The grants' head is the authority whichever store went back. A Postgres restored to
-    before the head's copy copies it first; a ClickHouse restored to before the copy holds
-    rows the head has since changed, which go again."""
+    before the head's copy ended copies again the ClickHouse rows that copy left, frozen;
+    nothing reads those rows but the copy, so a ClickHouse restore leaves them as it finds
+    them."""
     from server.boot import COPY_GRANTS
     from server.core import mode_steps, pg_grants
 
     with _timed(steps, "grants_head"):
         await mode_steps.run_once(COPY_GRANTS, pg_grants.copy_step(ch))
-        if store == "clickhouse":
-            await pg_grants.empty_clickhouse(ch)
 
 
 async def _erasures(

@@ -1,13 +1,17 @@
 """Namespace grants under the Postgres authority: `loom.namespace_grants` is a Postgres
 head. The first boot of this build copies the ClickHouse table of the same name into it and
-then empties that table, which no Postgres-mode statement reads again (rolling-upgrades rule
-375 in docs/architecture/rolling-upgrades.md).
+leaves the ClickHouse rows frozen: no Postgres-mode statement reads or writes them but the
+copy, run again after a Postgres restore to before it ended, and a user erasure, which
+deletes the user's rows there too (rolling-upgrades rule 375 in
+docs/architecture/rolling-upgrades.md).
 
 Every write is one `grant_cache.writing` transaction: the rows, each versioned by Postgres
 under its row lock above the row it replaces, then the org's `grants` generation and its
 policy, so every process drops the grant maps the write made stale and a memory write
 admitted under the old grants starts over. A row is written whole, as an insert replaces it
-in ClickHouse: a column it leaves out takes the table's default.
+in ClickHouse: a column it leaves out takes the table's default. A writer that versions its
+rows below now, so that a change made after its read outranks them, writes them at their own
+versions instead (`write_versioned`).
 
 The SQL fragments of `server.core.grant_sql` read the same here but for the ones spelled
 below (`RANK`, `rank_sql`): `LIVE_GRANT` is plain SQL. ClickHouse-only deployments never
@@ -30,23 +34,22 @@ log = logging.getLogger(__name__)
 
 TABLE = "loom.namespace_grants"
 
-# Every column of the ClickHouse table, in its order, with its ClickHouse type. The Postgres
-# table has the same columns (tests/unit/test_pg_grants.py checks both).
-COLUMNS: tuple[tuple[str, str], ...] = (
-    ("org", "LowCardinality(String)"),
-    ("namespace", "LowCardinality(String)"),
-    ("subject", "String"),
-    ("role", "LowCardinality(String)"),
-    ("granted_at", "DateTime"),
-    ("granted_by", "String"),
-    ("revoked_at", "Nullable(DateTime)"),
-    ("version", "UInt64"),
-    ("status", "LowCardinality(String)"),
-    ("pending_role", "LowCardinality(Nullable(String))"),
-    ("pending_since", "Nullable(DateTime)"),
+# Every column of the ClickHouse table, in its order; the Postgres table has the same ones
+# (tests/unit/test_pg_grants.py checks both).
+NAMES = (
+    "org",
+    "namespace",
+    "subject",
+    "role",
+    "granted_at",
+    "granted_by",
+    "revoked_at",
+    "version",
+    "status",
+    "pending_role",
+    "pending_since",
 )
-NAMES = tuple(c for c, _ in COLUMNS)
-# The columns a writer sets: Postgres sets `version`.
+# The columns a writer sets; Postgres sets `version` but for a versioned write.
 _WRITTEN = tuple(c for c in NAMES if c != "version")
 _TIMES = frozenset({"granted_at", "revoked_at", "pending_since"})
 _KEY = ("org", "namespace", "subject")
@@ -112,29 +115,12 @@ def utc(value: datetime) -> datetime:
     return aware.astimezone(UTC).replace(microsecond=0)
 
 
-def as_row(record: Mapping[str, Any]) -> dict[str, Any]:
-    """A head row as a ClickHouse read returns it: times naive UTC."""
-    out = dict(record)
-    for column, value in out.items():
-        if isinstance(value, datetime):
-            out[column] = value.astimezone(UTC).replace(tzinfo=None)
-    return out
-
-
 # -- reads --------------------------------------------------------------------------------
 
 
-async def rows(sql: str, *args: Any) -> list[dict[str, Any]]:
-    """The rows of `sql`, a statement on the head, as a ClickHouse read returns them. Each
-    caller's predicate matches rows on its arguments, so an argument holding text Postgres
-    cannot store, which no row holds (`head_values`), matches none."""
-    if pg.unstorable(args):
-        return []
-    return [as_row(r) for r in await pg.fetch(sql, *args)]
-
-
 async def exists(where: str, *args: Any) -> bool:
-    """Whether a head row matches `where` (its arguments `$1`...), as `rows` reads it."""
+    """Whether a head row matches `where` (its arguments `$1`...), its arguments read as
+    `pg.fetch_rows` reads them."""
     if pg.unstorable(args):
         return False
     sql = f"SELECT EXISTS (SELECT 1 FROM loom.namespace_grants WHERE {where})"
@@ -142,7 +128,7 @@ async def exists(where: str, *args: Any) -> bool:
 
 
 async def count(where: str, *args: Any) -> int:
-    """How many head rows match `where`, as `rows` reads it."""
+    """How many head rows match `where`, its arguments read as `pg.fetch_rows` reads them."""
     if pg.unstorable(args):
         return 0
     sql = f"SELECT count(*) FROM loom.namespace_grants WHERE {where}"
@@ -153,7 +139,7 @@ async def granted_namespaces(org: str, subjects: Sequence[str], where: str = "tr
     """The namespaces of `org` where one of `subjects`, in any case, holds a row matching
     `where` (a predicate with no arguments of its own), in name order. Both sides fold
     ASCII letters alone, as ClickHouse's lower() does."""
-    found = await rows(
+    found = await pg.fetch_rows(
         "SELECT DISTINCT namespace FROM loom.namespace_grants WHERE org = $1"
         ' AND lower(subject) = ANY(SELECT lower(s COLLATE "C") FROM unnest($2::text[]) AS s)'
         f" AND ({where}) ORDER BY namespace",
@@ -166,31 +152,76 @@ async def granted_namespaces(org: str, subjects: Sequence[str], where: str = "tr
 # -- writes -------------------------------------------------------------------------------
 
 _VALUES = ", ".join(f"${i}" for i in range(1, len(_WRITTEN) + 1))
+_VERSION_ARG = f"${len(_WRITTEN) + 1}"
+_INSERT = f"INSERT INTO loom.namespace_grants AS g ({', '.join(_WRITTEN)}, version) VALUES "
+_REPLACE = "ON CONFLICT (org, namespace, subject) DO UPDATE SET " + ", ".join(
+    f"{c} = EXCLUDED.{c}" for c in _WRITTEN if c not in _KEY
+)
 _UPSERT = (
-    f"INSERT INTO loom.namespace_grants AS g ({', '.join(_WRITTEN)}, version) "
-    f"VALUES ({_VALUES}, {_NOW_NS}) "
-    "ON CONFLICT (org, namespace, subject) DO UPDATE SET "
-    + ", ".join(f"{c} = EXCLUDED.{c}" for c in _WRITTEN if c not in _KEY)
-    + ", version = GREATEST(g.version + 1, EXCLUDED.version)"
+    f"{_INSERT}({_VALUES}, {_NOW_NS}) {_REPLACE}, "
+    "version = GREATEST(g.version + 1, EXCLUDED.version) RETURNING subject"
+)
+# A row at the version its writer gave it, over a stored row of a lower version only, as
+# ReplacingMergeTree keeps the highest; no row comes back when the stored one is newer.
+_UPSERT_VERSIONED = (
+    f"{_INSERT}({_VALUES}, {_VERSION_ARG}) {_REPLACE}, version = EXCLUDED.version "
+    "WHERE g.version < EXCLUDED.version RETURNING subject"
+)
+# The copy's: a row already in the head is left as it is.
+_COPY = (
+    f"{_INSERT}({_VALUES}, {_VERSION_ARG}) "
+    "ON CONFLICT (org, namespace, subject) DO NOTHING RETURNING subject"
 )
 
 
-async def put(w: grant_cache.Writing, rows: Sequence[Mapping[str, Any]]) -> None:
-    """Write `rows` whole in the `writing` transaction `w`, in key order (the lock order),
-    each recording its change: the last write of a row under its lock wins."""
-    heads = sorted((head_values(r) for r in rows), key=lambda h: tuple(h[c] for c in _KEY))
-    for head in heads:
-        await w.conn.execute(_UPSERT, *head.values())
-    for org in sorted({h["org"] for h in heads}):
-        w.changing(org, [h["subject"] for h in heads if h["org"] == org])
+async def put(
+    w: grant_cache.Writing, grants: Sequence[Mapping[str, Any]], *, versioned: bool = False
+) -> int:
+    """Write `grants` whole in the `writing` transaction `w`, in key order (the lock order),
+    each recording its change; how many it wrote. Postgres versions each above the row it
+    replaces, so the last write of a row under its lock wins; with `versioned` each keeps
+    its own `version` and replaces only a row of a lower one."""
+    # Every row checked before the first is sent.
+    heads = sorted(
+        ((head_values(g), _version(g) if versioned else None) for g in grants),
+        key=lambda pair: tuple(pair[0][c] for c in _KEY),
+    )
+    written: dict[str, list[str]] = {}
+    for head, version in heads:
+        if version is None:
+            landed = await w.conn.fetchval(_UPSERT, *head.values())
+        else:
+            landed = await w.conn.fetchval(_UPSERT_VERSIONED, *head.values(), version)
+        if landed is not None:
+            written.setdefault(head["org"], []).append(head["subject"])
+    for org in sorted(written):
+        w.changing(org, written[org])
+    return sum(len(subjects) for subjects in written.values())
 
 
-async def write(rows: Sequence[Mapping[str, Any]]) -> None:
+async def write(grants: Sequence[Mapping[str, Any]]) -> None:
     """Write grant rows whole, in one transaction that moves each org's grants generation."""
-    if not rows:
+    if not grants:
         return
     async with grant_cache.writing() as w:
-        await put(w, rows)
+        await put(w, grants)
+
+
+async def write_versioned(grants: Sequence[Mapping[str, Any]]) -> int:
+    """`write` for a writer that versions a row below now, so that a change made after its
+    read outranks it, as it does in ClickHouse: each row at its own `version`, over a stored
+    row of a lower one only. How many it wrote."""
+    if not grants:
+        return 0
+    async with grant_cache.writing() as w:
+        return await put(w, grants, versioned=True)
+
+
+def _version(grant: Mapping[str, Any]) -> int:
+    version = int(grant.get("version") or 0)
+    if not 0 <= version <= _VERSION_MAX:
+        raise ValidationError(f"grant version {version} is past what Postgres stores")
+    return version
 
 
 async def delete_subject(org: str, subject: str) -> int:
@@ -212,15 +243,15 @@ async def delete_subject(org: str, subject: str) -> int:
 # -- the boot's copy ----------------------------------------------------------------------
 
 _COPY_PAGE = 1000  # not a setting: rows a page of the copy reads and inserts
-EMPTY_CLICKHOUSE = "TRUNCATE TABLE loom.namespace_grants SYNC SETTINGS max_table_size_to_drop = 0"
 
 
 def copy_step(ch: Any) -> mode_steps.Step:
     """The one-time step that copies ClickHouse's grant rows into the head, revoked and
-    pending ones too, a page at a time in key order (`server.core.mode_steps`), at the
-    first boot of this build, and then empties the ClickHouse table: nothing reads it under
-    Postgres, and a row left there would keep a user an erasure took off the head. A row
-    already copied is left as it is."""
+    pending ones too, a page at a time in key order (`server.core.mode_steps`), at the first
+    boot of this build. A row already copied is left as it is. The ClickHouse rows stay,
+    frozen, so that a Postgres restored to before the copy ended, whose record of it is
+    gone, copies them again (`loom reconcile`); a user erasure deletes its user's rows there
+    as it does in the head (`steps_principals.delete_grant_rows_of_user`)."""
 
     async def page(after: Any) -> mode_steps.Page:
         # The cursor holds the key as JSON text, escaped: a jsonb value holds no NUL, and
@@ -241,16 +272,7 @@ def copy_step(ch: Any) -> mode_steps.Step:
 
         return mode_steps.Page(insert, last)
 
-    async def clear() -> None:
-        await empty_clickhouse(ch)
-
-    return mode_steps.Step(page, clear)
-
-
-async def empty_clickhouse(ch: Any) -> None:
-    """Empty the ClickHouse table, whose rows the head holds: after the copy, and after a
-    restore of ClickHouse brings rows back."""
-    await ch.execute(EMPTY_CLICKHOUSE)
+    return mode_steps.Step(page)
 
 
 async def _copy_page(conn: Any, found: list[dict[str, Any]]) -> int:
@@ -261,25 +283,15 @@ async def _copy_page(conn: Any, found: list[dict[str, Any]]) -> int:
             # The access it gave is lost: closed.
             log.warning("the grant copy skips %s: Postgres cannot store its key", log_value(where))
             continue
-        version = int(source.get("version") or 0)
-        if version > _VERSION_MAX:
-            raise ValidationError(
-                f"loom.namespace_grants {where}: version {version} is past what Postgres stores"
-            )
         clean = {c: source.get(c) for c in _WRITTEN}
         if pg.unstorable(clean["granted_by"]):
             clean["granted_by"] = ""
             log.warning("the grant copy stored %s with no issuer", log_value(where))
         try:
             head = head_values(clean)
+            version = _version(source)
         except ValidationError as e:
             raise ValidationError(f"loom.namespace_grants {where}: {caller_text(e)}") from e
-        got = await conn.fetchval(
-            f"INSERT INTO loom.namespace_grants ({', '.join(_WRITTEN)}, version) "
-            f"VALUES ({_VALUES}, ${len(_WRITTEN) + 1}) "
-            "ON CONFLICT (org, namespace, subject) DO NOTHING RETURNING subject",
-            *head.values(),
-            version,
-        )
+        got = await conn.fetchval(_COPY, *head.values(), version)
         copied += got is not None
     return copied

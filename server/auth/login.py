@@ -38,7 +38,7 @@ from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.claim_codes import UNCLAIMED_SQL, is_unclaimed
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password, verify_password_off_loop
-from server.core import pg, pg_grants, pg_mirrors, pg_registry
+from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 
@@ -320,7 +320,7 @@ async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[
 
         subjects = [s.lower() for s in await subject_aliases(org, subject, ch=ch)]
         if pg.enabled():
-            rows = await pg_grants.rows(_PG_RESTRICTED_GRANTS, org, subjects)
+            rows = await pg.fetch_rows(_PG_RESTRICTED_GRANTS, org, subjects)
         else:
             # LIVE_GRANT's columns are the grant row's: the namespaces side selects none of
             # them.

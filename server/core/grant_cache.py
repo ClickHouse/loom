@@ -576,24 +576,24 @@ async def _read(org: str, subject: str) -> GrantMap:
     revocations that cap, never a grant that admits. One row: the
     namespaces' ranks, and every spelling read, for `invalidate`. Under
     Postgres the ties are read in ClickHouse, beside `loom.sso_links`, and the
-    ranks from the grants' head."""
+    ranks from the grants' head; a subject of one spelling (an agent, a service
+    account, a group) has no ties to read."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
-    params = {"org": org, "sub": subject, "human": has_aliases(subject)}
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await get_client().query_one(
-            _TIES_ONLY if pg.enabled() else _TIES_AND_RANKS, params=params
-        )
-    row = row or {}
+    human = has_aliases(subject)
     if pg.enabled():
-        held = [str(s) for s in row.get("held") or [subject]]
-        capping = [str(s) for s in row.get("capping") or []]
+        held, capping = await _ties(org, subject) if human else ([subject], [])
         return GrantMap(
             ranks=await _ranks_in_postgres(org, held, capping),
             spellings=frozenset([*held, *capping]),
             held=tuple(held),
         )
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await get_client().query_one(
+            _TIES_AND_RANKS, params={"org": org, "sub": subject, "human": human}
+        )
+    row = row or {}
     return GrantMap(
         ranks={str(ns): int(rank) for ns, rank in row.get("grants") or []},
         spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
@@ -601,12 +601,26 @@ async def _read(org: str, subject: str) -> GrantMap:
     )
 
 
+async def _ties(org: str, subject: str) -> tuple[list[str], list[str]]:
+    """The spellings that tie to a person's `subject`, from ClickHouse: those that set its
+    rank, `subject` first, and those that only cap it."""
+    from server.core.ch import get_client, own_write_reads
+
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await get_client().query_one(
+            _TIES_ONLY, params={"org": org, "sub": subject, "human": True}
+        )
+    row = row or {}
+    held = [str(s) for s in row.get("held") or [subject]]
+    return held, [str(s) for s in row.get("capping") or []]
+
+
 async def _ranks_in_postgres(org: str, held: list[str], capping: list[str]) -> dict[str, int]:
     """The highest live rank per namespace that a `held` spelling's rows give, and 0 where
     only a `capping` spelling's rows, or no live one, name the subject."""
-    from server.core import pg_grants
+    from server.core import pg, pg_grants
 
-    rows = await pg_grants.rows(
+    rows = await pg.fetch_rows(
         "SELECT namespace, max(CASE WHEN "
         f"{LIVE_GRANT} AND lower(subject) = ANY($2::text[]) THEN {pg_grants.RANK} ELSE 0 END)"
         " AS rank FROM loom.namespace_grants WHERE org = $1"

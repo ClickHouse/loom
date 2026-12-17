@@ -10,7 +10,7 @@ from typing import Any
 
 from server.auth import identity_index
 from server.auth.grant_claims import account_change
-from server.core import grant_cache, org_quota, pg, pg_grants, pg_registry
+from server.core import grant_cache, org_quota, pg, pg_registry
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
@@ -65,7 +65,7 @@ async def handle_namespace_snapshot(
     # Live grants only: the payload row has no status, and a restore writes
     # each one active, so a pending join request would come back as a grant.
     if pg.enabled():
-        grant_rows = await pg_grants.rows(
+        grant_rows = await pg.fetch_rows(
             "SELECT subject, role, granted_by FROM loom.namespace_grants"
             f" WHERE org = $1 AND namespace = $2 AND {LIVE_GRANT}",
             input.org,

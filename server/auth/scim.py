@@ -635,25 +635,19 @@ async def _orgs_beyond(subject: str, orgs: set[str]) -> list[str]:
             return []
         rows = await pg.fetch(_PG_ORGS_BEYOND, subject, sorted(orgs))
         return [str(r["org"]) for r in rows]
-    # `orgs` are the ones left out, so the scope is declared, not read from them.
-    with pg_registry.patching(
-        ("org", "owner_email", "active"), "owner_email = $2 AND active", subject
-    ) as patch:
-        params: dict[str, Any] = {"s": subject, "orgs": sorted(orgs)}
-        source = await patch.source(params)
-        rows = await get_client().query_all(
-            f"""
-            SELECT DISTINCT org FROM (
-                SELECT org FROM {source} WHERE owner_email = {{s:String}} AND active = 1
-                UNION ALL
-                SELECT org FROM loom.namespace_grants FINAL
-                WHERE lower(subject) = lower({{s:String}}) AND {LIVE_GRANT}
-            )
-            WHERE org NOT IN {{orgs:Array(String)}}
-            ORDER BY org
-            """,
-            params=params,
+    rows = await get_client().query_all(
+        f"""
+        SELECT DISTINCT org FROM (
+            SELECT org FROM loom.namespaces FINAL WHERE owner_email = {{s:String}} AND active = 1
+            UNION ALL
+            SELECT org FROM loom.namespace_grants FINAL
+            WHERE lower(subject) = lower({{s:String}}) AND {LIVE_GRANT}
         )
+        WHERE org NOT IN {{orgs:Array(String)}}
+        ORDER BY org
+        """,
+        params={"s": subject, "orgs": sorted(orgs)},
+    )
     return [r["org"] for r in rows]
 
 

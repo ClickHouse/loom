@@ -128,9 +128,10 @@ async def erase(
 async def account_active(org: str, subjects: list[str], *, ch: _CHClient | None = None) -> bool:
     """The existing delegation standing rule, read uncached for credential checkout."""
     if pg.enabled():
-        # A spelling Postgres cannot store matches no row there.
+        # A spelling Postgres cannot store matches no row there; the others still may.
         spellings = [s.lower() for s in subjects if not pg.unstorable(s)]
-        row = await pg.fetchrow(_PG_STANDING, org, spellings)
+        found = await pg.fetch_rows(_PG_STANDING, org, spellings)
+        row = found[0] if found else None
     else:
         row = await _clickhouse_standing(org, subjects, ch)
     if row is None:

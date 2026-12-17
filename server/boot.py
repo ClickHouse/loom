@@ -506,8 +506,8 @@ def _copy_namespaces(ch: Any, unfinished: Unfinished) -> Step:
     return pg_registry.copy_step(ch)
 
 
-# The grants' rows into their Postgres head (`server.core.pg_grants`), which then empties
-# the ClickHouse table.
+# The grants' rows into their Postgres head (`server.core.pg_grants`), which leaves the
+# ClickHouse rows frozen.
 COPY_GRANTS = "head_copied:namespace_grants"
 
 

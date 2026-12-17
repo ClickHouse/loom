@@ -7259,13 +7259,18 @@ full stop covers it.
      `069_namespace_grants.sql`): under the Postgres authority N reads and writes every
      grant row in the Postgres head, each write in the transaction that moves the org's
      grants generation (rule 348). The first boot of N copies ClickHouse's rows into the
-     head once, revoked and pending ones too, and then empties the ClickHouse table; a row
-     whose subject Postgres cannot store is left out and logged, which closes the access it
-     gave. N-1 reads and writes the ClickHouse table, which N neither reads nor writes
-     there; N is part of the full stop after 1.4, so no N-1 process serves beside it. Under
-     the ClickHouse authority N reads and writes the table as N-1. A rollback is the full
-     stop's restore, which brings the ClickHouse table back as it was. The mixed-version
-     gate does not check this rule.
+     head once, revoked and pending ones too; a row whose subject Postgres cannot store is
+     left out and logged, which closes the access it gave. The ClickHouse rows stay,
+     frozen: no statement of N reads or writes them but that copy, an org's deletion and a
+     user erasure, which deletes the rows naming the user as subject or issuer there too.
+     A Postgres restored to a point before the copy ended has no record of it, and
+     `loom reconcile` (or the next boot) copies the frozen rows again, so the grants come
+     back as they were at the copy, less what an erasure deleted since; a ClickHouse
+     restore needs nothing, since nothing else reads them. N-1 reads and writes the
+     ClickHouse table; N is part of the full stop after 1.4, so no N-1 process serves
+     beside it. Under the ClickHouse authority N reads and writes the table as N-1. A
+     rollback is the full stop's restore of both stores. The mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

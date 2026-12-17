@@ -236,7 +236,7 @@ async def _grant_rows(client: Any, org: str, branches: list[str]) -> list[dict[s
     """Every subject's grant row on `branches`, of any role: a branch where a
     maintainer was lowered holds a non-admin row for them."""
     if pg.enabled():
-        return await pg_grants.rows(
+        return await pg.fetch_rows(
             f"SELECT {_PG_COLUMNS} FROM loom.namespace_grants "
             "WHERE org = $1 AND namespace = ANY($2::text[])",
             org,
@@ -279,7 +279,7 @@ _PG_COLUMNS = "namespace, subject, role, status, revoked_at, granted_at, granted
 async def _grant_row(client: Any, org: str, ns: str, subject: str) -> dict[str, Any] | None:
     """One grant row, read now."""
     if pg.enabled():
-        found = await pg_grants.rows(
+        found = await pg.fetch_rows(
             f"SELECT {_PG_COLUMNS} FROM loom.namespace_grants "
             "WHERE org = $1 AND namespace = $2 AND subject = $3",
             org,
@@ -526,7 +526,9 @@ async def _write_subject(
             if write is not None:
                 wanted.append(write)
         if wanted and pg.enabled():
-            await pg_grants.write(wanted)
+            # At their own versions, as ClickHouse keeps them: a stray's revoke stays older
+            # than a grant made after the plan's read (`_revoke_row`).
+            await pg_grants.write_versioned(wanted)
         elif wanted:
             try:
                 await client.insert(
@@ -936,7 +938,7 @@ async def holds_own_admin(client: Any, org: str, namespace: str, subject: str) -
     spellings = lowered(await subject_aliases(org, subject))
     # The live admin rows, as the gate counts them.
     if pg.enabled():
-        rows = await pg_grants.rows(
+        rows = await pg.fetch_rows(
             "SELECT subject, granted_by FROM loom.namespace_grants WHERE org = $1"
             " AND namespace = $2 AND lower(subject) = ANY($3::text[]) AND role = 'admin'"
             f" AND {LIVE_GRANT}",

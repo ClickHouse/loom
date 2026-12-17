@@ -22,7 +22,7 @@ from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
-from server.core import pg, pg_grants, pg_registry
+from server.core import pg, pg_registry
 from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -129,7 +129,7 @@ async def _caller_grants(org: str, subject: str, names: list[str]) -> dict[str, 
 
     subs = await subject_aliases(org, subject)
     if pg.enabled():
-        rows = await pg_grants.rows(
+        rows = await pg.fetch_rows(
             "SELECT namespace, role, status, coalesce(pending_role, '') AS pending_role"
             " FROM loom.namespace_grants WHERE org = $1 AND subject = ANY($2)"
             " AND namespace = ANY($3) AND revoked_at IS NULL",

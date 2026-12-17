@@ -7,7 +7,7 @@ from typing import Any
 
 from server.auth.context import current_auth, restricted_namespaces_hidden_from
 from server.auth.login import platform_roles
-from server.core import pg, pg_grants, pg_mirrors
+from server.core import pg, pg_mirrors
 from server.core.ch import CHClient, get_client
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
@@ -114,21 +114,21 @@ async def _pg_page(
     everyone = _pg_memberships(where)
     humans = "" if input.include_service_accounts else _PG_HUMANS
     narrowed = (input.org, hidden, input.namespace or "")
-    picked = await pg_grants.rows(
+    picked = await pg.fetch_rows(
         f"SELECT DISTINCT subject FROM ({everyone}) AS m WHERE subject > $4{humans}"
         " ORDER BY subject LIMIT $5",
         *narrowed,
         after,
         input.limit + 1,
     )
-    counted = await pg_grants.rows(
+    counted = await pg.fetch_rows(
         f"SELECT count(DISTINCT subject) AS n FROM ({everyone}) AS m WHERE true{humans}",
         *narrowed,
     )
     page = [str(r["subject"]) for r in picked[: input.limit]]
     rows: list[dict[str, Any]] = []
     if page:
-        rows = await pg_grants.rows(
+        rows = await pg.fetch_rows(
             _pg_memberships(where + " AND subject = ANY($4::text[])"), *narrowed, page
         )
     return picked, int(counted[0]["n"]) if counted else 0, rows

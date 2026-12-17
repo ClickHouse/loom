@@ -1699,7 +1699,7 @@ PG_IN_USE_TABLES = (
 
 
 # The Postgres heads of state tables (`namespace_census.STATE_TABLES`), each with the
-# condition that makes its row live; their ClickHouse tables are empty under Postgres.
+# condition that makes its row live; nothing reads their ClickHouse rows under Postgres.
 PG_IN_USE_STATE = {"loom.namespace_grants": LIVE_GRANT}
 
 

@@ -1,12 +1,14 @@
 """The grants' Postgres head (`server.core.pg_grants`), on a database of the test's own
 (LOOM_PG_DSN): a write stores the whole row, versioned by Postgres above the row it
-replaces, and moves the org's grants generation; a user erasure deletes the user's rows and
-blanks the rows the user issued; the in-use reads see a live grant, and an org whose only
-rows are grants; SCIM's search of every org reads the indexes the migration made; and, with
-the test ClickHouse (LOOM_CH_*), a revoke another process writes is refused here within a
-second with no ClickHouse statement on the grants, and the boot copy takes every ClickHouse
-row, revoked and pending ones too, skips a subject Postgres cannot store and empties the
-ClickHouse table, which a second boot leaves as it is."""
+replaces, and moves the org's grants generation; a versioned write keeps its version and
+yields to a newer row; the in-use reads see a live grant, and an org whose only rows are
+grants; SCIM's search of every org reads the indexes the migration made; and, with the test
+ClickHouse (LOOM_CH_*), a user erasure deletes the user's rows, blanks the rows the user
+issued and deletes the frozen ClickHouse rows naming the user, a revoke another process
+writes is refused here within a second with no ClickHouse statement on the grants, and the
+boot copy takes every ClickHouse row, revoked and pending ones too, skips a subject Postgres
+cannot store and leaves the ClickHouse rows, which a copy after a Postgres restore to before
+it takes again."""
 
 from __future__ import annotations
 
@@ -65,7 +67,7 @@ async def _generation(dsn: str, org: str = ORG) -> int:
 
 
 async def _heads(org: str = ORG) -> dict[tuple[str, str], dict[str, Any]]:
-    rows = await pg_grants.rows("SELECT * FROM loom.namespace_grants WHERE org = $1", org)
+    rows = await pg.fetch_rows("SELECT * FROM loom.namespace_grants WHERE org = $1", org)
     return {(r["namespace"], r["subject"]): r for r in rows}
 
 
@@ -110,31 +112,24 @@ async def test_a_later_write_replaces_the_row_whole_above_its_version(dsn: str) 
     assert await _generation(dsn) == 2
 
 
-async def test_a_user_erasure_deletes_the_users_rows_and_blanks_the_rows_it_issued(
+async def test_a_versioned_write_keeps_its_version_and_yields_to_a_newer_row(
     dsn: str,
 ) -> None:
-    from server.erasure.store import steps_principals
-    from server.identity.app import grants
-    from server.identity.store import grants as grants_repo
-
-    await pg_grants.write(
-        [
-            _grant(subject="user:u1", revoked_at=AT, pending_role=None),
-            _grant(namespace="other", subject="user:u1", revoked_at=AT, pending_role=None),
-            _grant(subject="bob@example.com", granted_by="user:u1"),
-            _grant(subject="carol@example.com"),
-        ]
-    )
-    before = await _generation(dsn)
-    issued = await grants_repo.rows_granted_by(ORG, "user:u1")
-    assert [r["subject"] for r in issued] == ["bob@example.com"]
-    assert await grants.forget_granter(ORG, "user:u1") == 1
-    assert await steps_principals.delete_grant_rows_of_user(ORG, "u1") == 2
+    """An import's grant, versioned below a revoke written after its read, leaves the revoke
+    standing, as ClickHouse keeps the higher version."""
+    await pg_grants.write([_grant(revoked_at=AT)])
+    revoked = (await _heads())[("team", "Ann@Example.com")]
+    late = _grant(role="admin", version=revoked["version"] - 1)
+    assert await pg_grants.write_versioned([late]) == 0
+    assert (await _heads())[("team", "Ann@Example.com")]["revoked_at"] == AT
+    assert await _generation(dsn) == 1
+    newer = _grant(role="admin", version=revoked["version"] + 5)
+    assert await pg_grants.write_versioned([newer, _grant(subject="new@x.io", version=7)]) == 2
     heads = await _heads()
-    assert sorted(heads) == [("team", "bob@example.com"), ("team", "carol@example.com")]
-    assert heads[("team", "bob@example.com")]["granted_by"] == ""
-    assert heads[("team", "carol@example.com")]["granted_by"] == "admin@example.com"
-    assert await _generation(dsn) == before + 2
+    assert heads[("team", "Ann@Example.com")]["version"] == revoked["version"] + 5
+    assert heads[("team", "Ann@Example.com")]["revoked_at"] is None
+    assert heads[("team", "new@x.io")]["version"] == 7
+    assert await _generation(dsn) == 2
 
 
 async def test_the_in_use_reads_see_a_live_grant_and_an_org_of_grants_alone(dsn: str) -> None:
@@ -196,12 +191,28 @@ def _revoke_elsewhere(dsn: str, row: dict[str, Any], out: Any) -> None:
 async def _grants_statements(client: CHClient, since: datetime) -> list[str]:
     await client.execute("SYSTEM FLUSH LOGS")
     rows = await client.query_all(
-        "SELECT query FROM system.query_log WHERE event_time >= {since:DateTime} "
+        "SELECT query FROM system.query_log WHERE event_time_microseconds >= {since:DateTime64(6)} "
         "AND type = 'QueryStart' AND positionCaseInsensitive(query, 'namespace_grants') > 0 "
         "AND positionCaseInsensitive(query, 'system.query_log') = 0",
         params={"since": since},
     )
     return [str(r["query"]) for r in rows]
+
+
+async def _clickhouse_grants(client: CHClient, org: str) -> list[dict[str, Any]]:
+    return await client.query_all(
+        "SELECT subject, granted_by FROM loom.namespace_grants WHERE org = {org:String} "
+        "ORDER BY subject SETTINGS select_sequential_consistency = 1",
+        params={"org": org},
+    )
+
+
+async def _forget_clickhouse_org(client: CHClient, org: str) -> None:
+    await client.execute(
+        "DELETE FROM loom.namespace_grants WHERE org = {org:String}",
+        params={"org": org},
+        settings={"lightweight_deletes_sync": 2},
+    )
 
 
 @pytest.mark.usefixtures("ch_target_required")
@@ -213,7 +224,8 @@ async def test_a_revoke_in_another_process_is_refused_here_within_a_second(
     monkeypatch.setattr(settings, "acl_watermark_poll_seconds", 30.0)
     monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 600.0)
     monkeypatch.setattr(settings, "grant_cache_ttl_seconds", 600.0)
-    since = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    # To the microsecond: a test run just before may have written grants in this second.
+    since = datetime.now(UTC).replace(tzinfo=None)
     row = _grant(org=org, subject="alice@example.com", pending_role=None, pending_since=None)
     await pg_grants.write([row])
     await pg_listen.poll()
@@ -240,7 +252,7 @@ async def test_a_revoke_in_another_process_is_refused_here_within_a_second(
 
 
 @pytest.mark.usefixtures("ch_target_required")
-async def test_the_copy_takes_every_row_skips_what_it_cannot_store_and_empties_clickhouse(
+async def test_the_copy_takes_every_row_skips_what_it_cannot_store_and_leaves_clickhouse(
     dsn: str, client: CHClient
 ) -> None:
     org = unique_org("grants-copy")
@@ -252,27 +264,68 @@ async def test_the_copy_takes_every_row_skips_what_it_cannot_store_and_empties_c
         "loom.namespace_grants", [live, revoked, pending, unstorable], settings={"async_insert": 0}
     )
     name = f"test_copy:{org}"
-    await mode_steps.run_once(name, pg_grants.copy_step(client))
+    try:
+        await mode_steps.run_once(name, pg_grants.copy_step(client))
+        await _copied(org, live, revoked, pending)
+        assert len(await _clickhouse_grants(client, org)) == 4
 
+        # A Postgres restored to before the copy: no record of it, no head rows. The copy
+        # runs again from the rows it left.
+        await pg.execute("DELETE FROM loom.namespace_grants WHERE org = $1", org)
+        await pg.execute("DELETE FROM loom.mode_step_passes WHERE step = $1", name)
+        await mode_steps.run_once(name, pg_grants.copy_step(client))
+        await _copied(org, live, revoked, pending)
+
+        # Once passed, a boot copies nothing more.
+        await pg.execute("DELETE FROM loom.namespace_grants WHERE org = $1", org)
+        await mode_steps.run_once(name, pg_grants.copy_step(client))
+        assert await _heads(org) == {}
+    finally:
+        await _forget_clickhouse_org(client, org)
+
+
+async def _copied(org: str, *sources: dict[str, Any]) -> None:
     heads = await _heads(org)
-    assert sorted(heads) == [
-        ("team", "ann@example.com"),
-        ("team", "bob@example.com"),
-        ("team", "cat@example.com"),
-    ]
-    for source in (live, revoked, pending):
+    assert sorted(heads) == sorted(("team", source["subject"]) for source in sources)
+    for source in sources:
         head = heads[("team", source["subject"])]
         for column in pg_grants.NAMES:
             assert head[column] == source[column], column
-    counted = (
-        "SELECT count() AS n FROM loom.namespace_grants SETTINGS select_sequential_consistency = 1"
-    )
-    assert (await client.query_one(counted, {}) or {})["n"] == 0
 
-    # A second boot finds the step passed: its clear does not run again.
-    await client.insert("loom.namespace_grants", [live], settings={"async_insert": 0})
+
+# After the revoke above, which checks that no statement on the grants reached ClickHouse.
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_user_erasure_deletes_the_users_rows_and_blanks_the_rows_it_issued(
+    dsn: str, client: CHClient
+) -> None:
+    from server.erasure.store import steps_principals
+    from server.identity.app import grants
+    from server.identity.store import grants as grants_repo
+
+    org = unique_org("grants-erasure")
+    rows = [
+        _grant(org=org, subject="user:u1", revoked_at=AT, pending_role=None),
+        _grant(org=org, namespace="other", subject="user:u1", revoked_at=AT, pending_role=None),
+        _grant(org=org, subject="bob@example.com", granted_by="user:u1"),
+        _grant(org=org, subject="carol@example.com"),
+    ]
+    # The ClickHouse rows the head was copied from, frozen there.
+    await client.insert("loom.namespace_grants", rows, settings={"async_insert": 0})
     try:
-        await mode_steps.run_once(name, pg_grants.copy_step(client))
-        assert (await client.query_one(counted, {}) or {})["n"] == 1
+        await pg_grants.write(rows)
+        before = await _generation(dsn, org)
+        issued = await grants_repo.rows_granted_by(org, "user:u1")
+        assert [r["subject"] for r in issued] == ["bob@example.com"]
+        assert await grants.forget_granter(org, "user:u1") == 1
+        assert await steps_principals.delete_grant_rows_of_user(org, "u1", ch=client) == 2
+        heads = await _heads(org)
+        assert sorted(heads) == [("team", "bob@example.com"), ("team", "carol@example.com")]
+        assert heads[("team", "bob@example.com")]["granted_by"] == ""
+        assert heads[("team", "carol@example.com")]["granted_by"] == "admin@example.com"
+        assert await _generation(dsn, org) == before + 2
+        # No row naming the user is left in ClickHouse, as subject or issuer.
+        assert await _clickhouse_grants(client, org) == [
+            {"subject": "carol@example.com", "granted_by": "admin@example.com"}
+        ]
     finally:
-        await pg_grants.empty_clickhouse(client)
+        await _forget_clickhouse_org(client, org)

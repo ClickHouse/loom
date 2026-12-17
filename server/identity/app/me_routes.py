@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from server.core import pg, pg_grants, pg_registry
+from server.core import pg, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.app import me_callers, me_service_accounts
@@ -250,7 +250,7 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     params: dict[str, Any] = {"org": org, "subs": subs}
     if pg.enabled():
         # The grants live in Postgres: the activity reads below take their namespaces bound.
-        my_grants = await pg_grants.rows(_PG_MY_GRANTS, org, subs)
+        my_grants = await pg.fetch_rows(_PG_MY_GRANTS, org, subs)
         params["mine"] = sorted({str(r["namespace"]) for r in my_grants})
         grant_subq = "SELECT arrayJoin({mine:Array(String)})"
     else:
@@ -297,7 +297,7 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     visibilities: dict[str, str] = {}
     if my_ns_set:
         if pg.enabled():
-            member_rows = await pg_grants.rows(
+            member_rows = await pg.fetch_rows(
                 "SELECT namespace, count(DISTINCT subject) AS members FROM loom.namespace_grants"
                 f" WHERE org = $1 AND namespace = ANY($2) AND {LIVE_GRANT} GROUP BY namespace",
                 org,

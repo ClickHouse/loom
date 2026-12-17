@@ -12,7 +12,8 @@ with what it is:
   why it reads the mirror and not the head: `beside` the ClickHouse tables its statement
   reads, or, for the two `REQUEST_PATH` reads alone, that it waits for its own change; a
   `skip` scan never waits, and an org owing a delivery waits for a later pass;
-- `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source;
+- `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source, or a
+  user erasure's delete from the grants' frozen source;
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
   under Postgres (`BRANCHED_BY` names the caller that branches when the function does not);
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
@@ -97,6 +98,7 @@ SITES = {
     "server/code/app/repo_admin.py::_write_directory_access": "ch_only: the head's writer or reader under Postgres",
     "server/code/app/repos.py::_policy_rows": "ch_only: the head's writer or reader under Postgres",
     "server/core/grant_cache.py::_read": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/core/grant_cache.py::_ties": "orgs: 503; beside sso_links (the verified-email clause)",
     "server/core/pg_registry.py::_copy_page": "copy: the boot copy",
     "server/core/pg_registry.py::_read_keys": "pg: the head's own statements",
     "server/core/pg_registry.py::_upsert_sql": "pg: the head's own statements",
@@ -145,11 +147,11 @@ SITES = {
     "server/identity/app/collections.py::_write_new": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/conversation_logging.py::set_conversation_logging": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/grants.py::_enforce_code_ceiling": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/app/identity_reindex.py::reconcile_org": "builder: _pages; beside sso_links",
+    "server/identity/app/identity_reindex.py::reconcile_org": "builder: _clickhouse_page; beside sso_links",
     "server/identity/app/me_routes.py::me_sharing_summary": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::delete_namespace": "ch_only: the head's writer or reader under Postgres",
+    "server/identity/app/namespace.py::_clickhouse_browse": "ch_only: _pg_browse reads the heads under Postgres",
     "server/identity/app/namespace.py::_pg_browse": "pg: the heads, the guide matches bound",
-    "server/identity/app/namespace.py::handle_namespace_browse": "ch_only: _pg_browse reads the heads under Postgres",
     "server/identity/app/namespace.py::_listed_in_clickhouse": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::_registry_row": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::_write_registered": "ch_only: the head's writer or reader under Postgres",
@@ -238,9 +240,10 @@ SITES = {
 }
 
 # The grants' census: every statement on `loom.namespace_grants`. Under Postgres the head
-# holds every row and the copy empties the ClickHouse table, so a ClickHouse statement on it
-# runs under ClickHouse-only alone; the kinds are those of the registry's census without a
-# mirror.
+# holds every row and the copy leaves the ClickHouse rows frozen, read by that copy alone
+# and deleted from by a user erasure (`copy`), so any other ClickHouse statement on the
+# table runs under ClickHouse-only alone; the kinds are those of the registry's census
+# without a mirror.
 GRANTS = "loom.namespace_grants"
 GRANT_SITES = {
     "server/auth/agents.py::_granted": "ch_only: the head under Postgres",
@@ -273,7 +276,6 @@ GRANT_SITES = {
     "server/core/pg_grants.py::_copy_page": "copy: the boot copy",
     "server/core/pg_grants.py::count": "pg: the head's own statements",
     "server/core/pg_grants.py::delete_subject": "pg: the head's own statements",
-    "server/core/pg_grants.py::empty_clickhouse": "copy: the boot copy's clear, and the restore's",
     "server/core/pg_grants.py::exists": "pg: the head's own statements",
     "server/core/pg_grants.py::granted_namespaces": "pg: the head's own statements",
     "server/core/pg_grants.py::page": "copy: the boot copy",
@@ -285,7 +287,7 @@ GRANT_SITES = {
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::pg_holds_namespace": "pg: in_use's Postgres leg",
     "server/erasure/store/steps_pg.py::pg_holds_org": "pg: org_in_use's Postgres leg",
-    "server/erasure/store/steps_principals.py::delete_grant_rows_of_user": "ch_only: the head under Postgres",
+    "server/erasure/store/steps_principals.py::_delete_clickhouse_grants": "copy: a user erasure's delete, of the copy's frozen rows too under Postgres",
     "server/identity/app/account_admin.py::_carry_revoked": "ch_only: the head under Postgres",
     "server/identity/app/account_admin.py::_grants_under": "ch_only: the head under Postgres",
     "server/identity/app/account_admin.py::_namespaces_granted": "ch_only: the head under Postgres",
@@ -299,8 +301,8 @@ GRANT_SITES = {
     "server/identity/app/me_routes.py::me_sharing_summary": "ch_only: the head under Postgres",
     "server/identity/app/me_service_accounts.py::me_service_accounts_list": "ch_only: the head under Postgres",
     "server/identity/app/namespace.py::_my_standing": "ch_only: the head under Postgres",
+    "server/identity/app/namespace.py::_clickhouse_browse": "ch_only: the head under Postgres",
     "server/identity/app/namespace.py::_pg_browse": "pg: the head",
-    "server/identity/app/namespace.py::handle_namespace_browse": "ch_only: the head under Postgres",
     "server/identity/app/namespace_membership.py::_list_namespace_admins": "ch_only: the head under Postgres",
     "server/identity/app/namespace_membership.py::_membership_rows": "ch_only: the head under Postgres",
     "server/identity/app/namespace_membership.py::_pg_membership_rows": "pg: the head",
@@ -364,6 +366,9 @@ BRANCHED_BY = {
         "server/knowledge/store/connected_accounts.py::account_active"
     ),
     "server/cli/cell_scim.py::_page_sql": "server/cli/cell_scim.py::_page",
+    "server/identity/app/namespace.py::_clickhouse_browse": (
+        "server/identity/app/namespace.py::handle_namespace_browse"
+    ),
     "server/identity/app/namespace.py::_listed_in_clickhouse": (
         "server/identity/app/namespace.py::handle_namespace_list"
     ),

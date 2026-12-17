@@ -1650,7 +1650,7 @@ async def test_the_export_refuses_before_it_writes(
     its end, however early it was stamped, leaves `--out` empty. Every read is
     sequentially consistent."""
     from server.cli import instance_export as exp
-    from server.core import pg, pg_grants, pg_registry
+    from server.core import pg, pg_registry
     from server.core.ch import sequential_reads, sequential_reads_active
     from server.knowledge.store import pg_documents
 
@@ -1715,7 +1715,7 @@ async def test_the_export_refuses_before_it_writes(
         await exp.export(Local(), orgs=["acme"], namespaces=["team", "nope"], out=out)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_registry, "walk", head)
-    monkeypatch.setattr(pg_grants, "rows", no_grants)
+    monkeypatch.setattr(pg, "fetch_rows", no_grants)
     monkeypatch.setattr(pg_documents, "unpublished", unpublished)
     owed = r"document publications have not finished: acme/team \(2 owed, 1 parked\)"
     with pytest.raises(TransferRefused, match=owed):

@@ -454,7 +454,7 @@ async def _creator_account(org: str, creator: str) -> _Account:
     try:
         subjects = await subject_aliases(org, creator)
         if pg.enabled():
-            found = await pg_grants.rows(_PG_ACCOUNT, org, lowered(subjects))
+            found = await pg.fetch_rows(_PG_ACCOUNT, org, lowered(subjects))
             row = found[0] if found else None
         else:
             row = await _clickhouse_account(org, lowered(subjects))

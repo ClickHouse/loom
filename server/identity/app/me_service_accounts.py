@@ -13,6 +13,7 @@ import secrets
 import time
 from collections.abc import Mapping
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -24,7 +25,7 @@ from server.auth.public_url import own_origin
 from server.auth.self_signup import AGENT_NAME_PREFIX
 from server.auth.service_accounts import hand_down_lineage, revoked_row
 from server.code.domain.index.repos import derived_once
-from server.core import pg, pg_grants
+from server.core import ch_params, pg, pg_grants
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
@@ -572,6 +573,24 @@ _SA_LIST = """
         """
 
 
+async def _listed_by_admin_ns(org: str, subs: list[str]) -> list[dict[str, Any]]:
+    """`_SA_LIST` under Postgres, the namespaces `subs` administer read from the head and
+    bound: a maintainer of many branches administers more than one parameter carries, so a
+    chunk of them a statement, and the newest 200 of all their rows."""
+    from server.core.ch import get_client
+
+    admin_ns = await pg_grants.granted_namespaces(org, subs, f"role = 'admin' AND {LIVE_GRANT}")
+    sql = _SA_LIST.replace("{admin_ns}", _BOUND_ADMIN_NS)
+    found: dict[str, dict[str, Any]] = {}
+    for chunk in list(ch_params.chunks(admin_ns)) or [[]]:
+        rows = await get_client().query_all(
+            sql, params={"org": org, "subs": subs, "admin_ns": chunk}
+        )
+        for r in rows:
+            found[str(r["sa_subject"])] = r
+    return sorted(found.values(), key=lambda r: r["created_at"], reverse=True)[:200]
+
+
 @router.get("/v1/me/service_accounts")
 async def me_service_accounts_list(request: Request) -> dict[str, object]:
     """List SAs the caller can see: ones they created, or ones scoped
@@ -585,15 +604,13 @@ async def me_service_accounts_list(request: Request) -> dict[str, object]:
 
     # Every spelling of the caller, in any case, as grants match a subject.
     subs = await me_callers.lowered_aliases(org, subject)
-    params: dict[str, object] = {"org": org, "subs": subs}
     if pg.enabled():
-        params["admin_ns"] = await pg_grants.granted_namespaces(
-            org, subs, f"role = 'admin' AND {LIVE_GRANT}"
-        )
-        admin_ns = _BOUND_ADMIN_NS
+        rows = await _listed_by_admin_ns(org, subs)
     else:
-        admin_ns = _ADMIN_NS.replace("{live}", LIVE_GRANT)
-    rows = await get_client().query_all(_SA_LIST.replace("{admin_ns}", admin_ns), params=params)
+        rows = await get_client().query_all(
+            _SA_LIST.replace("{admin_ns}", _ADMIN_NS.replace("{live}", LIVE_GRANT)),
+            params={"org": org, "subs": subs},
+        )
 
     def _iso(v: datetime | None) -> str | None:
         # A token never used joins no row: its last use reads as the epoch.

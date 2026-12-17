@@ -486,8 +486,9 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
     params = {"org": org, "name": name}
     if pg.enabled():
         # The grant and account legs read the heads; the rest stay one ClickHouse read.
-        held = await pg.fetchval(_HEADS_HELD, org, name) if not pg.unstorable(name) else False
-        reserved = {"held": 1} if held else await ch.query_one(_OTHER_LEGS + admins, params=params)
+        if not pg.unstorable(name) and await pg.fetchval(_HEADS_HELD, org, name):
+            raise _name_claimed(name)
+        reserved = await ch.query_one(_OTHER_LEGS + admins, params=params)
     else:
         reserved = await ch.query_one(_HEAD_LEGS + _OTHER_LEGS + admins, params=params)
     if reserved is not None:

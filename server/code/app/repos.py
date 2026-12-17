@@ -26,7 +26,7 @@ from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
-from server.core import pg, pg_grants, pg_registry
+from server.core import pg, pg_registry
 from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
@@ -860,7 +860,7 @@ async def _keyed_grants(
 ) -> list[dict[str, Any]]:
     """The rows not revoked on `keys` under any of `subs`, (org, lowered spelling) pairs."""
     if pg.enabled():
-        return await pg_grants.rows(
+        return await pg.fetch_rows(
             """
             SELECT org, namespace, status, role, lower(subject) AS spelling
             FROM loom.namespace_grants
@@ -895,7 +895,7 @@ async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:
     the caller's grants: the question is "does anyone maintain it", so the
     page offers adopt only on a truly ownerless entry."""
     if pg.enabled():
-        found = await pg_grants.rows(
+        found = await pg.fetch_rows(
             "SELECT DISTINCT org, namespace FROM loom.namespace_grants"
             f" WHERE role = 'admin' AND {LIVE_GRANT}"
             " AND (org, namespace) IN (SELECT * FROM unnest($1::text[], $2::text[]))",

@@ -15,7 +15,7 @@ from typing import Any, cast
 from server.auth.aliases import lowered
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.sharing import collection_kind, is_collection, owns_personal
-from server.core import pg, pg_grants, pg_mirrors, pg_registry
+from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.api.models import (
@@ -402,7 +402,7 @@ async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]
     (org, namespace). Used to tell the requester who they're waiting
     on. Excludes pending rows — only active admins can approve."""
     if pg.enabled():
-        rows = await pg_grants.rows(
+        rows = await pg.fetch_rows(
             "SELECT subject FROM loom.namespace_grants"
             f" WHERE org = $1 AND namespace = $2 AND role = 'admin' AND {LIVE_GRANT}",
             org,
@@ -718,8 +718,9 @@ _PG_MEMBERSHIP_SQL = """
 
 async def _pg_membership_rows(ch: Any, org: str, subjects: list[str]) -> list[dict[str, Any]]:
     """`_membership_rows` under Postgres: the grant rows from the heads, then the newest
-    visit to each of their namespaces under any of `subjects` from ClickHouse."""
-    rows = await pg_grants.rows(_PG_MEMBERSHIP_SQL, org, lowered(subjects))
+    visit to each namespace under any of `subjects` from ClickHouse, as its statement reads
+    them."""
+    rows = await pg.fetch_rows(_PG_MEMBERSHIP_SQL, org, lowered(subjects))
     if not rows:
         return []
     visits = await ch.query_all(
@@ -727,14 +728,9 @@ async def _pg_membership_rows(ch: Any, org: str, subjects: list[str]) -> list[di
         SELECT namespace, max(last_seen_at) AS last_seen_at
         FROM loom.namespace_visits FINAL
         WHERE org = {org:String} AND subject IN {visitors:Array(String)}
-          AND namespace IN {ns:Array(String)}
         GROUP BY namespace
         """,
-        params={
-            "org": org,
-            "visitors": list(dict.fromkeys(subjects)),
-            "ns": sorted({str(r["namespace"]) for r in rows}),
-        },
+        params={"org": org, "visitors": list(dict.fromkeys(subjects))},
     )
     seen = {str(v["namespace"]): v["last_seen_at"] for v in visits}
     for r in rows:

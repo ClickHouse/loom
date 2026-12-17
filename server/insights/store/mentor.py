@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core import pg, pg_grants
+from server.core import pg
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
@@ -404,7 +404,7 @@ class ProfileReads:
                 subjects=subjects,
             )
             holders = [*subjects, *(str(r["created_by"]) for r in creators)]
-            rows = await pg_grants.rows(
+            rows = await pg.fetch_rows(
                 "SELECT DISTINCT namespace FROM loom.namespace_grants"
                 f" WHERE org = $1 AND {LIVE_GRANT} AND subject = ANY($2)",
                 self.params["org"],

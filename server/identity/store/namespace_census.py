@@ -128,9 +128,9 @@ STATE_TABLES: dict[str, str] = {
     f" AND {LIVE_SESSION_ROWS}",
 }
 
-# The state tables whose rows live in Postgres under its authority, emptied in ClickHouse by
-# their copy: the Postgres in-use reads (`steps_pg.pg_holds_namespace`, `pg_holds_org`) take
-# their place.
+# The state tables whose rows live in Postgres under its authority, their ClickHouse rows
+# left frozen by their copy: the Postgres in-use reads (`steps_pg.pg_holds_namespace`,
+# `pg_holds_org`) take their place.
 POSTGRES_HEADS = frozenset({"loom.namespace_grants"})
 
 # The census tables a request writes a row about itself in, under the name it names,

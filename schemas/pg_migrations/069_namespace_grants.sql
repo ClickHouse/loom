@@ -1,8 +1,9 @@
--- Namespace grants under the Postgres authority (server/core/pg_grants.py): the head of every
--- grant row, copied once from the ClickHouse table of the same name at the first boot, which
--- the copy then empties. The columns are the ClickHouse table's, under the same names and
--- defaults (tests/unit/test_pg_grants.py keeps the two alike). `version` is set by Postgres
--- under the row lock, so an exported row orders as ClickHouse's did.
+-- Namespace grants under the Postgres authority (server/core/pg_grants.py): the head of
+-- every grant row, copied once from the ClickHouse table of the same name at the first
+-- boot, which leaves that table's rows frozen. The columns are the ClickHouse table's,
+-- under the same names and defaults (tests/unit/test_pg_grants.py keeps the two alike).
+-- `version` is set by Postgres under the row lock, or kept from a versioned write, so an
+-- exported row orders as ClickHouse's did.
 CREATE TABLE IF NOT EXISTS loom.namespace_grants (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,

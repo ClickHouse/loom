@@ -694,7 +694,7 @@ async def _export(
             r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)
         ]
     if pg.enabled():
-        grants = await pg_grants.rows(
+        grants = await pg.fetch_rows(
             f"SELECT {', '.join(pg_grants.NAMES)} FROM loom.namespace_grants"
             f" WHERE org = ANY($1::text[]) AND {LIVE_GRANT}",
             orgs,

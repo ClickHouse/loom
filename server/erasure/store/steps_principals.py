@@ -9,8 +9,9 @@ tree and directory steps rewrite the rows they change with a newer version,
 not change is carried, and the saga holds the claim an online writer of the same
 rows holds; it moves the groups watermark after a group change. The grant rows,
 already revoked under each grant's claim, are deleted
-(server/erasure/app/saga_steps.py), from the Postgres head under the Postgres
-authority (`server.core.pg_grants`).
+(server/erasure/app/saga_steps.py), from the Postgres head and the frozen
+ClickHouse rows it was copied from under the Postgres authority
+(`server.core.pg_grants`).
 """
 
 from __future__ import annotations
@@ -168,19 +169,30 @@ async def delete_grant_rows_of_user(org: str, user_id: str, *, ch: _CHClient | N
     """Every row naming the user (`user:<user_id>`) as a grant's subject, once
     those grants are revoked: a revoked row caps an older token's namespace
     claim, and no end-user token carries one, so it holds nothing but the
-    user's id."""
+    user's id. Under Postgres, the head's rows, then the ClickHouse rows the
+    head's copy left frozen that name the user as subject or issuer: a copy
+    run again after a Postgres restore leaves out the grants the user gave."""
+    subject = "user:" + user_id
+    if not pg.enabled():
+        return await _delete_clickhouse_grants(org, subject, "subject = {p:String}", ch)
+    deleted = await pg_grants.delete_subject(org, subject)
+    frozen = "(subject = {p:String} OR granted_by = {p:String})"
+    await _delete_clickhouse_grants(org, subject, frozen, ch)
+    return deleted
+
+
+async def _delete_clickhouse_grants(
+    org: str, subject: str, match: str, ch: _CHClient | None
+) -> int:
     from server.erasure.store.mutations import count_then_mutate
 
-    if pg.enabled():
-        return await pg_grants.delete_subject(org, "user:" + user_id)
-
-    where = "org = {org:String} AND subject = {p:String}"
+    where = "org = {org:String} AND " + match
     return await count_then_mutate(
         "loom.namespace_grants",
         count_where=where,
         mutation="DELETE",
         mutation_where=where,
-        params={"org": org, "p": "user:" + user_id},
+        params={"org": org, "p": subject},
         final=False,
         ch=ch,
     )

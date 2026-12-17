@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from server.auth import identity_index
-from server.core import org_admins, pg, pg_grants, pg_mirrors
+from server.core import org_admins, pg, pg_mirrors
 from server.core.ch import get_client
 from server.core.grant_sql import LIVE_GRANT, VERIFIED_EMAIL_SQL
 
@@ -64,19 +65,24 @@ _PG_INVITED = f"""
 """
 
 
-async def _pages(
-    sql: str, org: str, key: str, *, on_postgres: bool = False
-) -> AsyncIterator[list[dict[str, Any]]]:
-    """Each page of `sql`'s rows for `org`, keyed on column `key`."""
+# One page of rows: those past the key it is given.
+PageRead = Callable[[str], Awaitable[list[dict[str, Any]]]]
+
+
+async def _clickhouse_page(sql: str, org: str, after: str) -> list[dict[str, Any]]:
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        return await get_client().query_all(sql, params={"org": org, "after": after, "page": PAGE})
+
+
+async def _postgres_page(sql: str, org: str, after: str) -> list[dict[str, Any]]:
+    return await pg.fetch_rows(sql, org, after, PAGE)
+
+
+async def _pages(read: PageRead, key: str) -> AsyncIterator[list[dict[str, Any]]]:
+    """Each page `read` reads, keyed on column `key`."""
     after = ""
     while True:
-        if on_postgres:
-            rows = await pg_grants.rows(sql, org, after, PAGE)
-        else:
-            with pg_mirrors.reading(pg_mirrors.orgs([org])):
-                rows = await get_client().query_all(
-                    sql, params={"org": org, "after": after, "page": PAGE}
-                )
+        rows = await read(after)
         if rows:
             yield rows
         if len(rows) < PAGE:
@@ -104,7 +110,7 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
     deleted."""
     t0 = await identity_index.reconcile_begin(org, client)
     admins = await org_admins.cell_admins(org)
-    async for rows in _pages(_ACCOUNTS, org, "namespace"):
+    async for rows in _pages(partial(_clickhouse_page, _ACCOUNTS, org), "namespace"):
         page = [
             {
                 "email": str(r["contact_email"]),
@@ -116,8 +122,11 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
         ]
         for post in _posts(page):
             await identity_index.add_page(post, t0, org, client)
-    invited = _PG_INVITED if pg.enabled() else _INVITED
-    async for rows in _pages(invited, org, "email", on_postgres=pg.enabled()):
+    if pg.enabled():
+        invited = partial(_postgres_page, _PG_INVITED, org)
+    else:
+        invited = partial(_clickhouse_page, _INVITED, org)
+    async for rows in _pages(invited, "email"):
         page = [
             {"email": str(r["email"]), "org": org, "role": "invited", "verified": False}
             for r in rows

@@ -271,7 +271,7 @@ async def _grants_under(org: str, address: str) -> list[dict[str, Any]]:
     from server.core.ch import get_client
 
     if pg.enabled():
-        return await pg_grants.rows(
+        return await pg.fetch_rows(
             "SELECT * FROM loom.namespace_grants WHERE org = $1 AND lower(subject) = $2",
             org,
             address.lower(),

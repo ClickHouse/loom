@@ -72,7 +72,7 @@ async def caller_role_on(org: str, namespace: str, subject: str) -> str | None:
 
     subs = await lowered_aliases(org, subject)
     if pg.enabled():
-        rows = await pg_grants.rows(
+        rows = await pg.fetch_rows(
             "SELECT role FROM loom.namespace_grants"
             f" WHERE org = $1 AND namespace = $2 AND lower(subject) = ANY($3) AND {LIVE_GRANT}"
             f" ORDER BY {pg_grants.RANK} DESC LIMIT 1",

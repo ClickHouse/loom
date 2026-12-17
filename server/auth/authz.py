@@ -1483,7 +1483,7 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
 
     subjects = lowered(spellings)
     if pg.enabled():
-        found = await pg_grants.rows(
+        found = await pg.fetch_rows(
             "SELECT role FROM loom.namespace_grants WHERE org = $1 AND namespace = $2"
             f" AND lower(subject) = ANY($3::text[]) AND {LIVE_GRANT}"
             f" ORDER BY {pg_grants.RANK} DESC LIMIT 1",

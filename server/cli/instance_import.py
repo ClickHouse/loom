@@ -163,7 +163,7 @@ async def load_target(
             params=p,
         )
     if pg.enabled():
-        grants = await pg_grants.rows(
+        grants = await pg.fetch_rows(
             "SELECT DISTINCT org, subject FROM loom.namespace_grants"
             f" WHERE org = ANY($1::text[]) AND {LIVE_GRANT}",
             orgs,
@@ -996,7 +996,7 @@ async def _held_grants(run: _Run) -> list[dict[str, Any]]:
     """The target orgs' grant rows, revoked ones too."""
     target_orgs = sorted({d.target_org for d in run.by_source.values()})
     if pg.enabled():
-        return await pg_grants.rows(
+        return await pg.fetch_rows(
             "SELECT org, namespace, subject, role, pending_role, pending_since, version, "
             f"revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
             "FROM loom.namespace_grants WHERE org = ANY($1::text[])",
@@ -1019,7 +1019,6 @@ async def _grants(run: _Run) -> None:
     row's as read and as this run last wrote it, so a change made since the run began
     does not outrank it, while one made after the read does."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
-    from server.identity.store import grants as grants_repo
     from server.operations.base import grant_rank
 
     held = await _held_grants(run)
@@ -1085,11 +1084,23 @@ async def _grants(run: _Run) -> None:
             }
         )
         run.count(d, "grants")
-    # One statement per target org, in order: an org's watermark move that raises stops
-    # the run before the next org's rows, which the rerun then writes and announces.
+    await _write_grants(run, rows)
+
+
+async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
+    """One statement per target org, in order: an org's watermark move that raises stops the
+    run before the next org's rows, which the rerun then writes and announces. The head
+    keeps each row's version as ClickHouse does, so a change made there after the read
+    stands."""
+    from server.identity.store import grants as grants_repo
+
     with _identity():
         for org in sorted({r["org"] for r in rows}):
-            await grants_repo.insert_rows([r for r in rows if r["org"] == org], ch=run.ch)
+            batch = [r for r in rows if r["org"] == org]
+            if pg.enabled():
+                await pg_grants.write_versioned(batch)
+            else:
+                await grants_repo.insert_rows(batch, ch=run.ch)
 
 
 async def _links(run: _Run) -> None:
