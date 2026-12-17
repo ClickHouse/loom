@@ -46561,6 +46561,8 @@ pub enum KnowledgeRestoreOutputReason {
     Expired,
     #[serde(rename = "purged")]
     Purged,
+    #[serde(rename = "moved")]
+    Moved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46608,6 +46610,8 @@ pub struct KnowledgeRestoreOutput {
     pub restored: bool,
     #[serde(default = "default_knowledge_restore_output_reason")]
     pub reason: KnowledgeRestoreOutputReason,
+    #[serde(default = "default_knowledge_restore_output_moved_to")]
+    pub moved_to: String,
     #[serde(default = "default_knowledge_restore_output_purge_cause")]
     pub purge_cause: KnowledgeRestoreOutputPurgeCause,
     #[serde(default = "default_knowledge_restore_output_purged_at")]
@@ -108395,6 +108399,9 @@ fn default_knowledge_reports_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_restore_output_reason() -> KnowledgeRestoreOutputReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_restore_output_moved_to() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_restore_output_purge_cause() -> KnowledgeRestoreOutputPurgeCause {
