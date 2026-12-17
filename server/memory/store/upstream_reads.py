@@ -101,8 +101,8 @@ _LADDER_VERSIONS_SQL = (
 
 # The state and cause of each requirement, hypothesis, experiment and decision version of
 # the identities holding a key, newest first as the ladder reads them: kind versions only,
-# so the `per` newest hold every kind version among the ladder's `per` newest. What
-# `Version.state` and `Version.state_cause` hold.
+# so an identity's `per` newest hold every kind version among the `per` the ladder lists.
+# What `Version.state` and `Version.state_cause` hold.
 _VERSION_STATES_SQL = (
     f"""
         SELECT toString(memory_id) AS memory_id, version,
