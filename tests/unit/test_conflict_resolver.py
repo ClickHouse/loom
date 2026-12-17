@@ -8,12 +8,15 @@ import asyncio
 import calendar
 import json
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
 
+from server.core.errors import PreconditionFailedError
 from server.memory.app import conflict_resolver as resolver
 from server.memory.app import intent_marks
 from server.memory.domain import conflict_resolution as cr
@@ -481,9 +484,9 @@ _EVENT_TRACE = "observe.extract:event:obs:1>obs:2"
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_an_event_distilled_from_a_run_is_never_a_peer_and_a_flag_against_it_is_dead() -> None:
+def test_an_event_distilled_from_a_run_is_never_a_peer_and_its_flag_is_found() -> None:
     # Two live rows a head flags: a claim (1) and a step record (2). The step record joins
-    # no cluster, and the flag against it is released like one against a gone row.
+    # no cluster, is not dead, and is the one live event the head flags.
     ids = [f"{i}{i}{i}{i}{i}{i}{i}{i}-1111-1111-1111-111111111111" for i in (0, 1, 2)]
     rows = [
         (0, "k0", f"['{ids[1]}', '{ids[2]}']", ""),
@@ -514,24 +517,27 @@ def test_an_event_distilled_from_a_run_is_never_a_peer_and_a_flag_against_it_is_
         },
     )
     assert sorted(r["memory_key"] for r in peers) == ["k0", "k1"]
-    dead = clickhouse_local.run(
-        setup,
-        queue._DEAD_FLAGS_SQL,
-        {"org": "o", "ns": "ns", "a": "a", "u": "u", "s": "s0", "k": "k0"},
-    )
-    assert [r["id"] for r in dead] == [ids[2]]
+    head = {"org": "o", "ns": "ns", "a": "a", "u": "u", "s": "s0", "k": "k0"}
+    assert clickhouse_local.run(setup, queue._DEAD_FLAGS_SQL, head) == []
+    events = clickhouse_local.run(setup, queue._EVENT_FLAGS_SQL, head)
+    assert [r["id"] for r in events] == [ids[2]]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_judged_conflicted_event_is_read_again_and_a_judged_claim_is_not() -> None:
-    # Both rows carry the resolver's judged mark: only the step record (the distiller's
-    # tags and the class its trace implies) is read again, for its flags to be released.
+def test_a_judged_conflicted_event_is_read_again_once_and_a_judged_claim_is_not() -> None:
+    # Of the rows with the resolver's judged mark, only the step record (the distiller's
+    # tags and the class its trace implies) is read again, for its pairs to be released;
+    # one stamped released is not, whatever it still holds. An older build's verdict time
+    # on a conflicted row is read, as before.
+    event = "['event', 'from_observation', 'tool:Bash']"
     values = ", ".join(
-        f"('o', 'ns', '{k}', 2, toDateTime(2, 'UTC'), 'conflicted', {tags}, '{cls}')"
-        for k, tags, cls in (
-            ("event:1", "['event', 'from_observation', 'tool:Bash']", "observed"),
-            ("claim", "['event', 'from_observation']", "asserted"),
-            ("hint:1", "['hint', 'from_observation']", "observed"),
+        f"('o', 'ns', '{k}', 2, {mark}, 'conflicted', {tags}, '{cls}')"
+        for k, mark, tags, cls in (
+            ("event:1", "toDateTime(2, 'UTC')", event, "observed"),
+            ("event:2", "toDateTime(3, 'UTC')", event, "observed"),
+            ("claim", "toDateTime(2, 'UTC')", "['event', 'from_observation']", "asserted"),
+            ("hint:1", "toDateTime(2, 'UTC')", "['hint', 'from_observation']", "observed"),
+            ("older", "toDateTime('2026-01-01 00:00:00', 'UTC')", "[]", "asserted"),
         )
     )
     # The columns the queue's predicate reads (the table's vector codec is gated
@@ -557,7 +563,7 @@ def test_a_judged_conflicted_event_is_read_again_and_a_judged_claim_is_not() -> 
         f"SELECT memory_key FROM loom.memory_embeddings WHERE {queue._UNJUDGED}",
         {"capped": []},
     )
-    assert [r["memory_key"] for r in rows] == ["event:1"]
+    assert sorted(r["memory_key"] for r in rows) == ["event:1", "older"]
 
 
 # --- one row --------------------------------------------------------------------------------
@@ -610,6 +616,8 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         peers=[_peer_row("m2", "s2", "office_city", '"Office is in Paris"') | {"similarity": 0.8}],
         answer=_answer(_entry("p1", "update", 0.99)),
         stamped=[],
+        marks=[],
+        events=set(),
         acted=[],
         audits=[],
         llm_calls=0,
@@ -647,6 +655,7 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         if e.erasing:  # as the store's stamp: nothing under erasure
             return 0
         e.stamped.append(q["memory_key"])
+        e.marks.append(kw.get("mark", queue.JUDGED_MARK))
         return 1
 
     # When each row's value was first asserted (ns): the peer a moment before the row.
@@ -715,7 +724,12 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         return True
 
     e.undone: set[tuple[str, str]] = set()  # (loser, winner) pairs a person undid
+
+    async def event_flags(org: str, namespace: str, identity: Any, **kw: Any) -> list[str]:
+        return [str(x) for x in e.mem.conflict_with if str(x) in e.events]
+
     monkeypatch.setattr(queue, "dead_flags", dead_flags)
+    monkeypatch.setattr(queue, "event_flags", event_flags)
     monkeypatch.setattr(resolver, "_unlink", unlink)
     monkeypatch.setattr(queue, "asserted_versions", asserted)
     monkeypatch.setattr(queue, "protected_ids", protected)
@@ -738,10 +752,11 @@ async def _resolve(
     *,
     captured_policy: str = "manual_review",
     captured_confidence: float = 0.98,
+    judged: bool = False,
 ) -> resolver.Counts:
     counts = resolver.Counts()
     await resolver.resolve_row(
-        _q(),
+        _q() | {"judged": judged},
         policy=policy,
         counts=counts,
         captured_policy=captured_policy,
@@ -1251,7 +1266,69 @@ async def test_a_distilled_event_releases_both_sides_of_its_flags_without_a_mode
     assert row_env.acted == [(cr.CLEAR, "m1", "m2")] and counts.cleared == 1
     assert row_env.audits == [[{"peer_id": "m2", "action": cr.CLEAR, "reason": "disputes_nothing"}]]
     assert row_env.llm_calls == 0 and not hasattr(row_env, "cluster_kw")
-    assert row_env.stamped == ["office_city"] and counts.retired == 0
+    assert row_env.marks == [queue.RELEASED_MARK] and counts.retired == 0
+
+
+@pytest.mark.parametrize("case", ["pinned", "append_only", "high_peer"])
+async def test_an_event_is_released_whatever_holds_it_and_stamped_out_of_the_recheck(
+    row_env: NS, case: str
+) -> None:
+    # A release is no judgement: a namespace's policy and a peer's label do not stop it,
+    # and the stamp ends the row's turn in the recheck (a pinned row keeps its own flags,
+    # in `_unlink`, and stays for a person).
+    row_env.mem.source_trace = _EVENT_TRACE
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
+    row_env.mem.pinned = case == "pinned"
+    row_env.heads["m2"].sensitivity = "high" if case == "high_peer" else ""
+    await _resolve("append_only" if case == "append_only" else "newest_wins")
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")] and row_env.llm_calls == 0
+    assert row_env.marks == [queue.RELEASED_MARK]
+
+
+async def test_a_claims_flag_against_an_event_is_released_on_both_sides_on_its_turn(
+    row_env: NS,
+) -> None:
+    # A claim written close to an event already released flags the pair; the claim's turn
+    # clears both sides, then judges what is left as before.
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
+    row_env.heads["m2"] = _mem(
+        "m2", session_id="s2", source_trace=_EVENT_TRACE, status="conflicted", conflict_with=["m1"]
+    )
+    row_env.events, row_env.peers = {"m2"}, []
+    counts = await _resolve()
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")] and counts.cleared == 1
+    assert row_env.audits == [[{"peer_id": "m2", "action": cr.CLEAR, "reason": "disputes_nothing"}]]
+    assert row_env.llm_calls == 0 and row_env.marks == [queue.JUDGED_MARK]
+
+
+async def test_a_busy_key_on_a_later_pair_still_audits_the_pairs_released(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row_env.mem.source_trace = _EVENT_TRACE
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2", "m3"]
+    row_env.heads["m3"] = _mem("m3", session_id="s3", status="conflicted", conflict_with=["m1"])
+
+    @asynccontextmanager
+    async def locks(org: str, namespace: str, row: Any, peer: Any) -> AsyncIterator[None]:
+        if peer.memory_id == "m3":
+            raise PreconditionFailedError("key busy")
+        yield
+
+    monkeypatch.setattr(resolver, "_pair_locks", locks)
+    counts = await _resolve()
+    assert row_env.audits == [[{"peer_id": "m2", "action": cr.CLEAR, "reason": "disputes_nothing"}]]
+    assert counts.skipped_changed == 1 and row_env.stamped == []  # read again next pass
+
+
+async def test_a_row_the_event_arm_read_that_is_no_event_is_never_judged_again(
+    row_env: NS,
+) -> None:
+    # Its vector row carries the distiller's tags and its memory row's trace is another:
+    # stamped out of the recheck, with no model call, instead of judged on every pass.
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
+    await _resolve(judged=True)
+    assert row_env.llm_calls == 0 and row_env.acted == []
+    assert row_env.marks == [queue.RELEASED_MARK]
 
 
 async def test_an_event_keeps_its_flags_under_an_erasure_and_when_its_text_changed(

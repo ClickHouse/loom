@@ -101,8 +101,9 @@ answers `clear` with no peers, and it retires no row: not through `refines`, a
 templated batch sibling or the value-update pass. A revision of an event
 (a session distilled again) probes no restatement, and an event owes the conflict
 resolver no judgement. A claim written close to an event can still flag the pair; the
-resolver then clears both rows' flags with no model call, as it does for an event
-flagged before this rule, and never judges or retires an event. A merge, a duplicate and
+resolver then clears both rows' flags with no model call, on either row's turn, and never
+judges or retires an event. A pinned row keeps its flags, so such a pair stays for a
+person. A merge, a duplicate and
 a pinned peer's refusal still apply. A
 row tagged `event` or `observation` by its writer is judged as any other; only the
 distiller writes the event source trace, and a writer that sets it opts only its own row

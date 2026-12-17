@@ -8,6 +8,9 @@ its content (`content_sha256`):
 - NULL: nothing owed; the write had no peer near enough.
 - `OWED_MARK` (1970-01-01 00:00:01): the resolver owes this write a judgement.
 - `JUDGED_MARK` (1970-01-01 00:00:02): the resolver judged this write.
+- `RELEASED_MARK` (1970-01-01 00:00:03): the resolver released the pairs of an event
+  distilled from a run, which it never judges; a pair it could not release (a pinned
+  row's) stays for a person, and the row is not read again.
 - the epoch itself (00:00:00): a judgement an older build deferred and lost; owed.
 - any real time: a verdict an older build stamped; owed only while the row is
   `conflicted` (the re-check of flags this build did not raise).
@@ -37,11 +40,14 @@ from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_r
 # Aware: a naive datetime encodes as host time, which east of UTC is before 1970.
 OWED_MARK = datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC)
 JUDGED_MARK = datetime(1970, 1, 1, 0, 0, 2, tzinfo=UTC)
+RELEASED_MARK = datetime(1970, 1, 1, 0, 0, 3, tzinfo=UTC)
 # An older build's lost mark is owed once its own settle had this long to land.
 LEGACY_MARK_GRACE_SECONDS = 60  # not a setting: an older build's settle timing
 
+# `judged`: the row holds the judged mark, so the recheck read it as an event (`_UNJUDGED`).
 _QUEUE_COLUMNS = """org, namespace, agent, user_id, session_id, memory_key, memory_type,
-               embedding_model, embedding, version, content_sha256, status"""
+               embedding_model, embedding, version, content_sha256, status,
+               toUnixTimestamp(conflict_checked_at) = 2 AS judged"""
 
 # Live, private, embedded rows; the minmax index on conflict_checked_at prunes the rest.
 _LIVE_VECTOR = """tombstoned_at IS NULL
@@ -89,11 +95,12 @@ _DISTILLED_EVENT_VECTOR = (
     f" AND has(tags, '{FROM_OBSERVATION_TAG}'))"
 )
 
-# A conflicted event is read whatever its mark: it disputes nothing, so the resolver
-# releases its flags (`resolve_row`) instead of leaving a judged pair on the review queue.
+# A conflicted event an older build judged is read again: it disputes nothing, so the
+# resolver releases its pairs (`resolve_row`) and stamps it `RELEASED_MARK`, which neither
+# arm reads, instead of leaving a judged pair on the review queue.
 _UNJUDGED = f"""status = 'conflicted'
-          AND (conflict_checked_at IS NULL OR conflict_checked_at > toDateTime(2, 'UTC')
-               OR {_DISTILLED_EVENT_VECTOR})
+          AND (conflict_checked_at IS NULL OR conflict_checked_at > toDateTime(3, 'UTC')
+               OR (toUnixTimestamp(conflict_checked_at) = 2 AND {_DISTILLED_EVENT_VECTOR}))
           AND {_LIVE_VECTOR}
           AND {_NOT_SKIPPED}"""
 
@@ -190,8 +197,8 @@ async def unjudged_conflicted_rows(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """`conflicted` rows no resolver has judged (flags raised by cosine alone, or by an
-    older build's judge), in turns across namespaces as `owed_rows`; none of a namespace
-    in `capped`."""
+    older build's judge), and conflicted distilled events an older build judged, in turns
+    across namespaces as `owed_rows`; none of a namespace in `capped`."""
     ch = ch or _default_client()
     params = {"lim": int(limit), "capped": _capped(capped), "seed": int(seed)}
     if held:
@@ -226,10 +233,15 @@ def _owed(row: Mapping[str, Any]) -> bool:
 
 
 async def stamp_judged(
-    judged: Mapping[str, Any], *, keep_owed: bool = False, ch: _CHClient | None = None
+    judged: Mapping[str, Any],
+    *,
+    keep_owed: bool = False,
+    mark: datetime = JUDGED_MARK,
+    ch: _CHClient | None = None,
 ) -> int:
-    """Stamp the judged write's vector rows `JUDGED_MARK` (`judged`: a queue row); with
-    `keep_owed`, a row still owed its own turn keeps its mark. Nothing under erasure."""
+    """Stamp the judged write's vector rows `mark` (`JUDGED_MARK`, or `RELEASED_MARK` for a
+    released event; `judged`: a queue row); with `keep_owed`, a row still owed its own
+    turn keeps its mark. Nothing under erasure."""
     ch = ch or _default_client()
     if await under_erasure(str(judged["org"]), ch=ch):
         return 0
@@ -245,7 +257,7 @@ async def stamp_judged(
     own = [r for r in rows if str(r.get("scope")) == "private" and _same_write(r, judged)]
     if keep_owed:
         own = [r for r in own if not _owed(r)]
-    return await reemit_rows(own, {"conflict_checked_at": JUDGED_MARK}, ch=ch)
+    return await reemit_rows(own, {"conflict_checked_at": mark}, ch=ch)
 
 
 # The row's subject's live vectors of its type and its embedding model, its own left out:
@@ -253,7 +265,8 @@ async def stamp_judged(
 # later is applied here, before a LIMIT, so closer rows of another type, expired or
 # superseded ones cannot take every place. Sensitivity needs no predicate: a
 # write labelled 'high' retires the vectors of the version it replaces.
-_LIVE_VECTORS = """
+_LIVE_VECTORS = (
+    """
         SELECT agent, user_id, session_id, memory_key,
                cosineDistance(embedding, {emb:Array(Float32)}) AS dist
         FROM loom.memory_embeddings FINAL
@@ -268,7 +281,10 @@ _LIVE_VECTORS = """
           AND (expires_at IS NULL OR expires_at > now())
           AND (valid_to IS NULL OR valid_to > now())
           AND embedding_model = {model:String}
-          AND embedding_dim = {dim:UInt16} AND embedding.size0 = {dim:UInt16}"""
+          AND embedding_dim = {dim:UInt16} AND embedding.size0 = {dim:UInt16}
+          AND NOT """
+    + _DISTILLED_EVENT_VECTOR
+)
 
 
 def _nearest_sql(limit: int) -> str:
@@ -464,24 +480,37 @@ async def cluster_peers(
 
 
 # The ids the row's head flags whose row is no longer live (deleted, retired, rejected,
-# expired or ended) or is an event distilled from a run, which disputes nothing: read from
-# the head in ClickHouse, since it can flag thousands.
-_DEAD_FLAGS_SQL = f"""
+# expired or ended): read from the head in ClickHouse, since it can flag thousands.
+_DEAD_FLAGS_SQL = """
+        WITH flags AS (
+            SELECT arrayJoin(conflict_with) AS id FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String}
+              AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:String})
+        SELECT toString(id) AS id FROM flags
+        WHERE id NOT IN (
+            SELECT memory_id FROM loom.memory FINAL
+            PREWHERE org = {org:String} AND namespace = {ns:String}
+            WHERE memory_id IN (SELECT id FROM flags)
+              AND tombstoned_at IS NULL
+              AND status IN ('active', 'conflicted')
+              AND (expires_at IS NULL OR expires_at > now())
+              AND (valid_to IS NULL OR valid_to > now()))
+        SETTINGS select_sequential_consistency = 1
+        """
+
+# The live distilled events among the ids the head of an identity flags.
+_EVENT_FLAGS_SQL = f"""
         WITH flags AS (
             SELECT arrayJoin(conflict_with) AS id FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{a:String}}
               AND user_id = {{u:String}} AND session_id = {{s:String}}
               AND memory_key = {{k:String}})
-        SELECT toString(id) AS id FROM flags
-        WHERE id NOT IN (
-            SELECT memory_id FROM loom.memory FINAL
-            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
-            WHERE memory_id IN (SELECT id FROM flags)
-              AND tombstoned_at IS NULL
-              AND status IN ('active', 'conflicted')
-              AND NOT {_DISTILLED_EVENT_ROW}
-              AND (expires_at IS NULL OR expires_at > now())
-              AND (valid_to IS NULL OR valid_to > now()))
+        SELECT toString(memory_id) AS id FROM loom.memory FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE memory_id IN (SELECT id FROM flags)
+          AND tombstoned_at IS NULL
+          AND status IN ('active', 'conflicted')
+          AND {_DISTILLED_EVENT_ROW}
         SETTINGS select_sequential_consistency = 1
         """
 
@@ -490,11 +519,24 @@ async def dead_flags(
     org: str, namespace: str, identity: tuple[str, str, str, str], *, ch: _CHClient | None = None
 ) -> list[str]:
     """The ids the head of `identity` (agent, user_id, session_id, memory_key) flags whose
-    row is no longer live or is an event distilled from a run, read strongly."""
+    row is no longer live, read strongly."""
     ch = ch or _default_client()
     a, u, s, k = identity
     rows = await ch.query_all(
         _DEAD_FLAGS_SQL, {"org": org, "ns": namespace, "a": a, "u": u, "s": s, "k": k}
+    )
+    return [str(r["id"]) for r in rows]
+
+
+async def event_flags(
+    org: str, namespace: str, identity: tuple[str, str, str, str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The ids the head of `identity` flags whose row is a live event distilled from a run,
+    read strongly: such a pair is released, never judged."""
+    ch = ch or _default_client()
+    a, u, s, k = identity
+    rows = await ch.query_all(
+        _EVENT_FLAGS_SQL, {"org": org, "ns": namespace, "a": a, "u": u, "s": s, "k": k}
     )
     return [str(r["id"]) for r in rows]
 
@@ -675,11 +717,13 @@ __all__ = [
     "ERASING_ORGS_SQL",
     "JUDGED_MARK",
     "OWED_MARK",
+    "RELEASED_MARK",
     "Asserted",
     "Undo",
     "asserted_versions",
     "cluster_peers",
     "dead_flags",
+    "event_flags",
     "key_identity",
     "owed_rows",
     "protected_ids",
