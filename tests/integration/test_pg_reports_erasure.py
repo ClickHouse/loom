@@ -23,6 +23,7 @@ import pytest
 from server.core import pg
 from server.erasure.store import steps_ledgers, steps_pg
 from server.knowledge.domain import reports as rules
+from server.knowledge.domain.person_keys import person_keys
 from server.knowledge.store import pg_reports, reports
 from server.settings import settings
 from tests.integration._in_process import stores
@@ -414,7 +415,7 @@ async def test_a_users_page_reads_only_the_reports_that_name_the_user(admin: Any
     await admin.execute(_SEED_MANY, org, "-", 1_000, at)
     await admin.execute(_SEED_MANY, other_org, "u-1", 10**9, at)
     await admin.execute("ANALYZE loom.knowledge_reports")
-    keys = rules.person_keys(org, ["u-1"])
+    keys = person_keys(org, ["u-1"])
     statement = (steps_pg._REPORTS_USER_PAGE, (org, keys, settings.pg_erasure_page_rows))
     async with pg.dedicated() as conn:  # a session of its own: the plan sets session state
         nodes = await plan_nodes(conn, statement, "force_custom_plan")

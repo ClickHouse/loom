@@ -24,7 +24,7 @@ import pytest
 from server.core import pg
 from server.erasure.store import steps_ledgers, steps_pg
 from server.knowledge.domain import correction_plan as plan_rules
-from server.knowledge.domain import reports as report_rules
+from server.knowledge.domain.person_keys import person_keys
 from server.knowledge.store import corrections, pg_corrections
 from server.settings import settings
 from tests.integration._in_process import stores
@@ -112,11 +112,11 @@ async def _keys(admin: Any, org: str, correction_id: str) -> list[str]:
 async def test_a_row_reads_back_as_written_through_an_insert_an_update_and_a_copy(
     admin: Any,
 ) -> None:
-    """Every field read back; a NUL in the words round-trips, and a plan whose value held
-    one is stored as main's escaped text, its hash unchanged; the JSON columns are stored
-    as main's text; each write keeps `person_keys` equal to the names it stores; a second
-    first version and an update at a stale version change nothing; the newest attempt is
-    read from the id range; only a copied row is `copied`."""
+    """Every field read back; a NUL and a lone surrogate in the words round-trip, and a plan
+    whose value held a NUL is stored as main's escaped text, its hash unchanged; the JSON
+    columns are stored as main's text; each write keeps `person_keys` equal to the names it
+    stores; a second first version and an update at a stale version change nothing; the
+    newest attempt is read from the id range; only a copied row is `copied`."""
     org = unique_org("pg-corrections")
     base = "cor-0123456789abcdef0123"
     first = _row(org, "ns", f"{base}-01", user_id="Ünn", people=["Ünn", "kim"])
@@ -140,7 +140,7 @@ async def test_a_row_reads_back_as_written_through_an_insert_an_update_and_a_cop
         "outcomes": '[{"item": "a", "state": "stale"}]',
         "cost_usd": 0.125,
         "decided_by": "Cy",
-        "decision_reason": "not this way",
+        "decision_reason": "not \ud800 this way",
         "updated_at": NOW + timedelta(seconds=1),
     }
     async with pg.transaction() as conn:
@@ -364,7 +364,7 @@ async def test_a_users_page_reads_only_the_corrections_that_name_the_user(admin:
     await admin.execute(_SEED_MANY, org, "-", 1_000, at)
     await admin.execute(_SEED_MANY, other_org, "u-1", 10**9, at)
     await admin.execute("ANALYZE loom.corrections")
-    keys = report_rules.person_keys(org, ["u-1"])
+    keys = person_keys(org, ["u-1"])
     statement = (steps_pg._CORRECTIONS_USER_PAGE, (org, keys, settings.pg_erasure_page_rows))
     async with pg.dedicated() as conn:  # a session of its own: the plan sets session state
         nodes = await plan_nodes(conn, statement, "force_custom_plan")

@@ -1,9 +1,9 @@
 """The corrections' Postgres table (schemas/pg_migrations/088_corrections.sql) and its row
 codec (server/knowledge/store/pg_corrections.py): the table holds the ClickHouse columns
 with `person_keys` and `copied_at`, its constraints and its waiting index are the domain's
-lists, no trigger is created, and a row written and read back is the row ClickHouse
-answers, words with a NUL and a plan that quotes one included. What the statements do to
-rows is in tests/integration/test_pg_corrections_erasure.py."""
+lists, no trigger is created, and the codec decodes what it encodes for a row as the row
+ClickHouse answers, words with a NUL and a plan that quotes one included. What the
+statements do to rows is in tests/integration/test_pg_corrections_erasure.py."""
 
 from __future__ import annotations
 
@@ -148,9 +148,11 @@ def test_a_rows_keys_are_its_names_folded_under_its_org() -> None:
     assert rules.row_person_keys(_row(people=[], user_id="-", decided_by="")) == []
 
 
-def test_a_row_round_trips_as_clickhouse_answers_it() -> None:
-    """The words are JSON text; the plan, whose value quoted a NUL, and the other JSON
-    columns are stored as the writer gave them, so `plan_sha256` still hashes the plan."""
+def test_the_codec_decodes_an_encoded_row_as_clickhouse_answers_it() -> None:
+    """The codec alone, with no Postgres: the words are encoded as JSON text, and the plan,
+    whose value quoted a NUL, and the other JSON columns are bound as the writer gave them.
+    The round trip through Postgres is in
+    tests/integration/test_pg_corrections_erasure.py."""
     plan = json.dumps([{"item": "a", "value": "nul \x00 here"}], ensure_ascii=False)
     row = _row(
         reason="nul \x00 and é",
@@ -162,14 +164,10 @@ def test_a_row_round_trips_as_clickhouse_answers_it() -> None:
         outcomes='[{"item": "a", "state": "applied"}]',
     )
     stored = dict(zip(pg_corrections._STORED, pg_corrections._values(row), strict=True))
-    assert stored["reason"] == json.dumps("nul \x00 and é") and "\x00" not in stored["reason"]
+    assert stored["reason"] == json.dumps("nul \x00 and é")
     assert stored["decision_reason"] == '"not this way"'
     for column in ("plan", "inputs", "limits", "stages", "outcomes"):
         assert stored[column] == row[column]
-    assert (
-        "\x00" not in stored["plan"]
-        and plan_rules.plan_sha256(stored["plan"]) == (row["plan_sha256"])
-    )
     assert stored["person_keys"] == ["o/ann", "o/bob", "o/cy", "o/u1"]
     # Cut to the millisecond, as DateTime64(3) holds it.
     assert stored["opened_at"].microsecond == 678_000 and stored["opened_at"].tzinfo
@@ -196,7 +194,9 @@ def test_text_postgres_cannot_store_is_refused_naming_its_column(column: str, va
     assert not pg_corrections.copyable(row)
 
 
-def test_words_postgres_cannot_store_as_text_are_written() -> None:
+def test_words_postgres_cannot_store_as_text_pass_the_checks_and_decode_back() -> None:
+    """The codec alone: a NUL and a lone surrogate in the words pass both checks and decode
+    back; tests/integration/test_pg_corrections_erasure.py writes both."""
     row = _row(reason="\x00", decision_reason="\ud800")
     pg_corrections.refuse_unstorable(row)
     assert pg_corrections.copyable(row)

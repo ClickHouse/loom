@@ -24,6 +24,7 @@ from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import predicates
 from server.knowledge.app import reports_boot
 from server.knowledge.domain import reports as rules
+from server.knowledge.domain.person_keys import person_keys
 from server.knowledge.domain.reports import ReportPage
 from server.knowledge.store import pg_reports, reports
 from server.settings import settings
@@ -135,7 +136,7 @@ def test_the_keys_hold_every_name_the_user_rule_reads() -> None:
 def test_a_rows_keys_are_its_names_folded_under_its_org() -> None:
     row = _row(user_id="Üser", reporter="Ann", assignee="", reason_by="-", written_by="ann")
     assert rules.row_person_keys(row) == ["o/ann", "o/üser"]
-    assert rules.person_keys("o", ["", "-", "B", "b"]) == ["o/b"]
+    assert person_keys("o", ["", "-", "B", "b"]) == ["o/b"]
 
 
 def test_a_row_round_trips_as_clickhouse_answers_it() -> None:

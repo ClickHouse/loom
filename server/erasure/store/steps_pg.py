@@ -83,6 +83,7 @@ from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS, lab
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import THREAD_PUBLISH_KIND
+from server.knowledge.domain.person_keys import person_keys
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
@@ -1209,7 +1210,7 @@ def _page_done(read: Sequence[Any], kept: Sequence[Any], limit: int) -> bool:
 
 
 async def _delete_namespace_pages(
-    org: str, namespace: str | Sequence[str], lock_key: str, page: str, drop: str, key: str
+    org: str, namespace: str | Sequence[str], *, lock_key: str, page: str, drop: str, key: str
 ) -> int:
     """The namespaces' rows of one table, a page at a time in the order of their id
     column `key`: `page` reads the ids after a cursor with their sizes, and `drop` deletes
@@ -1243,13 +1244,13 @@ _UserErase = Callable[[Any, str, Sequence[Mapping[str, Any]], set[str]], Awaitab
 
 
 async def _delete_user_pages(
-    org: str, spellings: Sequence[str], lock_key: str, page: str, erase: _UserErase
+    org: str, spellings: Sequence[str], *, lock_key: str, page: str, erase: _UserErase
 ) -> int:
     """A user's rows of one table: `page` reads the rows whose `person_keys` hold one of
     `spellings`, the user's, lower-cased (`folded_spellings`), and `erase` deletes or
     clears those kept, so that none of them matches the next page."""
     spelled = {s.lower() for s in spellings if not pg.unstorable(s)}
-    keys = report_rules.person_keys(org, spelled)
+    keys = person_keys(org, spelled)
     if pg.unstorable(org) or not keys:
         return 0
     limit = settings.pg_erasure_page_rows
@@ -1274,7 +1275,12 @@ async def _delete_user_pages(
 async def delete_pg_reports_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """The namespaces' reports, a page at a time in report id order."""
     return await _delete_namespace_pages(
-        org, namespace, pg.REPORTS_LOCK_KEY, _REPORTS_NS_PAGE, _DROP_NS_REPORTS, "report_id"
+        org,
+        namespace,
+        lock_key=pg.REPORTS_LOCK_KEY,
+        page=_REPORTS_NS_PAGE,
+        drop=_DROP_NS_REPORTS,
+        key="report_id",
     )
 
 
@@ -1355,7 +1361,11 @@ async def delete_pg_reports_by_user(org: str, spellings: Sequence[str]) -> int:
     the reporter's words stay. `spellings` are the user's, lower-cased (`folded_spellings`):
     a page reads only the rows whose `person_keys` hold one of them."""
     return await _delete_user_pages(
-        org, spellings, pg.REPORTS_LOCK_KEY, _REPORTS_USER_PAGE, _erase_user_reports
+        org,
+        spellings,
+        lock_key=pg.REPORTS_LOCK_KEY,
+        page=_REPORTS_USER_PAGE,
+        erase=_erase_user_reports,
     )
 
 
@@ -1463,20 +1473,25 @@ async def delete_pg_corrections_by_namespace(org: str, namespace: str | Sequence
     return await _delete_namespace_pages(
         org,
         namespace,
-        pg.CORRECTIONS_LOCK_KEY,
-        _CORRECTIONS_NS_PAGE,
-        _DROP_NS_CORRECTIONS,
-        "correction_id",
+        lock_key=pg.CORRECTIONS_LOCK_KEY,
+        page=_CORRECTIONS_NS_PAGE,
+        drop=_DROP_NS_CORRECTIONS,
+        key="correction_id",
     )
 
 
 async def delete_pg_corrections_by_user(org: str, spellings: Sequence[str]) -> int:
-    """The corrections that rest on the user, opened by them, on a report they filed, on
-    a row stored for them or under their user id, and on those they only decided, their
-    name and their words; the rest stays. `spellings` are the user's, lower-cased
-    (`folded_spellings`): a page reads only the rows whose `person_keys` hold one of them."""
+    """Delete the corrections that rest on the user (named in `people` or as `user_id`),
+    and clear the user's decision from those they only decided: `decided_by`, `actor`,
+    `decision_reason`, and a cancelled one's `reason`. `spellings` are the user's,
+    lower-cased (`folded_spellings`): a page reads only the rows whose `person_keys` hold
+    one of them."""
     return await _delete_user_pages(
-        org, spellings, pg.CORRECTIONS_LOCK_KEY, _CORRECTIONS_USER_PAGE, _erase_user_corrections
+        org,
+        spellings,
+        lock_key=pg.CORRECTIONS_LOCK_KEY,
+        page=_CORRECTIONS_USER_PAGE,
+        erase=_erase_user_corrections,
     )
 
 
@@ -2444,7 +2459,7 @@ PG_IN_USE_TABLES = (
 # (`predicates.label_actors`).
 _BY_ACTOR = {"loom.knowledge_schema_checks": "actor"}
 # The PG_CENSUS tables whose rows a user step finds by any of several names a row holds,
-# through `person_keys`: '<org>/<name>' for each, lower-cased (`reports.person_keys`).
+# through `person_keys`: '<org>/<name>' for each, lower-cased (`person_keys.person_keys`).
 _BY_PERSON = frozenset({_REPORTS, _CORRECTIONS})
 # The steps that own them, which need the user's spellings to count a user's rows.
 SPELLING_STEPS = frozenset(PG_CENSUS["pg:" + table] for table in (*_BY_ACTOR, *_BY_PERSON))
@@ -2517,7 +2532,7 @@ async def _session_jobs(org: str, scope_value: str) -> int:
 async def _person_residue(conn: Any, org: str, names: list[str]) -> dict[str, int]:
     """The rows that name the user under any spelling, the user step's own lookup, which
     binds no user id."""
-    keys = report_rules.person_keys(org, names)
+    keys = person_keys(org, names)
     if not keys:
         return {}
     return {
@@ -2750,7 +2765,7 @@ async def pg_written_after(
     if not held:
         counted = []  # no row holds what Postgres cannot store
     drafts = scope_type != "namespace" and "pg_learnings.delete" in steps
-    keys = report_rules.person_keys(org, (s for s in spellings if not pg.unstorable(s)))
+    keys = person_keys(org, (s for s in spellings if not pg.unstorable(s)))
     if not keys:
         by_person = []
     if pg.unstorable(org) or not (counted or by_actor or by_person or drafts):

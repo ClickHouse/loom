@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from server.knowledge.domain.reports import person_keys
+from server.knowledge.domain.person_keys import person_keys
 
 # The migration that adds loom.corrections; an older replica's erasure saga has no step
 # for it, so no correction is written while one serves in any deployment kind.
@@ -94,7 +94,7 @@ def writer_lease_name(org: str) -> str:
 
 
 def row_person_keys(row: Mapping[str, Any]) -> list[str]:
-    """The `person_keys` of a correction row (`reports.person_keys`): each name a user
+    """The `person_keys` of a correction row (`person_keys.person_keys`): each name a user
     erasure reads (`predicates.CORRECTION_PERSON`), the persons it rests on, the user id it
     was opened under and who decided it."""
     names = [*row["people"], row["user_id"], row["decided_by"]]
