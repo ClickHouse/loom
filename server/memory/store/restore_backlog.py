@@ -694,7 +694,7 @@ async def republish(ch: _CHClient, after: datetime, *, every_head: bool, model: 
     """Republish the journal's rows ClickHouse restored to `after` plus the margin may
     lack, then, with `every_head` (the journal may lack some), every head, their stubs
     under embedding model `model`. The window's stubs owe the conflict resolver a
-    judgement when it runs, as a delivery's stub does (`pg_delivery._search_documents`);
+    judgement when it runs, as a delivery's stub does (`pg_delivery.search_document`);
     those of every head do not, so no head is judged again. Drops the table before and
     after."""
     await drop(ch)

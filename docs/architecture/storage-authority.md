@@ -1263,26 +1263,25 @@ ClickHouse retrieves and ranks; Postgres says what is current
   key ClickHouse holds newer is dropped, and validation (below) judges the overlaid rows as
   any other. The other legs read ClickHouse alone. Nothing waits for a parked delivery. A
   parked revision that is still its key's live head and gets no document from the overlay
-  (no staged vectors, as for a hold of a restore's reconcile, or vectors of another model)
-  is named in `degraded` as `memory.search: writes_parked`, as the barrier names it. On a
-  replicated ClickHouse the gap statement captures the newest unconfirmed marker of the
-  namespaces it reads, as the barrier's does ([confirmed
-  publication](#confirmed-publication)): a marker makes the search read ClickHouse
-  sequentially, and on self-managed replicas the search first confirms the markers up to it,
-  as the barrier does (`pg_validation.admit_seen`). A namespace whose gap holds more than
-  `LOOM_PG_SEARCH_OVERLAY_ROWS` deliveries, the parked ones and those with nothing to send
-  counted, is not overlaid. While one of them is owed and not parked, which the gap
-  statement reads past its bound, the search waits for the namespace through the generation
-  it read, as the barrier waits, a re-entrant pass no longer than its parent's time left,
-  then reads sequentially and probes the namespace for a parked write, which it names. When
-  all of them are parked, nothing is waited for: the search probes the namespace for a
-  parked live head, which it names, a statement only such a namespace sends. A
-  `memory.search` with `namespace_scope: taken_up` overlays the addressed namespace alone: a
-  revision of a taken-up namespace that is not yet published is not found, and a marker of
-  one does not make the search read sequentially. A taken-up hit is judged by the validation
-  rule below, and one that fails it is dropped with no refill and no count in
-  `stale_dropped`. Under ClickHouse alone the search sends no Postgres statement
-  (`tests/unit/test_search_overlay.py`).
+  (no staged vectors, or vectors of another model) is named in `degraded` as
+  `memory.search: writes_parked`, as the barrier names it. On a replicated ClickHouse the
+  gap statement captures the newest unconfirmed marker of the namespaces it reads, as the
+  barrier's does ([confirmed publication](#confirmed-publication)): a marker makes the
+  search read ClickHouse sequentially, and on self-managed replicas the search first
+  confirms the markers up to it, as the barrier does (`pg_validation.admit_seen`). A
+  namespace whose gap holds more than `LOOM_PG_SEARCH_OVERLAY_ROWS` deliveries, the parked
+  ones and those with nothing to send counted, is not overlaid. While one of them is owed
+  and not parked, which the gap statement reads past its bound, the search waits for the
+  namespace through the generation it read, as the barrier waits, a re-entrant pass no
+  longer than its parent's time left, then reads sequentially and probes the namespace for a
+  parked write, which it names. When all of them are parked, nothing is waited for: the
+  search probes the namespace for a parked live head, which it names, a statement only such
+  a namespace sends. A `memory.search` with `namespace_scope: taken_up` overlays the
+  addressed namespace alone: a revision of a taken-up namespace that is not yet published is
+  not found, and a marker of one does not make the search read sequentially. A taken-up hit
+  is judged by the validation rule below, and one that fails it is dropped with no refill
+  and no count in `stale_dropped`. Under ClickHouse alone the search sends no Postgres
+  statement (`tests/unit/test_search_overlay.py`).
 - **Barrier.** The other reads of a namespace's rows, `memory.search_trace` among them,
   capture, for each namespace they read, the namespace's current generation, and retrieve
   once every revision through it is published. Usually none is pending, since the lanes send
