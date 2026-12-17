@@ -129,6 +129,27 @@ def test_pop_where_drops_by_key_or_by_value(clock: list[float]) -> None:
     assert ("o1", "a") in c and ("o1", "b") not in c and ("o2", "a") not in c
 
 
+def test_keys_where_lists_live_keys_least_recently_used_first(clock: list[float]) -> None:
+    """The keys the test keeps, in the order the bound would drop them: a read and a put
+    again move a key to the recent end, an expired key is not listed, and the listing
+    itself moves and drops nothing."""
+    c: TtlCache[tuple[str, str], int] = TtlCache(10.0, name="test")
+    for key in (("o1", "a"), ("o2", "a"), ("o1", "b"), ("o1", "c")):
+        c.put(key, 1)
+    c.put(("o1", "old"), 1, ttl_s=1.0)
+    clock[0] += 2
+    assert c.get(("o1", "a")) == 1
+    c.put(("o1", "b"), 2)
+
+    def of_o1(key: tuple[str, str]) -> bool:
+        return key[0] == "o1"
+
+    assert c.keys_where(of_o1) == [("o1", "c"), ("o1", "a"), ("o1", "b")]
+    assert c.keys_where(of_o1) == [("o1", "c"), ("o1", "a"), ("o1", "b")]
+    assert c.keys_where(lambda key: key[1] == "a") == [("o2", "a"), ("o1", "a")]
+    assert c.keys_where(lambda _key: False) == [] and len(c) == 5
+
+
 def test_evicted_counts_each_live_entry_the_bound_drops(clock: list[float]) -> None:
     c: TtlCache[str, int] = TtlCache(10.0, name="test", maxsize=2)
     for key in "abcd":

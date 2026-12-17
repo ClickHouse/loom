@@ -406,6 +406,12 @@ class TtlCache[K, V]:
         for key in [k for k, e in self._items.items() if drop(k, e.value)]:
             self._drop(key)
 
+    def keys_where(self, keep: Callable[[K], bool]) -> list[K]:
+        """The live keys for which `keep(key)` is true, least recently used first: the
+        order the bound drops them in. It reads nothing as used. O(size): the cap bounds it."""
+        now = time.monotonic()
+        return [k for k, e in self._items.items() if e.expires > now and keep(k)]
+
     def clear(self) -> None:
         self._items.clear()
         self.weight = 0
