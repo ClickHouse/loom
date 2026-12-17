@@ -707,7 +707,7 @@ classification cannot be read, access is denied.
   the caller holds the op's role there; one the namespace does not admit runs its
   handler, as a call sent with no key does. `memory.verify` by key answered from a
   stored result writes the row as a call by a row's id does. A stored result of any
-  other op, `blacklist.sweep` with a pattern of another namespace among them, runs no
+  other op, `blacklist.sweep` with a pattern of another namespace included, runs no
   handler and writes none from a handler's check.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller
