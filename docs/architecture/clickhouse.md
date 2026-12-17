@@ -2846,10 +2846,9 @@ the originals sweep's ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)). They hold
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
-`loom.auth_attempts` (under the ClickHouse authority), `loom.signing_keys`, `loom.tasks`,
-`loom.task_events`, `loom.document_blobs`, `loom.blob_uploads`, `loom.documents`,
-`loom.skills`, `loom.chunk_vector_state` (under the ClickHouse authority) or
-`loom.audit_log` has more than one.
+`loom.signing_keys`, `loom.tasks`, `loom.task_events`, `loom.document_blobs`,
+`loom.blob_uploads`, `loom.documents`, `loom.skills` or `loom.audit_log`, and under the
+ClickHouse authority `loom.auth_attempts` or `loom.chunk_vector_state`, has more than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own

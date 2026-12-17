@@ -434,7 +434,7 @@ _SEQUENTIAL_TABLES = (
     "chunk_vector_state",
     "audit_log",
 )
-_VECTOR_STATE = "chunk_vector_state"
+_POSTGRES_HELD = ("auth_attempts", "chunk_vector_state")
 
 
 def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
@@ -451,14 +451,14 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     from server.core import pg
 
     # Under Postgres the sign-in limits and the vector index state live in Postgres.
-    limits = not pg.enabled()
+    ch_authority = not pg.enabled()
     sql = (
         "SELECT table, total_replicas FROM system.replicas WHERE database = {db:String} "
         "AND table IN {tables:Array(String)} AND total_replicas > 1 AND table IN ("
         "SELECT name FROM system.tables WHERE database = {db:String} "
         "AND engine LIKE 'Replicated%') FORMAT JSONEachRow"
     )
-    read = [t for t in _SEQUENTIAL_TABLES if limits or t not in ("auth_attempts", _VECTOR_STATE)]
+    read = [t for t in _SEQUENTIAL_TABLES if ch_authority or t not in _POSTGRES_HELD]
     try:
         rows = _doctor_ch_query(settings, sql, {"db": database(), "tables": read})
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
@@ -466,17 +466,19 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     if not rows:
         return ("replica_consistency", PASS, "sequential reads see every acknowledged insert")
     tables = ", ".join(f"loom.{r['table']} ({r['total_replicas']} replicas)" for r in rows)
+    limits, vector = "", ""
+    if ch_authority:
+        limits = "a sign-in limit, "
+        vector = ", a vector index reset, the state read of a write an erasure overtook"
     return (
         "replica_consistency",
         WARN,
-        f"{tables}: {'a sign-in limit, ' if limits else ''}a signing-key retire, a "
-        "task.create retry, a coverage ready event, the document bucket's walk or user "
-        "erasure, a knowledge delete's read after a restore, a knowledge head's check, an "
-        "erasure's evidence read, the originals sweep's read, a skill save's "
-        "compare-and-set and per-namespace bounds, a skill fetch's archive gate, a vector "
-        "index reset, the state read of a write an erasure overtook or an audit verifier "
-        "pass on one replica can miss another's write. Send every Loom process to one "
-        "replica.",
+        f"{tables}: {limits}a signing-key retire, a task.create retry, a coverage ready "
+        "event, the document bucket's walk or user erasure, a knowledge delete's read "
+        "after a restore, a knowledge head's check, an erasure's evidence read, the "
+        "originals sweep's read, a skill save's compare-and-set and per-namespace bounds, "
+        f"a skill fetch's archive gate{vector} or an audit verifier pass on one replica "
+        "can miss another's write. Send every Loom process to one replica.",
     )
 
 
