@@ -566,10 +566,10 @@ Under the Postgres authority a write answers at its commit, and a publication la
 sends its memory row and search document to ClickHouse
 ([storage authority](../architecture/storage-authority.md#publication)). A search scores
 writes not yet there from Postgres. A read at the barrier, a revision's conflict check, or
-a search of a namespace with more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for
-them. On self-managed replicas a search scores a sent write that no confirm has yet seen on
-every replica from Postgres too, and waits for its confirm only past that cap or when it
-cannot score it
+a search of a namespace with more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for the
+publication of those not parked. On self-managed replicas a search scores a sent write that
+no confirm has yet seen on every replica from Postgres too, and waits for its confirm only
+past that cap or when it cannot score it
 ([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). Each
 waits up to `LOOM_PG_PROJECTION_WAIT_MS` (default 2000 ms) and answers 503
 `PROJECTION_BEHIND` past it.
