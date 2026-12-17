@@ -61,7 +61,7 @@ from server.cli.instance_plan import (
     revoked_subject,
     takes_approval,
 )
-from server.core import pg, pg_grants, pg_registry
+from server.core import pg, pg_grants, pg_namespace_types, pg_registry
 from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
     as_aware_utc,
@@ -939,12 +939,17 @@ async def _carry(run: _Run, d: NsDecision) -> None:
     none: a run writes them all in one insert, so one held is that insert's or its owners'
     guide. A resumed run never writes back what they changed."""
     for table, c in _CARRIED.items():
-        have = await run.ch.query_all(
-            f"SELECT DISTINCT toString({c.key}) AS k FROM loom.{table} "
-            "WHERE org = {org:String} AND namespace = {ns:String}",
-            params={"org": d.target_org, "ns": d.target},
-        )
-        held = {str(r["k"]) for r in have}
+        # Under Postgres the types are there (`server.core.pg_namespace_types`).
+        in_postgres = table == "namespace_types" and pg.enabled()
+        if in_postgres:
+            held = await pg_namespace_types.memory_types(d.target_org, d.target)
+        else:
+            have = await run.ch.query_all(
+                f"SELECT DISTINCT toString({c.key}) AS k FROM loom.{table} "
+                "WHERE org = {org:String} AND namespace = {ns:String}",
+                params={"org": d.target_org, "ns": d.target},
+            )
+            held = {str(r["k"]) for r in have}
         if held and c.whole:
             continue
         rows = [
@@ -956,13 +961,17 @@ async def _carry(run: _Run, d: NsDecision) -> None:
             for col in c.writers:
                 actor = _actor(run, d.source_org, r[col])
                 r[col] = fold_principal(actor) if c.folded else actor
-        if rows:
+        if not rows:
+            continue
+        if in_postgres:
+            await pg_namespace_types.write(rows)
+        else:
             await run.ch.insert(
                 f"loom.{table}",
                 await _typed(run, table, rows),
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
-            run.count(d, table, len(rows))
+        run.count(d, table, len(rows))
 
 
 async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -> None:
