@@ -513,6 +513,37 @@ def test_erase_sends_the_removal_request_it_answers(
     assert "report_id" not in speaker_request_from_preview(preview, **call)
 
 
+class _RecordingTransport:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def post(self, op_path: str, payload: dict[str, Any], *a: Any, **k: Any) -> Any:
+        self.calls.append((op_path, dict(payload)))
+        return {}
+
+    async def close(self) -> None:
+        pass
+
+
+async def test_request_sends_the_preview_hash_only_when_given() -> None:
+    """Fails when `ErasureClient.request` drops `preview_sha256`, which a speaker request
+    needs, or sends the key empty."""
+    from loom import Agent
+
+    agent = Agent(org="o", namespace="n", agent="a", api_key="x")
+    transport = _RecordingTransport()
+    agent.transport = transport  # type: ignore[assignment]
+    digest = "ab" * 32
+    await agent.erasure.request(
+        scope_type="speaker", scope_value="{}", requester="r", preview_sha256=digest
+    )
+    await agent.erasure.request(scope_type="user_id", scope_value="ana", requester="r")
+    (path, speaker), (_, plain) = transport.calls
+    assert path == "/v1/erasure.request"
+    assert speaker["preview_sha256"] == digest
+    assert "preview_sha256" not in plain
+
+
 def test_erase_names_the_session_of_its_run_and_prints_the_notes(
     erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

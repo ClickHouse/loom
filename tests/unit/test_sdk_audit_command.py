@@ -222,10 +222,12 @@ def test_pages_are_followed_up_to_500_rows(wired: Any, capsys: pytest.CaptureFix
 
 
 def test_json_prints_the_rows(wired: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    """The rows alone on standard output; a page's degraded notes on standard error."""
     rows = _case("deleted by a person")
-    wired(SOURCES, _page(rows))
-    code, out, _ = _run(capsys, DRIVE, "--namespace", "legal", "--json")
+    wired(SOURCES, _page(rows, degraded=["audit_rows_partial"]))
+    code, out, err = _run(capsys, DRIVE, "--namespace", "legal", "--json")
     assert code == 0 and json.loads(out) == _wire_rows(rows)
+    assert err == "degraded: audit_rows_partial\n"
 
 
 def test_json_exits_1_when_no_row_changed_the_document(

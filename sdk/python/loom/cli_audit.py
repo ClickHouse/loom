@@ -407,6 +407,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     found = EXIT_OK if _verdict(rows, kinds, known) is not None else EXIT_NEGATIVE
     if args.json:
         print(json.dumps(rows, indent=2, default=str))
+        cli_output.print_note_lines(notes)
         return found
     if len(rows) >= MAX_ROWS:
         print(f"Only the newest {MAX_ROWS} matching rows are listed.", file=sys.stderr)

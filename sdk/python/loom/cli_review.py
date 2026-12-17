@@ -771,7 +771,7 @@ async def _sent(args: argparse.Namespace, agent: Agent, body: dict[str, Any]) ->
 
 
 def review_text(
-    action: str, answer: Mapping[str, Any], *, namespace: str = "", session: Sequence[str] = ()
+    action: str, answer: Mapping[str, Any], *, namespace: str = "", session: Sequence[str]
 ) -> str:
     """What a sent review did, in words: who the confirm or correction is recorded under
     and the check flags it marked as checked, that the decision was marked wrong and how

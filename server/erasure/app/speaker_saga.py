@@ -90,6 +90,7 @@ from server.knowledge.domain.discussion import (
     normalize_name,
 )
 from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.sources import TURN_LEASE_TTL_S
 from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import MemoryKey
 from server.observability import audit, degradations
@@ -105,8 +106,6 @@ MAX_DECISION_KEYS = 20_000  # not a setting: decisions one erasure purges
 MAX_REMOVED_KEYS = 2_000  # not a setting: removed-turn hashes one document item keeps
 PENDING_SCAN = 2_000  # not a setting: unmapped heads a name-only count reads per namespace
 TURN_WAIT_POLL_S = 0.5  # not a setting: the wait between two reads of the running turns
-# not a setting: equal to source_sync's turn lease TTL, private there (a test holds them equal)
-TURN_LEASE_TTL_S = 120.0
 # Bounds an upload's publish that read the entries before they existed: it writes within
 # its source claim.
 SETTLE_S = 2 * source_claims.SOURCE_CLAIM_S

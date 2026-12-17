@@ -230,7 +230,7 @@ def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return out or ["No erasures."]
 
 
-def warning_lines(saved: Mapping[str, Any], path: str, session: Sequence[str] = ()) -> list[str]:
+def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]) -> list[str]:
     """What an erasure of this saved preview leaves, printed before it is confirmed.
     `session` is the run's session options, which a printed command carries."""
     from loom.cli_erasure import _doc_line, ordered_documents
@@ -337,7 +337,7 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
     except LoomError as e:
         return _refused(e)
     session = cli_output.session_words(args)
-    if warnings := warning_lines(saved, path, session):
+    if warnings := warning_lines(saved, path, session=session):
         print("\n".join(warnings))
     confirmed = _confirmed(args)
     if confirmed is None:
