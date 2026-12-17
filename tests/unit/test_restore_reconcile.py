@@ -358,7 +358,7 @@ def test_later_writes_counts_a_session_s_extraction_jobs(monkeypatch: pytest.Mon
         "scope_value": '{"namespace": "n", "session_id": "s"}',
         "completed_at": done,
     }
-    marked = {"pg_memory.delete"}
+    marked: set[str] = set()
     asked: list[Any] = []
 
     async def completed_since(restored: str, point: datetime) -> list[dict[str, Any]]:
