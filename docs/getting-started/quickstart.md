@@ -341,6 +341,27 @@ docker compose --env-file .env -f compose.yaml -f dev/docker-compose.dev.yml exe
 Advanced settings are in
 [Deployment → Providers](../operations/deployment.md#providers).
 
+### Adoption telemetry
+
+Self-hosted adoption telemetry is on by default. The server sends ClickHouse an adoption
+report for each completed 12-hour UTC window, plus activity snapshots every 30 minutes,
+to `https://loom.clickhouse.com/api/v1/adoption`. Reports carry an installation UUID,
+the Loom, ClickHouse and Postgres versions and hosting labels, request and active-user
+counts, and the email domains of namespace contact addresses with their activity. That
+domain activity feeds the public [adoption page](https://loom.clickhouse.com/adoption).
+Full email addresses, names, customer content and credentials are not sent.
+
+To turn it off, set `LOOM_ADOPTION_TELEMETRY_ENABLED=false` on every server and worker
+replica: add it to `~/.loom/.env` (released stack) or `.env` (checkout) and recreate the
+server. With a settings file, set `adoption_telemetry_enabled: false`.
+[Telemetry](../features/observability/telemetry.md#self-hosted-adoption) lists every field
+sent.
+
+```bash
+# Released stack
+docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom
+```
+
 ### Check the stack
 
 ```bash
