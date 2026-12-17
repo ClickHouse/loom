@@ -8361,6 +8361,25 @@ those tables in ClickHouse as before.
      the statements, the handlers and the copy on a live Postgres; the mixed-version gate
      does not check this rule.
 
+429. **An author decides their own work where the review rule is off, and a skill
+     decision can be judged before it is made** (`skill.decide`'s `dry_run`; no
+     migration): N lets a person who administers a namespace whose `review_policy` is
+     `off` publish a skill revision they contributed to and accept a proposal they
+     made, on their own call, and answers `self_published` or `self_accepted`. N-1
+     refuses both, a publish with 403 and an acceptance with `not_independent`, so while
+     both builds serve such a call is decided by one replica and refused by another, and
+     a retry may land on either. The dashboard reads the rule and N's `self_publish`: a
+     replica of N-1 that refuses an acceptance the dashboard offered is shown as a
+     namespace that requires independent review. N-1 does not know `dry_run` and makes
+     the decision a dry run asks it to judge. The Python SDK raises `NotAppliedError` on
+     that answer (`skill.decide` in `APPLIED_FIELDS`), and `loom skill publish`,
+     `reject` and `archive` without `--apply` say that a server of an older build made
+     the decision and exit 2. Until every replica is on N, judge a skill decision with
+     `loom skill show` rather than a plan. No fleet gate. After a rollback the audit rows
+     N wrote keep `self_published` and `self_accepted`, which N-1 reads as any other
+     subject field. `tests/unit/test_sdk_skill_review_commands.py` checks the command.
+     The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
