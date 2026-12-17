@@ -67,7 +67,9 @@ def add_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         "path", nargs="?", default=".", help="a directory or file of the repository; . is the root"
     )
     p.add_argument(
-        "--repo", help=f"{REPO_HELP} (default: the repository of this checkout's origin)"
+        "--repo",
+        type=_checkout.without_user_info,
+        help=f"{REPO_HELP} (default: the repository of this checkout's origin)",
     )
     p.add_argument(
         "--tree", action="store_true", help="one document per module under PATH, 10 a call"

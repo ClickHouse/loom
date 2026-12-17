@@ -334,6 +334,22 @@ async def test_an_unknown_or_unreadable_repository_reads_as_missing(world: World
         await handler.handle_code_draft_doc(CodeDraftDocInput(org="acme"))
 
 
+async def test_the_missing_repository_is_named_without_any_part_of_its_user_info(
+    world: World,
+) -> None:
+    """Fails when the refusal for a URL whose user name holds an `@` names a part of its
+    user info as the host, the owner or the name."""
+    with pytest.raises(NotFoundError) as missing:
+        await handler.handle_code_draft_doc(
+            CodeDraftDocInput(
+                org="acme", repo="https://ci@corp.example:made-up@git.example/acme/api.git"
+            )
+        )
+    assert missing.value.message == (
+        "No repository git.example/acme/api here, or you can't read it."
+    )
+
+
 async def test_a_branch_index_is_no_target(world: World) -> None:
     with pytest.raises(ValidationError, match="code-shop-feature is a branch index of acme/shop"):
         await _call(path="svc", namespace="code-shop-feature")
