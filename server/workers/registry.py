@@ -598,6 +598,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # Each repository's recheck reads its mirror, so in Postgres mode every workers pod
         # rechecks the repositories it owns; one at a time reads the queue (its lease).
         sharded=True,
+        behind_interval="memory_code_links_behind_interval_seconds",
     ),
     _Worker(
         "code_doc_anchors",
@@ -1491,10 +1492,15 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     # In the instance_transfers worker's pass (`_clear_leftovers`).
     "server.identity.store.pg_transfers.sweep": ("server.cli.instance_jobs",),
     "server.core.jobs.sweep_expired": ("server.identity.store.pg_transfers",),
-    "server.core.jobs.sweep": ("server.memory.store.pg_delete_checks",),
+    "server.core.jobs.sweep": (
+        "server.memory.store.pg_delete_checks",
+        "server.workers.pg_publish_jobs",
+    ),
     "server.core.jobs.sweep_enqueued": ("server.memory.store.pg_delete_checks",),
     "server.memory.store.pg_delete_checks.sweep_finished": _MEMORY_RETENTION,
     "server.memory.store.pg_delete_checks.sweep_expired": _MEMORY_RETENTION,
+    # Each publish kind's sweep of its finished jobs.
+    "server.workers.pg_publish_jobs.sweep": _MEMORY_RETENTION,
     "server.core.usage_counts.uncount": ("server.identity.workers.org_usage_recount",),
     "server.identity.store.org_replica.require": ("server.identity.workers.org_backfill",),
     "server.identity.store.org_replica.mark_backfilled": ("server.identity.workers.org_backfill",),
