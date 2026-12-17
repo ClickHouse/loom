@@ -285,6 +285,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             "review": 0,
             "proposal": 0,
             "stale_section": 0,
+            "question": 0,
         }
         # A viewer is told which kinds its role does not list, with no count of them.
         assert [(n["kind"], n["cause"]) for n in totals["not_listed"]] == [
