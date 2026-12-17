@@ -264,17 +264,21 @@ def test_a_call_by_id_whose_namespace_no_check_named_is_filed_as_admitted_withou
     """Fails when the row of a call to an op addressed by a row's id, filed before a
     handler's check named the row's namespace, names another namespace than the gate
     admitted the call in or holds a text-class entry or the id: a call the handler
-    admitted on no namespace, a call answered from a stored result and a call refused at
-    validation. Whether the row's namespace is restricted is not known there."""
+    admitted on no namespace and a call refused at validation. Whether the row's
+    namespace is restricted is not known there. Or when a call answered from a stored
+    result, which is served once its caller is admitted on the namespace that result
+    records, is filed outside that namespace or without the text entry the first call's
+    row holds."""
     # No directory restricts anything: the text is left out because no check placed it.
     monkeypatch.setattr(event_args, "directory", lambda: _Directory())
     wired, rows = env.wired, env.rows
     _is_unplaced(_serve(env, env.unreached, _REDACT, transport))
     # A keyed call is filed where its handler's check placed it, and its replay, which
-    # runs no handler, as the gate admitted it.
+    # runs no handler, where the check of the namespace the stored answer records did.
     first = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
     assert _tenant(first) == ("o", "n") and first.args["value"].endswith(_DIGEST)
-    _is_unplaced(_serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}"))
+    replay = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
+    assert _tenant(replay) == ("o", "n") and replay.args["value"] == first.args["value"]
     rows.clear()
     refused = {**_UPDATE, "char_limit": "not-a-number"}
     if transport == "http":
