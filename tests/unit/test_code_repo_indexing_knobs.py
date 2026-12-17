@@ -920,8 +920,9 @@ async def test_a_tier_run_builds_only_a_tip_whose_tree_calls_for_it(
         errors: list[str] = field(default_factory=list)
 
     monkeypatch.setattr(compiler_tier, "_owned", taken_then_c_lands)
-    for name in ("record", "owned", "forget"):
-        monkeypatch.setattr(tier_health, name, AsyncMock())
+    health = {name: AsyncMock() for name in ("record", "owned", "forget")}
+    for name, mock in health.items():
+        monkeypatch.setattr(tier_health, name, mock)
     pass_context.begin("w")
     try:
         with (
@@ -936,6 +937,8 @@ async def test_a_tier_run_builds_only_a_tip_whose_tree_calls_for_it(
     (c,) = landed
     skip = f"{cfg.namespace}: the tree at {c[:12]} does not call for the python tier"
     assert (reads, result.skipped, result.errors) == (([c], [], []) if built else ([], [skip], []))
+    if not built:
+        health["record"].assert_not_awaited()  # a skip moves no health record
 
 
 def test_coverage_waits_on_no_tier_for_an_entry_whose_producer_names_none() -> None:

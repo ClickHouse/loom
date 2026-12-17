@@ -133,9 +133,9 @@ async def run_tier[R: TierResult](
     `run_repo(repo, cfg, result)` does one entry's work. The commit it reads to build
     (`compiler_target`) is judged as it is read: one whose tree does not call for the tier,
     while the tree published with the head does not either, builds nothing and is a skip
-    (`TierNotCalledFor`). A `BaseUnknown` clears the
-    tier's `watermark` so the next run indexes in full; any other failure is isolated to
-    its entry, recorded in `result.errors` and noted on the pass. With `entry_locked`
+    (`TierNotCalledFor`). A `BaseUnknown` clears the tier's `watermark` so the next run
+    indexes in full; any other failure is isolated to its entry, recorded in
+    `result.errors` and noted on the pass. With `entry_locked`
     the entry's lock is taken without waiting: a full re-index moving the checkout makes
     the entry a skip, not an error. Without it, in Postgres mode, the entry's
     `code_tier:` lease is taken the same way, so two processes never run one entry's

@@ -684,7 +684,7 @@ async def _settle_abandoned(
     has, is read again (`heal`); a live row of a path the head lacks or the entry's rules
     refuse is tombstoned. A heal the budget cuts leaves the row, and the next pass finds
     only what is still wrong. A commit the mirror lacks stays in the row until a full
-    `loom code backfill`."""
+    `loom code backfill` run from the first file with no failed file."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import under_prefixes
     from server.core.ch import own_write_reads
@@ -709,7 +709,7 @@ async def _settle_abandoned(
                 )
                 result.note = (
                     f"a commit that left the branch ({sha[:12]}) is not in the mirror: "
-                    "run a full `loom code backfill` to settle the index"
+                    "run a full `loom code backfill` with no failed file to settle the index"
                 )
         paths = sorted(p for p in changed if under_prefixes(cfg.path_prefixes, p))
         if paths and not await _settle_paths(repo, cfg, head, paths, result, budget):
