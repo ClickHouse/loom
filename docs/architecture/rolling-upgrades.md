@@ -8231,6 +8231,19 @@ those tables in ClickHouse as before.
      `tests/unit/test_instructions_sync.py` the stored values. The mixed-version gate
      does not check this rule.
 
+422. **The marked calls a `breadth_within` leaf keyed by agent, user or session reads**
+     (no migration, no stored form): on N such a leaf is unknown when the trace of the
+     rule's namespace holds a marked call in the leaf's window, among its operations
+     where it names any, under the label the judged call's exposure rows carry or under
+     the label the call's ledger row is filed under; where the two are equal the leaf
+     reads one label. An enforcing rule then refuses the call, a read included, with 403
+     `POLICY_FORBIDDEN` and the reason `protected history unavailable`, and a shadow
+     rule records the reason. A call is judged by the build of the replica it reaches,
+     so this holds for every call once every replica runs N, and while two builds serve
+     one call can be refused by one replica and served by another. Nothing is stored in
+     a new shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

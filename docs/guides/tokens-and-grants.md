@@ -790,7 +790,11 @@ the namespace), combined with `all`, `any` and `not`. A `formerly`, `count_withi
 `not_since` leaf reads only the caller's own events, keyed by `agent` (default), `session`
 or `user`: the events recorded under the agent (and user or session) the call sends, or
 the user a token is pinned to, for every op, so send the same `agent` on the calls a rule
-relates. Windows are `<n>s|m|h|d`, capped by
+relates. A `breadth_within` leaf keyed by `agent`, `session` or `user` is unknown while a
+call that read a per-reader mirror of a connected source sits in its window under the
+agent (user, session) the judged call is recorded under or the one its exposure rows
+carry: an enforcing rule then refuses the call, a read included, with
+`errors: ["protected history unavailable"]`. Windows are `<n>s|m|h|d`, capped by
 `LOOM_POLICY_MAX_WINDOW_SECONDS` (default one day).
 
 | `LOOM_POLICY_MODE` | Effect                                                                                     |

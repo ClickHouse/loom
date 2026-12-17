@@ -144,6 +144,95 @@ def test_a_pin_by_agent_user_or_session_takes_the_labels_the_exposure_rows_carry
         assert (pin["p_agent"], pin["p_user"]) == (ctx.agent, ctx.user_id), name
 
 
+_KEYED = (
+    ("agent", "agent", "p_agent"),
+    ("user", "user_id", "p_user"),
+    ("session", "session_id", "p_session"),
+)
+
+
+def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels_of_the_call():
+    """Fails when the marker of a breadth leaf keyed by agent, user or session is pinned
+    to another set of labels than the one the exposure rows carry (`exposed_as`) and the
+    one the call's ledger row is filed under (the context's own three): a marked read
+    files no exposure row, and its ledger row carries the label the call sent. Fails also
+    when the exposure read is pinned to another label than the exposed one, when a
+    context with no `exposed_as` reads the marked calls under more than its own label, or
+    when a leaf keyed by actor reads them by another pin than the token's subject."""
+    exposed, filed = ("*", "u-read", "s-read"), ("-", "u1", "s1")
+    own = dict(zip(("agent", "user_id", "session_id"), filed, strict=True))
+    for at, (key, column, parameter) in enumerate(_KEYED):
+        leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1, key=key)
+        c = rules.compile_breadth(leaf, _ctx(**own, exposed_as=exposed))
+        assert c is not None
+        marker, _, exposures = c.sql.partition(") AS protected_history")
+        assert f"{column} IN {{p_recorded:Array(String)}}" in marker, key
+        assert f"{column} = {{{parameter}:String}}" in exposures, key
+        assert parameter not in marker and "p_recorded" not in exposures, key
+        assert c.params[parameter] == exposed[at], key
+        assert c.params["p_recorded"] == sorted({exposed[at], filed[at]}), key
+        # A call judged in its handler has one label for both reads.
+        c = rules.compile_breadth(leaf, _ctx(**own))
+        assert c is not None and c.params["p_recorded"] == [filed[at]] == [c.params[parameter]], key
+        # A label sent empty: its exposure rows carry `-`, its ledger row the empty one.
+        sent_empty = _ctx(agent="", user_id="", session_id="", exposed_as=("-", "-", "-"))
+        c = rules.compile_breadth(leaf, sent_empty)
+        assert c is not None and (c.params[parameter], c.params["p_recorded"]) == (
+            "-",
+            ["", "-"],
+        ), key
+    by_actor = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1)
+    c = rules.compile_breadth(by_actor, _ctx(**own, exposed_as=exposed))
+    assert c is not None and "p_recorded" not in c.params
+    marker, _, exposures = c.sql.partition(") AS protected_history")
+    assert "subject = {p_actor:String}" in marker and "actor = {p_actor:String}" in exposures
+
+
+class _Marked(_CH):
+    """A trace that holds one marked call, recorded under `label`: a leaf's marker answers
+    1 where the statement's bound list of recorded labels names it."""
+
+    def __init__(self, label: str, n: int):
+        super().__init__([])
+        self.label, self.n = label, n
+
+    async def query_all(self, sql, params):
+        self.calls.append((sql, params))
+        return [{"protected_history": int(self.label in params["p_recorded"]), "n": self.n}]
+
+
+def test_a_marked_call_under_either_label_of_the_call_makes_the_leaf_unknown():
+    """Fails when a breadth leaf keyed by agent compares its count, in place of being
+    unknown, for a call whose trace holds a marked call recorded under the label the
+    call's exposure rows carry or under the one its ledger row is filed under; or when a
+    marked call recorded under a third label keeps the leaf from comparing its count."""
+    rule = rules.parse_rule(
+        {
+            "policy_id": "breadth-by-agent",
+            "effect": "forbid",
+            "actions": ["memory.*"],
+            "condition": {
+                "op": "breadth_within",
+                "within": "1h",
+                "cmp": "gt",
+                "value": 100,
+                "key": "agent",
+            },
+        }
+    )
+    ctx = _ctx(agent="-", exposed_as=("*", "-", "-"))
+    for label in ("-", "*"):
+        verdict = asyncio.run(pol.evaluate_rule(rule, ctx, _Marked(label, 120)))
+        assert verdict.holds is None and verdict.denies is False, label
+        assert verdict.errors == ["protected history unavailable"], label
+        assert verdict.protected_history is True, label
+        (leaf,) = verdict.leaves
+        assert (leaf.error, leaf.value) == ("protected history unavailable", None), label
+    verdict = asyncio.run(pol.evaluate_rule(rule, ctx, _Marked("webshop", 120)))
+    assert (verdict.holds, verdict.denies, verdict.errors) == (True, True, [])
+    assert verdict.leaves[0].value == {"distinct_keys": 120}
+
+
 def test_actor_pin_without_a_token_cannot_hold():
     leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1)
     assert rules.compile_breadth(leaf, _ctx(actor="")) is None
