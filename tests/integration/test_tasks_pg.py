@@ -760,7 +760,7 @@ async def test_deferred_tasks_resume_in_batches(
 ) -> None:
     """Each batch resumes and locks BATCH tasks at most, on a table with no statistics
     yet: while it is open, another session can lock every other deferred task. The due
-    tasks are stored in resume order, then in reverse."""
+    tasks are stored in resume order (`queued`) or in reverse (`reversed`)."""
     monkeypatch.setattr(pg_tasks, "BATCH", 5)
     await _bulk(12, status="'deferred'", resume_at=resume_at)
     await _bulk(5, status="'deferred'", resume_at="now() + interval '1 day'")
