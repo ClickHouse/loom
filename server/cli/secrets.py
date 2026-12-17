@@ -25,8 +25,7 @@ from server.cli.signing_keys import PUBLISH_LATER
 # instead.
 SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ("loom.signing_keys", "sealed_key", (), "signing_key", "kid != 'default'"),
-    # A removed repository's token is read by no build: left under the root that sealed it.
-    ("loom.code_repos", "github_token_enc", (), "code_repos.token", "active"),
+    ("loom.code_repos", "github_token_enc", (), "code_repos.token", ""),
     ("loom.qa_sources", "password_enc", (), "qa_sources.password", ""),
     ("loom.knowledge_sources", "credential_enc", (), "knowledge_sources.credential", ""),
     ("loom.knowledge_sources", "secret_enc", (), "knowledge_sources.secret", ""),
@@ -85,6 +84,12 @@ _KEYS = {
     "loom.analysis_secrets": ("id",),
     "loom.assistant_service": ("id",),
 }
+# A table whose retired rows' sealed values no build reads, by the column that marks a row
+# live. A retired row's value that only the previous root opens is written empty, not sealed
+# again, so no root opens it once the previous one is dropped; one neither root opens is not
+# reported, as nobody enters it again. (An older build's removal copies the repository's
+# token into the retired row.)
+_LIVE = {"loom.code_repos": "active"}
 
 
 def _analysis_lease(ch: Any) -> Any:
@@ -220,14 +225,18 @@ async def reseal_all(
             )
             out = []
             unopened: list[str] = []
+            live = _LIVE.get(table)
             for row in rows:
                 new, opens = _resealed_value(str(row[column]), path, purpose)
-                if not opens:
+                retired = live is not None and not row[live]
+                if not opens and not retired:
                     unopened.append("/".join(str(row[k]) for k in _KEYS[table]))
                 if new is not None:
                     # The lowest version above the one read: an edit written
                     # meanwhile (at the server's clock) stays the newer row.
-                    out.append({**row, column: new, "version": int(row["version"]) + 1})
+                    out.append(
+                        {**row, column: "" if retired else new, "version": int(row["version"]) + 1}
+                    )
             counts[f"{table}.{column}"] = len(out)
             if unopened:
                 lost[f"{table}.{column}"] = unopened

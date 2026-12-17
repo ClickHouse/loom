@@ -6,6 +6,7 @@ row keeps no fetch token."""
 from __future__ import annotations
 
 import dataclasses
+import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
@@ -313,9 +314,27 @@ async def test_a_removed_branch_keeps_every_column_but_its_fetch_token(org: str)
 _REMOVED_TOKENS = MIGRATIONS_DIR / "264_code_repo_removed_tokens.sql"
 
 
-async def test_the_migration_clears_the_token_a_removed_row_still_holds(org: str) -> None:
+@pytest.fixture
+async def registry_copy(org: str) -> AsyncIterator[str]:
+    """An empty table shaped as `loom.code_repos`, in a database of its own: the migration
+    rewrites every removed row of the table it runs on, so on the shared table it would
+    rewrite the rows of a test running alongside."""
+    client = _default_client()
+    db = f"it_repo_tokens_{os.urandom(4).hex()}"
+    await client.execute(f"CREATE DATABASE {db}")
+    try:
+        await client.execute(f"CREATE TABLE {db}.code_repos AS loom.code_repos")
+        yield f"{db}.code_repos"
+    finally:
+        await client.execute(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
+async def test_the_migration_clears_the_token_a_removed_row_still_holds(
+    org: str, registry_copy: str
+) -> None:
     """A row removed before the retirement cleared the token gets a version just above
     its own without it; an active row keeps its token, and a rerun writes nothing."""
+    client = _default_client()
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     shared = {
         "org": org,
@@ -328,30 +347,42 @@ async def test_the_migration_clears_the_token_a_removed_row_still_holds(org: str
         "updated_at": now,
         "version": 10,
     }
-    for namespace, active in (("code-removed", False), ("code-live", True)):
-        await CodeRepo().insert_code_repo_row(
+    await client.insert(
+        registry_copy,
+        [
             {**shared, "namespace": namespace, "active": active, "github_token_enc": "sealed"}
+            for namespace, active in (("code-removed", False), ("code-live", True))
+        ],
+    )
+
+    async def head(namespace: str) -> dict[str, Any]:
+        row = await client.query_one(
+            f"SELECT * FROM {registry_copy} FINAL WHERE namespace = {{ns:String}}",
+            {"ns": namespace},
         )
-    removed = await CodeRepo().code_repo_row(org, "code-removed")
-    assert removed is not None and removed["github_token_enc"] == "sealed"
-    client = _default_client()
+        assert row is not None
+        return row
+
+    removed = await head("code-removed")
+    assert removed["github_token_enc"] == "sealed"
+    statements = [
+        s.replace("loom.code_repos", registry_copy)
+        for s in split_statements(_REMOVED_TOKENS.read_text())
+    ]
     for _ in range(2):  # the runner runs a file again when it did not finish
-        for statement in split_statements(_REMOVED_TOKENS.read_text()):
+        for statement in statements:
             await client.execute(statement)
-        cleared = await CodeRepo().code_repo_row(org, "code-removed")
-        assert cleared is not None
-        assert {**removed, "github_token_enc": "", "version": 11} == cleared
-        live = await CodeRepo().code_repo_row(org, "code-live")
-        assert live is not None
+        assert await head("code-removed") == {**removed, "github_token_enc": "", "version": 11}
+        live = await head("code-live")
         assert (live["active"], live["github_token_enc"], live["version"]) == (True, "sealed", 10)
 
 
-async def test_a_reseal_seals_again_only_an_active_rows_token(
+async def test_a_reseal_clears_a_removed_rows_token_and_seals_an_active_rows_again(
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No build reads a removed row's token, so `loom secrets reseal` leaves one a build
-    that copies every column on removal still wrote: once the previous root is dropped,
-    no root the deployment holds opens it. An active row's token is sealed again."""
+    """No build reads a removed row's token, so where an older build's removal left one,
+    `loom secrets reseal` writes it empty instead of sealing it again: once the previous
+    root is dropped, no root opens it. An active row's token is sealed again."""
     from server.cli import secrets
 
     monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
@@ -376,6 +407,8 @@ async def test_a_reseal_seals_again_only_an_active_rows_token(
                 "version": 10,
             }
         )
+    removed = await CodeRepo().code_repo_row(org, "code-removed")
+    assert removed is not None
 
     async def _nothing(ch: Any) -> None:
         return None
@@ -384,12 +417,13 @@ async def test_a_reseal_seals_again_only_an_active_rows_token(
     monkeypatch.setattr(secrets, "SEALED", [s for s in secrets.SEALED if s[0] == "loom.code_repos"])
     monkeypatch.setattr(secrets, "_check_previous", _nothing)
     monkeypatch.setattr(secrets, "_refuse_pending_model_change", _nothing)
-    await secrets.reseal_all(_default_client(), dry_run=False)
+    counts, _, _ = await secrets.reseal_all(_default_client(), dry_run=False)
+    # Only this test's rows open with its previous root: both are written.
+    assert counts == {"loom.code_repos.github_token_enc": 2}
     live = await CodeRepo().code_repo_row(org, "code-live")
-    removed = await CodeRepo().code_repo_row(org, "code-removed")
-    assert live is not None and removed is not None
+    assert live is not None
     assert live["version"] == 11 and live["github_token_enc"] != stale
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
     assert reg.decrypt_token(live["github_token_enc"]) == "ghp-example-token"
-    assert (removed["version"], removed["github_token_enc"]) == (10, stale)
-    assert reg.decrypt_token(stale) == ""
+    cleared = await CodeRepo().code_repo_row(org, "code-removed")
+    assert cleared == {**removed, "github_token_enc": "", "version": 11}

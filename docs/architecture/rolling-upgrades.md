@@ -8173,11 +8173,12 @@ those tables in ClickHouse as before.
      its own. Both builds read a removed row's token as empty (`registry_rows`), and
      neither reads one back: an add writes a new row with the token it was given. A
      removal an N-1 replica serves after the migration ran still copies the token into the
-     retired row. N's `loom secrets reseal` seals again only an active row's token, so once
-     a root rotation drops `LOOM_JWT_SECRET_PREVIOUS` such a token opens with no root the
-     deployment holds; an add of the same branch replaces the row. N-1's reseal seals it
-     again, as it seals every stored token. A rollback needs no step: N-1 reads an empty
-     token on a removed row as it reads any removed row's.
+     retired row. When only `LOOM_JWT_SECRET_PREVIOUS` opens such a token, N's
+     `loom secrets reseal` writes it empty, one version above its row, where it seals an
+     active row's token again, so the rotation does not carry it to the new root; an add
+     of the same branch replaces the row. N-1's reseal seals it again, as it seals every
+     stored token. A rollback needs no step: N-1 reads an empty token on a removed row as
+     it reads any removed row's.
      `tests/integration/test_code_repo_row_kind.py` checks the removal, the migration and
      the reseal; the mixed-version gate does not check this rule.
 
