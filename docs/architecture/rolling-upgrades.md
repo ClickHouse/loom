@@ -8247,9 +8247,10 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      mixed-version gate does not check this rule.
 
 421. **A repository reference that is not read as a URL and may hold user info is
-     refused** (no migration): N refuses the `repo`, `repos`, `repo_name`,
-     `document_repo` and `source.repo` an op takes when the value does not start
-     with a URL scheme (after any remote-helper prefix), holds an `@` and, after
+     refused, and the stored reference of a namespace's document rules is answered only
+     as a name the code registry holds** (no migration): N refuses the `repo`, `repos`,
+     `repo_name`, `document_repo` and `source.repo` an op takes when the value does not
+     start with a URL scheme (after any remote-helper prefix), holds an `@` and, after
      that prefix, holds `://` or a `:` followed by an `@` with no `/`, `\` or `:`
      between them: a 422 `VALIDATION_FAILED` whose text holds no part of the value.
      `--repo` of `loom decisions extract` exits 2 for such a value and for one over
@@ -8273,8 +8274,41 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      that names no repository. `tests/unit/test_repo_reference_fields.py` checks N's
      refusal, `tests/unit/test_cli_decisions.py` the command, and
      `tests/unit/test_session_brief.py`, `tests/unit/test_skill_save_refusals.py` and
-     `tests/unit/test_instructions_sync.py` the stored values. The mixed-version gate
-     does not check this rule.
+     `tests/unit/test_instructions_sync.py` the stored values.
+     A namespace's document rules name their repository by a name the code registry
+     holds for it. In this half of the rule, N-1 is the build before the half. For a
+     `document_repo` that resolves, N stores `document_repo_ref` as the `repo:<id>` or
+     id, the key (host, a port that is not the default, and path), the `owner/name` or
+     the code namespace the value named, and `""` for a value that is none of them; N-1
+     stores a value that holds `://` or an `@` reduced to `host/owner/name`, and any
+     other value as written. N answers a stored `document_repo_ref` (`namespace.get`,
+     `namespace.register`, `collection.document_rules_set`, `collection.list`), hands it
+     to a parse and copies it to a new collection only as such a name of the row's
+     repository, else as `""`, also while the registry is unread; N-1 answers and
+     copies the stored text. A set on N that names the repository a row already holds
+     by another name writes the row with that name and starts no reconcile pass. For a
+     caller who cannot read a namespace's default repository, N labels a document under
+     it by that name, else as `this namespace's default repository`; N-1 prints the
+     record's stored `scope_ref`. N stores the `repository_unknown` warning of a
+     default repository with an empty `declared` and reads a stored one the same way;
+     N-1 words the warning with a stored `declared` and reads an empty one as the
+     default's. N parses again a current record that holds such a warning when the
+     writer reads a repository of the record; N-1 does so only when the warning's
+     `declared` names a repository the writer reads, so on a replica of N-1 an
+     unchanged write by a reader does not parse again a record whose warning N stored,
+     and a write that changes the text does. N words the refusal of an unknown
+     repository (`document_repo`, a source's `repo`, `code.draft_doc`,
+     `code.draft_targets`) with no reference when any part of the reduction of the
+     value to `host/owner/name` holds an `@`, also one past the three shown, and when
+     the value holds a `?` or a `#`: a refusal names no reference that holds one. A
+     parse record's rules digest holds no reference, so neither build parses the
+     other's records again, and no stored row is rewritten. After a rollback N-1 reads
+     an empty `document_repo_ref`, `scope_ref` and `declared` as one never set, and
+     answers the stored text of a row N did not rewrite.
+     `tests/unit/test_collection_document_rules.py`,
+     `tests/unit/test_automatic_anchor_switches.py`, `tests/unit/test_marks_read.py`,
+     `tests/unit/test_anchoring.py` and `tests/unit/test_code_remote_spec.py` check
+     N's side. The mixed-version gate does not check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
      N, and a holder keeps a share of the kept agents** (`POST /mcp`; no migration, no
@@ -8631,7 +8665,39 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
      mixed-version gate does not check this rule.
 
-438. **An account's address spells no subject key** (`sso.link`, a sign-in; no migration,
+438. **A restored row comes back at the status it held before its delete**
+     (`memory.restore`; no migration, no stored form): N writes the restored row and its
+     search row with that status, and restores a live head still at `tombstoned` as a
+     tombstone. A by-id tombstone (`memory.dedup_resolve`, a blacklist sweep, a
+     `conflicts.resolve` `contract`) records `tombstoned` in place of it, so N reads it
+     from the newest version below that is not `tombstoned` (`history.status_before`,
+     from the journal under the Postgres authority). A duplicate whose canonical is no
+     longer served, and a `conflicted` row that no peer still in conflict lists back,
+     come back `active`. A retired row a by-id tombstone deleted comes back retired,
+     keeping its `duplicate_of`, and N's Undo of a retirement reads past a `tombstoned`
+     version as it reads past a `superseded` one. A restore is written by the build of
+     the replica it reaches, so while both builds serve:
+     - N-1 restores a by-id tombstone as `tombstoned` with no `tombstoned_at`:
+       `memory.list` lists it, `memory.get` answers it `tombstoned`, search and every
+       read of a served status leave it out, and a second restore answers
+       `restored: false`.
+     - N-1 restores a duplicate behind a deleted canonical as `duplicate`, and a
+       `conflicted` row as `conflicted`, whatever its peers hold.
+     - N-1's Undo of a retired row that N restored from a sweep reads the sweep's
+       `tombstoned` version below it and brings the row back `active`, a retired
+       duplicate included.
+
+     A row N-1 restored, while both builds serve or before the upgrade, stays
+     `tombstoned` on N until a restore of its key reaches N. N then brings it back at
+     the status before its delete, and a duplicate among them `active`, since N-1
+     cleared its `duplicate_of`. Only a `memory.restore` call reaches such a row: the
+     dashboard lists it as live and offers no Restore. A rollback needs no step: N-1
+     reads a row N restored as any row of its status.
+     `tests/unit/test_restore_after_by_id_tombstone.py` and
+     `tests/unit/test_restore_mirrors_all_types.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+439. **An account's address spells no subject key** (`sso.link`, a sign-in; no migration,
      no stored form): N refuses at the link, with the 422 of an address that has no `@`,
      an address that spells a grant principal or an end user's revocation key
      (`<org>/user:<id>`) or holds a NUL (`principals.subject_refusal`), and counts such

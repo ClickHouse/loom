@@ -2384,8 +2384,10 @@ version of the key: a later redaction of the old one does not reach it, so delet
 then redact that version.
 
 A `memory.restore` that undoes a retirement starts from the status of the key's newest
-earlier version that is not `superseded` (`memory_repo.status_before`), matched by the
-key as well as the memory id. It brings back `conflicted` only while a peer is still
+earlier version that is not `superseded` or `tombstoned` (`memory_repo.status_before`),
+matched by the key as well as the memory id. A restore of a tombstone that recorded
+`tombstoned` reads the status below it the same way, passing over `tombstoned` alone.
+Either brings back `conflicted` only while a peer is still
 conflicted and lists the row, and `duplicate` only while the original it repeats is
 still served. Under Postgres that status is read from the authority's journal, since
 ClickHouse's history may still lack one whose publication is owed, and from ClickHouse's
