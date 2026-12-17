@@ -16,8 +16,8 @@ async def held(
     ch_client: Any, org: str, columns: str, namespace: str = ""
 ) -> list[tuple[Any, ...]]:
     """`columns`, a select list, of each report of `org` (of `namespace` when given),
-    sorted. Under Postgres the read closes the pool it opened on this loop, so a later
-    `_in_process.run` in the process can close its own."""
+    sorted. Under Postgres it closes this loop's pool after the read (call it with no
+    connection held), so a later `_in_process.run` in the process can close its own."""
     if pg.enabled():
         where, args = "org = $1", [org]
         if namespace:
