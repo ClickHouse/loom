@@ -23,21 +23,27 @@ import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo, Role
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, ValidationError, register_exception_handler
 from server.identity.app import namespace_classification as nc
 from server.settings import settings
 from server.tracker.api.models import (
     TrackerSourceAddInput,
     TrackerSourceCheckInput,
+    TrackerSourceInspectInput,
     TrackerSourceListInput,
     TrackerSourceNamespaceSpec,
     TrackerSourceRemoveInput,
     TrackerSourceRotateInput,
 )
-from server.tracker.api.ops import tracker_source_add, tracker_source_remove
+from server.tracker.api.ops import (
+    tracker_source_add,
+    tracker_source_inspect,
+    tracker_source_remove,
+)
 from server.tracker.app.sources import (
     handle_tracker_source_add,
     handle_tracker_source_check,
+    handle_tracker_source_inspect,
     handle_tracker_source_list,
     handle_tracker_source_remove,
     handle_tracker_source_rotate,
@@ -46,6 +52,7 @@ from server.tracker.domain import contract as rc
 from server.tracker.store.source import contract_reports as reports
 from tests.unit._hosts import resolves
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
+from tests.unit.nesting_transports import wire
 from tests.unit.single_user import serve
 
 REAL_HOST_REFUSAL = ob.host_refusal  # captured before the fixture replaces it
@@ -1475,3 +1482,167 @@ async def test_the_local_single_user_registers_and_administers_a_source(_cfg, mo
     }
     cs = next(s for s in listed.sources if s["name"] == "clickstack")
     assert {n["member_role"] for n in cs["namespaces"]} == {"admin"}
+
+
+# ---------------------------------------------------------------- the `repos` entries
+
+_URL = "https://ci:made-up@git.example/acme/api"
+_NOT_ORG_REPO = {"a url": _URL, "a long part": "acme/" + "a" * 101, "no slash": "not-a-repo"}
+# A database with no repository column: one `repos` entry becomes the literal of the proposal.
+_TICKETS = [
+    {
+        "table": "tickets",
+        "engine": "MergeTree",
+        "rows": 3,
+        "columns": [
+            {"name": "ticket_key", "type": "String"},
+            {"name": "summary", "type": "String"},
+            {"name": "details", "type": "String"},
+            {"name": "created", "type": "DateTime"},
+        ],
+    }
+]
+
+
+def _refusal(where: str) -> str:
+    return f"{where} must be Org/repo, each part at most 100 characters"
+
+
+def _reading(*repos: list[str]) -> TrackerSourceAddInput:
+    """An add whose namespaces read `repos`, one list a namespace."""
+    return _add_input(
+        namespaces=[
+            TrackerSourceNamespaceSpec(namespace=f"tracker-team-{n}", repos=entries)
+            for n, entries in enumerate(repos)
+        ]
+    )
+
+
+def _inspecting(repos: list[str]) -> TrackerSourceInspectInput:
+    return TrackerSourceInspectInput(
+        org=ORG, host="cs.example", database="helpdesk", user="ro", repos=repos
+    )
+
+
+@pytest.fixture
+def connections(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What a handler asked of the source's host: its address check and its probe, which
+    answers a read-only credential over `_TICKETS`."""
+    asked: list[str] = []
+
+    async def _host(host: str) -> str:
+        asked.append("host")
+        return ""
+
+    async def _probed(**kw: Any) -> ob.ProbeResult:
+        asked.append("probe")
+        return ob.ProbeResult(
+            grants=ob.review_grants(RO_GRANTS, [{"role_name": "analyst"}]),
+            described=_full_schema(),
+            tables=_TICKETS,
+        )
+
+    monkeypatch.setattr(ob, "host_refusal", _host)
+    monkeypatch.setattr(ob, "probe_credential", _probed)
+    return asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", list(_NOT_ORG_REPO.values()), ids=list(_NOT_ORG_REPO))
+async def test_add_and_inspect_refuse_a_repos_entry_by_its_position(
+    _cfg, connections: list[str], entry: str
+) -> None:
+    """Both ops refuse a `repos` entry that is not Org/repo by its position. Fails when
+    the refusal holds a part of the entry, when add writes a row or when inspect asks
+    anything of the source's host first."""
+    with pytest.raises(ValidationError) as added:
+        await handle_tracker_source_add(_reading([entry]))
+    assert added.value.to_detail() == {
+        "code": "BAD_REPO",
+        "message": _refusal("namespaces.0.repos.0"),
+    }
+    assert _cfg.inserted == {}
+    with pytest.raises(ValidationError) as inspected:
+        await handle_tracker_source_inspect(_inspecting([entry]))
+    assert inspected.value.to_detail() == {"code": "BAD_REPO", "message": _refusal("repos.0")}
+    assert connections == []
+
+
+@pytest.mark.asyncio
+async def test_the_position_counts_the_entries_as_sent(_cfg, connections: list[str]) -> None:
+    """Fails when the position skips an empty entry, follows the sorted list instead of
+    the sent one, or leaves out which namespace holds the entry."""
+    sent = ["b/b", " ", "a/a", "x y", "!"]  # "!" sorts first; "x y" is the first as sent
+    for handler, asked, where in (
+        (handle_tracker_source_add, _reading(sent), "namespaces.0.repos.3"),
+        (handle_tracker_source_add, _reading(["a/a"], ["x y"]), "namespaces.1.repos.0"),
+        (handle_tracker_source_inspect, _inspecting(sent), "repos.3"),
+    ):
+        with pytest.raises(ValidationError) as refused:
+            await handler(asked)
+        assert str(refused.value) == _refusal(where)
+    assert connections == [] and _cfg.inserted == {}
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_entry_is_stored_as_before(_cfg, connections: list[str]) -> None:
+    """A guard: an accepted list is stripped, sorted and held once an entry, a part of
+    100 characters is accepted, and inspect builds its literal from the same reading."""
+    longest = "a" * 100 + "/" + "b" * 100
+    out = await handle_tracker_source_add(
+        _reading([" Acme/helpdesk ", "a/b", "", "a/b"], [longest])
+    )
+    assert [n["repos"] for n in out.namespaces] == [["Acme/helpdesk", "a/b"], [longest]]
+    (row,) = _cfg.inserted["loom.qa_sources"]
+    stored = json.loads(row["namespaces_json"])
+    assert stored["tracker-team-0"]["repos"] == ["Acme/helpdesk", "a/b"]
+    assert stored["tracker-team-1"]["repos"] == [longest]
+    answer = await handle_tracker_source_inspect(_inspecting([" Acme/helpdesk ", "Acme/helpdesk"]))
+    assert answer.proposal["fields"]["github_issues"]["source_id"]["from"] == {
+        "concat": [{"lit": "Acme/helpdesk#"}, {"digits": "ticket_key"}]
+    }
+
+
+@pytest.mark.parametrize("entry", [_URL, "'\"" + _URL], ids=["a url", "a url after quotes"])
+def test_a_refused_entry_over_http_and_mcp_holds_no_part_of_it(
+    _cfg, connections: list[str], monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """Fails when the answer of either op over HTTP or MCP, or the request ledger row the
+    call leaves, holds a part of a refused entry, whatever characters the entry starts
+    with."""
+    rows: list[Any] = []
+    monkeypatch.setattr(settings, "tracker_org", "o")  # the org of the transports' token
+    wired = wire(monkeypatch, [tracker_source_add, tracker_source_inspect], rows)
+    register_exception_handler(wired.app)
+    add = _reading([entry]).model_dump() | {"org": "o"}
+    inspect = _inspecting([entry]).model_dump() | {"org": "o"}
+    for op, body, where in (
+        (tracker_source_add, add, "namespaces.0.repos.0"),
+        (tracker_source_inspect, inspect, "repos.0"),
+    ):
+        message = _refusal(where)
+        answer = wired.post(op, body)
+        assert answer.status_code == 422
+        assert answer.json() == {
+            "detail": {
+                "code": "BAD_REPO",
+                "message": message,
+                "category": "input",
+                "retryable": False,
+            }
+        }
+        result = wired.call(op, body)
+        assert result["isError"] is True
+        assert [block["text"] for block in result["content"]] == [f"BAD_REPO: {message}"]
+        served = wired.frames(op, body, batch=False).json()["result"]
+        assert [block["text"].splitlines() for block in served["content"]] == [
+            [f"BAD_REPO: {message}", "(input: do not retry unchanged)"]
+        ]
+        for said in (result, served):
+            assert "made-up" not in json.dumps(said) and "git.example" not in json.dumps(said)
+    assert connections == [] and _cfg.inserted == {}
+    assert [(row.operation, row.success) for row in rows] == [
+        (op.name, False) for op in (tracker_source_add, tracker_source_inspect) for _ in range(3)
+    ]
+    for row in rows:
+        assert "made-up" not in repr(row) and "git.example" not in repr(row)

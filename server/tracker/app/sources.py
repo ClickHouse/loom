@@ -542,7 +542,9 @@ async def _none() -> dict[str, Any]:
 
 # `tracker-<team>` or `qa-<team>`
 _NS_RE = re.compile(r"^(?:tracker|qa)-[a-z0-9][a-z0-9-]{1,62}$")
-_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# `Org/repo`; a part is at most 100 characters, the bound of a repository name
+# (`server.core.github_values.repository`).
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 
 
 def _require_self_service() -> None:
@@ -556,11 +558,29 @@ def _require_self_service() -> None:
         )
 
 
+def _repos(sent: list[str], where: str) -> list[str]:
+    """The `repos` entries sent at `where`, as they are stored: stripped, the empty ones
+    dropped, sorted, each once. An entry that is not Org/repo is refused by its position
+    in the list as sent: an entry is any text, so the refusal holds no part of it."""
+    kept: set[str] = set()
+    for i, entry in enumerate(sent):
+        repo = entry.strip()
+        if not repo:
+            continue
+        if not _REPO_RE.fullmatch(repo):
+            raise ValidationError(
+                f"{where}.{i} must be Org/repo, each part at most 100 characters",
+                code="BAD_REPO",
+            )
+        kept.add(repo)
+    return sorted(kept)
+
+
 def _namespace_specs(input: Any) -> list[dict[str, Any]]:
     """Validated namespace specs: names, repositories, restricted, join rule."""
     specs: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for spec in input.namespaces:
+    for n, spec in enumerate(input.namespaces):
         ns = str(spec.namespace).strip()
         if not _NS_RE.match(ns):
             raise ValidationError(
@@ -571,14 +591,10 @@ def _namespace_specs(input: Any) -> list[dict[str, Any]]:
         if ns in seen:
             raise ValidationError(f"{ns} is named twice", code="BAD_NAMESPACE")
         seen.add(ns)
-        repos = sorted({str(r).strip() for r in spec.repos if str(r).strip()})
-        bad = [r for r in repos if not _REPO_RE.match(r)]
-        if bad:
-            raise ValidationError(f"repositories must be Org/repo, not {bad[0]!r}", code="BAD_REPO")
         specs.append(
             {
                 "namespace": ns,
-                "repos": repos,
+                "repos": _repos(spec.repos, f"namespaces.{n}.repos"),
                 "restricted": bool(spec.restricted),
                 "join_policy": str(spec.join_policy or ""),
             }
@@ -938,6 +954,8 @@ async def handle_tracker_source_inspect(
 
     _require_self_service()
     _require_same_org(input.org)
+    # Before a source name is resolved or a host connected to: a refused entry reaches neither.
+    repos = _repos(input.repos, "repos")
     if str(input.name or "").strip():
         src = await _authority(input.org, str(input.name).strip().lower(), "one")
         host, port, secure, database = src.host, src.port, src.secure, src.database
@@ -968,7 +986,6 @@ async def handle_tracker_source_inspect(
         raise ValidationError(str(e), code="SOURCE_UNREACHABLE") from None
     if not probe.grants.read_only:
         raise ValidationError(probe.grants.refusal(user), code="CREDENTIAL_NOT_READONLY")
-    repos = sorted({str(r).strip() for r in (input.repos or []) if str(r).strip()})
     proposal = automap.propose(probe.tables, database=database, repos=repos)
     return TrackerSourceInspectOutput(
         host=host,

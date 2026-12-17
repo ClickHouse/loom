@@ -76,7 +76,11 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    Each entry of `namespaces` is `{namespace, repos, restricted, join_policy}`: `repos` are
    the `Org/repo` prefixes of `source_id` the namespace may read (a repository not listed is
    never read); `restricted` makes it a private record; `join_policy` is `open` (default) or
-   `approval` for a standard namespace. Self-service registration needs `LOOM_TRACKER_ORG`
+   `approval` for a standard namespace. An entry of `repos` is `Org/repo`, each part at most
+   100 characters of letters, digits, `_`, `.` and `-`; `tracker.source.add` and
+   `tracker.source.inspect` refuse any other entry with `BAD_REPO` and name its position in
+   the list as sent, counted from 0 (`namespaces.0.repos.2`, or `repos.2` for `inspect`),
+   without quoting it. Self-service registration needs `LOOM_TRACKER_ORG`
    and is on by default (`LOOM_TRACKER_SELF_SERVICE_ENABLED`, at most
    `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` per org, default 10;
    `LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS=true` for a local development
