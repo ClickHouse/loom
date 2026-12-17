@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
+
+from server.knowledge.domain.person_keys import person_keys
 
 ReportKind = Literal["missing", "incorrect", "outdated", "remove"]
 # knowledge.reports.submit never files `remove`: knowledge.reports.request_removal does.
@@ -87,15 +89,6 @@ def writer_lease_name(org: str) -> str:
 # The names on a report a user erasure reads (`predicates.REPORT_PERSON`): the reporter and
 # the user id it was filed under, its assignee, who gave its reason and who wrote its version.
 PERSON_COLUMNS: tuple[str, ...] = ("reporter", "user_id", "assignee", "reason_by", "written_by")
-
-
-def person_keys(org: str, names: Iterable[str]) -> list[str]:
-    """'<org>/<name>' for each of `names` lower-cased, '' and '-' left out, each once and
-    sorted: under the Postgres authority, the keys a report row holds of its names
-    (`row_person_keys`), and those a user erasure looks up of the user's spellings. Folded
-    with Python's lower(), as the erasure folds a name: Postgres's lower() folds ASCII
-    only under COLLATE "C". The org in each key keeps a lookup to the org's rows."""
-    return sorted({f"{org}/{name.lower()}" for name in names if name not in ("", "-")})
 
 
 def row_person_keys(row: Mapping[str, Any]) -> list[str]:
