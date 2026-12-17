@@ -1353,9 +1353,40 @@ that org's data too. Three listings keep to the same orgs: `bots.list` lists the
 those orgs, `revocations` leaves out the rows that name another org (an org admin
 removal there, or a revocation of one of its end users, `<org>/user:<id>`) before its
 limit and lists every row that names no org, and `workers.status` lists the repositories
-of those orgs. A decision it cannot read in one org answers 503 for the whole read, and
-so does a restricted set a diagnostic cannot read in an org it reads; `workers.status`
-leaves its repositories out instead and answers the rest.
+of those orgs. A row of a registered bot (`sa:<name>`) or of one of its agents
+(`sa:<name>:<agent>`) follows the org the bot is registered in, under its own key, an
+operator cutoff's or SCIM's; an `sa:` subject that is no registered bot's, such as a
+person's own token, names no org and is listed. A decision it cannot read in one org
+answers 503 for the whole read, and so does a restricted set a diagnostic cannot read in
+an org it reads; `workers.status` leaves its repositories out instead and answers the
+rest.
+
+What names no org and holds for every org is served or set only where every org of the
+namespace directory admits the person (and with auth off). A worker's pass runs for
+every org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace`
+and the strings of `last_outcome` and `detail`) to such a caller alone; any other
+caller, and every caller while the orgs or one decision cannot be read, gets each worker
+with its state, its failure's class (`last_error_kind`), its counts and the numbers and
+flags of its outcome, as `/v1/health` and `ops.health` serve them. The server log holds
+the text. A namespace's rate limit (`ratelimit.set` with `namespace`) applies to the
+namespace of that name in every org, so only such a caller installs or clears it: any
+other answers 403 `AUTH_INSUFFICIENT`, the same for every name, and 503 while a decision
+cannot be read.
+
+An account route that finds its row by a name the body gave, and its org from the row,
+answers a row in an org that refuses the person as it answers a name nobody holds:
+`bots.disable` answers `disabled: false`, `bots.provision_agent` the 422 of an unknown
+bot, and `sso.unlink`, `sso.password_link` and `sso.adopt` naming no org act on the
+accounts of the orgs that admit the person and answer as if the others held none.
+`bots.create` over a name such an org holds answers 403 and names the bot alone: a
+bot's name is one across the deployment, so the create cannot answer as if it were free.
+A call whose body names the org answers that org's 403, the same whether the row
+exists.
+
+Suspension refuses calls made in an org. A platform-admin read that names no org is a
+call in no one org and keeps the rows of a suspended org that admits the person; the
+same read naming that org is a call in it and answers 403 `ORG_SUSPENDED`.
+
 `verify_token` remains synchronous; OAuth revoke uses it only to end an existing credential,
 so provisioning refusal or outage cannot prevent logout or grant read/write authority.
 

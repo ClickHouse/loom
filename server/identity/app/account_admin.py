@@ -20,7 +20,7 @@ from server.auth.grant_claims import (
     to_its_end_within_claims,
     trusts_change,
 )
-from server.core.errors import GrantBusyError
+from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
 from server.core.shielded import drain_waits_for, to_its_end
@@ -29,9 +29,10 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The API's check of an org an account or bot action reaches, which raises to refuse it;
-# the host CLI passes none.
-Admit = Callable[[str], Awaitable[None]]
+# The API's verdict on an org an account or bot action finds a row in, by a name its
+# caller gave: False where the org refuses the caller, whose row is then answered as no
+# row; what the cell refuses there raises. The host CLI passes none.
+Admit = Callable[[str], Awaitable[bool]]
 
 _BOT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 # A person's service accounts are `sa:<name>-<6 hex>`: a bot named so would
@@ -46,15 +47,21 @@ _STANDARD_CLAIMS = frozenset({"iss", "aud", "exp", "iat", "nbf", "jti"})
 # ── carrying password accounts over to SSO ────────────────────────────────
 
 
-async def adopt_plan(domain: str, org: str = "", skip: Iterable[str] = ()) -> list[dict[str, Any]]:
+async def adopt_plan(
+    domain: str, org: str = "", skip: Iterable[str] = (), *, admit: Admit | None = None
+) -> list[dict[str, Any]]:
     """Every unlinked password account at `domain`, with why it would be
     skipped ('' to adopt). `skip` names emails the operator leaves out, such
     as a bot's: no person signs in as it, and adopting it would revoke the
-    tokens it runs on. Raises ValueError when a skip matches no account."""
+    tokens it runs on. Raises ValueError when a skip matches no account. The accounts of
+    the orgs `admit` refuses are left out before a skip is matched or a reason read, so
+    the plan is that of a call naming each org it admits."""
     left_out = {e.strip().lower() for e in skip}
     if "" in left_out:
         raise ValueError("a skip needs an email")
     rows = await sso_links.unlinked_in_domain(domain, org)
+    admitted = await _admitted((r["org"] for r in rows), admit)
+    rows = [r for r in rows if r["org"] in admitted]
     by_email: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         by_email.setdefault(r["contact_email"], []).append(r)
@@ -79,6 +86,15 @@ async def adopt_plan(domain: str, org: str = "", skip: Iterable[str] = ()) -> li
         for email, accounts in by_email.items()
         for r in accounts
     ]
+
+
+async def _admitted(orgs: Iterable[str], admit: Admit | None) -> set[str]:
+    """The orgs of `orgs` whose rows an action goes on with: each one `admit` passes,
+    asked once and before anything is written; every one for the host CLI."""
+    found = sorted(set(orgs))
+    if admit is None:
+        return set(found)
+    return {org for org in found if await admit(org)}
 
 
 def _skip_reason(accounts: list[dict[str, Any]], on_sso: bool) -> str:
@@ -371,11 +387,11 @@ async def unlink(
 ) -> list[tuple[str, str]]:
     """Stop new SSO sign-ins with `email` reaching its linked accounts (in `org`),
     and the grants stored under `email` admitting them. `admit` is awaited for each
-    org the accounts are in, before anything is written."""
+    org the accounts are in, before anything is written: the accounts of an org it
+    refuses are passed over, neither unlinked nor returned."""
     accounts = [a for a in await sso_links.linked(email) if org in ("", a[0])]
-    if admit:
-        for account_org in sorted({a[0] for a in accounts}):
-            await admit(account_org)
+    admitted = await _admitted((a[0] for a in accounts), admit)
+    accounts = [a for a in accounts if a[0] in admitted]
     await sso_links.unlink(email, accounts, by)
     for account_org, namespace in accounts:
         await audit.emit(
@@ -393,17 +409,16 @@ async def password_link(
 ) -> tuple[str, list[str]]:
     """A one-time code that sets the password of `email`'s SSO accounts, and
     their names. Raises ValueError when there is nothing, or more than one org.
-    `admit` is awaited for each org of the accounts first, so a caller refused in one
-    links nothing and never gets the refusal that lists the orgs."""
+    `admit` is awaited for each org of the accounts first: the accounts of an org it
+    refuses do not count, so the refusal that lists the orgs names none of them."""
     from server.identity.app import password_link as links
 
     accounts = await links.sso_accounts(email, org)
+    admitted = await _admitted((a["org"] for a in accounts), admit)
+    accounts = [a for a in accounts if a["org"] in admitted]
     if not accounts:
         raise ValueError(f"{email} has no SSO account (one without a password)")
     orgs = sorted({a["org"] for a in accounts})
-    if admit:
-        for account_org in orgs:
-            await admit(account_org)
     if len(orgs) > 1:
         raise ValueError(f"{email} has accounts in {orgs}; name the org")
     return await links.make_link(email, accounts, by=by), [a["namespace"] for a in accounts]
@@ -546,11 +561,16 @@ async def admit_bot_move(name: str, org: str, admit: Admit) -> frozenset[str]:
     saved under the name, active or disabled, when it is another org, since the create
     takes the name from there and cuts off its tokens. Returns the orgs the create may find
     the bot in, `org` (which the caller admits) and that one, for `create_bot` to check
-    again under the bot's lock."""
+    again under the bot's lock. AuthInsufficientError, naming the bot and no org, when
+    that org refuses the caller: a bot's name is one across the deployment, so the create
+    cannot answer as if the name were free."""
     found = await machines.get(name, active_only=False)
     if found is None or found["org"] == org:
         return frozenset({org})
-    await admit(found["org"])
+    if not await admit(found["org"]):
+        raise AuthInsufficientError(
+            f"cannot register bot {name!r}: a bot this token may not replace holds the name"
+        )
     return frozenset({org, found["org"]})
 
 
@@ -782,15 +802,15 @@ def _could_both_take(a: dict[str, str], b: dict[str, str]) -> bool:
 async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool:
     """Refuse the bot's proofs and revoke the tokens it holds; False if there
     is no such bot. Run again, it finishes a disable that stopped part way.
-    `admit` is awaited for the bot's org before the bot's lock is taken; raises
-    GrantBusyError (retry) when a replace moved the bot to another org meanwhile."""
+    `admit` is awaited for the bot's org before the bot's lock is taken, and a bot of an
+    org it refuses is no such bot; raises GrantBusyError (retry) when a replace moved the
+    bot to another org meanwhile."""
     admitted = None
     if admit:
         found = await machines.get(name, active_only=False)
-        if found is None:
+        if found is None or not await admit(found["org"]):
             return False
         admitted = found["org"]
-        await admit(admitted)
     disabled_in = None  # the org of the bot once its save answered
 
     async def save(bot: machines.Machine) -> None:
@@ -840,7 +860,8 @@ async def provision_agent(
     org and the namespace. Run again, it changes nothing. Raises ValueError for
     a malformed agent name, a trust that tells no agents apart, or a namespace the
     trust refuses. `admit` is awaited for the trust's org, where the namespace is
-    made; `ensure_namespace` reads the trust again under its lock before it writes,
+    made, and a trust of an org it refuses is refused as a name no trust holds;
+    `ensure_namespace` reads the trust again under its lock before it writes,
     and raises GrantBusyError (retry) when a replace moved it to another org since or
     changed what it takes a token by since it was read."""
     if not agents.AGENT.fullmatch(agent):
@@ -848,10 +869,8 @@ async def provision_agent(
         # public, so it is checked before the trust is read or its org admitted.
         raise ValueError("agent: lower-case letters, digits and '-', at most 63")
     bot = await machines.get(name)
-    if bot is None or not bot["agent_claim"]:
+    if bot is None or not bot["agent_claim"] or (admit and not await admit(bot["org"])):
         raise ValueError(f"no active bot {name!r} with an agent claim")
-    if admit:
-        await admit(bot["org"])
     try:
         return bot["org"], await agents.ensure_namespace(bot, agent, by=by)
     except machines.Refused as e:

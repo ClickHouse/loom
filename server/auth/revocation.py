@@ -619,6 +619,18 @@ _NAMED_ORG_PARAMS = {
 }
 
 
+# The bot a stored key names, over `jti`: the name of `sa:<name>` and of its agents'
+# `sa:<name>:<agent>`, in any letter case, under its own key, an operator cutoff's or
+# SCIM's, else ''. It answers the bot the acted-for gate reads from a subject
+# (`authz.check_acted_for`). A row follows the org of the bot's registry row
+# (`loom.machine_identities`). An `sa:` subject the registry holds no row for is no bot's
+# and names no org: a person's own token is `sa:<name>-<6 hex>`, a name no bot may take.
+_NAMED_BOT = "extract(lower(jti), {bot_re:String})"
+_NAMED_BOT_PARAMS = {
+    "bot_re": f"^(?:{_as_pattern(CUTOFF_PREFIX)}|{_as_pattern(SCIM_PREFIX)})?sa:([^:]+)"
+}
+
+
 def _active_where(subject: str | None, since: datetime | None) -> tuple[str, dict[str, Any]]:
     """The `WHERE` of the unexpired revocations and its parameters, narrowed to
     `subject`'s rows and to those written since `since`."""
@@ -641,18 +653,24 @@ def _active_where(subject: str | None, since: datetime | None) -> tuple[str, dic
 
 
 async def named_orgs(subject: str | None = None, *, since: datetime | None = None) -> list[str]:
-    """The orgs named by the rows `list_active` reads for the same `subject` and `since`
-    (`_NAMED_ORG`), for a caller that lists only the rows of the orgs it may read."""
+    """The orgs of the rows `list_active` reads for the same `subject` and `since`, for a
+    caller that lists only the rows of the orgs it may read: the org a key names
+    (`_NAMED_ORG`), and the org of each registered bot a key names (`_NAMED_BOT`)."""
     from server.core.ch import get_client
 
     where, params = _active_where(subject, since)
     rows = await get_client().query_all(
         f"""
-        SELECT DISTINCT {_NAMED_ORG} AS org
-        FROM loom.revoked_tokens FINAL
-        WHERE {where} AND {_NAMED_ORG} != ''
+        SELECT DISTINCT org FROM (
+            SELECT {_NAMED_ORG} AS org
+            FROM loom.revoked_tokens FINAL
+            WHERE {where} AND {_NAMED_ORG} != ''
+            UNION ALL
+            SELECT org FROM loom.machine_identities FINAL
+            WHERE name IN (SELECT {_NAMED_BOT} FROM loom.revoked_tokens FINAL WHERE {where})
+        )
         """,
-        params={**params, **_NAMED_ORG_PARAMS},
+        params={**params, **_NAMED_ORG_PARAMS, **_NAMED_BOT_PARAMS},
     )
     return [str(r["org"]) for r in rows]
 
@@ -672,14 +690,20 @@ async def list_active(
     admin removal's `kind: org_admin` with its `org`, and each names its subject. With
     `subject`, only the rows of that subject (its own, an operator cutoff's, SCIM's and
     its org admin removals in every org); with `since`, only those written since; with
-    `orgs`, the rows that name no org and those that name one of them (`_NAMED_ORG`); at
-    most `limit` of the rows left."""
+    `orgs`, the rows that name no org and those that name one of them (`_NAMED_ORG`),
+    without the rows of a registered bot, or of its agents, of another org (`_NAMED_BOT`:
+    an `sa:` subject the registry holds no row for names no org and is listed); at most
+    `limit` of the rows left."""
     from server.core.ch import get_client
 
     where, params = _active_where(subject, since)
     if orgs is not None:
-        where += f" AND ({_NAMED_ORG} = '' OR {_NAMED_ORG} IN {{orgs:Array(String)}})"
-        params |= {**_NAMED_ORG_PARAMS, "orgs": list(orgs)}
+        where += (
+            f" AND ({_NAMED_ORG} = '' OR {_NAMED_ORG} IN {{orgs:Array(String)}})"
+            f" AND {_NAMED_BOT} NOT IN (SELECT name FROM loom.machine_identities FINAL"
+            " WHERE org NOT IN {orgs:Array(String)})"
+        )
+        params |= {**_NAMED_ORG_PARAMS, **_NAMED_BOT_PARAMS, "orgs": list(orgs)}
     bound = ""
     if limit is not None:
         bound, params["lim"] = "LIMIT {lim:UInt32}", int(limit)

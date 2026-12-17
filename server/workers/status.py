@@ -115,16 +115,29 @@ def get_registry() -> WorkerStatusRegistry:
 
 
 def shown_worker_row(row: dict[str, Any]) -> dict[str, Any]:
-    """A registry row as a caller other than the platform admin reads it: without
-    `last_error`, its outcome cut to numbers and flags. The registry is process-wide,
-    so a pass's text and an outcome's strings can name another org."""
-    out = {k: v for k, v in row.items() if k != "last_error"}
+    """A worker's row without the text its pass wrote: no `last_error`, no `namespace`,
+    and its `last_outcome` and `detail` cut to their numbers and flags. A pass runs for
+    every org, so its text and an outcome's strings can name any of them. `/v1/health`
+    and `ops.health` serve a registry row this way to every caller, and
+    `/v1/admin/workers.status` a merged row to a caller some org refuses."""
+    out = {k: v for k, v in row.items() if k not in ("last_error", "namespace")}
     if "last_outcome" in row:
-        outcome = row["last_outcome"] or {}
-        out["last_outcome"] = {
-            k: v for k, v in outcome.items() if isinstance(v, bool | int | float)
-        }
+        out["last_outcome"] = _numbers_and_flags(row["last_outcome"])
+    if "detail" in row:
+        try:
+            stored = json.loads(row["detail"] or "{}")
+        except ValueError:  # a detail cut at its bound is no JSON object
+            stored = None
+        kept = _numbers_and_flags(stored)
+        out["detail"] = json.dumps(kept, sort_keys=True) if kept else ""
     return out
+
+
+def _numbers_and_flags(outcome: Any) -> dict[str, Any]:
+    """The members of `outcome` that are a number or a flag; none of what is no object."""
+    if not isinstance(outcome, dict):
+        return {}
+    return {k: v for k, v in outcome.items() if isinstance(v, bool | int | float)}
 
 
 # The counts of a pass that its `loom.worker_status` row keeps, by worker: the keys a

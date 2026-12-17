@@ -136,8 +136,9 @@ report's Environment field ([filing an issue](../../CONTRIBUTING.md#filing-an-is
 `POST /v1/ops.health` (`ORG_ADMIN`) runs deeper checks against ClickHouse. Each check
 returns `status` (`ok`, `warn` or `fail`), `detail` and `repair`. A failed probe's
 `detail` names the error's kind (a Loom error's code and message), and each worker's
-`last_error_kind` the error's class; the error's text is in the server log and in
-`/v1/admin/workers.status`. `/v1/health?include=workers` cuts its worker rows the same
+`last_error_kind` the error's class; the error's text is in the server log, and in
+`/v1/admin/workers.status` for a caller every org admits
+([Worker status](#worker-status)). `/v1/health?include=workers` cuts its worker rows the same
 way when the in-process supervisor runs the workers: no `last_error`, outcome numbers
 and flags only.
 
@@ -276,6 +277,15 @@ extracting a deferred batch, indexing a commit.
   ([when each holds](../reference/workers.md#seeing-what-the-workers-did)).
   `loom workers status --failing` prints the degraded and stalled workers, and any worker
   the server answered no state for.
+- A pass runs for every org, so the text it wrote can name any of them. The route serves
+  `last_error`, `namespace` and the strings of `last_outcome` and `detail` with auth off,
+  and to a caller that every org of the namespace directory admits. Any other caller
+  (a platform admin on an org's host, or one a cell that requires SCIM provisioning does
+  not hold in every org), and every caller while the orgs or one org's decision cannot
+  be read, gets each row without `last_error` and `namespace`, its outcome and detail cut
+  to their numbers and flags; the state, `last_error_kind` and the counts are served to
+  everyone. The text is then in the server log alone: the supervisor logs each failed
+  pass under the worker's name.
 - `/v1/health?include=workers` → `workers_leader.reason` says whether this process holds the
   deployment's workers lease (`workers_supervisor`, a KeeperMap key, or a `loom.leases` row
   under the Postgres authority; the reason names which, `keeper` or `row`).
@@ -906,7 +916,11 @@ own, smaller buckets (`LOOM_RATELIMIT_CLASS_FRACTIONS`) and lower ClickHouse pri
 so a benchmark cannot spend production's budget. Limits are enforced per replica; see
 `LOOM_REPLICA_COUNT` in [failure and recovery](../architecture/failure-and-recovery.md).
 `POST /v1/admin/ratelimit.set` with `{namespace|org, op_class, capacity, rate}` (or
-`clear: true`) overrides a bucket. The override is stored in `loom.runtime_overrides`, and
+`clear: true`) overrides a bucket. A `namespace` override names no org: it applies to the
+namespace of that name in every org, so it is set or cleared with auth off, or by a
+caller that every org of the namespace directory admits (any other answers 403
+`AUTH_INSUFFICIENT`); an `org` override is decided in the org it names. The override is
+stored in `loom.runtime_overrides`, and
 every process adopts it within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10); it
 survives a restart. `POST /v1/admin/budget.set` stores latency-budget overrides the same
 way. Bucket fill itself stays per host.

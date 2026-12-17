@@ -1,0 +1,345 @@
+"""A platform-admin account route that finds its row by a name its body gave answers a
+row in an org that refuses the caller as it answers a name nobody holds.
+
+`bots.disable`, `bots.provision_agent`, `sso.unlink`, `sso.password_link` and `sso.adopt`
+read the row first and its org from the row. In an org where the subject the token acts
+for is refused the row reads as missing: the answer is that of a name no org holds, and
+nothing is written. `bots.create` over a name such an org holds answers 403 and names the
+bot alone, since a bot's name is one across the deployment. A call whose body names the
+org answers that org's 403, the same for a held and an unheld name. An org that admits the
+subject and that the cell refuses, and a decision that cannot be read, answer as they do
+for a call naming the org."""
+
+from __future__ import annotations
+
+import ast
+import inspect
+from typing import Any
+
+import pytest
+
+from server.auth import agents, machines, revocation, sso_links
+from server.auth.jwt import mint_token
+from server.core import org_registry
+from server.identity.app import account_admin, admin_account_routes
+from server.identity.app import password_link as links
+from server.identity.store import namespaces
+from server.insights.app import admin_routes
+from tests.unit.test_admin_listings_keep_to_admitted_orgs import _client, _refusing
+
+_KEY = machines.generate_key()[1].decode()
+# The org that refuses the caller. No bot, email or namespace below holds its name, so an
+# answer that carries it names the org.
+_REFUSING = "globex"
+
+_BOTS = {
+    "fleet": {"name": "fleet", "org": _REFUSING, "agent_claim": "sub", "active": 1},
+    "paused-bot": {"name": "paused-bot", "org": "paused", "agent_claim": "sub", "active": 1},
+    "acme-ci": {"name": "acme-ci", "org": "acme", "agent_claim": "sub", "active": 1},
+}
+# (email, org, namespace) of each SSO account, linked and with no password.
+_SSO = (
+    ("gil@corp.example", _REFUSING, "gil"),
+    ("lee@corp.example", "acme", "lee"),
+    ("lee@corp.example", _REFUSING, "lee-g"),
+    ("kim@corp.example", "acme", "kim"),
+    ("kim@corp.example", "initech", "kim-i"),
+)
+# (email, org, namespace) of each password account no link reaches.
+_PASSWORD = (
+    ("pat@old.example", "acme", "pat"),
+    ("pat@old.example", _REFUSING, "pat-g"),
+    ("bot@old.example", _REFUSING, "bot"),
+    ("ren@solo.example", _REFUSING, "ren"),
+)
+
+
+class _World:
+    """Stand-ins for what the six routes read, and `writes`, what they would write."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.writes: list[tuple[Any, ...]] = []
+        self.suspended: dict[str, str] = {}
+        patch = monkeypatch.setattr
+
+        async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Any:
+            return dict(_BOTS[name]) if name in _BOTS else None
+
+        async def linked(email: str) -> list[tuple[str, str]]:
+            return [(org, ns) for e, org, ns in _SSO if e == email]
+
+        async def sso_accounts(email: str, org: str = "") -> list[dict[str, Any]]:
+            return [
+                {"org": o, "namespace": ns} for e, o, ns in _SSO if e == email and org in ("", o)
+            ]
+
+        async def unlinked_in_domain(domain: str, org: str = "") -> list[dict[str, Any]]:
+            return [
+                {
+                    "contact_email": e,
+                    "org": o,
+                    "namespace": ns,
+                    "owner_email": e,
+                    "created_at": "2026-01-01 00:00:00",
+                }
+                for e, o, ns in _PASSWORD
+                if e.endswith("@" + domain) and org in ("", o)
+            ]
+
+        async def reached_by_sso(emails: list[str]) -> set[str]:
+            return set()
+
+        async def unlink(email: str, accounts: list[tuple[str, str]], by: str) -> None:
+            if accounts:  # an email with no account unlinks nothing
+                self.writes.append(("unlink", email, accounts))
+
+        async def link_live(email: str, accounts: Any, by: str) -> Any:
+            self.writes.append(("link", email, accounts))
+            return accounts
+
+        async def make_link(email: str, accounts: Any, *, by: str) -> str:
+            self.writes.append(("password_link", email, [a["namespace"] for a in accounts]))
+            return "the-code"
+
+        async def local_states() -> dict[str, str]:
+            return self.suspended
+
+        async def is_active(org: str, namespace: str) -> bool:
+            return True
+
+        async def not_revoked(subject: str) -> bool:
+            return False
+
+        patch(machines, "get", get)
+        patch(machines, "save", self._write("save"))
+        patch(agents, "ensure_namespace", self._write("ensure_namespace"))
+        patch(account_admin, "end_tokens", self._write("end_tokens"))
+        patch(account_admin.audit, "emit", self._write("audit"))
+        patch(revocation, "cut_off", self._write("cut_off"))
+        patch(revocation, "wait_out", self._write("wait_out"))
+        patch(revocation, "revoked_outright", not_revoked)
+        patch(namespaces, "is_active", is_active)
+        patch(sso_links, "linked", linked)
+        patch(sso_links, "unlink", unlink)
+        patch(sso_links, "unlinked_in_domain", unlinked_in_domain)
+        patch(sso_links, "reached_by_sso", reached_by_sso)
+        patch(sso_links, "link_live", link_live)
+        patch(links, "sso_accounts", sso_accounts)
+        patch(links, "make_link", make_link)
+        patch(org_registry, "local_states", local_states)
+        patch(account_admin.settings, "oauth_login_provider", "oidc")
+        patch(admin_account_routes.oauth.settings, "oauth_issuer", "https://loom.example")
+
+    def _write(self, what: str) -> Any:
+        async def write(*args: Any, **kwargs: Any) -> Any:
+            if what != "wait_out":  # the wait for a cutoff writes nothing
+                self.writes.append((what, *args))
+            return None
+
+        return write
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    """Auth on, the rows above, and `globex` refusing the caller."""
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    _refusing(monkeypatch, _REFUSING)
+    return _World(monkeypatch)
+
+
+def _post(route: str, body: dict[str, Any]) -> Any:
+    """The call of a person signed in as a platform admin of org `acme`: a service
+    account's token may not change how an account signs in."""
+    token = mint_token(
+        "ops",
+        "acme",
+        ["*"],
+        ["platform_admin"],
+        is_service_account=False,
+        session_id="s-1",
+        first_party=True,
+    )
+    return _client().post(
+        f"/v1/admin/{route}", json=body, headers={"Authorization": f"Bearer {token}"}
+    )
+
+
+def _refusal(answer: Any) -> dict[str, Any]:
+    refusal: dict[str, Any] = answer.json()["detail"]
+    return refusal
+
+
+_CREATE = {"org": "acme", "namespace_roles": ["triage=writer"], "public_key_pem": _KEY}
+# Each route that finds a row by a name its body gave: the name a refusing org holds, a
+# name nobody holds, and the rest of the body.
+_FOUND_BY_NAME: dict[str, tuple[str, str, str, dict[str, Any]]] = {
+    "bots.disable": ("name", "fleet", "nosuch", {}),
+    "bots.provision_agent": ("name", "fleet", "nosuch", {"agent": "a1"}),
+    "sso.unlink": ("email", "gil@corp.example", "nobody@corp.example", {}),
+    "sso.password_link": ("email", "gil@corp.example", "nobody@corp.example", {}),
+    "sso.adopt": ("domain", "solo.example", "empty.example", {}),
+    "bots.create": ("name", "fleet", "nosuch", _CREATE),
+}
+# What each answers for the name nobody holds.
+_NO_ROW = {
+    "bots.disable": (200, {"disabled": False}),
+    "bots.provision_agent": (422, "no active bot '<name>' with an agent claim"),
+    "sso.unlink": (200, {"unlinked": []}),
+    "sso.password_link": (422, "<name> has no SSO account (one without a password)"),
+    "sso.adopt": (200, {"accounts": [], "applied": False, "linked": 0, "revokes_tokens": True}),
+}
+
+
+@pytest.mark.parametrize("route", sorted(_FOUND_BY_NAME))
+def test_a_row_in_a_refusing_org_is_answered_as_no_row(world: _World, route: str) -> None:
+    """The census of the rule. Fails when a route answers a row of the refusing org with
+    anything but its answer for a name nobody holds, when it names the org, or when it
+    writes."""
+    field, held, unheld, rest = _FOUND_BY_NAME[route]
+    answer = _post(route, {field: held, **rest})
+    assert _REFUSING not in answer.text
+    assert world.writes == []
+    if route == "bots.create":
+        # The name is one across the deployment, so the create cannot answer as if it
+        # were free: it is refused, naming the bot the body named.
+        for replace in (False, True):
+            refused = _post(route, {field: held, **rest, "replace": replace})
+            assert refused.status_code == 403, refused.text
+            assert _refusal(refused)["code"] == "AUTH_INSUFFICIENT"
+            assert repr(held) in _refusal(refused)["message"]
+            assert _REFUSING not in refused.text and world.writes == []
+        return
+    no_row = _post(route, {field: unheld, **rest})
+    status, body = _NO_ROW[route]
+    assert (answer.status_code, no_row.status_code) == (status, status), answer.text
+    if isinstance(body, dict):
+        assert answer.json() == no_row.json() == body
+    else:
+        assert _refusal(no_row)["message"] == body.replace("<name>", unheld)
+        assert _refusal(answer)["message"] == body.replace("<name>", held)
+        assert _refusal(answer)["code"] == _refusal(no_row)["code"] == "VALIDATION_FAILED"
+
+
+def test_every_route_that_admits_a_found_row_is_in_the_table() -> None:
+    """Fails when a route of the module passes the verdict of a found row's org to
+    `account_admin` and has no row in the census table above."""
+    admits = set()
+    for node in ast.parse(inspect.getsource(admin_account_routes)).body:
+        if not isinstance(node, ast.AsyncFunctionDef):
+            continue
+        paths = [
+            d.args[0].value
+            for d in node.decorator_list
+            if isinstance(d, ast.Call) and isinstance(d.args[0], ast.Constant)
+        ]
+        calls = {
+            c.func.id
+            for c in ast.walk(node)
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+        }
+        if paths and "_admit" in calls:
+            admits.add(paths[0].removeprefix("/v1/admin/"))
+    assert admits == set(_FOUND_BY_NAME)
+
+
+def test_sso_unlink_naming_no_org_unlinks_where_the_caller_is_admitted(world: _World) -> None:
+    """Fails when an unlink naming no org stops at an org that refuses the caller, or
+    unlinks or lists an account there."""
+    answer = _post("sso.unlink", {"email": "lee@corp.example"})
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"unlinked": [{"org": "acme", "namespace": "lee"}]}
+    assert world.writes[0] == ("unlink", "lee@corp.example", [("acme", "lee")])
+    assert [w[0] for w in world.writes] == ["unlink", "audit"]
+
+
+def test_sso_password_link_counts_the_accounts_of_admitting_orgs(world: _World) -> None:
+    """Fails when an account in a refusing org counts toward the orgs of an email: one
+    admitting org answers the link, several the refusal that lists them."""
+    one = _post("sso.password_link", {"email": "lee@corp.example"})
+    assert one.status_code == 200, one.text
+    assert one.json()["namespaces"] == ["lee"]
+    assert world.writes == [("password_link", "lee@corp.example", ["lee"])]
+
+    several = _post("sso.password_link", {"email": "kim@corp.example"})
+    assert several.status_code == 422, several.text
+    assert _refusal(several)["message"] == (
+        "kim@corp.example has accounts in ['acme', 'initech']; name the org"
+    )
+    assert len(world.writes) == 1
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_sso_adopt_plans_as_a_call_naming_each_admitting_org(world: _World, apply: bool) -> None:
+    """Fails when a plan naming no org differs from the plan of the one admitting org: a
+    row of a refusing org listed, a skip reason that counts its accounts, or a `skip`
+    email only it holds accepted."""
+    body = {"domain": "old.example", "apply": apply}
+    spanning = _post("sso.adopt", body)
+    assert spanning.status_code == 200, spanning.text
+    # Applied, the one account of the admitting org is linked and nothing else is.
+    assert [w[0] for w in world.writes] == (["cut_off", "link", "audit"] if apply else [])
+    assert [w[1:] for w in world.writes if w[0] == "link"] == (
+        [("pat@old.example", [("acme", "pat")])] if apply else []
+    )
+    world.writes.clear()
+    named = _post("sso.adopt", {**body, "org": "acme"})
+    assert spanning.json() == named.json()
+    (account,) = spanning.json()["accounts"]
+    # Its other account is in the refusing org: not "accounts in several orgs".
+    assert (account["org"], account["namespace"], account["skip"]) == ("acme", "pat", "")
+    assert spanning.json()["linked"] == (1 if apply else 0)
+
+    world.writes.clear()
+    skipped = _post("sso.adopt", {**body, "skip": ["bot@old.example"]})
+    unmatched = _post("sso.adopt", {**body, "skip": ["nobody@old.example"]})
+    assert skipped.status_code == unmatched.status_code == 422
+    assert _refusal(skipped)["message"] == (
+        "no unlinked account at old.example has email bot@old.example"
+    )
+    assert _refusal(unmatched)["message"].endswith("has email nobody@old.example")
+    assert world.writes == []
+
+
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        ("bots.disable", {"name": "paused-bot"}),
+        ("bots.provision_agent", {"name": "paused-bot", "agent": "a1"}),
+        ("bots.create", {"name": "paused-bot", **_CREATE, "replace": True}),
+    ],
+)
+def test_a_cells_refusal_and_an_unread_decision_still_answer(
+    world: _World, monkeypatch: pytest.MonkeyPatch, route: str, body: dict[str, Any]
+) -> None:
+    """Fails when a row in an org that admits the subject and is suspended, or in one
+    whose decision cannot be read, is answered as no row or written to."""
+    world.suspended = {"paused": "suspended"}
+    suspended = _post(route, body)
+    assert (suspended.status_code, _refusal(suspended)["code"]) == (403, "ORG_SUSPENDED")
+
+    world.suspended = {}
+    _refusing(monkeypatch, unreadable="paused")
+    unread = _post(route, body)
+    assert unread.status_code == 503, unread.text
+    assert world.writes == []
+
+
+@pytest.mark.parametrize(
+    ("route", "field", "held", "unheld"),
+    [
+        ("sso.unlink", "email", "gil@corp.example", "nobody@corp.example"),
+        ("sso.password_link", "email", "gil@corp.example", "nobody@corp.example"),
+        ("sso.adopt", "domain", "solo.example", "empty.example"),
+    ],
+)
+def test_a_call_naming_the_org_answers_its_403(
+    world: _World, route: str, field: str, held: str, unheld: str
+) -> None:
+    """Fails when a call that names the refusing org answers differently for a name the
+    org holds and one it does not: the caller named the org, and learns nothing more."""
+    answers = [_post(route, {field: name, "org": _REFUSING}) for name in (held, unheld)]
+    assert [a.status_code for a in answers] == [403, 403]
+    assert answers[0].json() == answers[1].json()
+    assert _refusal(answers[0])["code"] == "AUTH_INSUFFICIENT"
+    assert f"org {_REFUSING!r}" in _refusal(answers[0])["message"]
+    assert world.writes == []

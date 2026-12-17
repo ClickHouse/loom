@@ -12,6 +12,9 @@ from a `workers.status` that still answers. With auth off nothing is left out.""
 from __future__ import annotations
 
 import asyncio
+import json
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,7 +33,8 @@ from server.identity.app import admin_account_routes
 from server.insights.app import admin_routes
 from server.knowledge.app import anchor_pass
 from server.knowledge.domain.anchor_check import PASS_KEY, PassDetail
-from server.workers import status_store
+from server.workers import pass_context, status_store, supervisor
+from server.workers.status import get_registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -139,8 +143,9 @@ def test_with_auth_off_the_bot_listing_is_whole(monkeypatch: pytest.MonkeyPatch)
 # ---- revocations -----------------------------------------------------------------
 
 _OA = revocation.CUTOFF_PREFIX + revocation.ORG_ADMIN_PREFIX
-# Every stored key form, oldest first: (key, the org it names, '' for none, None for an
-# org that cannot be told).
+# Every stored key form, oldest first: (key, the org its row is listed with: the org the
+# key names or the org of the registered bot it names, '' for none, None for an org that
+# cannot be told).
 _KEYS = (
     ("jti-1", ""),
     ("ann@acme.example", ""),
@@ -160,13 +165,32 @@ _KEYS = (
     # An org admin removal's key with no `/` after its org, which no writer stores: its
     # org cannot be told, so no caller is admitted to it.
     (_OA + "globex", None),
+    # A registered bot's rows and its agents', whose keys name no org: the org is the one
+    # the registry row of the bot names (`_BOTS`), in any letter case of the subject.
+    ("sa:acme-ci", "acme"),
+    (revocation.CUTOFF_PREFIX + "sa:acme-ci", "acme"),
+    ("sa:globex-ci", "globex"),
+    (revocation.CUTOFF_PREFIX + "sa:globex-ci", "globex"),
+    (revocation.SCIM_PREFIX + "sa:globex-ci", "globex"),
+    ("sa:globex-old:builder", "globex"),
+    (revocation.CUTOFF_PREFIX + "sa:globex-old:builder", "globex"),
+    ("SA:Globex-CI", "globex"),
+    # An `sa:` subject the bot registry holds no row for names no org: a person's own
+    # token (`me_service_accounts.new_token_subject`), and a subject minted by hand.
+    ("sa:deploy-1a2b3c", ""),
+    (revocation.CUTOFF_PREFIX + "sa:legacy-importer", ""),
 )
+# The keys of `_KEYS` whose org is a registered bot's: the key itself names none.
+_OF_A_BOT = frozenset(key for key, org in _KEYS if org and "sa:" in key.lower())
 
 
 def _stored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keys: Any = _KEYS) -> KeptCH:
     """`loom.revoked_tokens` holding one unexpired row per key, each a second newer than
-    the one before it, as the client the revocation reads use."""
-    kept = KeptCH(tmp_path, ddl("revoked_tokens"))
+    the one before it, and the bot registry holding the bots of `_BOTS`, as the client
+    the revocation reads use."""
+    kept = KeptCH(tmp_path, ddl("revoked_tokens"), ddl("machine_identities"))
+    bots = [{"name": name, "org": org, "active": 1, "version": 1} for name, org in _BOTS]
+    asyncio.run(kept.insert("loom.machine_identities", bots))
     rows = [
         {
             "jti": key,
@@ -329,7 +353,7 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
     """The statement and the row builder name the same org for a key a writer stores: the
     org of an org admin removal's row, and of any other row the org of its end user
     subject. A removal's key with no `/` has no org in the statement."""
-    kept = KeptCH(tmp_path, ddl("revoked_tokens"))
+    kept = KeptCH(tmp_path, ddl("revoked_tokens"), ddl("machine_identities"))
     await kept.insert(
         "loom.revoked_tokens",
         [
@@ -338,6 +362,8 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
         ],
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
+    # A bot's key names no org: with no registry row, neither read gives its rows one.
+    named = [(key, "" if key in _OF_A_BOT else org) for key, org in _KEYS]
     in_statement = {
         r["jti"]: r["org"]
         for r in await kept.query_all(
@@ -345,14 +371,14 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
             revocation._NAMED_ORG_PARAMS,
         )
     }
-    assert in_statement == dict(_KEYS)
+    assert in_statement == dict(named)
     by_handler = {
         (r["kind"], r["jti"]): r["org"]
         if r["kind"] == "org_admin"
         else org_of_end_user_revocation(r["jti"])
         for r in await revocation.list_active()
     }
-    stored = [(key, org) for key, org in _KEYS if org is not None]
+    stored = [(key, org) for key, org in named if org is not None]
     assert by_handler == {
         **{
             (kind, subject): org
@@ -363,12 +389,176 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
     assert sorted(await revocation.named_orgs()) == ["acme", "globex"]
 
 
+@needs_clickhouse
+def test_revocations_list_a_bots_rows_where_its_org_admits_the_caller(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a row of a registered bot, or of one of its agents, is listed to a
+    caller the bot's org refuses, under its own key, an operator cutoff's or SCIM's or in
+    another letter case; when a row of the admitting org's bot or of a person is left
+    out; or when the rows are left out after `limit` is applied."""
+    _stored(tmp_path, monkeypatch)
+    asked = _refusing(monkeypatch, "globex")
+    answer = _client().get("/v1/admin/revocations", headers=_as_admin())
+    listed = _listed(answer)
+    assert listed == _rows_of([(k, org) for k, org in _KEYS if org in ("", "acme")])
+    subjects = {subject for _, subject, _ in listed}
+    assert {"sa:acme-ci", "ann@acme.example", "jti-1"} <= subjects
+    assert not {s for s in subjects if "globex-ci" in s.lower() or "globex-old" in s}
+    assert asked == [None, "acme", "globex"]
+
+    # The five newest rows of the others: the six of `globex`'s bots are newer than three.
+    page = _client().get("/v1/admin/revocations?limit=5", headers=_as_admin())
+    assert _listed(page) == listed[:5]
+    assert [subject for _, subject, _ in listed[:5]] == [
+        "sa:legacy-importer",
+        "sa:deploy-1a2b3c",
+        "sa:acme-ci",
+        "sa:acme-ci",
+        "globex/group:g-1",
+    ]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("refused", [(), ("globex",), ("acme", "globex")])
+def test_revocations_list_an_sa_subject_that_is_no_registered_bot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, refused: tuple[str, ...]
+) -> None:
+    """A person's own token and a subject minted by hand are `sa:` subjects the bot
+    registry holds no row for. Fails when the listing leaves one out, whichever orgs
+    admit the caller: a term that keeps only registered bots loses every person's
+    token."""
+    from server.identity.app.me_service_accounts import new_token_subject
+
+    own = new_token_subject("globex", "deploy", "gil@globex.example")
+    keys = (
+        ("jti-1", ""),
+        (own, ""),
+        (revocation.CUTOFF_PREFIX + "sa:legacy-importer", ""),
+        ("sa:acme-ci", "acme"),
+    )
+    _stored(tmp_path, monkeypatch, keys)
+    _refusing(monkeypatch, *refused)
+    answer = _client().get("/v1/admin/revocations", headers=_as_admin())
+    subjects = [subject for _, subject, _ in _listed(answer)]
+    assert subjects[-3:] == ["sa:legacy-importer", own, "jti-1"]
+    assert ("sa:acme-ci" in subjects) == ("acme" not in refused)
+
+
+# What the acted-for gate reads as the bot of each subject, '' for none.
+_BOT_OF = {
+    "sa:ci": "ci",
+    "sa:ci:builder": "ci",
+    "SA:Ci": "ci",
+    "Sa:CI:Builder": "ci",
+    "sa:deploy-1a2b3c": "deploy-1a2b3c",
+    "sa:": "",
+    "sa::builder": "",
+    "visa:ci": "",
+    "ann@acme.example": "",
+    "jti-1": "",
+    "acme/user:u-1": "",
+    "acme/group:sa:ci": "",
+}
+
+
+def _gate_bot(monkeypatch: pytest.MonkeyPatch, subject: str) -> str:
+    """The bot `authz.check_acted_for` asks the state of for an acted-for `subject`: ''
+    when it asks none, or refuses the subject as naming no bot."""
+    from server.auth import authz
+    from server.auth.jwt import AuthInfo, Role
+    from server.core import grant_cache
+
+    asked: list[str] = []
+
+    async def remembered(key: Any, read: Any) -> bool:
+        if key[0] == "bot":  # a person's email is asked of SCIM under another key
+            asked.append(str(key[1]))
+        return False
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={}, held=())
+
+    monkeypatch.setattr(authz, "_remembered", remembered)
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(revocation, "revoked_outright_any_case", lambda subject: False)
+    acting = AuthInfo(
+        subject=subject,
+        org="acme",
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:gateway",
+    )
+    try:
+        asyncio.run(authz.check_acted_for(acting, "acme"))
+    except authz.ActedForRefused:
+        assert not asked
+    return asked[0] if asked else ""
+
+
+@needs_clickhouse
+def test_the_listing_reads_a_bot_from_a_subject_as_the_gate_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the statement's bot of a stored key differs from the bot the acted-for
+    gate reads from the key's subject, under its own key, an operator cutoff's or SCIM's;
+    an org admin removal's key names no bot."""
+    for subject, bot in _BOT_OF.items():
+        assert _gate_bot(monkeypatch, subject) == bot, subject
+    prefixes = ("", revocation.CUTOFF_PREFIX, revocation.SCIM_PREFIX)
+    keys = [prefix + subject for subject in _BOT_OF for prefix in prefixes]
+    keys.append(_OA + "acme/sa:ci")
+    kept = _stored(tmp_path, monkeypatch, [(key, "") for key in keys])
+    read = kept.query_all(
+        f"SELECT jti, {revocation._NAMED_BOT} AS bot FROM loom.revoked_tokens FINAL",
+        revocation._NAMED_BOT_PARAMS,
+    )
+    in_statement = {r["jti"]: r["bot"] for r in asyncio.run(read)}
+    assert in_statement == {
+        **{prefix + subject: bot for subject, bot in _BOT_OF.items() for prefix in prefixes},
+        _OA + "acme/sa:ci": "",
+    }
+
+
+@needs_clickhouse
+def test_named_orgs_include_the_org_of_each_bot_subject(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the orgs a listing asks leave out the org of a registered bot a row
+    names, or hold an org for an `sa:` subject that is no registered bot's."""
+    keys = (
+        ("jti-1", ""),
+        ("sa:deploy-1a2b3c", ""),
+        (revocation.CUTOFF_PREFIX + "sa:acme-ci", "acme"),
+    )
+    _stored(tmp_path, monkeypatch, keys)
+    assert asyncio.run(revocation.named_orgs()) == ["acme"]
+    more = (*keys, ("SA:Globex-Old:builder", "globex"), ("acme/user:u-1", "acme"))
+    _stored(tmp_path / "more", monkeypatch, more)
+    assert sorted(asyncio.run(revocation.named_orgs())) == ["acme", "globex"]
+
+
 # ---- workers.status --------------------------------------------------------------
 
 
-def _passes(monkeypatch: pytest.MonkeyPatch, details: dict[tuple[str, str], PassDetail]) -> None:
-    """The document anchor pass details `workers.status` reads, and nothing stored for
-    any worker."""
+def _directory(monkeypatch: pytest.MonkeyPatch, *orgs: str) -> None:
+    """A namespace directory that holds `orgs`."""
+
+    async def directory_orgs(**_: Any) -> list[str]:
+        return list(orgs)
+
+    monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", directory_orgs)
+
+
+def _passes(
+    monkeypatch: pytest.MonkeyPatch,
+    details: dict[tuple[str, str], PassDetail],
+    stored: tuple[dict[str, Any], ...] = (),
+    directory: tuple[str, ...] = ("acme", "globex"),
+) -> None:
+    """The document anchor pass details `workers.status` reads, the `stored` rows of
+    `loom.worker_status`, and a namespace directory that holds the orgs of `directory`."""
 
     async def state_rows(keys: Any, **_: Any) -> Any:
         return {PASS_KEY: {k: StateEntry(detail=d.to_json()) for k, d in details.items()}}, 0
@@ -377,11 +567,12 @@ def _passes(monkeypatch: pytest.MonkeyPatch, details: dict[tuple[str, str], Pass
         return {}
 
     async def latest_rows(**_: Any) -> list[dict[str, Any]]:
-        return []
+        return list(stored)
 
     async def counts_reading(worker: str, **_: Any) -> dict[str, Any]:
         return {"passes": 0}
 
+    _directory(monkeypatch, *directory)
     monkeypatch.setattr(code, "state_rows_for_keys", state_rows)
     monkeypatch.setattr(anchor_pass, "repo_for_namespace", lambda org, cns: None)
     monkeypatch.setattr(anchor_pass.document_marks, "repository_counts", counts)
@@ -411,7 +602,8 @@ def test_workers_status_lists_the_repositories_of_admitted_orgs(
     assert [(r["org"], r["code_namespace"]) for r in entry["repositories"]] == [
         ("acme", "code-acme-app")
     ]
-    assert asked == [None, "acme", "globex"]
+    # Each org is asked once for the repositories and once for the text of the passes.
+    assert asked == [None, "acme", "globex", "acme", "globex"]
 
 
 def test_the_repository_cap_counts_listed_rows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -455,3 +647,388 @@ def test_with_auth_off_workers_status_lists_every_repository(
     _refusing(monkeypatch, "globex")
     entry = _anchors(_client().get("/v1/admin/workers.status"))
     assert sorted(r["org"] for r in entry["repositories"]) == ["acme", "globex"]
+
+
+# ---- workers.status: the text of a pass ------------------------------------------
+
+
+@pytest.fixture
+def registry() -> Any:
+    """This process's worker registry, empty before and after the case."""
+    get_registry().reset()
+    yield get_registry()
+    get_registry().reset()
+
+
+def _stored_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    worker: str,
+    run: Callable[[], dict[str, Any]],
+    *,
+    streak: int = 0,
+) -> dict[str, Any]:
+    """The `loom.worker_status` row the supervisor queues for a pass of `worker` that ran
+    `run` and recorded the outcome it returned."""
+    queued: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        status_store,
+        "record_pass",
+        lambda name, **fields: queued.append(status_store.build_row(name, **fields)),
+    )
+    with pass_context.ensure_pass(worker) as ctx:
+        pass_context.record_outcome(worker, run())
+        supervisor._record_status_row(
+            worker,
+            started=time.monotonic() - 3,
+            success=True,
+            partial=ctx,
+            state=supervisor.LoopState(),
+            streak=streak,
+        )
+    return queued[0]
+
+
+def _anchor_pass() -> dict[str, Any]:
+    """A document anchor pass that failed on one repository of `globex` and skipped
+    another."""
+    result = anchor_pass.AnchorPassResult(repositories=2, rechecked=7)
+    pass_context.set_namespace("code-globex-app")
+    result.failed(
+        "globex/code-globex-app: clone refused",
+        RuntimeError("clone of globex/app refused"),
+        "code-globex-app:anchors",
+    )
+    result.skip("globex/code-globex-web", "no mirror on this host")
+    return result.as_dict()
+
+
+def _gap_pass() -> dict[str, Any]:
+    pass_context.set_namespace("globex/handbook")
+    pass_context.note_failure(RuntimeError("the model refused globex"), "globex/handbook")
+    return {"namespaces": 4, "last": "globex/handbook", "behind": True}
+
+
+def _globex_passes(monkeypatch: pytest.MonkeyPatch, registry: Any) -> tuple[dict[str, Any], ...]:
+    """Two stored passes and two passes of this process whose text names `globex`."""
+    registry.record_failure(
+        "identity_index_reconcile", duration_ms=12, exc=RuntimeError("globex: router unreachable")
+    )
+    registry.record_success(
+        "embedding_worker", duration_ms=8, outcome={"embedded": 5, "org": "globex", "idle": False}
+    )
+    return (
+        _stored_pass(monkeypatch, "code_doc_anchors", _anchor_pass, streak=2),
+        _stored_pass(monkeypatch, "knowledge_gaps", _gap_pass),
+    )
+
+
+def _workers(answer: Any) -> dict[str, dict[str, Any]]:
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert set(body["store"]) == {"table", "rows", "reporters", "in_process", "from_store"}
+    workers: dict[str, dict[str, Any]] = body["workers"]
+    assert all(w["state"] in status_store.WORKER_STATES for w in workers.values())
+    return workers
+
+
+def _is_cut(entry: dict[str, Any]) -> bool:
+    """Whether `entry` is in the cut form: no error text, no namespace, and only numbers
+    and flags in its outcome and its detail."""
+    detail = json.loads(entry.get("detail") or "{}")
+    numbers = {**detail, **entry.get("last_outcome", {})}
+    return (
+        "last_error" not in entry
+        and "namespace" not in entry
+        and all(isinstance(v, bool | int | float) for v in numbers.values())
+    )
+
+
+# What a merged entry carries beside the text: read from the whole row, served to everyone.
+_SERVED_TO_ALL = (
+    "state",
+    "last_error_kind",
+    "last_pass_status",
+    "consecutive_failures",
+    "partial_failures",
+    "items_planned",
+    "items_done",
+    "rows_written",
+    "llm_calls",
+    "spent_usd",
+)
+
+
+def test_worker_status_text_is_served_only_where_every_org_admits_the_caller(
+    monkeypatch: pytest.MonkeyPatch, registry: Any
+) -> None:
+    """Fails when a worker's error text, namespace, or a string of its outcome or detail
+    is served to a caller one org refuses, or when the cut changes a state or a count."""
+    _passes(monkeypatch, _TWO_ORGS, stored=_globex_passes(monkeypatch, registry))
+    whole = _workers(_client().get("/v1/admin/workers.status", headers=_as_admin()))
+    _refusing(monkeypatch, "globex")
+    answer = _client().get("/v1/admin/workers.status", headers=_as_admin())
+    workers = _workers(answer)
+    assert all(_is_cut(entry) for entry in workers.values())
+    assert "globex" not in answer.text and "handbook" not in answer.text
+    for name, entry in whole.items():
+        for key in _SERVED_TO_ALL:
+            assert workers[name].get(key) == entry.get(key), (name, key)
+
+    anchors = workers["code_doc_anchors"]
+    assert (anchors["last_error_kind"], anchors["state"]) == ("RuntimeError", "degraded")
+    assert (anchors["consecutive_failures"], anchors["partial_failures"]) == (2, 1)
+    assert anchors["last_pass_status"] == "partial"
+    kept = json.loads(anchors["detail"])
+    assert (kept["repositories"], kept["rechecked"], kept["errors"]) == (2, 7, 1)
+    assert "skipped" not in kept
+    gaps = workers["knowledge_gaps"]
+    assert json.loads(gaps["detail"]) == {"namespaces": 4, "behind": True}
+    assert (gaps["last_error_kind"], gaps["last_pass_status"]) == ("RuntimeError", "partial")
+    reconcile = workers["identity_index_reconcile"]
+    assert (reconcile["last_error_kind"], reconcile["consecutive_failures"]) == ("RuntimeError", 1)
+    assert workers["embedding_worker"]["last_outcome"] == {"embedded": 5, "idle": False}
+
+
+def _whole(workers: dict[str, dict[str, Any]]) -> None:
+    """The four passes of `_globex_passes`, each with the text it wrote."""
+    anchors = workers["code_doc_anchors"]
+    assert anchors["last_error"] == "code-globex-app:anchors: clone of globex/app refused"
+    assert anchors["namespace"] == "code-globex-app"
+    assert "globex/code-globex-web" in json.loads(anchors["detail"])["skipped"]
+    assert workers["knowledge_gaps"]["namespace"] == "globex/handbook"
+    assert json.loads(workers["knowledge_gaps"]["detail"])["last"] == "globex/handbook"
+    reconcile = workers["identity_index_reconcile"]
+    assert reconcile["last_error"] == "RuntimeError: globex: router unreachable"
+    assert workers["embedding_worker"]["last_outcome"]["org"] == "globex"
+
+
+def test_worker_status_is_whole_where_every_org_admits_the_caller(
+    monkeypatch: pytest.MonkeyPatch, registry: Any
+) -> None:
+    """Fails when the text is cut for a caller no org refuses."""
+    _passes(monkeypatch, _TWO_ORGS, stored=_globex_passes(monkeypatch, registry))
+    _refusing(monkeypatch)
+    _whole(_workers(_client().get("/v1/admin/workers.status", headers=_as_admin())))
+
+
+def test_worker_status_is_whole_with_auth_off(
+    monkeypatch: pytest.MonkeyPatch, registry: Any
+) -> None:
+    """Fails when the text is cut with auth off, or when a read that has no subject to
+    decide for reads the directory or asks a decision."""
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
+    _passes(monkeypatch, _TWO_ORGS, stored=_globex_passes(monkeypatch, registry))
+
+    async def unread(**_: Any) -> list[str]:
+        raise AssertionError("the directory is not read with auth off")
+
+    async def undecided(auth: Any, *, org: str | None = None) -> bool:
+        raise AssertionError("no decision is asked with auth off")
+
+    monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", unread)
+    monkeypatch.setattr(scim, "refuses_auth", undecided)
+    _whole(_workers(_client().get("/v1/admin/workers.status")))
+
+
+@pytest.mark.parametrize("unread", ["the directory", "one decision"])
+def test_worker_status_cuts_the_text_while_it_cannot_tell(
+    monkeypatch: pytest.MonkeyPatch, registry: Any, unread: str
+) -> None:
+    """Fails when an org list or a decision that cannot be read serves the text, or
+    answers anything but a 200 with every worker's state."""
+    _passes(monkeypatch, _TWO_ORGS, stored=_globex_passes(monkeypatch, registry))
+    if unread == "the directory":
+
+        async def directory_orgs(**_: Any) -> list[str]:
+            raise OSError("ClickHouse is unreachable")
+
+        monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", directory_orgs)
+    else:
+        _refusing(monkeypatch, unreadable="globex")
+    answer = _client().get("/v1/admin/workers.status", headers=_as_admin())
+    assert all(_is_cut(entry) for entry in _workers(answer).values())
+    assert "handbook" not in answer.text and "router unreachable" not in answer.text
+
+
+_MARK = "zq-marked-text"
+# Every key of a merged entry that `status_store._merge_one` sets or a registry row
+# carries, by what the cut form does with it: `dropped` and `numbers` hold what a pass
+# wrote; `kept` holds a number, a time, a word of a closed set, the class of a failure or
+# what the process stamps on its own rows.
+_ENTRY_KEYS = {
+    "last_error": "dropped",
+    "namespace": "dropped",
+    "detail": "numbers",
+    "last_outcome": "numbers",
+    "name": "kept",
+    "total_runs": "kept",
+    "reporters": "kept",
+    "max_pass_seconds": "kept",
+    "last_run_at": "kept",
+    "last_duration_ms": "kept",
+    "last_error_kind": "kept",
+    "consecutive_failures": "kept",
+    "last_pass_status": "kept",
+    "rows_written": "kept",
+    "items_done": "kept",
+    "items_planned": "kept",
+    "llm_calls": "kept",
+    "spent_usd": "kept",
+    "partial_failures": "kept",
+    "reporting_from": "kept",
+    "trigger": "kept",
+    "process": "kept",
+    "build_commit": "kept",
+    "source": "kept",
+}
+
+
+def _marked_pass() -> dict[str, Any]:
+    pass_context.set_namespace(f"namespace-{_MARK}")
+    pass_context.note_failure(RuntimeError(f"message {_MARK}"), f"leg-{_MARK}")
+    return {"word": _MARK, "nested": {"key": _MARK}, "listed": [_MARK], "count": 3, "flag": True}
+
+
+def test_the_cut_form_keeps_no_text_a_pass_wrote(
+    monkeypatch: pytest.MonkeyPatch, registry: Any
+) -> None:
+    """The census of the rule. Every free text a pass can write is a marker: a failed
+    leg's label, an exception's message, the namespace, an outcome's strings and its
+    nested values. Fails when the marker is in the cut answer, when a key the table calls
+    kept differs from the whole answer, or when a merged entry carries a key the table
+    does not class."""
+    stored = _stored_pass(monkeypatch, "knowledge_gaps", _marked_pass)
+    registry.record_failure("embedding_worker", duration_ms=5, exc=RuntimeError(_MARK))
+    registry.record_success(
+        "code_graph_stats", duration_ms=5, outcome={"word": _MARK, "nested": {"key": _MARK}, "n": 2}
+    )
+    merged = [status_store._merge_one({}, stored, {"label"})]
+    merged += [status_store._merge_one(dict(r), None, set()) for r in registry.snapshot().values()]
+    assert {key for entry in merged for key in entry} == set(_ENTRY_KEYS)
+
+    _passes(monkeypatch, {}, stored=(stored,))
+    _refusing(monkeypatch)
+    whole = _client().get("/v1/admin/workers.status", headers=_as_admin())
+    assert whole.text.count(_MARK) >= 7  # each text input reaches the whole answer
+    _refusing(monkeypatch, "globex")
+    cut = _client().get("/v1/admin/workers.status", headers=_as_admin())
+    assert _MARK not in cut.text
+    for name, entry in _workers(whole).items():
+        shown = _workers(cut)[name]
+        assert _is_cut(shown)
+        for key, value in entry.items():
+            if _ENTRY_KEYS.get(key, "kept") == "kept":
+                assert shown[key] == value, (name, key)
+    assert json.loads(_workers(cut)["knowledge_gaps"]["detail"]) == {"count": 3, "flag": True}
+
+
+# ---- ratelimit.set: a namespace's limit ------------------------------------------
+
+
+@pytest.fixture
+def limits(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """What `ratelimit.set` stores, in call order, with nothing written; the namespace
+    override the case installs in this process's limiter is cleared after it."""
+    from server.core import ratelimit, runtime_overrides
+
+    stored: list[tuple[str, tuple[str, ...], Any]] = []
+
+    async def put(kind: str, key: tuple[str, ...], value: Any, **_: Any) -> None:
+        stored.append((kind, key, value))
+
+    async def clear(kind: str, key: tuple[str, ...], **_: Any) -> None:
+        stored.append((kind, key, None))
+
+    monkeypatch.setattr(runtime_overrides, "put", put)
+    monkeypatch.setattr(runtime_overrides, "clear", clear)
+    yield stored
+    ratelimit.get_limiter().clear_namespace_limit("triage", "memory")
+
+
+def test_a_namespaces_rate_limit_is_set_only_by_a_caller_every_org_admits(
+    monkeypatch: pytest.MonkeyPatch, limits: list[Any]
+) -> None:
+    """A namespace's limit names no org and applies to that name in every org. Fails when
+    a caller one org refuses installs or clears one, when the refusal differs by the
+    namespace's name or names an org, when an unread decision answers anything but 503,
+    or when a caller every org admits, or one with auth off, is refused."""
+    from server.core.ratelimit import Limit, get_limiter
+
+    limiter, client = get_limiter(), _client()
+    before = limiter._ns_limit_for("triage", "memory")
+    install = {"namespace": "triage", "op_class": "memory", "capacity": 2, "rate": 0}
+    clear = {"namespace": "triage", "op_class": "memory", "clear": True}
+    stored = ("ratelimit.namespace", ("triage", "memory"))
+    _directory(monkeypatch, "acme", "globex")
+
+    def post(body: dict[str, Any], headers: dict[str, str] | None = None) -> Any:
+        return client.post("/v1/admin/ratelimit.set", json=body, headers=headers)
+
+    _refusing(monkeypatch, "globex")
+    bodies = (install, clear, {**install, "namespace": "a-name-no-org-holds"})
+    refused = [post(body, _as_admin()) for body in bodies]
+    assert [r.status_code for r in refused] == [403, 403, 403]
+    assert len({r.text for r in refused}) == 1  # one message, whatever the name
+    assert refused[0].json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert "globex" not in refused[0].text and "triage" not in refused[0].text
+    assert limits == [] and limiter._ns_limit_for("triage", "memory") == before
+    # The org arm decides in the org its body names, and names it.
+    named = post({"org": "globex", "op_class": "memory", "clear": True}, _as_admin())
+    assert named.status_code == 403 and "org 'globex'" in named.text
+
+    _refusing(monkeypatch, unreadable="globex")
+    assert post(install, _as_admin()).status_code == 503
+    assert limits == [] and limiter._ns_limit_for("triage", "memory") == before
+
+    _refusing(monkeypatch)
+    assert post(install, _as_admin()).status_code == 200
+    assert limiter._ns_overrides[("triage", "memory")] == Limit(2, 0)
+    assert post(clear, _as_admin()).status_code == 200
+    assert limits == [(*stored, {"capacity": 2, "rate": 0}), (*stored, None)]
+    assert limiter._ns_limit_for("triage", "memory") == before
+
+    # With auth off there is no subject to decide for: nothing is read or asked.
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
+    _refusing(monkeypatch, "acme", "globex")
+    assert post(install).status_code == 200 and post(clear).status_code == 200
+    assert len(limits) == 4
+
+
+# ---- a suspended org -------------------------------------------------------------
+
+
+def test_a_read_naming_no_org_keeps_a_suspended_orgs_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Suspension refuses calls made in the org. A read that names no org is a call in no
+    one org: fails when it leaves out the rows of a suspended org that admits the caller,
+    or when the same read naming that org answers anything but 403 `ORG_SUSPENDED`."""
+    from server.core import org_registry
+
+    at = datetime(2026, 1, 2, tzinfo=UTC)
+
+    async def event_orgs(since_seconds: int, **_: Any) -> list[str]:
+        return ["acme", "paused"]
+
+    async def events_tail(since: int, limit: int, *, orgs: Any, **_: Any) -> list[dict[str, Any]]:
+        row = {"ts": at, "namespace": "ns", "agent": "a", "operation": "memory.get"}
+        row |= {"latency_ms": 1, "success": 1, "error_code": "", "request_id": "r"}
+        row |= {"trace_id": "", "pack_tokens": None, "pack_sections": {}}
+        return [{**row, "org": org} for org in orgs]
+
+    async def hidden(info: Any, orgs: Any) -> list[tuple[str, str]]:
+        return []
+
+    async def local_states() -> dict[str, str]:
+        return {"paused": "suspended"}
+
+    monkeypatch.setattr(admin_routes.admin_repo, "event_orgs", event_orgs)
+    monkeypatch.setattr(admin_routes.admin_repo, "events_tail", events_tail)
+    monkeypatch.setattr(admin_routes, "hidden_namespaces", hidden)
+    monkeypatch.setattr(org_registry, "local_states", local_states)
+    client = _client()
+    spanning = client.post("/v1/admin/events.tail", json={}, headers=_as_admin())
+    assert spanning.status_code == 200, spanning.text
+    assert [r["org"] for r in spanning.json()["rows"]] == ["acme", "paused"]
+    named = client.post("/v1/admin/events.tail", json={"org": "paused"}, headers=_as_admin())
+    assert (named.status_code, named.json()["detail"]["code"]) == (403, "ORG_SUSPENDED")

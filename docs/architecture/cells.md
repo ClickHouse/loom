@@ -1307,13 +1307,18 @@ read-only scope, lists any tenancy row the directory does not place.
   first, with the gate's 403, so it records, places and learns nothing: not whether the
   cell holds the org, nor where it is placed. The other routes outside the registry that
   name an org check it in the gate's order, directly (the task watch) or through
-  `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them; a bot
-  route, and an SSO account route naming no org, admit the org of each row they act on
-  once it is read (`bots.create` also the org of a bot of that name it moves out of
-  another org), and a bot route reads the bot again under the bot's lock before it writes
-  and answers 503 `GRANT_BUSY`, to retry, when a replace moved it to another org
-  meanwhile), so a subject `check_acted_for` refuses there gets a 403 that names
-  no cell. A platform-admin read that names no org (`audit.summary`,
+  `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them), so a
+  subject `check_acted_for` refuses in the org a body names gets a 403 that names no
+  cell. A bot route, and an SSO account route naming no org, find the org of each row
+  they act on once it is read (`bots.create` also the org of a bot of that name it
+  moves out of another org) and ask the same check for a verdict
+  (`admin_routes.admits_found_row`): a row in an org that refuses the subject reads as
+  missing, so the route answers as for a name nobody holds, and `bots.create` answers a
+  403 that names the bot and no org. The cell's own refusals of an org that admits the
+  subject (403 `ORG_SUSPENDED`, 409 `WRONG_CELL`, 404, 503) answer as they do for a
+  body that names the org. A bot route reads the bot again under the bot's lock before
+  it writes and answers 503 `GRANT_BUSY`, to retry, when a replace moved it to another
+  org meanwhile. A platform-admin read that names no org (`audit.summary`,
   `budget.violations`, `consumers`, `events.tail`, `fleet.cost`, `bots.list` and
   `revocations`, of which the last three take none, and the repositories of
   `workers.status`) runs `check_acted_for` once in each org it would read
@@ -1322,7 +1327,12 @@ read-only scope, lists any tenancy row the directory does not place.
   503, never a partial answer, and on `workers.status` leaves the repositories out.
   With no org admitted it answers empty without reading further; `revocations` then
   lists only the rows that name no org, and `workers.status` its workers with no
-  repository. Only those with no verified principal (a sign-up, an agent
+  repository. The text of a worker's pass on `workers.status`, and a namespace's rate
+  limit, name no org and hold for every org: the text is served, and the limit set, only
+  where every org of the namespace directory admits the subject
+  (`admin_routes.every_org_admits`). Such a read is a call in no one org, so it keeps
+  the rows of a suspended org that admits the subject, and the same read naming that
+  org answers 403 `ORG_SUSPENDED`. Only those with no verified principal (a sign-up, an agent
   claim, a signed push, a provider's redirect) check the cell alone, and the census
   lists them. An op whose org field is named otherwise (`from_org`) reaches the same
   check through `check_authorized`, and a census test lists every such field. A
@@ -2011,7 +2021,9 @@ would then refuse its reactivation too.
   refresh token and the identity provider's are both still live; after a long suspension
   either may have expired, and then the session ends and its user signs in again. A process
   refuses the org within one sync interval and one cell-state read, and every org once its
-  view is older than the stale bound.
+  view is older than the stale bound. A platform-admin read that names no org is a call
+  in no one org: it keeps the rows of a suspended org that admits its caller, and the same
+  read naming the org answers 403 `ORG_SUSPENDED`.
 - **The release.** The build before the one that writes a suspension already refuses every
   state but `active`, in its gate and in its workers' check, so a process of either build
   refuses a suspended org during the rollout and after a rollback

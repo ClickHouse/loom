@@ -662,7 +662,10 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
   `LOOM_RATELIMIT_CLASS_FRACTIONS` (default `{"bench": 0.5}`), so a benchmark
   never spends production's budget.
 - `POST /v1/admin/ratelimit.set` installs a per-namespace or per-org override
-  for one op class; its `capacity` is at least 1, the token one call costs. It is
+  for one op class; its `capacity` is at least 1, the token one call costs. A
+  `namespace` override names no org and applies to the namespace of that name in every
+  org: it is installed or cleared with auth off, or by a caller that every org of the
+  namespace directory admits, and any other caller answers 403 `AUTH_INSUFFICIENT`. It is
   stored in `loom.runtime_overrides` and every process adopts it within
   `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it survives a restart;
   `clear: true` removes it. Bucket fill stays per host.

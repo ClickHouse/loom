@@ -7829,6 +7829,21 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      deleted is removed until N runs again. `tests/unit/test_store_check.py` and
      `tests/unit/test_source_set_retention.py` check N's side; the mixed-version gate does
      not check this rule.
+402. **A platform-admin route names no org that refuses its caller** (no migration):
+     N's `workers.status` serves the text of a worker's pass (`last_error`, `namespace`
+     and the strings of `last_outcome` and `detail`) where every org of the namespace
+     directory admits the caller, and each worker's state, failure class, counts and
+     outcome numbers to every caller. N's `revocations` leaves out the rows of a bot, and
+     of its agents, registered in an org that refuses the caller. N's `bots.disable`,
+     `bots.provision_agent`, `sso.unlink`, `sso.password_link` and `sso.adopt` answer a
+     row found by name in such an org as a name nobody holds, and its `bots.create` over
+     a name held there answers a 403 that names the bot alone. N's `ratelimit.set` sets a
+     namespace's limit, which applies to that name in every org, only for a caller every
+     org admits. A call is answered by the build of the replica it reaches, so each of
+     these holds for every call once every replica runs N. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_admin_listings_keep_to_admitted_orgs.py` and
+     `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

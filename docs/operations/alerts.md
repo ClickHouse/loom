@@ -211,7 +211,11 @@ new holder's passes decide.
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, the process that ran it and its error
 ([worker status](monitoring.md#worker-status),
-[troubleshooting](troubleshooting.md#a-worker-fails-every-pass)).
+[troubleshooting](troubleshooting.md#a-worker-fails-every-pass)). In every step of this
+page that reads a worker's last error or outcome from that route or from
+`loom workers status`, the error's text and the outcome's strings are served to a caller
+that every org admits, and with auth off; any other caller reads the error's class and
+the outcome's numbers there, and the text in the server log.
 
 ## LoomWorkerFailingOften
 

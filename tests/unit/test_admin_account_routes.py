@@ -19,7 +19,9 @@ from server.identity.app import account_admin, admin_account_routes
 def calls(monkeypatch) -> list[tuple[str, Any]]:
     seen: list[tuple[str, Any]] = []
 
-    async def adopt_plan(domain: str, org: str = "", skip: Any = ()) -> list[dict[str, Any]]:
+    async def adopt_plan(
+        domain: str, org: str = "", skip: Any = (), *, admit: Any = None
+    ) -> list[dict[str, Any]]:
         seen.append(("plan", (domain, list(skip))))
         if "typo@acme.io" in skip:
             raise ValueError("no unlinked account at acme.io has email typo@acme.io")
