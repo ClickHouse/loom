@@ -9,7 +9,16 @@ import uuid
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.core.ch_params import FIELD_BYTES, chunks, encodes, fits, fitting, none_of, one_of
+from server.core.ch_params import (
+    FIELD_BYTES,
+    chunks,
+    encodes,
+    fits,
+    fitting,
+    has_one_of,
+    none_of,
+    one_of,
+)
 
 
 def _cell_key(i: int) -> tuple[str, ...]:
@@ -152,6 +161,24 @@ def test_the_positive_form_of_a_longer_list_is_a_disjunction_over_the_same_param
         name.replace("ns_hidden", "hidden"): part
         for name, part in none_of("x", _LONG, "ns_hidden")[1].items()
     }
+
+
+def test_the_array_form_is_one_hasany_term_or_a_disjunction_over_the_same_parameters() -> None:
+    """Fails when a list that fits is bound in another text than the one `hasAny` term a
+    statement had, or when a longer list is cut differently from the other two forms."""
+    assert has_one_of("names", ["a"], "sp_hidden") == (
+        "hasAny(names, {sp_hidden:Array(String)})",
+        {"sp_hidden": ["a"]},
+    )
+    assert has_one_of("names", [], "sp_hidden") == (
+        "hasAny(names, {sp_hidden:Array(String)})",
+        {"sp_hidden": []},
+    )
+    sql, params = has_one_of("names", _LONG, "hidden")
+    assert sql == (
+        "(hasAny(names, {hidden:Array(String)}) OR hasAny(names, {hidden_1:Array(String)}))"
+    )
+    assert params == one_of("x", _LONG, "hidden")[1]
 
 
 def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:

@@ -6,7 +6,7 @@ than 4 KiB into the request body), and ClickHouse refuses a field longer than it
 that binds a list whole (keys to read, groups to order last) takes it in chunks that
 each fit, measured as the driver renders them. A list one statement must carry whole
 (the names a listing leaves out before its `LIMIT`) is bound in as many parameters as
-it needs, one term each (`none_of`, `one_of`).
+it needs, one term each (`none_of`, `one_of`, `has_one_of`).
 
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`).
 """
@@ -74,15 +74,20 @@ def fits[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> bool:
 
 
 def _terms[T](
-    column: str, values: Sequence[T], name: str, of: str, test: str
+    values: Sequence[T], name: str, of: str, before: str, after: str = ""
 ) -> tuple[list[str], dict[str, list[T]]]:
-    """`column {test} {parameter}` for each parameter's worth of `values`, and the
+    """`{before}{parameter}{after}` for each parameter's worth of `values`, and the
     parameters: `name`, then `name_1`, `name_2`, ... The cut is `chunks`, so one list is
     bound the same way on every call."""
     parts = list(chunks(values)) or [[]]
     names = [name, *(f"{name}_{i}" for i in range(1, len(parts)))]
-    terms = [f"{column} {test} {{{n}:Array({of})}}" for n in names]
+    terms = [f"{before}{{{n}:Array({of})}}{after}" for n in names]
     return terms, dict(zip(names, parts, strict=True))
+
+
+def _joined(terms: list[str], word: str) -> str:
+    """One term as it is; more inside parentheses, joined with `word`."""
+    return terms[0] if len(terms) == 1 else f"({f' {word} '.join(terms)})"
 
 
 def none_of[T](
@@ -97,8 +102,8 @@ def none_of[T](
     parameters hold the list in its order, each value once. ClickHouse takes 1,000 form
     fields a request by default, so a statement that names the term once or twice
     carries about 60 MB of values."""
-    terms, params = _terms(column, values, name, of, "NOT IN")
-    return (terms[0] if len(terms) == 1 else f"({' AND '.join(terms)})"), params
+    terms, params = _terms(values, name, of, f"{column} NOT IN ")
+    return _joined(terms, "AND"), params
 
 
 def one_of[T](
@@ -107,8 +112,17 @@ def one_of[T](
     """SQL that holds where `column` is one of `values`, and its parameters: `none_of`
     with `IN` terms joined with `OR`, over the same parameters. An empty list binds one
     empty parameter, which keeps no row."""
-    terms, params = _terms(column, values, name, of, "IN")
-    return (terms[0] if len(terms) == 1 else f"({' OR '.join(terms)})"), params
+    terms, params = _terms(values, name, of, f"{column} IN ")
+    return _joined(terms, "OR"), params
+
+
+def has_one_of[T](
+    array: str, values: Sequence[T], name: str, *, of: str = "String"
+) -> tuple[str, dict[str, list[T]]]:
+    """SQL that holds where the array `array` holds one of `values`, and its parameters:
+    `one_of` with `hasAny(array, {name:Array(of)})` terms, over the same parameters."""
+    terms, params = _terms(values, name, of, f"hasAny({array}, ", ")")
+    return _joined(terms, "OR"), params
 
 
 def encodes(value: object) -> bool:

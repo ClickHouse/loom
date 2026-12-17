@@ -20,7 +20,7 @@ from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app.groups import listed_members
 from server.core import ch, pg
-from server.core.ch_params import one_of
+from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.core.hashing import valid_unicode
@@ -766,8 +766,8 @@ async def _speaker_view(
 ) -> str:
     """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
     restricted namespace hidden from the caller, or a collection it may not read."""
-    named, bound = one_of("n", hidden, "sp_hidden")
-    where = f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> {named}, {_SPEAKER_NS}))"
+    named, bound = has_one_of(_SPEAKER_NS, hidden, "sp_hidden")
+    where = f" AND NOT (scope_type = 'speaker' AND {named})"
     params.update(bound)
     if not authz.is_platform_admin(auth):
         where += (
