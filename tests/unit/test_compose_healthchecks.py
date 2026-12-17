@@ -37,9 +37,10 @@ def test_the_bundled_clickhouse_check_needs_only_the_clickhouse_binary() -> None
     service = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["clickhouse"]
     test = service["healthcheck"]["test"]
     assert test[:3] == ["CMD", "clickhouse", "client"]
-    env = service["environment"]
-    assert test[test.index("--user") + 1] == env["CLICKHOUSE_USER"]
-    assert test[test.index("--password") + 1] == env["CLICKHOUSE_PASSWORD"]
+    # The client reads its credentials from the service's environment, so an
+    # override of CLICKHOUSE_PASSWORD reaches the check too.
+    assert "--user" not in test and "--password" not in test
+    assert {"CLICKHOUSE_USER", "CLICKHOUSE_PASSWORD"} <= service["environment"].keys()
 
 
 def test_redeploy_waits_for_readiness() -> None:

@@ -51,8 +51,10 @@ services:
           create_host_path: false
     healthcheck:
       # The clickhouse binary is the one program every server image ships; some
-      # have no shell, wget or curl.
-      test: ["CMD", "clickhouse", "client", "--user", "loom", "--password", "loomdev", "--query", "SELECT 1"]
+      # have no shell, wget or curl. The client logs in as CLICKHOUSE_USER with
+      # CLICKHOUSE_PASSWORD from the service's environment, and log_queries 0
+      # keeps the probe out of system.query_log.
+      test: ["CMD", "clickhouse", "client", "--log_queries", "0", "--query", "SELECT 1"]
       interval: 5s
       timeout: 3s
       retries: 30
