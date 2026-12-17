@@ -140,6 +140,7 @@ class TestChanges:
             "slack_thread": 0,
             "slack_channel_day": 0,
             "other_document": 0,
+            "pr_description": 0,
         }
         assert got.deletes_at.tzinfo is not None and got.wire_cause(admin=False) == "retention"
         rule = sc.decode_change(_change(cause="rule", rule_id="r_14"))

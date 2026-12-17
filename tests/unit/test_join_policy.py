@@ -249,6 +249,65 @@ def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stra
         assert "code-config-approval" in returned
 
 
+def test_browse_matches_no_summary_of_more_restricted_names_than_one_parameter_carries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """1,102 restricted names, longer together than one parameter may be, on a client
+    that refuses a longer parameter. Three listed public rows hold a guide summary with
+    the word searched: a standard one, and two restricted repositories whose rule
+    resolves to approval, the first and the last of the restricted names. The search
+    answers the standard row alone. Fails when the names are bound whole, and when a
+    summary of a name in a later parameter matches."""
+    import asyncio
+
+    from server.auth.directory import directory
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+    from server.identity.store import namespace_guides
+    from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    first, last = "a-code-asks", "z-code-asks"
+    restricted = {first, last, *(f"m{i:063d}" for i in range(1100))}
+    assert sorted(restricted)[0] == first and sorted(restricted)[-1] == last
+    ch = FieldBoundCH(
+        tmp_path,
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        ddl("namespace_guides"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, "
+        "requires_approval, classification, active, created_at, updated_at) VALUES "
+        "('o', 'mem-public', 'memory', 'public', 'inherit', 0, 'standard', 1, now(), now()), "
+        f"('o', '{first}', 'code', 'public', 'inherit', 1, 'restricted', 1, now(), now()), "
+        f"('o', '{last}', 'code', 'public', 'inherit', 1, 'restricted', 1, now(), now())",
+        "INSERT INTO loom.namespace_guides (org, namespace, revision, summary) VALUES "
+        f"('o', 'mem-public', 1, 'quarterly plans'), ('o', '{first}', 1, 'merger plans'), "
+        f"('o', '{last}', 1, 'layoff plans')",
+    )
+
+    async def _restricted(*_a: Any) -> set[str]:
+        return set(restricted)
+
+    async def _no_guides(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    for target in ("server.core.ch", "server.identity.app.namespace"):
+        monkeypatch.setattr(f"{target}.get_client", lambda: ch)
+    monkeypatch.setattr(ns_app, "_restricted_names", _restricted)
+    monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
+    monkeypatch.setattr(ns_app, "resolve_subject", lambda _: None)
+    monkeypatch.setattr(directory(), "restricted_code_namespaces", lambda org: set())
+
+    def browse(query: str) -> list[str]:
+        body = NamespaceBrowseInput(org="o", query=query)
+        out = asyncio.run(ns_app.handle_namespace_browse(body))
+        return sorted(r.namespace for r in out.rows)
+
+    assert browse("") == [first, "mem-public", last]  # each row is in the directory
+    assert browse("plans") == ["mem-public"]
+
+
 def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -968,7 +968,7 @@ def _found_rows(field: str, rows: list[Any]) -> int:
     return len(rows)
 
 
-def project_result(result: Any, *, op_name: str = "") -> dict[str, str]:
+def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dict[str, str]:
     """Identifier-class fields of a handler's RESULT, prefixed `out_`.
 
     Temporal policies correlate on what a prior call RETURNED
@@ -977,6 +977,11 @@ def project_result(result: Any, *, op_name: str = "") -> dict[str, str]:
     the event, not just its arguments. Only identifiers are kept (no text
     digests: outputs are read back through the memory plane, not the trace);
     a pydantic model is dumped first. Never raises, always bounded.
+
+    `names` False keeps, of the identifier fields, the keys of `UNPLACED_ROW_KEYS`
+    alone: the row of a call no check placed in a namespace holds no key, id, path or
+    other name its answer states. The counts, flags and measurements derived from the
+    answer are kept either way.
     """
     try:
         if hasattr(result, "model_dump"):
@@ -1009,6 +1014,8 @@ def project_result(result: Any, *, op_name: str = "") -> dict[str, str]:
             )
         for key in sorted(result):
             if key in IDENTITY_KEYS or key not in IDENTIFIER_KEYS:
+                continue
+            if not names and key not in UNPLACED_ROW_KEYS:
                 continue
             rendered = _identifier(result[key])
             if rendered is not None:

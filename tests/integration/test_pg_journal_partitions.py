@@ -4,10 +4,10 @@ with the journal's keys and settings, a partition added beside an open write, on
 while the journal's lock is held and added by the next pass, a table left out of the journal
 attached again, the partitions past the horizon dropped beside an open read with each
 namespace's floor raised, a delivery's row carried forward before its partition is dropped,
-a marked revision carried forward, beside a redaction or a purge of it, a reconcile's hold
-and the boot's pointing of an older build's delivery beside a redaction, the lost-version
-rule across a key's memories, a pending detach finished before an older partition's, and two
-passes at once."""
+a marked revision and a row delivered late carried forward, each beside a redaction or a
+purge of it, the late row with its stamp, the boot's pointing of an older build's delivery
+beside a redaction, the lost-version rule across a key's memories, a pending detach finished
+before an older partition's, and two passes at once."""
 
 from __future__ import annotations
 
@@ -110,7 +110,12 @@ async def test_a_pass_keeps_48_hours_ahead_and_drops_the_partitions_past_the_hor
         f"loom.{first}",
     )
     columns = sorted(d["d"].split(" USING btree ")[1] for d in indexes)
-    assert columns == ["(org, memory_id)", "(org, namespace, seq, committed_at)", "(org, user_id)"]
+    assert columns == [
+        "(delivered_at) WHERE (delivered_at IS NOT NULL)",
+        "(org, memory_id)",
+        "(org, namespace, seq, committed_at)",
+        "(org, user_id)",
+    ]
     await _row(conn, "now()")
     assert await conn.fetchval("SELECT count(*) FROM loom.memory_journal") == 1
     # Caught up: the next pass adds and drops nothing.
@@ -168,7 +173,7 @@ async def test_a_marked_revision_the_partition_alone_holds_is_carried_forward(
     for seq in (4, 5, 6):
         await _row(conn, f"'{at.isoformat()}'", seq=seq)
     await _row(conn, f"'{(at + timedelta(minutes=5)).isoformat()}'", seq=4)
-    await _row(conn, "now()", seq=5)  # a copy a hold made
+    await _row(conn, "now()", seq=5)  # a copy in a later hour
     for seq in (4, 5):
         await conn.execute(
             "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq) "
@@ -314,23 +319,30 @@ async def test_a_redaction_behind_a_carry_forward_fences_the_delivery_it_moved(
     assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
 
 
-async def _secret(conn: Any, at: datetime) -> uuid.UUID:
-    """A revision's journal row at `at` holding a secret: its memory's id."""
+async def _secret(conn: Any, at: datetime, delivered_at: datetime | None = None) -> uuid.UUID:
+    """A revision's journal row at `at` holding a secret, stamped `delivered_at`: its
+    memory's id."""
     memory_id = uuid.uuid4()
     await conn.execute(
         "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
         "session_id, memory_key, memory_id, version, content_sha256, actor, source_class, "
-        "payload) VALUES ('o', 'n', 4, $1, 'u', 'a', '-', 'k', $2, 1, '', 't', 'asserted', "
-        """'{"row": {"value": "the secret", "memory_type": "semantic"}}')""",
+        "payload, delivered_at) VALUES ('o', 'n', 4, $1, 'u', 'a', '-', 'k', $2, 1, '', 't', "
+        """'asserted', '{"row": {"value": "the secret", "memory_type": "semantic"}}', $3)""",
         at,
         memory_id,
+        delivered_at,
     )
     return memory_id
 
 
+async def _late_secret(conn: Any, at: datetime) -> uuid.UUID:
+    """`_secret` stamped delivered late ten minutes ago: the late carry copies it."""
+    now = await conn.fetchval("SELECT now()")
+    return await _secret(conn, at, now - timedelta(minutes=10))
+
+
 async def _marked_secret(conn: Any, at: datetime) -> uuid.UUID:
-    """A revision at `at` holding a secret, with an unconfirmed marker and no delivery left:
-    its memory's id."""
+    """`_secret` with an unconfirmed marker: the carry-forward copies it."""
     memory_id = await _secret(conn, at)
     await conn.execute(
         "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq) "
@@ -412,73 +424,6 @@ async def test_a_marked_revision_is_carried_forward_as_a_redaction_under_way_lef
     assert [r["value"] for r in rows] == [REDACTED_VALUE]
 
 
-@pytest.mark.parametrize("owed", [False, True], ids=["delivered", "owed"])
-async def test_a_hold_beside_a_redaction_under_way_copies_the_row_it_scrubbed(
-    conn: Any, monkeypatch: pytest.MonkeyPatch, owed: bool
-) -> None:
-    """A redaction that has scrubbed a revision, and not yet committed, holds its
-    namespace's generation: `loom reconcile`'s hold waits for it and copies the scrubbed
-    row, and the held delivery points at that copy, whether the revision still owed a
-    delivery or was fully delivered."""
-    import asyncpg
-
-    from server.memory.domain.redaction_lineage import REDACTED_VALUE
-    from server.memory.store import pg_memory
-
-    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
-    assert (await pg_journal_partitions.run_pass())["added"] == 49
-    _, at = await _past(conn, 3)
-    memory_id = await _secret(conn, at)
-    # The namespace's generation row and the revision its commit wrote.
-    await conn.execute(
-        "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ('o', 'n', 4)"
-    )
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', $1, 1, "
-        "'', 't', 'asserted', '{}', '{}')",
-        memory_id,
-    )
-    if owed:
-        await conn.execute(
-            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
-            "committed_at) VALUES ('o', 'n', 4, 1, now() + interval '1 hour', $1)",
-            at,
-        )
-    # A staged vector of the version, which the redaction deletes after it scrubs the
-    # journal: held here, it keeps the redaction open past its scrub.
-    await conn.execute(
-        "INSERT INTO loom.memory_vector_stage (org, namespace, agent, memory_id, version, "
-        "content_sha256, embedding_model, embedding, key_embedding) "
-        "VALUES ('o', 'n', 'a', $1, 1, '', 'm', '', '')",
-        memory_id,
-    )
-    stage = await asyncpg.connect(settings.pg_dsn)
-    try:
-        held = stage.transaction()
-        await held.start()
-        await stage.execute("SELECT 1 FROM loom.memory_vector_stage FOR UPDATE")
-        redacting = asyncio.create_task(_redact(memory_id))
-        await _waits(conn, redacting, "%memory_vector_stage%")
-        holding = asyncio.create_task(pg_memory.hold([("o", "n", 4)], [pg_memory.MEMORY_ROW]))
-        await _waits(conn, holding, at_least=2)
-        await held.rollback()
-        await redacting
-        assert await holding == 1
-    finally:
-        await stage.close()
-    rows = await conn.fetch(
-        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
-    )
-    assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
-    pointed = await conn.fetchval(
-        "SELECT j.payload->'row'->>'value' FROM loom.memory_journal j "
-        "JOIN loom.memory_deliveries d ON (d.org, d.namespace, d.seq, d.committed_at) "
-        "= (j.org, j.namespace, j.seq, j.committed_at)"
-    )
-    assert pointed == REDACTED_VALUE
-
-
 async def test_the_boots_pointing_behind_a_redaction_copies_the_revision_it_scrubbed(
     conn: Any,
 ) -> None:
@@ -557,6 +502,23 @@ async def test_a_redaction_behind_a_marked_revisions_carry_forward_scrubs_the_co
     assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
 
 
+def _purge(memory_id: uuid.UUID) -> Any:
+    from server.memory.store import pg_memory
+
+    return pg_memory.delete_pg_memory_keys(
+        "o", [("n", str(memory_id))], rows=[{"org": "o", "namespace": "n", "user_id": "u"}]
+    )
+
+
+async def _revision(conn: Any, memory_id: uuid.UUID) -> None:
+    await conn.execute(
+        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
+        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', $1, 1, "
+        "'', 't', 'asserted', '{}', '{}')",
+        memory_id,
+    )
+
+
 async def test_a_purge_behind_a_marked_revisions_carry_forward_deletes_the_copy(
     conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -565,19 +527,12 @@ async def test_a_purge_behind_a_marked_revisions_carry_forward_deletes_the_copy(
     the row and its copy with the marker."""
     import asyncpg
 
-    from server.memory.store import pg_memory
-
     monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
     assert (await pg_journal_partitions.run_pass())["added"] == 49
     name, at = await _past(conn, 3)
     hour = (at - timedelta(minutes=30), at + timedelta(minutes=30))
     memory_id = await _marked_secret(conn, at)
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', $1, 1, "
-        "'', 't', 'asserted', '{}', '{}')",
-        memory_id,
-    )
+    await _revision(conn, memory_id)
     carry = await asyncpg.connect(settings.pg_dsn)
     try:
         moving = carry.transaction()
@@ -585,13 +540,7 @@ async def test_a_purge_behind_a_marked_revisions_carry_forward_deletes_the_copy(
         await carry.execute(pg_journal._LOCK_POINTING, *hour)
         await carry.execute(pg_journal._lock_marked(name))
         await carry.execute(pg_journal._carry_forward(name), *hour)
-        purging = asyncio.create_task(
-            pg_memory.delete_pg_memory_keys(
-                "o",
-                [("n", str(memory_id))],
-                rows=[{"org": "o", "namespace": "n", "user_id": "u"}],
-            )
-        )
+        purging = asyncio.create_task(_purge(memory_id))
         await _waits(conn, purging, "%memory_unconfirmed%FOR UPDATE OF u%")
         await moving.commit()
         await purging
@@ -599,6 +548,147 @@ async def test_a_purge_behind_a_marked_revisions_carry_forward_deletes_the_copy(
         await carry.close()
     assert await conn.fetchval("SELECT count(*) FROM loom.memory_journal") == 0
     assert await conn.fetchval("SELECT count(*) FROM loom.memory_unconfirmed") == 0
+
+
+async def _carry_late(carry: Any, name: str) -> None:
+    """The late carry's statements, as the drop runs them, in a transaction left open."""
+    end = pg_journal.hour_of(name) + timedelta(hours=1)
+    await carry.execute("BEGIN")
+    await carry.execute(pg_journal._lock_late(name), timedelta(hours=1), end)
+    await carry.execute(pg_journal._carry_late(name), timedelta(hours=1), end)
+
+
+async def test_a_late_row_is_carried_forward_as_a_redaction_under_way_left_it(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redaction that has scrubbed a row delivered late, with no delivery or marker left,
+    and not yet committed, holds the row: the drop's late carry waits for it and copies the
+    scrubbed row, so no copy of the old text outlives the partition."""
+    import asyncpg
+
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+
+    monkeypatch.setattr(pg_journal, "LOCK_TIMEOUT", "10s")
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    name, at = await _past(conn, 3)
+    memory_id = await _late_secret(conn, at)
+    # Held, the staged vector keeps the redaction open past its journal scrub.
+    await conn.execute(
+        "INSERT INTO loom.memory_vector_stage (org, namespace, agent, memory_id, version, "
+        "content_sha256, embedding_model, embedding, key_embedding) "
+        "VALUES ('o', 'n', 'a', $1, 1, '', 'm', '', '')",
+        memory_id,
+    )
+    stage = await asyncpg.connect(settings.pg_dsn)
+    try:
+        held = stage.transaction()
+        await held.start()
+        await stage.execute("SELECT 1 FROM loom.memory_vector_stage FOR UPDATE")
+        redacting = asyncio.create_task(_redact(memory_id))
+        await _waits(conn, redacting, "%memory_vector_stage%")
+        drop = asyncio.create_task(pg_journal_partitions.run_pass())
+        await _waits(conn, drop, at_least=2)
+        await held.rollback()
+        await redacting
+        assert (await drop)["dropped"] == 1
+    finally:
+        await stage.close()
+    assert await conn.fetchval("SELECT to_regclass($1)", f"loom.{name}") is None
+    rows = await conn.fetch(
+        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
+    )
+    assert [r["value"] for r in rows] == [REDACTED_VALUE]
+
+
+async def test_a_redaction_behind_a_late_carry_scrubs_the_copy(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redaction of a row delivered late waits for the row a late carry holds, then scrubs
+    the row and its copy."""
+    import asyncpg
+
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    name, at = await _past(conn, 3)
+    memory_id = await _late_secret(conn, at)
+    carry = await asyncpg.connect(settings.pg_dsn)
+    try:
+        await _carry_late(carry, name)
+        redacting = asyncio.create_task(_redact(memory_id))
+        await _waits(conn, redacting, "%delivered_at IS NOT NULL%FOR UPDATE%")
+        await carry.execute("COMMIT")
+        await redacting
+    finally:
+        await carry.close()
+    rows = await conn.fetch(
+        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
+    )
+    assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
+
+
+async def test_a_late_row_a_purge_under_way_deleted_is_not_carried_forward(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deletion of a memory (the decision purge, whose statements an erasure page shares)
+    that has deleted a row delivered late, and not yet committed, holds the row: the drop's
+    late carry waits for it and finds nothing to copy."""
+    import asyncpg
+
+    monkeypatch.setattr(pg_journal, "LOCK_TIMEOUT", "10s")
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    name, at = await _past(conn, 3)
+    memory_id = await _late_secret(conn, at)
+    await _revision(conn, memory_id)
+    # Held, the usage counter keeps the purge open past its journal delete.
+    await conn.execute(
+        "INSERT INTO loom.memory_usage_counters (org, namespace, memory_id, evidence_count, "
+        "recall_count) VALUES ('o', 'n', $1, 0, 0)",
+        memory_id,
+    )
+    counter = await asyncpg.connect(settings.pg_dsn)
+    try:
+        held = counter.transaction()
+        await held.start()
+        await counter.execute("SELECT 1 FROM loom.memory_usage_counters FOR UPDATE")
+        purging = asyncio.create_task(_purge(memory_id))
+        await _waits(conn, purging, "%memory_usage_counters%")
+        drop = asyncio.create_task(pg_journal_partitions.run_pass())
+        await _waits(conn, drop, at_least=2)
+        await held.rollback()
+        await purging
+        assert (await drop)["dropped"] == 1
+    finally:
+        await counter.close()
+    assert await conn.fetchval("SELECT to_regclass($1)", f"loom.{name}") is None
+    assert await conn.fetchval("SELECT count(*) FROM loom.memory_journal") == 0
+
+
+async def test_a_purge_behind_a_late_carry_deletes_the_copy(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deletion of a memory waits for the row delivered late that a late carry holds, then
+    deletes the row and its copy."""
+    import asyncpg
+
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    name, at = await _past(conn, 3)
+    memory_id = await _late_secret(conn, at)
+    await _revision(conn, memory_id)
+    carry = await asyncpg.connect(settings.pg_dsn)
+    try:
+        await _carry_late(carry, name)
+        purging = asyncio.create_task(_purge(memory_id))
+        await _waits(conn, purging, "%delivered_at IS NOT NULL%FOR UPDATE%")
+        await carry.execute("COMMIT")
+        await purging
+    finally:
+        await carry.close()
+    assert await conn.fetchval("SELECT count(*) FROM loom.memory_journal") == 0
 
 
 async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revisions(
@@ -717,6 +807,53 @@ async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_leaves_its_
     served = await pg_memory.revisions_at("o", "n", read)
     assert set(served) == {(str(a), 1), (str(b), 3)}
     assert served[(str(b), 3)].value == "from ClickHouse"
+
+
+async def test_a_row_delivered_late_within_the_horizon_is_carried_forward_with_its_stamp(
+    conn: Any,
+) -> None:
+    """A republication after a ClickHouse restore finds a row delivered late by its stamp:
+    the drop of its commit's hour copies it into the current hour, stamp kept, while the
+    stamp is within the horizon, and leaves a row stamped before it. The floor then holds
+    the horizon's start at the drop, later than the dropped hour's end, as the latest
+    commit time the journal may lack: a republication from before the row it left is not
+    covered."""
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    old, at = await _past(conn, 3)
+    await _row(conn, f"'{at.isoformat()}'", seq=5)
+    await _row(conn, f"'{at.isoformat()}'", seq=6)
+    for seq, ago in ((5, "10 minutes"), (6, "2 hours")):
+        await conn.execute(
+            f"UPDATE loom.memory_journal SET delivered_at = now() - interval '{ago}' "
+            "WHERE seq = $1",
+            seq,
+        )
+    stamped = await conn.fetchval("SELECT delivered_at FROM loom.memory_journal WHERE seq = 5")
+    left = await conn.fetchval("SELECT delivered_at FROM loom.memory_journal WHERE seq = 6")
+    assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 1, "refused": 0}
+    assert await conn.fetchval("SELECT to_regclass($1)", f"loom.{old}") is None
+    rows = await conn.fetch("SELECT seq, committed_at, delivered_at FROM loom.memory_journal")
+    assert [(r["seq"], r["delivered_at"]) for r in rows] == [(5, stamped)]
+    now = await conn.fetchval("SELECT now()")
+    assert now - rows[0]["committed_at"] < timedelta(minutes=5)
+    lacks = await pg_journal.lacks_through()
+    assert lacks is not None
+    assert at.replace(minute=0) + timedelta(hours=1) < left < lacks <= now - timedelta(hours=1)
+    assert await _floor(conn) == 6
+
+
+async def test_the_late_carry_copies_a_row_once(conn: Any) -> None:
+    """A pass that keeps the partition attached runs the late carry again: a row copied
+    into a later hour is not copied twice."""
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    name, at = await _past(conn, 3)
+    await _row(conn, f"'{at.isoformat()}'", seq=5)
+    await conn.execute("UPDATE loom.memory_journal SET delivered_at = now() WHERE seq = 5")
+    end = pg_journal.hour_of(name) + timedelta(hours=1)
+    for _ in range(2):
+        await conn.execute(pg_journal._carry_late(name), timedelta(hours=1), end)
+    # The row and its one copy.
+    assert await conn.fetchval("SELECT count(*) FROM loom.memory_journal WHERE seq = 5") == 2
 
 
 async def test_a_table_left_out_of_the_journal_is_attached_again(conn: Any) -> None:
