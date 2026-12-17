@@ -2181,7 +2181,7 @@ MCP in a plugin session carries the plugin's run. Recorded in the session's name
 it is listed by the run's `run.get` and by the views of the runs linked to the pull
 request that run opens. Recorded in another namespace, such as a team decision in the
 repository's trunk code namespace, it carries the run too, but those views read the
-run's own namespace. A positive check is kept for 60 seconds per MCP session and token,
+run's own namespace. A positive check is kept for 60 seconds for the caller's MCP session,
 so a decision recorded in that window can carry a run that closed in it. A connection
 without the header, such as the Codex plugin's, names its run with `run_id`; over HTTP a
 `decision.record` carries only the `run_id` it names.
@@ -2232,10 +2232,11 @@ its outcome is `none` and its memories are kept whatever the server's default
 retain mode, so two closes racing for it (the sweep on two hosts, a `DELETE`)
 at worst write the same completion twice.
 
-How the run spans web processes. Its id is a hash of the caller's org, the
+How the run spans web processes. Its id is a hash of the org the caller acts in, the
 token's subject and the `Mcp-Session-Id`, so every process of the server names
-the same run for the session and no other token can name it by sending the same
-session id. A process registers the run on the session's first admitted
+the same run for the session, and a token of another subject, or one that acts in
+another org, names another run by sending the same session id. A process registers
+the run on the session's first admitted
 run-scoped call and writes the begin row in the background (an awaited insert
 would hold that call for seconds on ClickHouse Cloud); a call the gates refuse
 writes no run row. Two processes that both find no row each write a first begin,

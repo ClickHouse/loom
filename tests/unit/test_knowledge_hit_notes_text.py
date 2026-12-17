@@ -10,6 +10,7 @@ from typing import Any
 from server.knowledge.domain import mark_notes
 from server.memory.domain import code_change
 from server.memory.domain.use_guidance import document_guidance
+from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import search_answer
 
 NOTE = " (code_state=changed) (the code this section describes changed: …; fix it with knowledge.upsert)"
@@ -37,7 +38,7 @@ def _text(memory: list[dict[str, Any]], knowledge: list[dict[str, Any]]) -> list
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    answer = search_answer(payload, {"query": "token checks"}, "docs", "")
+    answer = search_answer(payload, {"query": "token checks"}, "docs", caller_session(None, ""))
     return str(answer["content"][0]["text"]).splitlines()
 
 
