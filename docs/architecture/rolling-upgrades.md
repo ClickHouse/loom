@@ -7690,15 +7690,24 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 
-396. **A branch keeps the compiler tiers its entry excludes**
-     (`loom.code_repos.scip_excluded_producers`, migration
-     `263_code_repo_excluded_producers.sql`): N's `code.repo.add_branch` writes the source
-     entry's `scip_excluded_producers` into the branch's row, and N reads it back into the
-     branch's entry. N-1 never reads the column: its workers run the tiers a branch names,
-     as before. A branch N-1 adds gets `[]`, so N runs every tier that branch's tree calls
-     for until it is added again through N. A row N-1 copies whole keeps the value N
-     wrote. A rollback leaves the column, which N-1 ignores. The mixed-version gate does
-     not check this rule.
+396. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
+     `LOOM_CODE_REPOS_JSON`, and `loom.code_repos.scip_excluded_producers`, migration
+     `263_code_repo_excluded_producers.sql`): N never runs an excluded tier. N's
+     `code.repo.add_branch` writes the source entry's list into the branch's row, and N
+     reads it back into the branch's entry. N-1 ignores the key and never reads the column.
+     For an entry that names a producer, N-1 runs that tier and its
+     `scip_extra_producers` alone, so it runs no excluded tier either. For an entry that
+     names none, N-1 runs every tier the tree calls for, an excluded one included: a
+     branch that inherits an exclusion of Go and has a `go.mod` runs Go on N-1. So an
+     exclusion holds for a tier once every process that runs that tier's worker runs N.
+     Until then an N-1 worker can run the excluded tier on such an entry and move its
+     watermark; N gives that tier no card and waits on none of its runs, as for a tier
+     excluded after it ran. A branch N-1 adds gets `[]`, so N runs every tier that
+     branch's tree calls for until it is added again through N. A row N-1 copies whole
+     keeps the value N wrote. After a rollback N-1 runs every tier the tree calls for on
+     each entry that names no producer, the excluded ones included, and the list and the
+     column stay, unread, until N runs again. The mixed-version gate does not check this
+     rule.
 
 ## What checks them
 
