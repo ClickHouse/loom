@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
-from server.core import scan_slots
+from server.core import pg, scan_slots
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.ch_errors import is_connection_failure
 from server.core.datetimes import naive_utc_now as _now
@@ -379,7 +379,7 @@ async def _checked_statement(
     """Run memory.set's blacklist, sensitivity and attribute checks on the whole decision
     before the record is written, since the row's statement leaves some fields out. Returns
     (statement, sensitivity, attribute labels to add). A blacklisted decision raises."""
-    from server.memory.app.blacklist_guard import enforce_on_insert
+    from server.memory.app.blacklist_guard import capture_policy, enforce_on_insert
 
     # The stage rides the row's tag, not the record.
     statement = memory_value(payload, proposed=PROPOSED_TAG in tags)
@@ -387,7 +387,10 @@ async def _checked_statement(
         # Every field: the statement leaves out the category, maker and run, and memory.set
         # checks only it.
         full_text = "\n".join(svc.blacklist_fields(payload))
-        await enforce_on_insert(org=org, namespace=namespace, value=full_text)
+        # Under Postgres the policy generations, not the timed watermark read, say whether
+        # the patterns moved, as for memory.set's own check.
+        policy = await capture_policy(org) if pg.enabled() else None
+        await enforce_on_insert(org=org, namespace=namespace, value=full_text, policy=policy)
     except HTTPException:
         count_write("blacklisted")
         raise

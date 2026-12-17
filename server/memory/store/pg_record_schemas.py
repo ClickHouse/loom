@@ -163,8 +163,8 @@ async def add_fields(
     org: str, namespace: str, name: str, schema_id: str, added: Sequence[Mapping[str, Any]]
 ) -> int:
     """Append to the name's schema each field of `added` it lacks, under the row's lock, so
-    a concurrent addition is kept: how many were appended. None once a register replaced
-    the schema `schema_id`."""
+    a concurrent addition is kept: how many were appended, 0 once a register replaced the
+    schema `schema_id`."""
     if pg.unstorable([org, namespace, name]):
         return 0
     async with pg.transaction() as conn:

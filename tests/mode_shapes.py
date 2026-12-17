@@ -132,7 +132,6 @@ _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
 _HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
 _RECORD_HEADS = ("record heads in Postgres", "N")
-_GENERATIONS = ("cache generations for the blacklist checks without policy generations", "N")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -182,13 +181,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed(("memory.record.write", _DECISION), ["final:memory_records"], _RECORD_HEADS),
     *_allowed(
         (_DECISION,), _seq("memory.app.decision._write_decision", "memory_records"), _RECORD_HEADS
-    ),
-    # A decision's blacklist check over all its fields carries no policy generations, so it
-    # keeps the timed watermark read.
-    *_allowed(
-        (_DECISION,),
-        _seq("memory.app.blacklist_guard._current_version", "blacklist_version"),
-        _GENERATIONS,
     ),
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
