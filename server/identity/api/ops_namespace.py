@@ -139,6 +139,9 @@ namespace_register = Operation(
     required_role=Role.VIEWER,
     audit=True,
     skip_namespace_authz=True,
+    # A token scoped to namespaces passes the gate on its best role in its own org; the
+    # handler's admin check of a registered namespace reads its role map.
+    deployment_scoped=True,
 )
 
 
@@ -206,6 +209,9 @@ namespace_join = Operation(
     audit=True,
     # The handler applies the namespace's join rule and writes the grants row.
     skip_namespace_authz=True,
+    # A join asks for a role the caller does not hold yet: a token scoped to namespaces
+    # passes the gate on its best role in its own org.
+    deployment_scoped=True,
 )
 
 

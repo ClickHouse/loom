@@ -19,7 +19,8 @@ refused unless the caller is already its admin ([what a new name may
 claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` on
 (default), a first write into a namespace with no row registers it, with the token subject as owner (no owner when
 the name is already in use or the token is of another org, as a platform administrator's is) and `retention_days = 0`.
-That owner may complete the registration while nobody else holds a live grant on the name.
+That owner may complete the registration while nobody else holds a live grant on the name, with a token whose role
+map, if it carries one, names the namespace.
 
 Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit

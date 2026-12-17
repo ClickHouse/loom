@@ -113,7 +113,10 @@ class Operation:
     # sources) is authorized by its handler. A scoped token — whose authority is
     # per-namespace and which the transport would otherwise refuse with
     # IDENTITY_INCOMPLETE for want of a namespace — passes the role gate with its best
-    # per-namespace role, in its own org only.
+    # per-namespace role, in its own org only. An op that skips the namespace check
+    # because only its handler can authorize the namespaces it names (a copy's two ends,
+    # a repository group's members, a namespace being registered or joined) sets it too:
+    # the handler checks each of them against the token's role map.
     deployment_scoped: bool = False
     # The op is addressed only by an org-wide id (memory_id, erasure_id,
     # pattern_id) and its handler authorizes the row's scope, before the read

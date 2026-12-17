@@ -465,7 +465,12 @@ authenticated call, from `gates.authorize` in both transports:
    the SCIM check and, for a subject a trusted caller acts for, its revocation check.
 2. A scoped token (with `ns_roles`) on a request missing its org or namespace gets 400
    `IDENTITY_INCOMPLETE`, unless the op is `deployment_scoped` or `row_scoped`; those pass
-   on the token's best namespace role in its own org.
+   on the token's best namespace role in its own org. An op that skips the namespace check
+   because only its handler can authorize the namespaces it names (a copy's two ends, a
+   repository group's members, a namespace being registered or joined) is
+   `deployment_scoped`, and its handler checks each namespace against the token's role
+   map, which is its ceiling there: an auto-registered namespace's owner completes its
+   registration only with a token whose map names it.
 3. A delegated token (a `creator` claim, minted by `server/auth/delegation.py`) is refused
    when its creator's account is disabled, on an op with no namespace that writes unless the
    creator holds that role somewhere in the org, and on a namespace needs its own claim to reach

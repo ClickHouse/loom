@@ -552,9 +552,14 @@ async def require_admin_of_existing(
             )
     # A first write's row names its writer owner (none on a name in use), who may complete
     # the form while nobody else holds a live grant there (the form sets who may join);
-    # anyone else needs admin.
+    # anyone else needs admin. A token scoped to namespaces completes it only where its
+    # role map names a role: it acts for the owner on no other namespace.
+    scoped_out = (
+        auth is not None and auth.has_ns_roles() and auth.effective_role(org, namespace) is None
+    )
     owner_completes = (
         owner_may_complete
+        and not scoped_out
         and _is_auto_registered_owner(existing, caller)
         and not await grants_repo.held_by_another(
             org, namespace, await subject_aliases(org, caller), ch=get_client()

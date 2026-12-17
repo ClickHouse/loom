@@ -88,6 +88,9 @@ def test_only_the_org_level_listings_are_deployment_scoped() -> None:
     # group, or every repository): their handlers read only the repositories the caller
     # reads, and on a group only when the caller reads every member. A session's timeline
     # names none: its handler reads the session's rows on the repositories the caller reads.
+    # A copy names two namespaces, and a register or a join one the caller may not hold
+    # yet: each handler checks the namespaces it names against the token's role map
+    # (tests/unit/test_scoped_token_cross_namespace_ops.py).
     assert scoped == [
         "code.agent_sessions",
         "code.agent_use",
@@ -101,9 +104,13 @@ def test_only_the_org_level_listings_are_deployment_scoped() -> None:
         "grants.pending_for_me",
         "help.get",
         "help.search",
+        "memory.copy_to",
+        "memory.cross_promote",
         "mentor.guide",
         "namespace.browse",
+        "namespace.join",
         "namespace.list_mine",
+        "namespace.register",
         "ops.capabilities",
         "ops.incidents",
         "tracker.contract",
