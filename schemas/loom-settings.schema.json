@@ -4353,6 +4353,12 @@
           "type": "integer",
           "description": "Active shared and crawl document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
         },
+        "knowledge_store_check_behind_interval_seconds": {
+          "default": 15,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the store check waits after a pass that left checking to do (a check or a follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s interval."
+        },
         "knowledge_transcript_low_confidence": {
           "default": 0.6,
           "maximum": 1.0,
