@@ -250,6 +250,12 @@ ClickHouse's copy of rows Postgres still serves, so the boot refuses
 `retention_days` leaves `chunks` too, so a document that stays keeps the chunks search
 finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
 
+Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
+would apply its type's `retention_days` and cannot read the type there answers 503 and
+stores nothing, since a row written without that expiry would outlive it. When only the
+type's dedup threshold or conflict policy cannot be read, the namespace's own applies and
+the write goes on.
+
 #### Source retention
 
 A source's retention is a third layer below namespace and org retention, set per source

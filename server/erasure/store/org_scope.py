@@ -273,6 +273,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
     Batch("loom.org_model_calls", ()),
+    Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

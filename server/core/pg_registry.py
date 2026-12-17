@@ -21,7 +21,15 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -476,15 +484,23 @@ async def put(
     return owed
 
 
-async def write(rows: Sequence[Mapping[str, Any]], *, grants: bool = False) -> None:
+async def write(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    grants: bool = False,
+    beside: Callable[[Any], Awaitable[None]] | None = None,
+) -> None:
     """Write registry rows whole, in one transaction, and answer once the sender landed
     them, at the end of the enclosing `landing` block if any. `grants`: the claim cap reads
     account ties from these rows, so the org's grant maps and policy move in the same
-    transaction, where ClickHouse-only calls `grant_cache.changed` after its insert."""
+    transaction, where ClickHouse-only calls `grant_cache.changed` after its insert.
+    `beside(conn)`: more statements that commit with the rows (a namespace's types)."""
     if not rows:
         return
     async with grant_cache.writing() as w:
         owed = await put(w, rows, grants=grants)
+        if beside is not None:
+            await beside(w.conn)
     await _land(owed)
 
 
