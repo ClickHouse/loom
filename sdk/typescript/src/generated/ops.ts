@@ -14379,6 +14379,7 @@ export interface MemoryProposalDecision {
   reason?: string;
   code?: string;
   memory_id?: string;
+  self_accepted?: boolean;
   citation_check?: ProposalCitationCheck | null;
 }
 
@@ -19177,6 +19178,7 @@ export interface SkillDecideInput {
   revision?: number;
   approved_sha256?: string;
   note?: string;
+  dry_run?: boolean;
 }
 
 export interface SkillDecideOutput {
@@ -19189,6 +19191,8 @@ export interface SkillDecideOutput {
   revision_state?: "" | "draft" | "published" | "rejected" | "superseded" | "withdrawn";
   published_revision?: number;
   operations?: SkillOperation[];
+  self_published?: boolean;
+  dry_run?: boolean;
 }
 
 export interface SkillDeleteInput {
@@ -19238,6 +19242,9 @@ export interface SkillForkOutput {
   operations?: SkillOperation[];
   current?: SkillCurrent | null;
   no_publisher?: string;
+  self_publish?: boolean;
+  publishers?: string[];
+  next?: string;
   forked_from?: SkillForkedFrom | null;
 }
 
@@ -19328,6 +19335,7 @@ export interface SkillGetOutput {
   open_draft?: SkillOpenDraft | null;
   operations?: SkillOperation[];
   no_publisher?: string;
+  self_publish?: boolean;
   forked?: boolean;
   forked_from?: SkillForkedFrom | null;
   evidence_count?: number;
@@ -19405,6 +19413,9 @@ export interface SkillSaveOutput {
   operations?: SkillOperation[];
   current?: SkillCurrent | null;
   no_publisher?: string;
+  self_publish?: boolean;
+  publishers?: string[];
+  next?: string;
 }
 
 export interface SkillUsageInput {
