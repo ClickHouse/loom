@@ -463,6 +463,35 @@ def test_a_repository_pass_reads_which_former_documents_no_hold_covers(
     assert "docs://" not in caplog.text
 
 
+def test_a_repository_pass_leaves_out_a_former_document_an_erasure_waits_on(
+    held: HoldsWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a document an erasure waits on is answered as free while no hold
+    covers it, when the waiting erasures are read in another scope or for other
+    addresses than the ones asked, or when waiting erasures that cannot be read answer
+    any document as free. Fails too when no log line says so."""
+    from server.knowledge.app import address_copies
+    from server.knowledge.store import legal_holds as store
+
+    uris = ["docs://a/1", "docs://free", "docs://contract.pdf", "docs://none"]
+    asked: list[tuple[str, str, list[str]]] = []
+    failing: list[Exception] = []
+
+    async def waiting(org: str, ns: str, addresses: list[str]) -> dict[str, str]:
+        asked.append((org, ns, list(addresses)))
+        if failing:
+            raise failing[0]
+        return {"docs://free": "erasure-1", "docs://a/1": "erasure-1"}
+
+    monkeypatch.setattr(store, "waiting_erasure_of", waiting)
+    with caplog.at_level("INFO", logger=address_copies.__name__):
+        assert asyncio.run(address_copies.unheld(ORG, NS, uris)) == ["docs://none"]
+        assert asked == [(ORG, NS, uris)] and not caplog.text
+        failing.append(ConnectionError("clickhouse is down"))
+        assert asyncio.run(address_copies.unheld(ORG, NS, uris)) == []
+    assert f"documents of {ORG}/{NS} held: HOLDS_UNREADABLE" in caplog.text
+
+
 # ---- the writes' retag checks, before the claim and under it ----
 
 

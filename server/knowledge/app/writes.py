@@ -988,6 +988,18 @@ def _moved_settings(moved_from: DocumentRow | None, head: DocumentRow | None) ->
     return {**carried, **protection.kept(moved_from, head)}
 
 
+async def _replaced_now(org: str, ns: str, moved_from: DocumentRow | None) -> DocumentRow | None:
+    """`moved_from`, the live document a write replaces under another address, as the
+    store holds it once the write has its claim: its address read again in the write's
+    org and namespace, as an own write. None when the address holds no live document
+    by then, or one of another writer than the row the caller read."""
+    if moved_from is None:
+        return None
+    # not served: the settings of the document a write replaces
+    now = await documents_repo.get_one(org, ns, moved_from.source_uri, own_write=True)
+    return now if now is not None and now.actor == moved_from.actor else None
+
+
 def _rules_changed(namespace: str) -> OverloadedError:
     """503 `rules_changed`: a write judged a draft before it embedded and publish under
     its claim has no embedding to store; a retry embeds."""
@@ -1021,9 +1033,11 @@ async def commit_text(
     row is in, `turn_map` is written at the revision it landed as; without one, a write
     of a discussion head's own text carries the head's map
     (`discussion_writes.carried_maps`). `moved_from`, the live document the write
-    replaces under another address, gives its sticky columns to a row stored over a
-    head that is not live (`_moved_settings`), and that row names it as the document it
-    is built from; a live head keeps its own."""
+    replaces under another address, is read again here for a row stored over a head
+    that is not live (`_replaced_now`): the row takes the sticky columns that document
+    holds now (`_moved_settings`) and names it as the document it is built from, and
+    takes none when it is no longer a live document of the same writer. A live head
+    keeps its own, and nothing is read."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -1056,7 +1070,7 @@ async def commit_text(
         )
     if p.text is None or p.admission is None:
         raise _rules_changed(ns)
-    replaced = moved_from if not _live_id(head) else None
+    replaced = None if _live_id(head) else await _replaced_now(org, ns, moved_from)
     doc_row, chunk_rows = _version_rows(
         org,
         ns,
@@ -1484,9 +1498,12 @@ async def handle_knowledge_upsert(
 
     `moved_from`: the live document of the same org and namespace this write replaces
     under another address, for the repository documents leg to pass: a write at an
-    address that holds no live document stores its sticky columns (`STICKY_COLUMNS`),
-    and a live document at the address keeps its own. Never a field of the op, so no
-    request copies another document's settings.
+    address that holds no live document reads it again under its claim and stores the
+    sticky columns (`STICKY_COLUMNS`) it then holds, none when it is no longer a live
+    document of the same writer, and a live document at the address keeps its own. The
+    caller leaves out a document that was under legal hold, or that an erasure waited
+    on, when it read the namespace's holds, and sends no `hidden`. Never a field of the
+    op, so no request copies another document's settings.
     """
     if stamp is not None and author:
         raise ValueError("stamp and author are exclusive")

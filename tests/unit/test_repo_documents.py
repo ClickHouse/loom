@@ -45,6 +45,7 @@ from server.core.errors import (
 )
 from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
 from server.knowledge.app import address_copies, writes
+from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store.documents import STICKY_COLUMNS, StoredCopy
 from server.observability import audit
 from server.operations.base import Role
@@ -99,6 +100,11 @@ _SETTINGS: dict[str, dict[str, Any]] = {
         "hidden_reviewed": [_PASSAGE],
     },
 }
+
+
+# The leg's reader of the former documents that give their settings: a `World` stands in
+# for it, and a case that runs the reader itself puts it back.
+_UNHELD = address_copies.unheld
 
 
 def _uri(path: str) -> str:
@@ -1036,6 +1042,51 @@ async def test_a_former_document_under_legal_hold_gives_no_setting(
     assert not unread or (not world.moved_from and all(len(r) == 1 for r in world.reads))
 
 
+@pytest.mark.parametrize("unread", [False, True], ids=["owed", "waits_unread"])
+async def test_a_former_document_a_released_hold_still_owes_an_erasure_gives_no_setting(
+    world: World, monkeypatch: pytest.MonkeyPatch, unread: bool
+) -> None:
+    """Fails when a file's document under the entry's id takes a setting from its
+    former document while an erasure waits on that one and no legal hold covers it, or
+    while the waiting erasures cannot be read: the erasure replaces a person's name at
+    the address it waits on alone. Fails too when that document is read before the
+    write, when it stays once every file is written, or when the waiting erasures are
+    read more than once for the page. The leg's own reader runs here, over the hold
+    store's two reads."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    former = [_uri(p) for p in _FILES]
+    owed = _uri("docs/runbook.md")
+    world.set_on(owed, "protection", "hidden_text", "check")
+    free = world.set_on(_uri("README.md"), "auto_anchors")
+    asked: list[list[str]] = []
+
+    async def waiting(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
+        assert (org, ns) == (ORG, NS)
+        asked.append(list(uris))
+        if unread:
+            raise ConnectionError("the read was cut off")
+        return {uri: "erasure-1" for uri in uris if uri == owed}
+
+    monkeypatch.setattr(holds_store, "waiting_erasure_of", waiting)
+    monkeypatch.setattr(address_copies, "unheld", _UNHELD)
+
+    rid = world.move(MOVED)
+    await world.run()
+    new = docs.address(rid, "docs/runbook.md")
+    assert _settings_of(world.docs[new]) == _UNSET and new not in world.moved_from
+    assert [new] in world.reads  # its own address alone
+    # Retired after the writes, with the documents the pass replaces no longer.
+    assert world.retired[-1] == owed and sorted(world.retired) == former
+    assert sorted(world.docs) == [docs.address(rid, p) for p in _FILES]
+    # A file whose former document no erasure waits on carries, unless none can be read.
+    carried = _settings_of(world.docs[docs.address(rid, "README.md")])
+    assert carried == (_UNSET if unread else free)
+    assert not unread or (not world.moved_from and all(len(r) == 1 for r in world.reads))
+    assert asked == [former]
+
+
 async def test_a_setting_changed_on_the_new_document_is_kept(world: World) -> None:
     """Fails when a later pass copies the former document's settings onto a document
     that is already live under the entry's id, so a setting removed there since the
@@ -1506,7 +1557,9 @@ async def test_the_holds_are_read_again_once_a_retirement_kept_its_document(
     """Fails when a file is still written as replacing its former document after a
     retirement of the pass kept one: a legal hold that covers the former documents
     since the read before the writes keeps each of them, so each later write would
-    add a document the limit never saw."""
+    add a document the limit never saw. Pins the limit the feature page states, too:
+    a former document under no hold when the pass read the holds is the one its
+    file's write names as replaced."""
     world.commit(_TREE)
     world.option()
     await world.run()
@@ -1534,6 +1587,9 @@ async def test_the_holds_are_read_again_once_a_retirement_kept_its_document(
     # retirement
     assert (counted.n, counted.peak) == (4, 4) and world.brought.repo_id is None
     assert world.calls["unheld"] == 2  # before the writes, and for the third file
+    # The second file's former document was under no hold when the pass read the holds,
+    # so its write names it as replaced; the third file's holds were read again.
+    assert world.moved_from == dict(zip(current[:2], former[:2], strict=True))
 
 
 async def test_a_former_document_kept_at_another_revision_stops_no_later_file(

@@ -25,27 +25,32 @@ replica that cloned it again compares with the same stored documents.
 The documents follow the entry's id, which its remote names. A comparison under
 another id than the head row names, or under a row that names none, reads the
 addresses of this actor's documents under every other id before its writes. A file it
-writes that has such a document, under no legal hold, replaces it: the write counts as
-one that retires a live document (`org_quota.retiring`), so an org at its documents
-limit admits it, and the former document is retired right after that write, before the
-next file. Each file so has its document under the new id before the former one goes,
-and while each of these retirements deletes the org holds at most one document more
-than the pass found. One that keeps its document (a legal hold placed since the holds
-were read, holds that cannot be read, another revision) leaves the org one document
-higher until the retirement after the writes, of this comparison or of a later one,
-can delete it, and the holds are read again before each later file of the pass. A file
-whose former document is under legal hold, or whose namespace's holds cannot be read,
-is written as a new document.
+writes that has such a document, under no legal hold and with no erasure waiting on
+it, replaces it: the write counts as one that retires a live document
+(`org_quota.retiring`), so an org at its documents limit admits it, and the former
+document is retired right after that write, before the next file. Each file so has its
+document under the new id before the former one goes, and while each of these
+retirements deletes the org holds at most one document more than the pass found. One
+that keeps its document (a legal hold placed since the holds were read, holds that
+cannot be read, another revision) leaves the org one document higher until the
+retirement after the writes, of this comparison or of a later one, can delete it, and
+the holds are read again before each later file of the pass. A file whose former
+document is under legal hold or has an erasure waiting on it, or whose namespace's
+holds or waiting erasures cannot be read, is written as a new document; the
+retirement after the writes deletes the former one unless a hold keeps it.
 
 The document under the new id keeps what was set on the one it replaces. The read
 before a file's write names the file's former addresses beside its own, and at an
-address that holds no live document the write stores the sticky columns of the former
-document (`documents.STICKY_COLUMNS`: its protection, its hidden-text choice, its check
-and anchor switches) as they are stored, and names it as the document the row is built
-from. Of several former documents the protected one gives them, else the one written
-last. A live document at the address keeps its own, so no later pass copies onto it,
-and a former document under legal hold gives none: an erasure leaves a person's name
-on a held document until the hold's release, which rewrites the held address alone.
+address that holds no live document the write reads the former document again under
+its claim, stores the sticky columns it then holds (`documents.STICKY_COLUMNS`: its
+protection, its hidden-text choice, its check and anchor switches) as they are stored,
+and names it as the document the row is built from; one that is no longer the leg's
+live document by then gives none. Of several former documents the protected one gives
+them, else the one written last. A live document at the address keeps its own, so no
+later pass copies onto it. A former document that was under legal hold when the pass
+read the namespace's holds, or whose erasure a released hold still owes, gives none:
+an erasure leaves a person's name on a held document and replaces it, once the hold is
+released, at the held address alone.
 
 After the writes the comparison retires every other document of this actor at a
 `repo-doc:` address of the namespace whose id is not the entry's; a file whose address
@@ -251,10 +256,10 @@ async def _moved(
 ) -> dict[str, list[str]] | None:
     """The documents a file of `changed` replaces when it is written under `rid`: path
     -> the addresses of the leg's live documents of that path under another id that no
-    legal hold covers. The addresses are read in keyset pages, and the namespace's
-    holds once for each page that holds an address of such a file; with the holds
-    unread no file replaces a document. None when the budget ended before the last
-    page."""
+    legal hold covers and no erasure waits on. The addresses are read in keyset pages,
+    and the namespace's holds and waiting erasures once for each page that holds an
+    address of such a file; with either unread no file replaces a document. None when
+    the budget ended before the last page."""
     keep = docs.address_prefix(rid)
     moved: dict[str, list[str]] = {}
     after = ""
@@ -286,8 +291,8 @@ async def _bring(
     retire the documents `moved` names for its path, the ones it replaces: (how many
     files have their document, how many documents were retired); None when the budget
     ended first, with the cut recorded. A file whose write stored nothing retires
-    nothing here. Once one of these retirements kept its document, the holds are read
-    again for each later file before its write."""
+    nothing here. Once one of these retirements kept its document, the holds and the
+    waiting erasures are read again for each later file before its write."""
     written = retired = 0
     kept = False
     for i, path in enumerate(changed):

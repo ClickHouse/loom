@@ -918,7 +918,8 @@ rewrites the whole row, and a delete keeps them on the deleted version, so a res
 new document at the address is judged as protected. A move carries the moved document's,
 or, when it has none, those of the deleted document it lands on. A repository file
 written under a new repository id carries its former document's sticky columns the same
-way, unless a legal hold covers the former document. Only `update_metadata`
+way, unless the former document was under legal hold when the pass read the
+namespace's holds, or an erasure still waits on it. Only `update_metadata`
 `protected` changes them (`protection.protection_fields`), as a person over HTTP;
 removing takes the protector or an administrator of the namespace.
 

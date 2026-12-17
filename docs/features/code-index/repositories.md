@@ -311,10 +311,12 @@ What the pass does with the option:
   protection, the hidden-text choice and the `check` and `auto_anchors` switches of
   `knowledge.update_metadata`, with the names and times they were set with. Its marks,
   the links that name its address, readers' reports, read receipts and a legal hold
-  stay with the former address. A former document under legal hold keeps its settings
-  and gives none to the document under the new id, and while the namespace's holds
-  cannot be read no former document gives any. A document that is already live under
-  the new id keeps its own settings, so a setting changed there after the move stays.
+  stay with the former address. A former document that was under legal hold when the
+  pass read the namespace's holds keeps its settings and gives none to the document
+  under the new id; one whose erasure a released hold still owes gives none either;
+  and while the namespace's holds or its waiting erasures cannot be read no former
+  document gives any. A document that is already live under the new id keeps its own
+  settings, so a setting changed there after the move stays.
   Not kept either: a setting changed on the former document while the pass writes its
   file; the settings of documents the pass retired before the id changed; and those of
   a former document that is live when a pass first writes its file once the move has
@@ -338,7 +340,8 @@ What the pass does with the option:
   A pass that resumes after one that stopped between a file's write and that retirement
   holds that file's former document, one more, until it has written every file. A file
   whose former document is under legal hold counts as a new document, since the held
-  one is kept; so does a file with no former document.
+  one is kept; so does a file whose former document an erasure still waits on, which
+  is retired once every file is written, and a file with no former document.
 - At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
   past it, in path order, are left out and counted in `documents.left_out`. A file
   larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a

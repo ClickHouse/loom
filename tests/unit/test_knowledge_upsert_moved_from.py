@@ -1,7 +1,8 @@
 """`handle_knowledge_upsert` with `moved_from`: a write at an address that holds no live
 document takes the sticky columns of the live document it replaces under another
-address, a live document at the address keeps its own, and a row that is not a live
-document of the write's org and namespace is refused before anything is read.
+address, as that document holds them under the write's claim, a live document at the
+address keeps its own, and a row that is not a live document of the write's org and
+namespace is refused before anything is read.
 
 The real handler runs over the in-memory store of the write tests, called as the
 repository documents leg calls it.
@@ -9,12 +10,14 @@ repository documents leg calls it.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.code.app.index import repo_documents as leg
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import writes as kh
 from server.knowledge.store import documents as documents_repo
@@ -207,3 +210,106 @@ async def test_a_row_that_is_no_live_document_of_the_scope_is_refused(
         await _write(NEW, moved_from=former)
     assert not store.log and not store.embedder.texts and not store.claims.held
     assert store.documents == held
+
+
+def _during_the_embedding(
+    store: _Claimed, monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]
+) -> list[set[str]]:
+    """`change` runs once, while the next write embeds: it has read its address and
+    holds no claim yet. The claims held each time it ran."""
+    embed_many = store.embedder.embed_many
+    ran: list[set[str]] = []
+
+    async def embed(texts: list[str]) -> list[list[float]]:
+        if not ran:
+            ran.append(set(store.claims.held))
+            change()
+        return await embed_many(texts)
+
+    monkeypatch.setattr(store.embedder, "embed_many", embed)
+    return ran
+
+
+# What happens to the replaced document while the write that names it embeds: the
+# columns it then holds, and whether it still gives them.
+_SINCE: dict[str, tuple[dict[str, Any], bool]] = {
+    "protection_removed": (
+        {"protected_by": "", "protected_at": None, "protected_channel": "", "check_off": 0},
+        True,
+    ),
+    "name_replaced": ({"protected_by": ERASED, "hidden_visible_by": ERASED}, True),
+    "deleted": ({"superseded_at": _SET_AT}, False),
+    "another_writer": ({"actor": "human:bob@example.com"}, False),
+}
+
+
+@pytest.mark.parametrize("since", list(_SINCE))
+async def test_the_replaced_document_gives_the_settings_it_holds_under_the_writes_claim(
+    monkeypatch: pytest.MonkeyPatch, since: str
+) -> None:
+    """Fails when the row a write stores holds the settings of the row its caller read,
+    not those the replaced document holds once the write has its claim: the protection,
+    the names and the switches stored are the ones read under the claim. Fails too
+    when a document that is deleted by then, or that another writer holds by then,
+    gives a setting or is named as the document the row is built from."""
+    store = _Claimed(monkeypatch)
+    unset = _settings_of(await _stored(store, "repo-doc:5f6a7b8c9d:README.md"))
+    former = await _stored(store, FORMER, **_EVERY)
+    columns, gives = _SINCE[since]
+    now = former.model_copy(update=columns)
+    built_from = _built_from(monkeypatch)
+    ran = _during_the_embedding(store, monkeypatch, lambda: store.documents.update({FORMER: now}))
+
+    out = await _write(NEW, moved_from=former)
+
+    new = store.documents[NEW]
+    assert ran == [set()]
+    assert (out.outcome, out.revision) == ("published", 1)
+    assert _settings_of(new) == (_settings_of(now) if gives else unset)
+    assert built_from == [now.doc_id if gives else ""]
+    assert store.documents[FORMER] == now
+
+
+async def test_a_document_that_lands_at_the_address_while_the_write_embeds_keeps_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the choice between the settings at the address and the replaced
+    document's is made on the row the write read before its claim: a document that
+    another write stored at the address since would take the replaced document's
+    settings, and the row would name the replaced document as the one it is built
+    from."""
+    store = _Claimed(monkeypatch)
+    former = await _stored(store, FORMER, **_EVERY)
+    landed = await _stored(store, NEW, auto_anchors_off=1)
+    del store.documents[NEW]  # free when the write reads it
+    built_from = _built_from(monkeypatch)
+    ran = _during_the_embedding(store, monkeypatch, lambda: store.documents.update({NEW: landed}))
+
+    out = await _write(NEW, "Drain the queue first.", moved_from=former)
+
+    new = store.documents[NEW]
+    assert ran == [set()]
+    assert (out.revision, new.content) == (2, "# Runbook\n\nDrain the queue first.\n")
+    assert _settings_of(new) == _settings_of(landed) != _settings_of(former)
+    assert built_from == [landed.doc_id]
+
+
+async def test_only_a_write_over_no_live_document_reads_the_document_it_replaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write that names no replaced document, or one over a live document,
+    reads a row more than the same write does without the argument, or when a write
+    that takes a replaced document's settings reads it more than once."""
+    store = _Claimed(monkeypatch)
+    former = await _stored(store, FORMER, **_EVERY)
+
+    async def reads(uri: str, **kw: Any) -> list[str]:
+        store.log.clear()
+        await _write(uri, f"Text of {uri}, {len(kw)}.", **kw)
+        return [entry for entry in store.log if entry.endswith(" read")]
+
+    plain = await reads("repo-doc:5f6a7b8c9d:README.md")
+    moved = await reads(NEW, moved_from=former)
+    assert sorted(moved) == sorted([*plain, "rows read"])
+    again = await reads("repo-doc:5f6a7b8c9d:README.md")
+    assert await reads(NEW, moved_from=former) == again

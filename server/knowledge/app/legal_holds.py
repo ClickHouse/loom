@@ -211,6 +211,18 @@ async def held_documents(
     return _covered(held, uris, presence)
 
 
+async def erasure_owed(org: str, namespace: str, uris: Sequence[str]) -> set[str]:
+    """The ones of `uris` an erasure waits on: a hold covered the document when the
+    erasure ran, and the release leg runs the erasure's steps for it once no hold keeps
+    it, so a hold released since still owes it. One read of the waiting rows by
+    address (`loom.erasure_hold_waits`, a ClickHouse table under either authority).
+    HoldsUnreadable on a failed read."""
+    try:
+        return set(await store.waiting_erasure_of(org, namespace, list(uris)))
+    except Exception as e:  # an unread wait means the erasure is owed
+        raise HoldsUnreadable(type(e).__name__) from e
+
+
 async def assert_not_held(
     org: str,
     namespace: str,

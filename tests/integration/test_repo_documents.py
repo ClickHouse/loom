@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import subprocess
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -410,6 +411,50 @@ async def test_a_changed_remote_keeps_what_was_set_on_a_files_document(env: Any)
     again = await env.document(uri)
     assert again is not None and "drain the queue" in again.content
     assert settings_of(again) == {**unset, "auto_anchors_off": 1}
+
+
+async def test_a_former_document_an_erasure_waits_on_gives_no_setting(env: Any) -> None:
+    """Fails when the document a file gets under the entry's new id takes a switch from
+    its former document while a waiting row of `loom.erasure_hold_waits` names that
+    document and no legal hold covers it, when a file whose former document no erasure
+    waits on loses its switch, or when either former document stays once the pass
+    ends."""
+    from server.code.domain.index import repo_documents as docs
+    from server.code.domain.index.repos import set_registry_repos
+    from server.erasure.app import hold_waits
+    from server.erasure.store import hold_waits as waits_store
+    from server.knowledge.store.documents import STICKY_COLUMNS
+
+    def settings_of(doc: Any) -> dict[str, Any]:
+        return {c: getattr(doc, c) for c in STICKY_COLUMNS}
+
+    first = docs.repo_id(REMOTE, "acme/handbook")
+    head = env.repository.commit({"README.md": README, "docs/runbook.md": RUNBOOK})
+    await env.set_documents(enabled=True)
+    await env.run_leg(head)
+    owed, free = (docs.address(first, path) for path in ("docs/runbook.md", "README.md"))
+    unset = settings_of(await env.document(owed))
+    for uri in (owed, free):
+        await env.edit(uri, check=False)
+    # An erasure skipped the runbook's document under a hold that is released since.
+    erasure = str(uuid.uuid4())
+    held = {owed: (1,)}
+    assert await hold_waits.record_waits(ORG, env.trunk, erasure, "user_id", held, reference="")
+    try:
+        env.cfg = dataclasses.replace(env.cfg, git_remote=MOVED)
+        set_registry_repos([env.cfg], frozenset())
+        rid = docs.repo_id(MOVED, "acme/handbook")
+        await env.run_leg(head)  # the same commit
+
+        new = await env.document(docs.address(rid, "docs/runbook.md"))
+        assert new is not None and new.revision == 1 and settings_of(new) == unset
+        carried = settings_of(await env.document(docs.address(rid, "README.md")))
+        assert carried == {**unset, "check_off": 1}
+        assert await env.document(owed) is None and await env.document(free) is None
+    finally:  # no release pass of another test finds the row waiting
+        rows = await waits_store.stored_rows(ORG, env.trunk, erasure, [owed])
+        done = hold_waits._done_row(rows[owed], datetime.now(UTC).replace(tzinfo=None))
+        await waits_store.write([done])
 
 
 @pytest.fixture

@@ -7946,15 +7946,17 @@ writes those tables in ClickHouse as before.
      (no migration, no stored form): when an entry's id changes, N's ingest pass writes
      each file's document under the new id with the protection, the hidden-text choice
      and the `check` and `auto_anchors` switches of the document it wrote for the same
-     path under the former id, unless a legal hold covers that document or the
-     namespace's holds cannot be read. An N-1 pass writes that document with none of
+     path under the former id, unless that document was under legal hold when the pass
+     read the namespace's holds, an erasure still waits on it, or the holds or the
+     waiting erasures cannot be read. An N-1 pass writes that document with none of
      them and retires the former one, whose settings stay on its deleted version. N
      copies nothing onto a document that is already live, so a file an N-1 pass moved
-     keeps none until they are set again. After a comparison an N-1 replica completed
-     under a head row it wrote without the id (rule 379), N's next comparison that
-     writes a file reads the addresses under other ids once more before its writes.
-     Nothing is stored in a new shape, and a rollback needs no step.
-     `tests/unit/test_repo_documents.py` and
+     keeps none: the `check` and `auto_anchors` switches are set again with
+     `knowledge.update_metadata`; a protection stays on the deleted version of the
+     former document, and so does a hidden-text choice, since the op refuses a
+     protection on a repository's document and the pass's text holds no hidden passage
+     for a choice to name. Nothing is stored in a new shape, and a rollback needs no
+     step. `tests/unit/test_repo_documents.py` and
      `tests/unit/test_knowledge_upsert_moved_from.py` check N's side; the mixed-version
      gate does not check this rule.
 
