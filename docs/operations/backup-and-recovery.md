@@ -1031,16 +1031,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   second), no clock tells whether the backup copied the session's turns before or after
   the last run deleted them, and a completed row that names that census shows only that
   the backup copied the ledger after it. When the copy holds a row of the session, a turn
-  that run deleted or one written since, the entry is not carried and no step runs, so a
-  turn written since stays: the apply exits 3, and an `erasure.request` sent again for the
-  session the record's line of that erasure names deletes every row of it the copy holds,
-  that turn too. When the backup
-  copied that run's start and not its receipt, a later export refuses the session as it
-  refuses one the backup caught mid-run (below). In a copy that holds no row of the
-  session every step runs again and finds nothing to delete, and the apply's receipt
-  closes such a start. The apply
-  writes its receipt and completed row in the copy, so the recovery worker resumes no
-  checkpoint the backup copied, whose census would count those turns and run the steps
+  that run deleted or one written since, the entry is not carried: the apply runs no step,
+  writes nothing for it and exits 3. An `erasure.request` sent again for the session the
+  record's line of that erasure names deletes every row of it the copy holds, a turn
+  written since too, and so does the recovery worker once the deployment runs when the
+  copy holds the saga unfinished. When the backup copied that run's start and not its
+  receipt, a later export refuses the session as it refuses one the backup caught mid-run
+  (below). In a copy that holds no row of the session every step runs again and finds
+  nothing to delete, and the apply's receipt closes such a start. Where it runs no step
+  for a census before that window, the apply writes its receipt and completed row in the
+  copy, so the recovery worker resumes no checkpoint the backup copied, whose census would count those turns and run the steps
   again. When the receipt or the completed row is not written, the apply fails the entry:
   run it again before starting the deployment. A receipt the recovery worker writes from
   the apply's checkpoint once the deployment runs is not the apply's own: it closes a

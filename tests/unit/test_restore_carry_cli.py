@@ -1555,8 +1555,8 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
     the key's cached answers and precedents, which `memory.redact` deleted, and its
     `memory.redact` row is written before the head's rows. A head that holds what the
     store's head holds beside it, or nothing, as a second run finds it, keeps all of it,
-    and loses those caches all the same: the store's redaction deleted them whatever it cleared, and the copy holds
-    its backup's, or those written since an earlier apply."""
+    and loses those caches all the same: the store's redaction deleted them whatever it
+    cleared, and the copy holds its backup's, or those written since an earlier apply."""
     import server.memory.store as memory_repo
     from server.observability import audit
 
@@ -3014,6 +3014,10 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
         out, err = capsys.readouterr()
         assert "skew of the point, and the copy holds 2 rows of the session" in out
         assert "1 erasures are not carried" in err
+    # So at the window's lower edge, the skew before the point's second.
+    edge = later | {"verified_at": _iso(POINT - timedelta(seconds=CLOCK_MARGIN_S))}
+    assert applied(edge, census=exact, rows=2, rc=3) == []
+    capsys.readouterr()
     # So with an earlier run's completed row, and with none.
     earlier = exact - timedelta(seconds=1)
     assert applied(later | {"verified_at": _iso(last)}, census=earlier, rows=2, rc=3) == []
@@ -3035,6 +3039,25 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     assert applied(older, rows=2) == ["erasure"]
     assert applied(older | {"at": _iso(early)}, rows=2) == []
     assert applied(older | {"at": _iso(last)}, rows=2, rc=3) == []
+
+
+def test_a_session_erasure_within_the_skew_runs_again_whatever_the_write_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure completed before `since`, the point less twice the write limit, is not
+    run again; a session's within the clocks' skew of the point's second is, so its census
+    is read against the copy (`_census_near_point`) even under a write limit that short."""
+    from server.core import ch
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    monkeypatch.setattr(ch, "write_limit_s", lambda: 2)
+    point = POINT + timedelta(milliseconds=400)
+    at = POINT - timedelta(seconds=CLOCK_MARGIN_S - 0.5)
+    assert restore_carry._since(point) == POINT - timedelta(seconds=4)
+    assert restore_carry._runs_again(point, _erasure(at) | _SESSION)
+    assert not restore_carry._runs_again(point, _erasure(at))
+    early = POINT - timedelta(seconds=CLOCK_MARGIN_S + 1)
+    assert not restore_carry._runs_again(point, _erasure(early) | _SESSION)
 
 
 def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(

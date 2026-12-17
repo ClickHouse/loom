@@ -1506,9 +1506,10 @@ async def _steps(path: Path, run: _Apply) -> int:
     entries that failed. Every entry but an erasure is checked against the copy whatever
     its time: a write lands long after it draws its time (a delete waits for its fences, a
     redaction for its mutations), and each such step reads the copy before it writes. An
-    erasure that completed before `since` is in the copy, and run again it would delete
-    what its user wrote after it. Lines are printed from `since` on, and for any earlier
-    entry issued or failed."""
+    erasure that completed before `since`, a session's before the clocks' skew of the
+    point too (`_runs_again`), is in the copy, and run again it would delete what its user
+    wrote after it. Lines are printed from `since` on, and for any earlier entry issued or
+    failed."""
     from server.core.error_summary import error_with_code
 
     since = run.since
@@ -1517,7 +1518,7 @@ async def _steps(path: Path, run: _Apply) -> int:
         for batch in batched(_read(path, step.kind), _BATCH):
             entries = list(batch)
             if step.kind == "erasure":
-                kept = [e for e in entries if datetime.fromisoformat(e["at"]) >= since]
+                kept = [e for e in entries if _runs_again(run.point, e)]
                 before, entries = before + len(entries) - len(kept), kept
             try:
                 held = await step.read(run, entries) if entries else []
@@ -1556,9 +1557,7 @@ async def _skipped_erasures_held(path: Path, point: datetime, ch: Any) -> str:
         return datetime.fromisoformat(e["requested_at"]) > now - timedelta(days=days)
 
     skipped = sorted(
-        str(e["id"])
-        for e in _read(path, "erasure")
-        if datetime.fromisoformat(e["at"]) < since and kept(e)
+        str(e["id"]) for e in _read(path, "erasure") if not _runs_again(point, e) and kept(e)
     )
     held: set[str] = set()
     for part in chunks(skipped):
@@ -1636,6 +1635,18 @@ def _uncarried_sessions(run: _Apply) -> bool:
 def _since(point: datetime) -> datetime:
     """The time an erasure is run again from: `margin` before the point, to the second."""
     return (point - margin()).replace(microsecond=0)
+
+
+def _runs_again(point: datetime, e: dict[str, Any]) -> bool:
+    """Whether erasure `e` is run again for `point`: from `_since` on, and a session's from
+    no later than the clocks' skew before the point's second, where its census may be one
+    the copy lacks the deletes of (`_census_near_point`)."""
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    since = _since(point)
+    if e["scope_type"] == "session":
+        since = min(since, point.replace(microsecond=0) - timedelta(seconds=CLOCK_MARGIN_S))
+    return datetime.fromisoformat(e["at"]) >= since
 
 
 def margin() -> timedelta:
@@ -2325,7 +2336,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     trusted = await trusted_row(org, erasure_id, before=run.point, actor=run.actor, ch=run.ch)
     completed = trusted is not None and trusted["status"] == "completed"
     near = _census_near_point(run, e)
-    if completed and not near and _last_run_in_copy(run, e):
+    if completed and _last_run_in_copy(run, e):
         return "skipped: completed in the copy"
     # The live ledger leaves out a request older than its window, an apply's rows too.
     applied = {"id": erasure_id, "org": org, "actor": run.actor}
