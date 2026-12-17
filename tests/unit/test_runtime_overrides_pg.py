@@ -266,7 +266,7 @@ def _ch_row(
 
 async def _run(step: Any, db: _Postgres) -> int:
     """The pages of a step as `mode_steps.run_once` runs them, each in a transaction, the
-    cursor through JSON as `loom.mode_step_passes` stores it."""
+    cursor through JSON, as a resumed run reads it from `loom.mode_step_passes`."""
     after, copied = None, 0
     while True:
         read: Page = await step.page(after)

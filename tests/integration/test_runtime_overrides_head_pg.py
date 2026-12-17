@@ -156,7 +156,7 @@ async def test_the_copy_takes_every_clickhouse_row_and_they_are_served_after_it(
         {"key": json.dumps(["acme", "b"]), "value": "null", "deleted": 1, "version": 12},
     ]
     ch_client.insert(ro.TABLE, [[KIND, *r.values()] for r in rows], column_names=["kind", *rows[0]])
-    # A page a row: the cursor goes through `loom.mode_step_passes` between pages.
+    # A page a row: each page stores its cursor in `loom.mode_step_passes`.
     monkeypatch.setattr(ro, "_COPY_PAGE", 1)
     step = boot.MODE_STEPS[boot.COPY_OVERRIDES](client, Unfinished())
     assert await mode_steps.run_once(boot.COPY_OVERRIDES, step) == 2
