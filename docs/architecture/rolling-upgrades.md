@@ -7852,7 +7852,25 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_extraction_jobs.py` and `tests/integration/test_extraction_jobs_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
-403. **The namespace a stored answer records** (migrations
+403. **A repository file moved to a new id replaces its former document** (no
+     migration, no stored form): when an entry's id changes, N's ingest pass writes each
+     file that has a document of the pass under another id, under no legal hold, as a
+     write that retires one document, retires that document right after, and names the
+     revision it read in each retirement, so a document at another revision is kept. A
+     file whose former document is held, or that has none, is a new document and needs
+     room. An N-1 pass counts each moved file as a new document and retires the former
+     ones only once every file is written: under the Postgres authority, with a
+     documents limit and no room for the files under both ids, it is refused with
+     `QUOTA_EXCEEDED` and retires nothing, and the next pass of N for that entry
+     completes the move except for a file that needs room. Under the Postgres authority
+     a pass runs under its entry's lease, so N and N-1 never bring one entry over
+     together; under the ClickHouse authority, where no limit is checked, a
+     `code.refresh` pass can run beside the `code_ingest` worker's, and each file still
+     ends with one document. A rollback needs no step and leaves nothing behind.
+     `tests/unit/test_repo_documents.py` checks N's side, and the mixed-version gate
+     does not check this rule.
+
+404. **The namespace a stored answer records** (migrations
      `263_idempotency_row_namespace.sql` and, under the Postgres authority,
      `079_idempotency_row_namespace.sql`: one `row_namespace` column on
      `loom.idempotency` in each store, `''` or null for none): N stores, with the answer
