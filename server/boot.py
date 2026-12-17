@@ -507,6 +507,12 @@ def _copy_auth_attempts(ch: Any, unfinished: Unfinished) -> Step:
     return attempts.copy_step(ch)
 
 
+def _copy_signin_state(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import claims
+
+    return claims.copy_step(ch)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -525,6 +531,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The document vector index state, before a worker's orphan sweep reads its method rows.
     "state_copied:chunk_vector_state": _copy_vector_state,
     "table_copied:auth_attempts": _copy_auth_attempts,
+    # The sign-in state keys Keeper holds, then the KeeperMap emptied.
+    "table_copied:oauth_signin_state": _copy_signin_state,
 }
 
 
