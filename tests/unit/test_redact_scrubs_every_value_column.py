@@ -108,7 +108,7 @@ async def test_both_version_tables_scrub_every_text_column() -> None:
         # Only the named version and its later copies on the key (none here): the other
         # versions share the memory_id.
         assert "memory_id = {mid:UUID}" in sql and "(version = {v:UInt64}" in sql
-        assert (params["v"], params["copies"]) == (17, [])
+        assert (params["v"], params["last"]) == (17, 17)
 
 
 async def test_a_rollback_to_a_redacted_version_never_revives_the_object() -> None:
@@ -550,75 +550,175 @@ async def test_a_retry_carries_the_authoritys_first_stamp_to_clickhouse(
 
 # A reason of the longest kind a redaction stores (`reason[:512] + '|' + by[:128]`).
 _LONG_REASONS = ("r" * 512 + "|" + "a" * 128, "s" * 512 + "|" + "b" * 128)
+# Versions are nanosecond times: the memory's named version, and its profile's first.
+_NAMED_VERSION, _NS_VERSION = 1765966000000000000, 1765966796000000000
+_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, memory_id, "
+    "content_sha256, version, source_trace, redacted_at, redaction_reason"
+)
+_CALL = (1767225600, "again|admin")  # the stamp of the call the tests make: 2026-01-01
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_retry_over_thousands_of_profile_versions_binds_fields_that_fit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A redaction reaches every profile version built from the memory, and a retry after a
-    failed ClickHouse step hands ClickHouse the authority's first stamp for each. With
-    thousands of versions and reasons of the longest kind, every bound field stays within
-    `ch_params.FIELD_BYTES` (ClickHouse refuses a form field past its limit), and every
-    version takes its own stamp. Fails when the stamps go in one field, or when a statement
-    past the first stamps rows it holds no stamp for."""
-    from server.core import ch_params
+def _many_versions(copies: int, profile: int, *, scrubbed: bool = False) -> list[str]:
+    """Each version table's rows: the memory's named version and `copies` later copies of
+    its text on the key, the next versions, and `profile` versions of the user's profile
+    built from the memory, from `_NS_VERSION` on. With `scrubbed`, ClickHouse holds the
+    profile versions scrubbed, stamped with one of `_LONG_REASONS` in turn
+    (`_alternating`)."""
+    org, namespace, agent, user_id, session_id, key = _KEY
+    profile_value, stamp = f"quotes {SECRET}", "NULL, ''"
+    if scrubbed:
+        reasons = f"['{_LONG_REASONS[0]}', '{_LONG_REASONS[1]}']"
+        profile_value = redaction.REDACTED_VALUE
+        stamp = f"toDateTime(1700000000 + number % 2), {reasons}[number % 2 + 1]"
+    return [
+        statement
+        for t in ("memory", "memory_versions")
+        for statement in (
+            f"INSERT INTO loom.{t} ({_COLUMNS}) SELECT '{org}', '{namespace}', '{agent}', "
+            f"'{user_id}', '{session_id}', '{key}', 'semantic', '{SECRET}', '{_MID}', "
+            f"'{_TEXT_SHA}', {_NAMED_VERSION} + number, '', NULL, '' FROM numbers({1 + copies})",
+            f"INSERT INTO loom.{t} ({_COLUMNS}) SELECT '{org}', '{namespace}', '-', "
+            f"'{user_id}', '-', 'structured_profile', 'profile', '{profile_value}', "
+            f"'{_PROFILE_MID}', '{_OTHER_SHA}', {_NS_VERSION} + number, "
+            f"'profile.fold:structured_profile:{_MID}', {stamp} FROM numbers({profile})",
+        )
+    ]
+
+
+def _alternating(profile: int) -> dict[int, tuple[int, str]]:
+    """Two first calls' stamps, in seconds, in turn over the profile versions."""
+    return {_NS_VERSION + n: (1700000000 + n % 2, _LONG_REASONS[n % 2]) for n in range(profile)}
+
+
+def _stamps_of(held: dict[int, tuple[int, str]]) -> list[Any]:
+    """`held` as the authority hands it over (`pg_memory.Stamp`)."""
     from server.memory.store import pg_memory
+
+    return [
+        pg_memory.Stamp(_PROFILE_MID, v, datetime.fromtimestamp(at, UTC).replace(tzinfo=None), r)
+        for v, (at, r) in held.items()
+    ]
+
+
+async def _redact_many(
+    monkeypatch: pytest.MonkeyPatch,
+    setup: list[str],
+    copies: list[int],
+    held: dict[int, tuple[int, str]],
+) -> tuple[Any, dict[str, dict[tuple[str, int], tuple[int, str]]]]:
+    """Redact the memory's named version in `setup` under Postgres, the authority answering
+    `copies` and holding the first stamp `held` names for each profile version (by version).
+    The client, and each table's stamps by (memory_key, version)."""
     from tests.unit.clickhouse_local import ddl
     from tests.unit.test_profile_redaction import _StatefulLocalCH
 
-    first = 1765966796000000000  # versions are nanosecond times
-    versions = [first + n for n in range(3000)]
-    # Two first calls' stamps, in seconds.
-    held = {v: (1700000000 + v % 2, _LONG_REASONS[v % 2]) for v in versions}
-    _authority(
-        monkeypatch,
-        [],
-        [
-            pg_memory.Stamp(
-                _PROFILE_MID, v, datetime.fromtimestamp(at, UTC).replace(tzinfo=None), r
-            )
-            for v, (at, r) in held.items()
-        ],
-    )
-    org, namespace, agent, user_id, session_id, key = _KEY
-    columns = (
-        "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, "
-        "memory_id, content_sha256, version, source_trace"
-    )
+    _authority(monkeypatch, copies, _stamps_of(held))
     tables = ("memory", "memory_versions")
-    ch = _StatefulLocalCH(
-        *(ddl(t) for t in tables),
-        *(
-            f"INSERT INTO loom.{t} ({columns}) VALUES ('{org}', '{namespace}', '{agent}', "
-            f"'{user_id}', '{session_id}', '{key}', 'semantic', '{SECRET}', '{_MID}', "
-            f"'{_TEXT_SHA}', 1, '')"
-            for t in tables
-        ),
-        *(
-            f"INSERT INTO loom.{t} ({columns}) SELECT '{org}', '{namespace}', '-', "
-            f"'{user_id}', '-', 'structured_profile', 'profile', 'quotes {SECRET}', "
-            f"'{_PROFILE_MID}', '{_OTHER_SHA}', {first} + number, "
-            f"'profile.fold:structured_profile:{_MID}' FROM numbers({len(versions)})"
-            for t in tables
-        ),
-    )
+    ch = _StatefulLocalCH(*(ddl(t) for t in tables), *setup)
     await redaction.redact_versions(
-        _KEY, _MID, 1, when=datetime(2026, 1, 1), reason_blob="again|admin", head=None, ch=ch
+        _KEY,
+        _MID,
+        _NAMED_VERSION,
+        when=datetime(2026, 1, 1),
+        reason_blob="again|admin",
+        head=None,
+        ch=ch,
+    )
+    out = {}
+    for table in tables:
+        rows = await ch.query_all(
+            "SELECT memory_key, version, toUnixTimestamp(redacted_at) AS at, redaction_reason, "
+            f"value FROM loom.{table}"
+        )
+        assert SECRET not in str(rows), table
+        out[table] = {
+            (r["memory_key"], int(r["version"])): (int(r["at"]), r["redaction_reason"])
+            for r in rows
+        }
+    return ch, out
+
+
+def _assert_stamped(
+    stored: dict[str, dict[tuple[str, int], tuple[int, str]]],
+    copies: int,
+    held: dict[int, tuple[int, str]],
+) -> None:
+    """The memory's versions carry the call's stamp, and each profile version its own."""
+    for table, stamps in stored.items():
+        mine = {v: s for (k, v), s in stamps.items() if k == _KEY[-1]}
+        profile = {v: s for (k, v), s in stamps.items() if k != _KEY[-1]}
+        assert set(mine.values()) == {_CALL}, table
+        assert profile == {v: held[v] for v in profile}, table
+        # loom.memory keeps the newest version of each key.
+        many = table == "memory_versions"
+        assert (len(mine), len(profile)) == ((1 + copies, len(held)) if many else (1, 1)), table
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_retry_over_thousands_of_versions_binds_fields_that_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A redaction reaches every later copy of the memory on its key (each touch, lock and
+    verification writes one) and every profile version built from it, and a retry after a
+    failed ClickHouse step hands ClickHouse the authority's first stamp for each profile
+    version. With thousands of each and reasons of the longest kind, every bound field stays
+    within `ch_params.FIELD_BYTES` (ClickHouse refuses a form field past its limit), every
+    copy takes the call's stamp and every profile version its own. Fails when the copies or
+    the stamps go in one field, or when a statement past the first stamps rows it holds no
+    stamp for."""
+    from server.core import ch_params
+
+    copies, held = 7000, _alternating(3000)
+    ch, stored = await _redact_many(
+        monkeypatch,
+        _many_versions(copies, len(held)),
+        [_NAMED_VERSION + n for n in range(1, 1 + copies)],
+        held,
     )
     assert max(len(b.encode()) for b in ch.bound) <= ch_params.FIELD_BYTES
     assert len(ch.executed) > 2  # the stamps took more than one statement per table
-    for table in tables:
-        rows = await ch.query_all(
-            "SELECT version, toUnixTimestamp(redacted_at) AS at, redaction_reason, value "
-            f"FROM loom.{table} ORDER BY version"
-        )
-        stamps = {int(r["version"]): (int(r["at"]), r["redaction_reason"]) for r in rows}
-        assert stamps.pop(1) == (1767225600, "again|admin"), table  # the call's: 2026-01-01
-        assert stamps == {v: held[v] for v in stamps}, table
-        # loom.memory keeps the newest version of the profile key.
-        assert len(stamps) == (len(versions) if table == "memory_versions" else 1), table
-        assert SECRET not in str(rows), table
+    _assert_stamped(stored, copies, held)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_many_distinct_reasons_bind_in_fields_that_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Profile versions stamped by many earlier redactions hand ClickHouse as many distinct
+    reasons, more of the longest kind than one field holds: they split over statements, each
+    version keeping its own. Fails when every distinct reason goes in one field."""
+    from server.core import ch_params
+
+    held = {
+        _NS_VERSION + n: (1700000000 + n, f"{n:03}" + "r" * 509 + "|" + "a" * 128)
+        for n in range(120)
+    }
+    ch, stored = await _redact_many(monkeypatch, _many_versions(0, len(held)), [], held)
+    assert max(len(b.encode()) for b in ch.bound) <= ch_params.FIELD_BYTES
+    # Two sets of reasons. loom.memory keeps the newest profile version alone, which the
+    # last set stamps: the first holds no row there.
+    tables = ["loom.memory", "loom.memory_versions", "loom.memory_versions"]
+    assert sorted(_table(sql) for sql in ch.executed) == tables
+    _assert_stamped(stored, 0, held)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_set_of_stamps_with_no_row_to_scrub_runs_no_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The authority hands over the stamps of every profile version an earlier redaction
+    reached, which ClickHouse has scrubbed already. A set of them past the first is counted
+    and runs no mutation when none of its rows is left to scrub: the request waits on one
+    mutation per table, as for a single set, and every version keeps its stamp. Fails when
+    such a set runs its mutation."""
+    held = _alternating(3000)
+    ch, stored = await _redact_many(
+        monkeypatch, _many_versions(0, len(held), scrubbed=True), [], held
+    )
+    assert len(redaction._held_params(_stamps_of(held))) > 1
+    assert len(ch.executed) == 2
+    _assert_stamped(stored, 0, held)
 
 
 def test_a_version_served_from_clickhouse_for_a_cleared_payload_is_scrubbed_alike() -> None:

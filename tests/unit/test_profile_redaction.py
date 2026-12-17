@@ -39,7 +39,8 @@ def _set_params(params: dict[str, Any] | None) -> list[str]:
 
 
 class _StatefulLocalCH:
-    """clickhouse-local that keeps every executed statement: each query replays them."""
+    """clickhouse-local that keeps every executed statement: each query replays them.
+    `bound` holds every parameter value a statement or a query bound, as rendered."""
 
     def __init__(self, *setup: str) -> None:
         self.setup = list(setup)
@@ -52,6 +53,7 @@ class _StatefulLocalCH:
         self.bound += [format_bind_value(v) for v in (params or {}).values()]
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        self.bound += [format_bind_value(v) for v in (params or {}).values()]
         return run([*self.setup, *_set_params(params)], sql)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:

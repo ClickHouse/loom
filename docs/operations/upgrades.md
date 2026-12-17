@@ -884,7 +884,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `VACUUM FULL` the boot waits, with no time limit, for every session of the database and
    every standby whose snapshot is older than its seal, every replication slot whose xmin is
    older, and every transaction of any database, prepared ones included, that holds an older
-   xid, and logs each holder every 30 s: end the transaction, drop or advance the slot, or
+   xid, and logs each holder every 30 s: end the transaction; for a slot, drop it if its
+   standby is gone, or end the query on the standby that holds the older snapshot; or
    commit or roll back the prepared transaction the log names (`COMMIT PREPARED` or
    `ROLLBACK PREPARED` with its id)
    ([vacuum and wraparound](./postgres.md#vacuum-and-wraparound)).

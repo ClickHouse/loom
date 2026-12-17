@@ -186,13 +186,15 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
 # reason left, as a build one release behind leaves it.
 _UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '')"
-# The named version and the later versions of its key that copy its text (`copies`,
-# `redaction_lineage.later_copies`), by the key; the profile versions built from the
-# memory. The named version takes the latest call's time and reason; a copy or a profile
-# version already scrubbed keeps its first.
+# The named version and the later versions of its key that copy its text, by the key; the
+# profile versions built from the memory. The copies are every version of the memory on the
+# key after the named one up to the last copy (`redaction_lineage.later_copies`), so they
+# bind as that range: a key touched thousands of times has thousands of copies, more than a
+# form field holds. The named version takes the latest call's time and reason; a copy or a
+# profile version already scrubbed keeps its first.
 _REDACTED_ROWS = (
     "org = {org:String}\n  AND ((" + _MEMORY + " AND (version = {v:UInt64}"
-    " OR (version IN {copies:Array(UInt64)} AND " + _UNSCRUBBED + ")))"
+    " OR (version > {v:UInt64} AND version <= {last:UInt64} AND " + _UNSCRUBBED + ")))"
     " OR (" + _UNSCRUBBED + " AND " + _BUILT_FROM + "))"
 )
 
@@ -336,8 +338,8 @@ async def redact_versions(
     each of loom.memory and memory_versions. Under Postgres its rows are scrubbed first,
     only while the key's live head is still `head`, and ClickHouse's rows take the time and
     reason the authority holds for them, with one more mutation on each table for every
-    set of those stamps past the first (`_held_params`). Returns the later copies
-    scrubbed."""
+    set of those stamps past the first that holds a row ClickHouse has yet to scrub
+    (`_held_params`). Returns the later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
@@ -360,18 +362,29 @@ async def redact_versions(
         "key": memory_key,
         "mid": memory_id,
         "v": version,
-        "copies": copies,
+        "last": max(copies, default=version),
         "ts": when,
         "rb": reason_blob,
     }
-    for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
-        for i, part in enumerate(parts, 1):
-            # Each set of stamps but the last scrubs only its own rows; the last, the rest.
-            where = _REDACTED_ROWS if i == len(parts) else f"({_REDACTED_ROWS}) AND {_HELD} > 0"
-            await ch.execute(
-                f"{update}{mark}\nWHERE {where}\nSETTINGS mutations_sync = 2",
-                params={**params, **part},
+    # Each set of stamps but the last scrubs only its own rows, and is skipped when
+    # ClickHouse holds none of them unscrubbed, as when they are profile versions an earlier
+    # redaction of this memory or of another the profile was built from scrubbed there. The
+    # count reads sequentially, so a row another replica just took counts. The last set
+    # scrubs the rest.
+    *earlier, rest = parts
+    own = f"({_REDACTED_ROWS}) AND {_HELD} > 0"
+    for table, update in (
+        ("loom.memory", _MEMORY_SCRUB),
+        ("loom.memory_versions", _VERSIONS_SCRUB),
+    ):
+        with sequential_reads():
+            await run_scrubs(
+                [Scrub(table, update + mark, own, {**params, **part}) for part in earlier],
+                apply=True,
+                ch=ch,
             )
+        scrub = Scrub(table, update + mark, _REDACTED_ROWS)
+        await ch.execute(scrub.update_sql(), params={**params, **rest})
     return copies
 
 
