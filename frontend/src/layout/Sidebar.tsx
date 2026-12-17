@@ -6,14 +6,13 @@ import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
 import { countNewAgents, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { memoryReadLimits } from "../lib/readScope";
-import { countDocumentDrafts } from "../api/documentDraftCount";
 import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import {
+  invalidateShared,
   sharedBudgetStatus,
-  sharedHasAutoResolved,
   sharedReviewCount,
-  sharedSkillDraftCount,
+  sharedReviewDraftCounts,
   sharedUpstreamProbe,
 } from "../lib/sharedReads";
 import { canAdministerOrgs, hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
@@ -316,7 +315,7 @@ export function Sidebar() {
   const review = reviewEntry(whoami, roleRead, namespaceHere, roleRead.rows);
   const pollsBadges = review === "counted";
   // Drafts, agents and health require the whole namespace. The server can scope
-  // conflicts and retirements to a pinned user. The sidebar has no IDs to supply.
+  // conflicts to a pinned user. The sidebar has no IDs to supply.
   const { readScope, pinned } = memoryReadLimits(storedToken(), whoami);
   const wholeNamespace = !readScope;
   const canCountRows = wholeNamespace || (readScope === "own_user" && pinned);
@@ -327,7 +326,7 @@ export function Sidebar() {
   const rail = railGroups(review, badges, runsNeedYou);
   const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges);
 
-  // Fetch the conflict and proposal counts + recent auto-resolutions + budget + agents activity
+  // Fetch the review counts, budget status and agent activity
   // on identity change and refresh every 60s. All are fail-quiet — a missing backend op
   // just leaves its badge hidden. Only for a known role on this namespace: a token-only
   // principal would draw AUTH_INSUFFICIENT 403s on every page load. A viewer and a writer
@@ -349,11 +348,19 @@ export function Sidebar() {
   useAfterPaint(() => {
     if (!identity || !pollsBadges) return;
     let cancelled = false;
+    let started = 0;
+    let published = 0;
+    // Minute polls share the five-minute reads even while an older poll waits on drafts.
+    let agents: Promise<number> | undefined;
+    let upstream: ReturnType<typeof sharedUpstreamProbe> | undefined;
     const fetch_ = async () => {
+      const poll = ++started;
       const tasks: Promise<void>[] = [];
-      const next: AdminBadges = { conflicts: null, autoResolved: false, overCap: false, newAgents: 0 };
+      const next: AdminBadges = { conflicts: null, overCap: false, newAgents: 0 };
       // The first read after a decision counts again, where a minute's poll takes what is held.
       const fresh = decisionsCounted.current !== decisions;
+      // The decision may belong to another namespace if navigation beat this refresh.
+      if (fresh) invalidateShared("review_drafts:");
       if (canCountRows && canCall("conflicts.list", roleHere, whoami)) {
         tasks.push(
           // The badge asks for the numbers, not 100 rows with their values (33 MB per tick
@@ -370,55 +377,23 @@ export function Sidebar() {
             }),
         );
       }
-      // The skill drafts that wait, counted only for a role that decides on them. A read
-      // that fails or answers no count leaves the number unknown, which adds nothing.
-      if (wholeNamespace && canCall("skill.decide", roleHere, whoami)) {
+      const skills = canCall("skill.decide", roleHere, whoami);
+      const documents = canCall("knowledge.draft_decide", roleHere, whoami);
+      if (wholeNamespace && (skills || documents)) {
         tasks.push(
-          // Shared with the Review queue page, whose first tab asks for the same number.
-          sharedSkillDraftCount({ org: identity.org, namespace: identity.namespace }, fresh)
-            .then((count) => {
-              next.skillDrafts = count;
+          sharedReviewDraftCounts({ org: identity.org, namespace: identity.namespace }, { skills, documents })
+            .then(({ skillDrafts, documentDrafts }) => {
+              next.skillDrafts = skillDrafts;
+              next.documentDrafts = documentDrafts;
             })
             .catch(() => {
               /* hide */
             }),
         );
       }
-      // The document drafts that wait, counted for a role that publishes them (a writer):
-      // the badge alone asks, and each tick counts again.
-      if (wholeNamespace && canCall("knowledge.draft_decide", roleHere, whoami)) {
-        tasks.push(
-          countDocumentDrafts({ org: identity.org, namespace: identity.namespace })
-            .then((count) => {
-              next.documentDrafts = count;
-            })
-            .catch(() => {
-              /* hide */
-            }),
-        );
-      }
-      // The three reads below are an admin's, as its drawer is: a viewer's token reaches
+      // The two reads below are an admin's, as its drawer is: a viewer's token reaches
       // them too, and a viewer has no entry that would show their answers.
       const drawer = roleHere === "admin";
-      // The Review queue shows the Auto-resolved tab only to a role that reaches both.
-      if (
-        drawer &&
-        canCountRows &&
-        canCall("memory.auto_retirements", roleHere, whoami) &&
-        canCall("audit.list", roleHere, whoami)
-      ) {
-        tasks.push(
-          // Whether the Auto-resolved tab has a row (`hasAutoResolved` says what it reads).
-          // Shared with the Review queue page, which asks the same question.
-          sharedHasAutoResolved({ org: identity.org, namespace: identity.namespace })
-            .then((found) => {
-              next.autoResolved = found;
-            })
-            .catch(() => {
-              /* hide */
-            }),
-        );
-      }
       if (drawer && canCall("cost.budget_status", roleHere, whoami)) {
         tasks.push(
           sharedBudgetStatus({ org: identity.org, namespace: identity.namespace })
@@ -430,52 +405,37 @@ export function Sidebar() {
             }),
         );
       }
-      // The agents badge is a number that changes a few times a day. It asks the server
-      // for the count (one aggregate, no rows) and only every fifth tick — five minutes —
-      // where every other badge keeps the minute. 16,528 row listings in seven days for
-      // it.
-      if (
-        drawer &&
-        wholeNamespace &&
-        canCall("agents.connected", roleHere, whoami) &&
-        agentsTick.current % AGENTS_EVERY_N_TICKS === 0
-      ) {
+      if (wholeNamespace && agentsTick.current % AGENTS_EVERY_N_TICKS === 0) {
+        const scope = { org: identity.org, namespace: identity.namespace };
+        if (drawer && canCall("agents.connected", roleHere, whoami)) {
+          agents = countNewAgents({ ...scope, window_hours: 24 });
+        }
+        if (canCall("memory.health", roleHere, whoami)) upstream = sharedUpstreamProbe(scope);
+      }
+      if (agents) {
         tasks.push(
-          // namespace in the body: a scoped token is refused without one
-          countNewAgents({ org: identity.org, namespace: identity.namespace, window_hours: 24 })
-            .then((count) => {
-              next.newAgents = count;
-            })
-            .catch(() => {
-              /* hide */
-            }),
+          agents.then((count) => {
+            next.newAgents = count;
+          }),
         );
       } else {
         next.newAgents = useStore.getState().adminBadges?.newAgents ?? 0;
       }
-      // Whether upstream notes wait, for every role that reads the queue, on the agents
-      // badge's ticks. A count cut at 0, or none, keeps the dot as it was.
+      // An incomplete zero or an unavailable count keeps the previous dot.
       next.upstreamFlagged = useStore.getState().adminBadges?.upstreamFlagged;
-      if (
-        wholeNamespace &&
-        canCall("memory.health", roleHere, whoami) &&
-        agentsTick.current % AGENTS_EVERY_N_TICKS === 0
-      ) {
+      if (upstream) {
         tasks.push(
-          // Shared with the Review queue page, whose Upstream changes tab asks the same.
-          sharedUpstreamProbe({ org: identity.org, namespace: identity.namespace })
-            .then((p) => {
-              if (p.flagged !== null && (p.flagged > 0 || !p.lowerBound)) next.upstreamFlagged = p.flagged > 0;
-            })
-            .catch(() => {
-              /* keep */
-            }),
+          upstream.then((p) => {
+            if (p.flagged !== null && (p.flagged > 0 || !p.lowerBound)) next.upstreamFlagged = p.flagged > 0;
+          }),
         );
       }
       agentsTick.current += 1;
       // One answer once every read settles: a failed read hides its badge.
       await Promise.allSettled(tasks);
-      if (cancelled) return;
+      // A draft count can fall back to a second request and finish after the next poll.
+      if (cancelled || poll < published) return;
+      published = poll;
       // Counted once a count is shown: a read cut off by a re-run or refused leaves the next one fresh.
       if (next.conflicts !== null) decisionsCounted.current = decisions;
       useStore.setState({ adminBadges: next });

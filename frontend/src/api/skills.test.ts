@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WAITING_DRAFTS } from "./skillDrafts";
+import { countReviewDrafts } from "./reviewDraftCounts";
 import {
-  countSkillDrafts,
   decideSkill,
   deleteSkill,
   draftSkillFromMemories,
@@ -106,20 +105,80 @@ describe("listSkills", () => {
 });
 
 describe("the drafts that wait in a namespace", () => {
-  // Fails if the list and the count ask different questions (the Review queue's tab and
-  // its badge would show two numbers), if either reads another namespace of the caller, or
-  // if the count asks for rows.
-  it("lists and counts with one question", async () => {
-    const fetchMock = stubFetch({ skills: [], total: 4, next_cursor: "" }, { total: 4 });
+  it("lists only skill drafts waiting in this namespace", async () => {
+    const fetchMock = stubFetch({ skills: [], total: 4, next_cursor: "" });
     await listSkillDrafts({ org: "acme", namespace: "team" });
-    expect(await countSkillDrafts({ org: "acme", namespace: "team" })).toBe(4);
-    const question = { org: "acme", namespace: "team", ...WAITING_DRAFTS };
-    expect(question).toMatchObject({ namespace_scope: "this", state: "all", open_draft_only: true });
-    expect(sent(fetchMock, 0)).toMatchObject(question);
-    expect(sent(fetchMock, 0)).not.toHaveProperty("count_only");
-    expect(sent(fetchMock, 0)).not.toHaveProperty("cursor");
-    expect(sent(fetchMock, 1)).toMatchObject({ ...question, count_only: true });
+    expect(sent(fetchMock)).toMatchObject({
+      org: "acme",
+      namespace: "team",
+      namespace_scope: "this",
+      kind: "team",
+      state: "all",
+      open_draft_only: true,
+    });
+    expect(sent(fetchMock)).not.toHaveProperty("count_only");
+    expect(sent(fetchMock)).not.toHaveProperty("cursor");
   });
+
+  it("counts both draft kinds in one request without listing rows", async () => {
+    const fetchMock = stubFetch({
+      kinds: [
+        { kind: "skill_draft", total: 4 },
+        { kind: "document_draft", total: 2 },
+      ],
+    });
+    const id = { org: "acme", namespace: "team" };
+    expect(await countReviewDrafts(id, { skills: true, documents: true })).toEqual({
+      skillDrafts: 4,
+      documentDrafts: 2,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/v1/namespace.worklist");
+    expect(sent(fetchMock)).toMatchObject({
+      ...id,
+      kinds: ["skill_draft", "document_draft"],
+      count_only: true,
+    });
+  });
+
+  it.each(["PROJECTION_BEHIND", "POSTGRES_UNAVAILABLE"])("keeps the skill count on %s", async (code) => {
+    const id = { org: "acme", namespace: "team" };
+    const fetchMock = stubFetch();
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ detail: { code } }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ total: 4 }));
+    expect(await countReviewDrafts(id, { skills: true, documents: true })).toEqual({
+      skillDrafts: 4,
+      documentDrafts: null,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toBe("/v1/skill.list");
+    expect(sent(fetchMock, 1)).toEqual({
+      ...id,
+      consumer: "loom-ui",
+      namespace_scope: "this",
+      kind: "team",
+      state: "all",
+      open_draft_only: true,
+      count_only: true,
+    });
+  });
+
+  it.each([
+    [503, "PROJECTION_BEHIND", false],
+    [403, "AUTH_INSUFFICIENT", true],
+    [503, "OVERLOADED", true],
+  ] as const)(
+    "does not fetch a skill count after worklist error %s %s with skills=%s",
+    async (status, code, skills) => {
+      const fetchMock = stubFetch();
+      fetchMock.mockResolvedValueOnce(Response.json({ detail: { code } }, { status }));
+      await expect(
+        countReviewDrafts({ org: "acme", namespace: "team" }, { skills, documents: true }),
+      ).rejects.toMatchObject({ code });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
   // Fails if the next page is asked without the cursor the previous one answered.
   it("sends the cursor of the page before", async () => {
@@ -128,13 +187,19 @@ describe("the drafts that wait in a namespace", () => {
     expect(sent(fetchMock)).toMatchObject({ cursor: "after-b", open_draft_only: true });
   });
 
-  // Fails if an answer with no count is read as zero: nothing waiting is a claim the
-  // server did not make.
-  it("answers no count as unknown, never zero", async () => {
-    stubFetch({});
-    expect(await countSkillDrafts({ org: "acme", namespace: "team" })).toBeNull();
-    stubFetch({ total: 0 });
-    expect(await countSkillDrafts({ org: "acme", namespace: "team" })).toBe(0);
+  it("keeps an omitted count unknown alongside a returned zero", async () => {
+    const id = { org: "acme", namespace: "team" };
+    const fetchMock = stubFetch({ kinds: [{ kind: "document_draft", total: 0 }] });
+    expect(await countReviewDrafts(id, { skills: true, documents: true })).toEqual({
+      skillDrafts: null,
+      documentDrafts: 0,
+    });
+    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    expect(await countReviewDrafts(id, { skills: false, documents: true })).toEqual({
+      skillDrafts: null,
+      documentDrafts: null,
+    });
+    expect(sent(fetchMock, 1)).toMatchObject({ kinds: ["document_draft"], count_only: true });
   });
 });
 

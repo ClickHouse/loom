@@ -530,7 +530,7 @@ export interface RequestOpts {
 /** No request waits forever. A caller's own signal wins; otherwise the request aborts
  *  after 60 s so a stalled server surfaces as an error instead of a spinner that never
  *  clears. */
-const REQUEST_TIMEOUT_MS = 60_000;
+export const REQUEST_TIMEOUT_MS = 60_000;
 
 /** The bound for a call that runs a whole erasure, clear or consolidation inside it, or
  *  waits out publishers there: up to the shipped proxy's 600 s read timeout. */
@@ -1633,7 +1633,6 @@ export * from "./api/knowledge";
 export * from "./api/conversations";
 export * from "./api/admin";
 export * from "./api/review";
-// The audit-log read the sidebar badge calls, kept apart from admin.ts so the shell carries only it.
 export * from "./api/audit";
 export * from "./api/auditLog";
 export * from "./api/autoResolve";

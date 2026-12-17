@@ -4,7 +4,7 @@
 // (server/memory/app/restates.py). The flag is one-sided: the replacing row never names
 // the restater, so a resolve of the restater decides it alone.
 import { useState } from "react";
-import { listAuditLog, parseAuditSubject, type AuditEntry, type ConflictRow } from "../../api";
+import { REQUEST_TIMEOUT_MS, listAuditLog, parseAuditSubject, type AuditEntry, type ConflictRow } from "../../api";
 import { useAbortableEffect } from "../../lib/hooks";
 
 export const RESTATES_EVENT = "memory.restates_flagged";
@@ -98,23 +98,46 @@ function sameIds(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
-/** The namespace's restate flags, read once per visit and reload. A reload keeps the
- *  flags on screen until it answers, as the queue keeps its rows; another namespace
- *  starts with none. A failed read gives none: the rows keep the generic decisions. */
-export function useRestates(org: string, namespace: string, reload: number): Restates {
+/** An empty queue passes a null reload. Return null while the first read is pending
+ *  so the queue cannot offer a generic decision on a restatement. A refresh keeps
+ *  the namespace's flags on screen. A failed read leaves the generic decisions. */
+export function useRestates(org: string, namespace: string, reload: number | null): Restates | null {
   const [restates, setRestates] = useState<{ scope: string; restates: Restates } | null>(null);
   const scope = `${org}/${namespace}`;
   useAbortableEffect(
     (signal, live) => {
-      listAuditLog({ org, namespace }, { limit: 500, event_type: RESTATES_EVENT, fields: ["ts", "subject"], signal })
+      if (!live()) return;
+      if (reload === null) {
+        setRestates(null);
+        return;
+      }
+      // The first page waits for these flags. Give the read the usual deadline as well as cancellation.
+      const request = new AbortController();
+      const cancel = () => request.abort();
+      signal.addEventListener("abort", cancel, { once: true });
+      const timer = setTimeout(cancel, REQUEST_TIMEOUT_MS);
+      listAuditLog(
+        { org, namespace },
+        {
+          limit: 500,
+          event_type: RESTATES_EVENT,
+          fields: ["ts", "subject"],
+          signal: request.signal,
+        },
+      )
         .then((page) => {
           if (live()) setRestates({ scope, restates: restatesFrom(page.rows) });
         })
         .catch(() => {
           if (live()) setRestates({ scope, restates: NO_RESTATES });
+        })
+        .finally(() => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", cancel);
         });
     },
     [scope, reload],
   );
-  return restates?.scope === scope ? restates.restates : NO_RESTATES;
+  if (reload === null) return NO_RESTATES;
+  return restates?.scope === scope ? restates.restates : null;
 }
