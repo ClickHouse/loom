@@ -515,13 +515,13 @@ landed`). So a ClickHouse that is down, hangs every insert or is out of the proc
 parks no revision, even while other processes land rows
 ([delivery](../architecture/storage-authority.md#delivery)).
 
-One parked with `last_error` `payload cleared, nothing to send` is a version whose
-payload the [payload clearing](../architecture/storage-authority.md#payload-clearing)
-pass cleared and that a later version of its key has replaced: ClickHouse serves the
-key's head, and that version's content is gone (a restore that skipped the
-[runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its
-audit row is not sent again either: it stays in the revision's `audit` in
-`loom.memory_revisions`. Retrying the delivery cannot succeed; once noted, delete its row:
+One parked with `last_error` `payload cleared, nothing to send` is a version whose payload
+an older build's payload clearing pass cleared and that a later version of its key had
+replaced by the upgrade: ClickHouse serves the key's head, and that version's content is
+gone (a restore that skipped the
+[runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its audit
+row is not sent again either: it stays in the revision's `audit` in `loom.memory_revisions`.
+Retrying the delivery cannot succeed; once noted, delete its row:
 
 ```sql
 DELETE FROM loom.memory_deliveries

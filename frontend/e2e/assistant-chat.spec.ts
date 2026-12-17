@@ -179,7 +179,7 @@ test("a refusal before the stream and an error event inside it are shown in the 
         },
       });
     // The route's one error inside a stream ends it: no [DONE] follows.
-    const error = { code: "ASSISTANT_UPSTREAM_FAILED", message: "The native assistant ended the answer with an error" };
+    const error = { code: "ASSISTANT_UPSTREAM_FAILED", message: "the model provider answered HTTP 400" };
     return r.fulfill({
       status: 200,
       contentType: "text/event-stream",
@@ -193,9 +193,9 @@ test("a refusal before the stream and an error event inside it are shown in the 
   // The refused question waits in the field.
   await expect(page.getByRole("textbox", { name: "Question" })).toHaveValue("Who owns billing?");
   await page.getByRole("button", { name: "Ask", exact: true }).click();
-  // One sentence; the server did not mark it retryable, so the alert offers no Retry.
-  const failed = page.getByRole("alert").filter({ hasText: "The model stopped before the answer finished." });
-  await expect(failed).toContainText("Your question is kept.");
+  // The server's reason; it did not mark it retryable, so the alert offers no Retry.
+  const failed = page.getByRole("alert").filter({ hasText: "The assistant could not finish this answer:" });
+  await expect(failed).toContainText("the model provider answered HTTP 400. Your question is kept.");
   await expect(failed.getByRole("button", { name: "Retry" })).toHaveCount(0);
   await expect(conversation(page)).toContainText("Partly");
 });

@@ -260,8 +260,8 @@ async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
     (every version), `loom.memory_versions` and `loom.decision_reviews`
     (`decisions:<table>`), edges not yet written deleted (`decisions:loom.decision_sources`)
     and, under the Postgres authority, its heads and revisions
-    (`decisions:pg:memory_current`, `decisions:pg:memory_revisions`). A key with nothing
-    left counts nothing."""
+    (`decisions:pg:memory_current`, `decisions:pg:memory_journal`,
+    `decisions:pg:memory_revisions`). A key with nothing left counts nothing."""
     wanted = sorted(set(keys))
     by_ns: dict[str, list[str]] = defaultdict(list)
     for k in wanted:

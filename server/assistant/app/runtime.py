@@ -509,6 +509,11 @@ async def _stream(
                     yield chunk
     except TimeoutError as e:
         raise AssistantUpstreamError("the answer exceeded its total deadline") from e
+    except httpx.HTTPStatusError as e:
+        # The provider refused or failed the request: its status is what an operator acts on
+        # (the HTTP route logs the field refused, `agent_http._log_refusal`).
+        status = e.response.status_code
+        raise AssistantUpstreamError(f"the model provider answered HTTP {status}") from e
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
         raise AssistantUpstreamError(
             "the native assistant received an invalid provider response"

@@ -2647,8 +2647,10 @@ class MemoryClient:
         """Lifecycle of deferred `set_from_messages(defer=True)` batches in
         scope: `batches: [{queue_id, status, attempts, written, last_error,
         ...}]`, `pending`, `failed`. `status` filters to one of
-        pending | running | done | failed; `queue_id` to one batch."""
-        payload: dict[str, object] = dict(self._identity(user_id, session_id, agent_id=agent_id))
+        pending | running | done | failed; `queue_id` to one batch. Every
+        agent's batches unless `agent_id` names one."""
+        identity = self._identity(user_id, session_id, agent_id=agent_id or "*")
+        payload: dict[str, object] = dict(identity)
         if queue_id:
             payload["queue_id"] = queue_id
         if status:
@@ -2942,7 +2944,7 @@ class MemoryClient:
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
-            "agent": agent_id or self._agent.agent,
+            "agent": agent_id or "*",
             "query": query,
             "scope": scope,
             "top_k": top_k,
