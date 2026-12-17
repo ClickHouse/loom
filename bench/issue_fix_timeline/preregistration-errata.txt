@@ -1,8 +1,11 @@
 Errata to preregistration.txt, written before any session ran
 
-preregistration.txt is kept byte for byte as it was sealed. The independent check of the pinned stage and the last
-review of the text found the sentences below wrong or incomplete. None of them changes a task, an arm, a setting,
-the order, a measure, the bootstrap or the decision rule. The line numbers are those of preregistration.txt.
+preregistration.txt is kept byte for byte as it was sealed. The independent check of the pinned stage and the
+reviews of the text found the sentences below wrong, incomplete, or applied by the stage otherwise than they read.
+Items 1, 2, 3 and 9 correct or complete a description. Items 4 to 7 state how the stage applies a rule where that is
+weaker than the sealed sentence, narrower than it, or an addition to it. Item 8 settles which of two readings of a
+sentence the reader takes. All of it was fixed before any session ran. No item changes a task, an arm, a setting of
+the server, a measure, the bootstrap or the bar of a verdict. The line numbers are those of preregistration.txt.
 
 The pin, made after the text was sealed and before this file: product commit
 f355a1a8fb031e91d99e9ae4b946ccf862038536, plugin 1.2.518, agent CLI 2.1.332. The reader that prints the result:
@@ -10,44 +13,70 @@ SHA-256 f0e9d30195711c07150f80904390ff1fff98f88d350c3bbe099dbdeb58d9c67e.
 
 1. Lines 66 to 70 and 209 to 210, what a hook can hand to a later session. The list is incomplete. A session's
    end-of-session hand-over is also stored as passages of its turns, about 800 characters each, whether or not a
-   model reads the session. The recall of a prompt searches these passages with the rest of the namespace's memory
+   model reads the session. The turns are the session's prompts and the agent's replies in text; a tool call and
+   its output are not turns. The recall of a prompt searches these passages with the rest of the namespace's memory
    and can print them in the block the prompt gets. In the stand-in dry run on the pin, the two sessions that came
-   second in their repository were each handed such passages before their first model request (4 and 2); no session
-   that came first was. So a later session of arm L can be handed passages of what earlier sessions of its
-   repository said and did, and these gather with every session, not only with the sessions whose tests passed.
+   second in their repository were each handed such passages before their first model request (4 and 2 citations
+   of a passage in the text of their hooks); no session that came first was. So a later session of arm L can be
+   handed passages of the prompts and replies of earlier sessions of its repository, and these gather with every
+   session, not only with the sessions whose tests passed.
    "Of the rows a hook hands on, what gathers along a timeline here is the fix records" is wrong: the fix records
-   and these passages gather. In the result, a session that was handed a passage is counted among the sessions
-   handed a row, under the sessions' own records (line 170). The count of rows a namespace held at a session's
-   start (lines 167 to 169) counts the turns and not the passages cut from them.
+   and these passages gather. For a session that wrote a fix record the hand-over also stores a digest of the
+   session; its text is made of the fix record's and adds none.
+   In the result, a session that was handed a passage is counted among the sessions handed a row, under the
+   sessions' own records (lines 169 to 170). The count of rows a namespace held at a session's start (lines 167 to
+   169) counts the turns and not the passages cut from them.
    Line 50 stands: of the two things the long-task benchmark switched off, only the note stores anything. The
    hand-over above is a third thing, and it was not switched off there either.
 
 2. Lines 69 to 70, each session's own records. "One row for each tool call" is one row for each tool call the
    plugin records: a read repeated inside a minute is not sent, and identical calls share a row. The records also
-   hold the session's run: its prompt as the goal, its checks, its commits and the files it changed. No hook hands a
-   run to a later session by default. "The turns the session sent" are those of the hand-over of item 1, not the
-   chat turns of line 49.
+   hold the session's run: its prompt as the goal, its checks, its commits, the files it changed and its last
+   reply. No hook hands a run to a later session by default. "The turns the session sent" are those of the
+   hand-over of item 1, not the chat turns of line 49.
 
 3. Lines 87 to 89, a model dollar of the server that no session takes. It is added in the figure and in every draw
    of the figure's interval.
 
-4. Line 95, "the server has stored what those sessions handed over". The stage reads this as: the rows of the
-   step's namespaces count the same in two readings at least 25 seconds apart. A hand-over that failed once and
-   waits to be tried again would not hold the next step. In the dry run every hand-over was stored at its first
-   try, the slowest inside 15 seconds. The result states how many hand-overs were stored after the first session
-   of the following step had started.
+4. Line 95, "the server has stored what those sessions handed over". The stage applies a weaker rule: the next step
+   starts when the rows of the step's namespaces count the same in two readings at least 25 seconds apart. The
+   server stores a hand-over at its first try within about 15 seconds, so this holds the step for such a hand-over.
+   It does not hold the step in two cases: a hand-over whose storing failed and waits to be tried again (after 15
+   seconds, then 1, 5 and 30 minutes), and a hand-over that never reached the server. Either case leaves a later
+   session of arm L with less memory than line 95 says, and never with a row of a later commit. In the dry run
+   every hand-over was stored at its first try, the slowest inside 15 seconds. The result names the arm L sessions
+   whose hand-over was stored after the next session of their repository had started, and those whose hand-over was
+   never stored.
 
-5. Line 115, "is started again". At most twice; after that the task-repetition is left out and named, as line 118
-   says. A session that the spend cuts is counted at 0.75 dollars against the lines of the Spend paragraph, and in
-   no figure.
+5. Line 115, "is started again". The sealed sentence gives no bound; the stage adds one. A session whose agent never
+   started is started again twice at most, three starts in all. After the third it is not valid and its
+   task-repetition is left out, as line 118 says. The harness can fail before the agent in either arm, and in arm
+   L the failure can be in Loom's own setup; the result's first lines name these sessions by arm, as they name
+   every session that was not valid.
 
-6. Line 81, the server's starts. The server is also started again when a run that stopped is taken up inside a
-   repetition. After each start the stage sends recall requests in a namespace of its own, which no session uses,
-   so that the first session does not wait for a cold server; a model dollar spent there would be one that no
-   session takes.
+6. Lines 114 and 189 to 191, the spend. The stage adds two things. A session that the spend cuts leaves no record
+   of its cost. Its dollars so far are in the count that cut it at 84; in the stage's count afterwards it stands at
+   a flat 0.75 dollars, near the dearest session these tasks cost without Loom in the earlier stages (0.83). No
+   session starts after a cut, so a flat amount is held against no later line, and it is in no figure. And no part
+   of a step is started when less than 1.50 dollars, 0.75 for a session of each arm, is left under 80 after a
+   reserve for what the server may spend meanwhile. So a start can be refused, and the run stopped as line 191
+   says, from 78.50 dollars less that reserve.
 
-7. Line 160, "from the same draws". The draws are those of the reading of all tasks: in each draw the drawn tasks
-   are split into thirds by their positions, and the difference is read in that draw.
+7. Lines 64 to 65 and 80 to 82, the server's starts. The stage adds two things. When the harness was interrupted
+   and the run is taken up again inside a repetition, the server is started again. That is not a run stopped for
+   the spend, which lines 191 to 193 end. The two caches of lines 80 to 81 are then empty from that point, and a
+   session whose agent had started is not run again (line 116). After each start of the server the stage stores one
+   row in a namespace of its own, which no session reads or writes, and sends at most 20 recall requests there,
+   until three in a row are answered inside half the bound of the prompt hook, so that the first session after a
+   start does not meet a cold server. "There is no warm-up" (lines 64 to 65) stands for the namespaces of the
+   repositories: no row of these requests reaches one. A model dollar spent there would be one that no session
+   takes (item 3).
 
-8. A limit that is missing. A fix record states the change its own session made. That change is not the fix that
-   was merged: the checkout of the next task holds the merged fix, and a record is handed on as it was written.
+8. Line 160, "from the same draws". The sentence has two readings: the draws of each third's own reading, since
+   line 138 starts the generator anew for each reading and a third is one, or the draws of the reading of all
+   tasks. The pinned reader takes the second: in each draw of all tasks the drawn tasks are split into thirds by
+   their positions, and the difference is read in that draw. The two readings give different intervals.
+
+9. A limit that is missing. A fix record states the change its own session made, and a passage holds what its
+   session's agent wrote, also about a change whose tests failed. Neither is the fix that was merged: the checkout
+   of the next task holds the merged fix, and a record or a passage is handed on as it was written.

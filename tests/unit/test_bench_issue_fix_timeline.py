@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository
 SEALED = {
     "preregistration.txt": "489014dd21dc3fa83d24547b924c9b8029d729b700ec2eea4109699b8a74de4a",
     "tasks.json": "ee3e5c5f0b9795cc5eb4b5b1ef7baa0e52a37f2d7a0d26c386e0b1433879e6d5",
-    "preregistration-errata.txt": "33ac030753be81ff8645e3f8cb87688b8e3fa9734f1e3fe531c462ed59927ba3",
+    "preregistration-errata.txt": "48a62a83a12f0eb121d617dd42586ce4d965553043475542d27eab3b354ffcdb",
 }
 
 
@@ -30,13 +31,27 @@ def test_the_errata_cites_lines_that_hold_what_it_quotes() -> None:
     errata = " ".join((HERE / "preregistration-errata.txt").read_text(encoding="utf-8").split())
     assert errata.startswith("Errata to preregistration.txt, written before any session ran")
     for number, words in (
+        (49, "chat turns"),
         (50, "only the note stores anything"),
+        (65, "warm-up: the first session"),
         (69, "one row for each tool call"),
+        (70, "the turns the session sent"),
+        (80, "The two caches"),
+        (81, "the server is started again between the"),
+        (87, "A dollar no"),
         (95, "the server has stored what those"),
+        (114, "the spend stops is not valid"),
         (115, "is started again"),
+        (116, "is never run again"),
+        (118, "is left out of every figure"),
+        (138, "started anew for each reading"),
         (160, "from the same draws"),
+        (169, "the sessions' own records"),
+        (170, "handed a row"),
+        (191, "A run is stopped when"),
         (210, "gathers along a timeline here is the fix records"),
     ):
+        assert re.search(rf"\b{number}\b", errata), number
         assert words in lines[number - 1], number
 
 
