@@ -535,7 +535,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     <em>search wording</em> plus the memory text and conversation turns it sends to the model while
                     answering &mdash; which is what makes a bad recall diagnosable afterwards. When an operator of this
                     deployment turns on unanswered questions, questions several people asked that nothing answered are
-                    listed in the Library for this namespace's admins. Counts, cost, latency, recall and quality scores
+                    listed in Documents for this namespace's admins. Counts, cost, latency, recall and quality scores
                     are kept either way; those carry no text. Applies to this namespace only; takes effect within a
                     minute.
                   </p>

@@ -100,7 +100,7 @@ describe("Audit rows", () => {
   it("builds a plain label from the type, with the group's dashboard name", () => {
     expect(eventLabel("memory.restore")).toBe("Memory restore");
     expect(eventLabel("grants.revoke")).toBe("Access revoke");
-    expect(eventLabel("knowledge.source_add")).toBe("Library source add");
+    expect(eventLabel("knowledge.source_add")).toBe("Document source add");
     expect(eventLabel("code.repo.add")).toBe("Repository add");
     expect(summarize("blacklist.add", {})).toBe("Added a guardrail pattern");
     // A speaker preview's subject holds counts and hashes; the line names neither.

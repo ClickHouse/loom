@@ -114,7 +114,7 @@ describe("Report a problem in the document preview", () => {
     api.getKnowledge.mockResolvedValue(TODAY);
     api.fetchKnowledgePreview.mockResolvedValue(null);
     signIn("writer");
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
   });
   afterEach(() => {
     cleanup();
@@ -215,7 +215,7 @@ describe("Report a problem in the document preview", () => {
   // was not shown.
   it("at a record time the write names the revision on screen", async () => {
     api.getKnowledge.mockResolvedValue(AT_THEN);
-    history.replaceState(null, "", `/library?known_as_of=${THEN}`);
+    history.replaceState(null, "", `/documents?known_as_of=${THEN}`);
     render(<Documents />);
     const dialog = await openPreview();
     await within(dialog).findByText("Billing, as it was.", {}, WAIT);
@@ -237,7 +237,7 @@ describe("Report a problem in the document preview", () => {
         land = resolve;
       }),
     );
-    history.replaceState(null, "", `/library?known_as_of=${THEN}`);
+    history.replaceState(null, "", `/documents?known_as_of=${THEN}`);
     render(<Documents />);
     let dialog = await openPreview();
     // While the read is out.

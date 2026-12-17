@@ -779,7 +779,7 @@ grant on one can name a `user:`, `group:` or `agent:` principal, or `everyone` (
 request acting in the org), besides a person or a service account. People name a
 collection by its title, and the server derives its `col-…` name from it; the name stays
 its address for good. [Sharing knowledge](../architecture/sharing.md) describes the model
-and how a name is derived. People see a collection as a collection, in the Library, by its
+and how a name is derived. People see a collection as a collection, on the Documents page, by its
 title and its place there; the namespace that stores it is what grants, search scope, audit
 and erasure key on, and it never appears in the dashboard's namespace picker.
 

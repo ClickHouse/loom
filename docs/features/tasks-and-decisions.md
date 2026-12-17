@@ -512,7 +512,7 @@ the same two fields and the sentence when the realized outcome or `success` chan
 when you can read its namespace.
 
 In the dashboard, a decision's memory drawer reads `memory.backlinks` when it opens and lists the documents resting on
-it under **Documents resting on this (n)**, each opening in the Library, with `and n more` past the 20 it lists and a
+it under **Documents resting on this (n)**, each opening on the Documents page, with `and n more` past the 20 it lists and a
 `+` on the count at 1,000. **Copy key** copies `<namespace>/decision:<hex>`, the form a document's `decisions:`
 frontmatter takes for a decision in any namespace ([naming the decisions](living-documents.md#naming-the-decisions)).
 

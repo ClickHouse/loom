@@ -166,7 +166,7 @@ test("Memories with 100 rows: DOM nodes and long tasks within budget at 4x CPU",
 
 test("Library with 100 rows: DOM nodes and long tasks within budget at 4x CPU", async ({ page }) => {
   await installApi(page, { knowledgeRows: ROWS });
-  const m = await renderBudget(page, "/library", "Library", /^Runbook \d+: lane \d recovery$/, ROWS);
+  const m = await renderBudget(page, "/documents", "Documents", /^Runbook \d+: lane \d recovery$/, ROWS);
   expect(m.shown, "every row is in the DOM").toBe(ROWS);
   expect(
     m.nodes,
@@ -336,7 +336,7 @@ test("the shell issues no scrollTo on a fresh boot", async ({ page }) => {
 // The Library page asks for the eleven fields its rows read; the 24 kB content_preview no row renders stays on the server.
 test("the Library list asks for the fields its rows read and no content preview", async ({ page }) => {
   const calls = await installApi(page, { knowledgeRows: 12 });
-  await page.goto("/library", { waitUntil: "domcontentloaded" });
+  await page.goto("/documents", { waitUntil: "domcontentloaded" });
   await expect(page.getByText("Runbook 0: lane 0 recovery")).toBeVisible();
   await expect.poll(() => calls.knowledge.length).toBeGreaterThanOrEqual(1);
   const fields = stringArray(calls.knowledge[0].fields) ?? [];
@@ -473,10 +473,10 @@ test("Runs: typing and clearing the search stay under the INP budget at 4x with 
 test("Library: typing and clearing the search stay under the INP budget at 4x with 100 documents", async ({ page }) => {
   await installApi(page, { knowledgeRows: 100 });
   const cdp = await watchInteractions(page);
-  await page.goto("/library", { waitUntil: "domcontentloaded" });
+  await page.goto("/documents", { waitUntil: "domcontentloaded" });
   await expect(page.locator("main").getByText("Runbook 99: lane 4 recovery")).toBeVisible();
   await page.waitForTimeout(2000);
-  const box = page.getByLabel("Search library");
+  const box = page.getByLabel("Search documents");
   await worstInteraction(page, "type", () => typeInto(box, "lane 4"));
   await worstInteraction(page, "clear", () => box.fill(""));
   await cdp.detach();

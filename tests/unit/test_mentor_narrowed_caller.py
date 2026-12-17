@@ -99,7 +99,9 @@ _VALUES = {
         1,
         {"id_keyed_sets": 30, "top_prefix_sets": 30},
     ),
-    "count": _Told("writes_never_read", "43 writes", {"memory.set": 43}, 3, {}),
+    "count": _Told(
+        "writes_never_read", "43 writes", {"memory.set": 43}, 3, {"every_agent_reads": 0}
+    ),
     "repository_count": _Told(
         "code_index_unused",
         "1 indexed repo and 0 code.* calls",

@@ -149,7 +149,7 @@ const DATE_FIELD = "source_modified_at";
 /** What a job the dialog stops following does: it goes on, and a reload shows it (a
  *  replaced document shows its new revision). */
 function goesOn(sourceUri: string, replacing: boolean): string {
-  const shows = replacing ? "its new revision shows" : "it is in the Library";
+  const shows = replacing ? "its new revision shows" : "it is listed in Documents";
   return `${sourceUri} goes on extracting; ${shows} once it publishes and the list is reloaded`;
 }
 
@@ -384,7 +384,7 @@ export function AddDocumentDialog({
     if (entries.length === 0) {
       // What reading left out may be why: a folder that is itself hidden, say.
       const left = skips ? skipsLine(skips) : "";
-      setError(`The folder holds no files the Library could take.${left ? ` ${left}` : ""}`);
+      setError(`The folder holds no files that can be added.${left ? ` ${left}` : ""}`);
       return;
     }
     setError(null);
@@ -642,7 +642,7 @@ export function AddDocumentDialog({
       dateIgnored.current = (r.ignored_args ?? []).includes(DATE_FIELD);
       // Heads-up when this text duplicates an existing doc under a different source_uri.
       if (r.duplicate_of_uri && r.duplicate_of_uri !== uri) {
-        toast(`Same content already in your library as "${r.duplicate_of_uri}" — keeping both`, "info");
+        toast(`Same content already in your documents as "${r.duplicate_of_uri}" — keeping both`, "info");
       }
       finish(guard.expected_revision === 0 ? `Added ${uri}` : `Replaced ${uri}`);
       // The text is stored either way; what it could not track, link or serve is said as served.
@@ -901,7 +901,7 @@ export function AddDocumentDialog({
                   </Button>
                 )}
                 <p className="text-xs text-text-muted">
-                  The server reads the file{readable ? ` (${readable})` : ""}; its text shows in the Library once the
+                  The server reads the file{readable ? ` (${readable})` : ""}; its text shows in Documents once the
                   ingest publishes.
                 </p>
                 {verdict?.refusal && <Alert role="alert" state="danger" text={verdict.refusal} />}
@@ -955,8 +955,8 @@ export function AddDocumentDialog({
               disabled={busy !== null}
               label={
                 mode === "paste"
-                  ? "Title (shown in the Library list)"
-                  : "Title (optional — overrides filename in the Library list)"
+                  ? "Title (shown in the Documents list)"
+                  : "Title (optional — overrides filename in the Documents list)"
               }
               value={title}
               onChange={setTitle}
@@ -965,7 +965,7 @@ export function AddDocumentDialog({
             <TextAreaField
               id="add-doc-description"
               disabled={busy !== null}
-              label="Description (optional — one-line summary; improves retrieval and shows in the Library list)"
+              label="Description (optional — one-line summary; improves retrieval and shows in the Documents list)"
               value={description}
               onChange={setDescription}
               placeholder="What's in this document, in one or two sentences."

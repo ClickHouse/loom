@@ -17,7 +17,7 @@ export interface PlanePage {
 
 export const PLANE_PAGES: Record<string, PlanePage | null> = {
   claims: { view: "memories", page: "Memories" },
-  documents: { view: "knowledge", page: "Library" },
+  documents: { view: "knowledge", page: "Documents" },
   graph: { view: "graph", page: "Graph" },
   "code index": { view: "code", page: "Repositories" },
   tracker: { view: "code", page: "Repositories", arriveFocus: "trackers-heading" },
