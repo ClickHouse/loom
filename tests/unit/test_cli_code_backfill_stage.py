@@ -386,3 +386,40 @@ def test_a_backfill_whose_default_namespace_is_another_entry_s_writes_nothing(
         exits.append(str(e))
     assert writes == []
     assert len(exits) == 1 and "pass --namespace code-x" in exits[0]
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["retirement-fails", "run-resumed"])
+def test_a_full_backfill_keeps_the_abandoned_commits_until_one_run_reads_and_retires_all(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, resumed: bool
+) -> None:
+    """After a rewind new.py, a file only the abandoned commit had, is still live. A run of
+    100 files whose retirement of new.py fails, or a run that resumed past files an
+    earlier run read, exits 0 and keeps `abandoned_slice`. The rerun that reads every
+    file and retires new.py clears it."""
+    from server.code.app.index import ingest
+
+    paths = [f"f{i}.py" for i in range(100)]
+    store, _plan = _harness(monkeypatch, tmp_path, paths)
+    abandoned = f"{'e' * 40}..{'d' * 40}:3"
+    store.live = [*paths, "new.py"]
+    store.state.update({"git_head": "e" * 40, "abandoned_slice": abandoned})
+    if resumed:
+        store.state["backfill_cursor:index"] = "50"
+    _coverage(store, embeddable=0, embedded=0)
+    failing = [not resumed]
+
+    async def tombstone(
+        _repo: Any, _org: str, _ns: str, *, path: str, embedding_model: str
+    ) -> None:
+        if failing[0]:
+            raise TimeoutError("insert timed out")
+        store.live.remove(path)
+
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone)
+    assert _backfill() == 0
+    assert store.state["abandoned_slice"] == abandoned
+    assert ("new.py" in store.live) is not resumed
+    failing[0] = False
+    assert _backfill() == 0
+    assert "new.py" not in store.live
+    assert store.state["abandoned_slice"] == ""

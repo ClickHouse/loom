@@ -7934,7 +7934,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      commit, or a watermark reset), it adds that cursor to `abandoned_slice` before it
      clears or replaces it. N's prose discovery and `code.branch.diff` then read the index
      as unsettled until N's next pass at the head has read each path those commits left
-     a wrong row for again, or a full `loom code backfill` ran, and the row is cleared.
+     a wrong row for again, or one full `loom code backfill` run read every file at the
+     head and retired every file the head lacks without a failure, and the row is
+     cleared. A run that resumed or failed on a file keeps the row and says so.
      N-1 neither writes nor reads the row: it keeps such a cursor at the head, replaces it
      with the next commit's, and reads the index as settled once that commit lands, as
      before. After a rollback the row stays, unread, until N's next pass clears it.
