@@ -50,7 +50,9 @@ later reseal retires stays where the reseal no longer reaches. The conversation 
 copied once too, by `loom migrate` or that boot, into Postgres heads that ClickHouse's table
 then projects (`server/knowledge/app/threads_boot.py`). Service-account tokens and bots are
 copied whole, revoked and disabled ones too, since a revocation still reaches what their
-tokens made. ClickHouse-only reads and writes those tables in ClickHouse as before.
+tokens made. Namespace invitations are copied for as long as the ClickHouse TTL keeps them,
+a week past their expiry, so a user's erasure still finds the ones that user made.
+ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6551,7 +6553,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names nineteen steps:
+     the start runs them first. N names these twenty steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6569,7 +6571,8 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
-     Postgres, revoked and disabled ones too, `heads_copied:document_catalog` and
+     Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
+     the invitations the ClickHouse TTL still keeps, `heads_copied:document_catalog` and
      `heads_copied:document_uploaders`, the document catalog's and upload records' copies
      (rule 417), `queue_carried:memory_projection_failures`, which copies the active and
      abandoned projection failures (rule 423), and `queue_carried:memory_webhook_outbox`,
