@@ -648,7 +648,9 @@ sequenceDiagram
    Under this authority `memory.set` fetches its peer rows itself
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
    names one, and every pinned one)
-   and passes them to `check_on_commit`, so a later round can add to them. ClickHouse
+   and passes them to `check_on_commit`, so a later round can add to them;
+   `memory.bulk_set` and `memory.update` let `check_on_commit` read them the same way
+   (`_read_peers`). ClickHouse
    ranks the namespace's vectors; the rows of the peers in the writer's scope are then
    read from their heads (`pg_memory.heads_by_keys`), not from `loom.memory`, which
    trails them. The pinned peers outside that scope are ranked by a statement that

@@ -615,6 +615,41 @@ async def test_a_bulk_write_of_bytes_another_key_holds_is_judged_on_the_authorit
         )
 
 
+async def test_a_write_is_not_merged_into_bytes_a_key_was_rewritten_from(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A memory.set of the bytes a key held before a revision that answered at its commit
+    lands under its own key: the key holds them no more, whatever ClickHouse holds yet."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    value = f"the rewritten keeper's fact {uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns, "a", value))).status_code == 200
+    await _published(pg_conn, org)
+    assert (await call("memory.set", _set(ns, "a", "another fact"))).status_code == 200
+    out = await call("memory.set", _set(ns, "b", value))
+    assert out.status_code == 200, out.text
+    assert out.json()["conflict_verdict"] != "merge", out.text
+    assert int(out.json()["version"]) > 0, out.text
+
+
+async def test_a_revision_is_not_judged_a_restatement_of_a_rewritten_key(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A memory.update to the bytes another key held before a revision that answered at
+    its commit is no duplicate of that key: the verdict reads the key's head."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    value = f"the rewritten keeper's fact {uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns, "a", value))).status_code == 200
+    assert (await call("memory.set", _set(ns, "c", "a fact of its own"))).status_code == 200
+    await _published(pg_conn, org)
+    assert (await call("memory.set", _set(ns, "a", "another fact"))).status_code == 200
+    out = await call(
+        "memory.update", {"namespace": ns, "agent": "a", "memory_key": "c", "value": value}
+    )
+    assert out.status_code == 200, out.text
+    assert out.json()["conflict_verdict"] != "merge", out.text
+    assert out.json()["duplicate_of"] == "", out.text
+
+
 async def _older_builds_revisions(pg_conn: Any, org: str, ns: str) -> None:
     """The namespace's revisions as an older build also wrote them, into
     `loom.memory_revisions`, copied from their journal rows."""
