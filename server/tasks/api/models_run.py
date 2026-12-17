@@ -465,7 +465,7 @@ class RunReflection(BaseModel):
 
 
 # The most memories one close may report, and the most a run's row holds.
-MEMORIES_USED_MAX = 500
+MEMORIES_USED_MAX = 500  # not a setting: the wire bound of `memories_used` in the op's schema
 
 
 class RunCompleteInput(BaseModel):
