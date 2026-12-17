@@ -127,9 +127,9 @@ LABELS: dict[str, Text] = {
             "memory.get_by_id memory.health memory.history memory.link memory.list memory.move",
             "memory.record.write memory.set memory.set_aside memory.set_from_messages",
             "memory.update memory.update_by_id memory.verify memory_schema.register",
-            "namespace.audit requirement.record",
-            "namespace.browse namespace.guide_get namespace.guide_set namespace.validate",
-            "policy.check search.query working_memory.set loom_memory_delete loom_memory_get",
+            "namespace.audit namespace.browse namespace.guide_get namespace.guide_set",
+            "namespace.validate policy.check requirement.record search.query working_memory.set",
+            "loom_decision_record loom_memory_delete loom_memory_get",
             "loom_memory_set loom_memory_update loom_op loom_search",
         ),
         # An example value: a memory key that carries its project's name.

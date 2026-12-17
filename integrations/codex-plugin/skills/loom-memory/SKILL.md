@@ -1,8 +1,8 @@
 ---
 name: loom-memory
 description: >
-  Loom memory, not code. Use before you write to Loom, when the user states,
-  decides or corrects a fact, when a task ends, and to review or hold Loom memories.
+  Loom memory, not code. Use before you write to Loom or explain a decision, when a
+  fact is stated, decided or corrected, at task end, to review or hold memories.
 ---
 
 # loom-memory — write facts a future session can trust
@@ -16,8 +16,8 @@ Not this skill: a code question is `loom-code`; "is this already reported?",
 a duplicate or a bisect check is a direct `loom_search` call with nothing
 to read first; a Loom defect is `improve-loom-for-my-repo`.
 
-Ops are named by their dotted name (`memory.set` is the tool
-`loom_memory_set`); an op your tool list does not show runs through
+Ops are named by their dotted name (`decision.record` is the tool
+`loom_decision_record`); an op your tool list does not show runs through
 `loom_op {op, arguments}`.
 
 ## Durable or scratchpad?
@@ -25,6 +25,7 @@ Ops are named by their dotted name (`memory.set` is the tool
 | It is… | Write with | Not with |
 |---|---|---|
 | A choice between options (we picked X over Y because Z) | `decision.record` | `memory.set` |
+| A standing need, a claim to test, what was tried and its result | `requirement.record`, `hypothesis.record`, `experiment.record` | `memory.set` |
 | A fact still true next week (a constraint, owner, schedule, preference) | `memory.set`, one fact per call | working memory |
 | Your plan, open assumptions, a checklist for THIS task | `working_memory.set` — loaded by `context.pack`, never ranked or embedded | `memory.set` |
 | A transcript, email or thread the user pastes and says to remember | `memory.set_from_messages` — Loom extracts short-keyed facts | one giant `memory.set` |
@@ -58,22 +59,20 @@ you one.
 
 ## Development knowledge
 
-- A standing need with its reasons is a `requirement.record`; a claim to test,
-  with what would show it wrong, a `hypothesis.record`; what was tried, with its
-  result, an `experiment.record` whose `tests` give each hypothesis it tested an
-  `outcome` (`supports`, `refutes`, `inconclusive`).
-- An approach the team chose is a `decision.record`; an option never tried stays
-  in its `alternatives`.
+- A requirement carries its reasons; a hypothesis, what would show it wrong; an
+  experiment, its result and `tests`, one `{key, outcome}` per hypothesis it
+  tested (`supports`, `refutes`, `inconclusive`).
+- An approach the team chose is a decision; an untried option stays in its
+  `alternatives`.
 - When the team stops pursuing something that may still be right, set it aside
   instead of deleting it: `memory.set_aside` with a `reason` (`priority`,
   `constraint`, `scope`, `premise`, `other`) and a `note`, for `premise` the key
   of the row that changed. Refuted is only for evidence against a hypothesis.
-- Asked why something holds, and before you change or reverse a decision, read
+- Asked why something holds, and before you change a decision, read
   `memory.chain` on its key with `direction: "both"`: tell the user what rests on
   it and the evidence, and change it only on their answer. Never give a
-  suggestion (`suggested`) as a reason: nobody accepted it.
-- Each op's fields, and what refuted, set aside and the other labels mean:
-  "Development knowledge" in `reference.md`.
+  suggestion (`suggested`) as a reason; name one only as unaccepted.
+- Fields and labels: "Development knowledge" in `reference.md`.
 
 ## Shape
 

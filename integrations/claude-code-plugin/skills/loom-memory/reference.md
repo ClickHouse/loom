@@ -163,9 +163,10 @@ refuted and set aside shows the refuted label. For `(upstream changed: …)`, se
 `impact` what rests on it, and `both` each. It answers `nodes` (each row with its
 `kind_state`, `label`, `excerpt` and writer; a hypothesis's `assessments`), `edges` as
 one `sentence` each, newest first (`depends_on` reads "rests on", `derived_from` "comes
-from", `supersedes` "replaces"), and `not_shown`, the keys you cannot read, counted.
-`suggested` holds pending suggestions, apart from the path: nobody accepted them, so
-never give one as a reason. `cut: true` means the walk stopped before it read every edge.
+from", `supersedes` "replaces"), and `not_shown`, the keys reached that you cannot read
+or that hold no live row, counted. `suggested` holds pending suggestions, apart from the
+path: nobody accepted them, so never give one as a reason, and name one only as
+unaccepted. `cut: true` means the walk stopped before it read every edge.
 
 ## Changing a document someone else may change
 

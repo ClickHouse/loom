@@ -191,8 +191,8 @@ with `decision.record`, each rejected option with why, and a team choice the rep
 trunk refuses is recorded in the session's namespace. It also runs the `loom-kinds` cases,
 which grade its "Development knowledge" section: a benchmark that shows a hypothesis wrong
 is recorded with `experiment.record`, an approach dropped for cost is set aside rather
-than deleted, and `memory.chain` is read before a decision is reversed or explained, with
-no waiting suggestion given as a reason.
+than deleted, and `memory.chain` is read before a decision is reversed or explained,
+naming a waiting suggestion only as unaccepted, never as a reason.
 
 This grades each run from the tool trace, offline: the Loom MCP server is a mock
 (`evals/mocks/loom/`), so nothing is written. A case runs in the session a plugin user

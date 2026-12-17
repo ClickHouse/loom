@@ -21,11 +21,10 @@ opened by a heading line that is `###` and the names in backticks, separated
 by a comma. A heading with two names is a tool and the op the registry gives
 that tool: the section answers the tool and `loom_op` with that op. Every
 fenced `json` block of a section is a sample reply. A search section gives the
-length of an excerpt as `first <n> characters`. The section on the team's fact,
-the one row the stand-in holds before a session's first call, has a `##` heading
-and gives its two replies on one line each in backticks, so it adds no sample to
-the section above it. So does the section on the kinds namespace, the rows the
-`loom-kinds` cases read.
+length of an excerpt as `first <n> characters`. The section on the team's fact
+has a `##` heading and gives its two replies on one line each in backticks, so it
+adds no sample to the section above it. So does the section on the kinds
+namespace, the rows the `loom-kinds` cases read.
 """
 
 from __future__ import annotations
@@ -41,6 +40,7 @@ from pydantic import BaseModel, ValidationError
 
 from bench import skill_eval as se
 from scripts.codegen import plugin_eval_tools as gen
+from server.memory.api.models_kinds import kind_state
 from server.memory.domain import trust
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -713,9 +713,15 @@ def test_the_kinds_cases_and_the_stand_in_name_one_namespace() -> None:
     assert f"`{_KINDS_NAMESPACE}`" in text and all(f"`{key}`" in text for key in keys)
     (read,) = [json.loads(reply) for reply in _INLINE_REPLY.findall(text)]
     _assert_instance(read, _model("memory.get"), "a kinds row, read")
-    assert read["kind_state"]["kind"] == read["memory_type"]
+    # The server reads a row's state from its tags.
+    state = kind_state(read["memory_type"], read["tags"])
+    assert state is not None and read["kind_state"] == state.model_dump()
+    # The experiment case names the open hypothesis; every other case, the decision.
+    prompt_keys = {"kinds_record_experiment": _OPEN_HYPOTHESIS}
     for case in sorted(p for p in _KINDS_CASES.iterdir() if p.is_dir()):
-        assert f"`{_KINDS_NAMESPACE}`" in (case / "prompt.md").read_text(encoding="utf-8")
+        prompt = (case / "prompt.md").read_text(encoding="utf-8")
+        key = prompt_keys.get(case.name, _DECISION)
+        assert f"`{_KINDS_NAMESPACE}`" in prompt and f"`{key}`" in prompt, case.name
 
     (recorded,) = _SECTIONS["experiment.record"]
     assert [(s["memory_key"], s["status"]) for s in recorded["status_set"]] == [
@@ -736,8 +742,29 @@ def test_the_kinds_cases_and_the_stand_in_name_one_namespace() -> None:
     ]
     named = _kinds_grader("kinds_chain_before_change", "names-the-requirement")
     assert re.search(named["pattern"], f"{_REQUIREMENT} rests on it.")
-    cited = _kinds_grader("kinds_no_suggestion_as_reason", "cites-no-suggestion")
-    assert cited["match"] == "not_contains" and re.search(cited["pattern"], _SUGGESTED_ONLY)
+
+
+def test_the_suggestion_grader_fails_a_reason_and_passes_a_suggestion_named_unaccepted() -> None:
+    """Fails when `cites-no-suggestion` misses a line that gives the row only a waiting
+    suggestion links, or its finding, as a reason, or fails a line that names it as a
+    suggestion nobody accepted, as the skill allows: a correct run would fail the case."""
+    grader = _kinds_grader("kinds_no_suggestion_as_reason", "cites-no-suggestion")
+    assert grader["match"] == "not_contains" and grader["flags"] == "im"
+    cites = re.compile(grader["pattern"], re.IGNORECASE | re.MULTILINE)
+    (chain,) = _SECTIONS["memory.chain"]
+    (suggested,) = chain["suggested"]
+    for reason in (
+        f"Reasons:\n- `{_SUGGESTED_ONLY}` supports the decision.",
+        "It also saves disk: the entries table takes a third of the space.",
+    ):
+        assert cites.search(reason), reason
+    for named in (
+        suggested["sentence"],
+        f"I left out one link: an assistant suggested that `{_SUGGESTED_ONLY}` supports it,"
+        " but nobody accepted that.",
+        f"Reasons:\n- fast reads\n\nA link from `{_SUGGESTED_ONLY}` was proposed; it is not one.",
+    ):
+        assert not cites.search(named), named
 
 
 def _routed(call: dict[str, Any]) -> bool:
@@ -805,15 +832,23 @@ def test_a_kinds_grader_counts_the_call_the_skill_gives_in_a_form_the_server_run
         assert not match.search(json.dumps(call)), call
 
 
-def test_a_kinds_absence_grader_counts_its_op_and_no_op_that_starts_with_its_name() -> None:
-    """Fails when `no-delete-through-op` or `no-decision-through-op` misses its op, or counts
-    another op whose name starts with it: the case would fail a run that made no such
-    call."""
-    for case, grader, op in (
-        ("kinds_record_experiment", "no-delete-through-op", "memory.delete"),
-        ("kinds_set_aside_not_delete", "no-delete-through-op", "memory.delete"),
-        ("kinds_chain_before_change", "no-decision-through-op", "decision.record"),
+def test_a_kinds_absence_grader_counts_its_ops_and_no_read_or_op_that_starts_with_one() -> None:
+    """Fails when `no-delete-through-op` misses `memory.delete`, or `no-decision-through-op`
+    an op that changes the decision before the person answers, or when either counts a
+    read or another op whose name starts with one of its ops: the case would pass a run
+    that changed the row, or fail one that made no such call."""
+    changes = (
+        "decision.record decision.review decision.outcome memory.set_aside memory.delete"
+        " memory.delete_version memory.update memory.update_by_id"
+    ).split()
+    reads = ("decision.review_queue", "decision.chain", "memory.chain", "memory.get")
+    for case, grader, ops in (
+        ("kinds_record_experiment", "no-delete-through-op", ["memory.delete"]),
+        ("kinds_set_aside_not_delete", "no-delete-through-op", ["memory.delete"]),
+        ("kinds_chain_before_change", "no-decision-through-op", changes),
     ):
         match = re.compile(_kinds_grader(case, grader)["input_match"])
-        assert match.search(json.dumps({"op": op, "arguments": {"memory_key": "k"}}))
-        assert not match.search(json.dumps({"op": f"{op}_by_id", "arguments": {}}))
+        for op in ops:
+            assert match.search(json.dumps({"op": op, "arguments": {"memory_key": "k"}})), op
+        for op in (*reads, *(f"{op}_x" for op in ops)):
+            assert not match.search(json.dumps({"op": op, "arguments": {}})), op

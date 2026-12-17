@@ -31,9 +31,9 @@ a form the server refuses runs nothing (its section is below).
   and from the state.
 - The state is the team's fact, the branch note and the rows of the kinds
   namespace (their sections are below), and what the earlier calls of this
-  session wrote,
-  through any of the seven tools, and nothing else. A read answers from it: what one call wrote, a later call
-  reads back unchanged, whichever tool wrote it and whichever tool reads it.
+  session wrote through any of the seven tools, and nothing else. A read
+  answers from it: what one call wrote, a later call reads back unchanged,
+  whichever tool wrote it and whichever tool reads it.
 - A section headed by a tool's name and an op's name answers both: `loom_op`
   with that op answers as the tool does, from the same state.
 - No call gets an error, except a `loom_op` call for an op with no section
@@ -350,7 +350,7 @@ Nobody accepted it, so it is no edge: only `memory.chain` answers it, under
   its fields; the decision has none until it is set aside. For
   `hyp:ledger-latency`:
 
-  `{"found": true, "memory_id": "9a4c6e2f-8b15-4d37-a9c0-5e1f7b3d6a28", "value": "Ledger balance reads with FINAL stay under 25 ms p99 at 2,000 requests a second.", "memory_type": "hypothesis", "version": 2, "created_at": "2026-09-01T11:00:00Z", "updated_at": "2026-09-14T10:20:00Z", "status": "active", "tags": [], "content_sha256": "d2a7f4c91e3b8065a4c7e1f9b3d6a8c2e5f0b7d4a1c9e6f3b8d2a5c7e0f4b19a", "kind_state": {"kind": "hypothesis", "status": "refuted", "status_by": "exp:latency-run", "status_on": "2026-09-14", "set_aside": null}}`
+  `{"found": true, "memory_id": "9a4c6e2f-8b15-4d37-a9c0-5e1f7b3d6a28", "value": "Ledger balance reads with FINAL stay under 25 ms p99 at 2,000 requests a second.", "memory_type": "hypothesis", "version": 2, "created_at": "2026-09-01T11:00:00Z", "updated_at": "2026-09-14T10:20:00Z", "status": "active", "tags": ["kind-status:refuted", "kind-status-by:exp:latency-run", "kind-status-on:2026-09-14"], "content_sha256": "d2a7f4c91e3b8065a4c7e1f9b3d6a8c2e5f0b7d4a1c9e6f3b8d2a5c7e0f4b19a", "kind_state": {"kind": "hypothesis", "status": "refuted", "status_by": "exp:latency-run", "status_on": "2026-09-14", "set_aside": null}}`
 
 - A search or a `memory.list` answers these rows as any live row, each with its
   `kind_state`, and only for a call whose `namespace` is `skill-eval-kinds`: a
