@@ -45,7 +45,7 @@ from server.memory.api.models_temporal import (
 )
 from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.lock import refuses_retirement
-from server.memory.store import ReindexPosition, categories
+from server.memory.store import ReindexPosition, categories, operator_edges
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import kind_heads
@@ -674,8 +674,9 @@ def edge_row(
     input: MemoryLinkInput, from_key: str, to_key: str, relation: str, author: str
 ) -> dict[str, Any]:
     """The `loom.operator_edges` row a call's own fields make, declared now. A write of a
-    live `depends_on` or `derived_from` edge keeps the stored `declared_at` instead
-    (`upstream_settle.plan_link`, `kind_edges.link_structural`)."""
+    live `depends_on`, `derived_from` or evidence edge keeps the stored `declared_at`
+    instead (`upstream_settle.plan_link`, `kind_edges.link_structural`,
+    `handle_memory_link`), except a rerun's restated outcome (`experiment.record`)."""
     now = naive_utc_now()
     return {
         "org": input.org,
@@ -709,8 +710,9 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
     (`depends_on`, `derived_from`) and a re-affirm read the stored edges and the keys' rows
     first, to answer what the write settles (`upstream_settle`). An evidence edge
     (`supports`, `validates`, `refutes`, `tests`) written or removed sets the status of the
-    hypothesis it points at (`kind_status.recompute`), once every replica keeps it; an
-    outcome edge from an experiment whose readable rows are all planned is refused."""
+    hypothesis it points at (`kind_status.recompute`), once every replica keeps it, and a
+    re-link of a live one keeps its `declared_at`; an outcome edge from an experiment
+    whose readable rows are all planned is refused."""
     from server.memory.app import kind_status, upstream_settle
     from server.memory.app.kind_records import kinds_open
     from server.memory.domain.edge_relations import canonical_edge
@@ -765,6 +767,18 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
             await link_edge(written)
         # No evidence edge takes this path: a re-affirm of one is refused before any write.
         return plan.answer(out)
+    if evidence and not input.tombstone:
+        # A re-link of a live evidence edge keeps when it was declared, as a watched edge's
+        # does (`upstream_settle.plan_link`): the status dates an assessment by it, and the
+        # same edge again is no new evidence. Read sequentially: a lagging replica could
+        # miss the edge a retry repeats.
+        with own_write_reads():
+            stored = await operator_edges.edge_rows_out(
+                input.org, input.namespace, [from_key], relations=[relation]
+            )
+        for r in stored:
+            if r["to_key"] == to_key and r["tombstoned_at"] is None:
+                row["declared_at"] = r["declared_at"]
     await link_edge(row)
     if relation == "contradicts" and not input.tombstone and from_key != to_key:
         out.conflict_opened = await _open_conflict_for_edge(

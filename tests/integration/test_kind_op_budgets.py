@@ -55,8 +55,9 @@ ADDED = {
     ("hypothesis.record", "status"): RECOMPUTE,
     # The tests' one edge insert (the old outcome's removal with the new edge).
     ("experiment.record", "outcome"): 1 + RECOMPUTE,
-    # The kinds gate's fleet read and the planned check's read of the experiment's rows.
-    ("memory.link", "evidence"): 2 + RECOMPUTE,
+    # The kinds gate's fleet read, the planned check's read of the experiment's rows and
+    # the read of the stored edge, whose declaration a re-link keeps.
+    ("memory.link", "evidence"): 3 + RECOMPUTE,
     # The liveness hook's gate read and its read of the experiment's evidence edges; the
     # status mirror's refusal check also reads the anchors of the refusal rows the earlier
     # deletes left in the namespace.

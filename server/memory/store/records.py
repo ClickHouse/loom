@@ -22,12 +22,16 @@ from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.sql import _SEQUENTIAL
 
-# The active records of a schema.
-_ACTIVE = """org = {org:String}
+# The records of a schema, and its active ones.
+_OF_SCHEMA = """org = {org:String}
   AND namespace = {ns:String}
-  AND schema_name = {schema:String}
+  AND schema_name = {schema:String}"""
+_ACTIVE = (
+    _OF_SCHEMA
+    + """
   AND status = 'active'
   AND tombstoned_at IS NULL"""
+)
 
 # The FROM and WHERE every writer set below shares: each key's live rows of the kind whose
 # records are read, whose type is the schema's name.
@@ -134,19 +138,20 @@ _LIVE_WRITER_RECORD_AMONG = _live_writer_record(
 )
 
 
-# The key's newest active record; of one writer's records with `_OF_WRITER`.
-def _active_record_row(writer: str = "") -> str:
+# The key's newest record of those `records` selects; of one writer's with `_OF_WRITER`.
+def _record_row(records: str, writer: str = "") -> str:
     return f"""
 SELECT toString(record_id) AS rid, toString(memory_id) AS mid, record_json, created_at
 FROM loom.memory_records FINAL
-WHERE {_ACTIVE}
+WHERE {records}
   AND memory_key = {{key:String}}{writer}
 ORDER BY version DESC
 LIMIT 1"""
 
 
-_ACTIVE_RECORD_ROW = _active_record_row()
-_ACTIVE_RECORD_ROW_OF = _active_record_row(_OF_WRITER)
+_ACTIVE_RECORD_ROW = _record_row(_ACTIVE)
+_ACTIVE_RECORD_ROW_OF = _record_row(_ACTIVE, _OF_WRITER)
+_NEWEST_RECORD_ROW_OF = _record_row(_OF_SCHEMA, _OF_WRITER)
 
 # The newest active record of one schema of each named writer at its key: two writes of
 # one identity that race both close the older record and both insert, and `active_record`
@@ -482,6 +487,32 @@ async def active_record(
     ch = ch or _default_client()
     row = await ch.query_one(
         _ACTIVE_RECORD_ROW if identity is None else _ACTIVE_RECORD_ROW_OF,
+        params={
+            "org": org,
+            "ns": namespace,
+            "schema": schema_name,
+            "key": memory_key,
+            **_writer(identity),
+        },
+    )
+    if row is None:
+        return None
+    return ActiveRecord(row["rid"], row["mid"], row["record_json"], row["created_at"])
+
+
+async def newest_record(
+    org: str,
+    namespace: str,
+    schema_name: str,
+    memory_key: str,
+    *,
+    identity: tuple[str, str, str],
+    ch: _CHClient | None = None,
+) -> ActiveRecord | None:
+    """The writer `identity`'s newest record at the key, active or closed (as a delete of
+    its kind row leaves it), or None."""
+    row = await (ch or _default_client()).query_one(
+        _NEWEST_RECORD_ROW_OF,
         params={
             "org": org,
             "ns": namespace,

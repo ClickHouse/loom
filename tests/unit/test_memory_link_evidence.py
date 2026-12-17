@@ -2,7 +2,8 @@
 `contradicts` between two live memories opens a conflict, `refutes` opens none. An
 evidence edge recomputes the status of the hypothesis it points at, by its canonical
 `to_key`, or answers `status_deferred` while the kinds gate is closed; an outcome from an
-experiment whose readable rows are all planned is refused."""
+experiment whose readable rows are all planned is refused; a re-link of a live evidence
+edge keeps when it was declared, so it is no new assessment."""
 
 from __future__ import annotations
 
@@ -55,6 +56,9 @@ class _FakeCH:
     async def insert(self, table, rows, settings=None):
         assert table == "loom.operator_edges"
         self.rows.extend(rows)
+
+    async def query_all(self, sql, params=None):
+        return []  # no stored edge
 
 
 def _link(fake: _FakeCH, **kw: Any):
@@ -313,8 +317,8 @@ def test_temporal_order_verbs_canonicalize_to_precedes(raw: str, verb: str, flip
 
 
 class _Evidence:
-    """The kinds gate, the experiment rows the caller reads at `from_key`, and the keys
-    each recompute was asked for."""
+    """The kinds gate, the experiment rows the caller reads at `from_key`, the stored
+    edges, and the keys each recompute was asked for."""
 
     def __init__(self) -> None:
         self.open = True
@@ -322,12 +326,15 @@ class _Evidence:
         self.recomputed: list[list[str]] = []
         self.gate_reads = 0
         self.sequential: list[bool] = []  # each read of the source's rows, sequential
+        self.stored: list[dict[str, Any]] = []  # every edge row written, in order
+        self.edge_reads: list[bool] = []  # each read of the stored edges, sequential
 
 
 @pytest.fixture
 def evidence(monkeypatch: pytest.MonkeyPatch) -> _Evidence:
     from server.memory.api.models_kinds import StatusSet
     from server.memory.app import kind_records, kind_status, ops
+    from server.memory.store import operator_edges
 
     w = _Evidence()
 
@@ -357,9 +364,19 @@ def evidence(monkeypatch: pytest.MonkeyPatch) -> _Evidence:
             for k in keys
         ]
 
+    async def edge_rows_out(
+        org: str, ns: str, keys: list[str], *, relations: Any
+    ) -> list[dict[str, Any]]:
+        from server.core.ch import sequential_reads_active
+
+        w.edge_reads.append(sequential_reads_active())
+        rows = [r for r in w.stored if r["from_key"] in keys and r["relation"] in relations]
+        return operator_edges._newest(rows)
+
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
     monkeypatch.setattr(ops, "kind_heads", kind_heads)
     monkeypatch.setattr(kind_status, "recompute", recompute)
+    monkeypatch.setattr(operator_edges, "edge_rows_out", edge_rows_out)
     return w
 
 
@@ -397,6 +414,57 @@ def test_a_re_link_of_an_evidence_edge_recomputes(evidence: _Evidence) -> None:
     for _ in range(2):
         _link(fake, from_key="exp:a", to_key="hyp:x", relation="supports")
     assert len(fake.rows) == 2 and evidence.recomputed == [["hyp:x"], ["hyp:x"]]
+
+
+def test_a_re_link_of_a_live_evidence_edge_is_no_new_assessment(
+    evidence: _Evidence, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # E1 supports H on day 1 and E2 refutes H on day 2: H reads refuted by E2. Linking E1
+    # to H again on day 3 is no new evidence, so H still reads refuted by E2.
+    from datetime import datetime, timedelta
+
+    from server.memory.app import kind_status, ops
+    from server.memory.store import operator_edges
+    from tests.unit.kinds_rows import head
+
+    days = iter(datetime(2026, 12, d) for d in range(1, 10))
+    monkeypatch.setattr(ops, "naive_utc_now", lambda: next(days))
+    hyp = head("hypothesis", memory_key="hyp:x", memory_id="m-h")
+    exps = [head("experiment", memory_key=k, memory_id=k) for k in ("exp:1", "exp:2")]
+    read: list[tuple[str, str]] = []
+
+    async def recompute(org: str, ns: str, keys: list[str], *, actor: str) -> list[Any]:
+        # The status the real derivation gives from the stored live edges.
+        live = [r for r in operator_edges._newest(evidence.stored) if r["tombstoned_at"] is None]
+        edges = [operator_edges.as_edge(r) for r in live if r["to_key"] in keys]
+        win = kind_status._winners([hyp], edges, [hyp, *exps], [])[hyp.memory_id]
+        assert win is not None
+        read.append((win.key, win.outcome))
+        return []
+
+    monkeypatch.setattr(kind_status, "recompute", recompute)
+    fake = _FakeCH()
+    evidence.stored = fake.rows
+    for source, relation in (("exp:1", "supports"), ("exp:2", "refutes"), ("exp:1", "supports")):
+        _link(fake, from_key=source, to_key="hyp:x", relation=relation)
+    assert read == [("exp:1", "supported"), ("exp:2", "refuted"), ("exp:2", "refuted")]
+    first, _, again = fake.rows
+    assert again["declared_at"] == first["declared_at"] < again["created_at"]
+    assert again["created_at"] - first["created_at"] == timedelta(days=2)
+    # Read sequentially: a lagging replica could miss the edge a retry repeats.
+    assert evidence.edge_reads == [True, True, True]
+
+
+def test_a_relink_of_a_removed_evidence_edge_declares_it_again(evidence: _Evidence) -> None:
+    fake = _FakeCH()
+    evidence.stored = fake.rows
+    _link(fake, from_key="exp:a", to_key="hyp:x", relation="supports")
+    _link(fake, from_key="exp:a", to_key="hyp:x", relation="supports", tombstone=True)
+    _link(fake, from_key="exp:a", to_key="hyp:x", relation="supports")
+    first, removed, again = fake.rows
+    assert again["declared_at"] == again["created_at"] > first["declared_at"]
+    # A removal reads no stored edge.
+    assert removed["tombstoned_at"] is not None and len(evidence.edge_reads) == 2
 
 
 def test_a_reaffirm_of_an_evidence_edge_is_refused_before_any_write(

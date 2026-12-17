@@ -8736,12 +8736,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.delete_version": {"webhook": 130, "kinds": 2800, "webhook_kinds": 2850},
     # "evidence": a supports, validates, refutes or tests edge from any key, which adds the
     # kinds gate's fleet read, for an outcome relation the planned check's read of the
-    # source's rows, and one recompute of the target (26 statements on ClickHouse when it
-    # writes, 30 in all). Against a local server, timed over HTTP after 20 warm-up calls,
-    # 200 links of one experiment to another hypothesis each measured p50 449 ms and p99
-    # 690 ms, at a statement p99 of 40 ms. Priced as statements times the statement p99:
-    # 30 at 40 ms, 1,200 ms.
-    "memory.link": {"evidence": 1200},
+    # source's rows, the read of the stored edge whose declaration a re-link keeps, and one
+    # recompute of the target (26 statements on ClickHouse when it writes, 31 in all).
+    # Against a local server, timed over HTTP after 20 warm-up calls, 200 links of one
+    # experiment to another hypothesis each measured p50 445 ms and p99 481 ms, at a
+    # statement p99 of 37 ms; a run before the stored edge's read measured 40 ms. Priced as
+    # statements times the higher statement p99: 31 at 40 ms, 1,240 ms.
+    "memory.link": {"evidence": 1240},
     # "definition": the namespace's claim around a definition's strong read and writes.
     "memory.demote": {"definition": 150},
     "memory.evidence": {"audited": 200},
@@ -8809,6 +8810,22 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.set": {"kinds": 2950},
     "memory.clear": {"kinds": 3300},
     "namespace.rollback": {"kinds": 12700},
+    # "kinds" of these too, each over its base budget: a supersede, rejection, duplicate
+    # mark or its reversal, blacklist sweep, expiry or proposal accept of an experiment
+    # row, and a copy or snapshot restore of an experiment or hypothesis row, reach the
+    # liveness hook.
+    "conflicts.resolve": {"kinds": 3200},
+    "conflicts.bulk_accept": {"kinds": 7700},
+    "memory.reject": {"kinds": 2850},
+    "memory.outcome": {"kinds": 2900},
+    "memory.dedup_resolve": {"kinds": 3100},
+    "memory.proposal_decide": {"kinds": 3500},
+    "memory.copy_to": {"kinds": 3100},
+    "memory.cross_promote": {"kinds": 3100},
+    "memory.sweep_expired": {"kinds": 4700},
+    "blacklist.add": {"kinds": 2750},
+    "blacklist.sweep": {"kinds": 7700},
+    "namespace.restore": {"kinds": 5700},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},
     # "decision": a decision's verify, under its review lease (take and release): the fleet

@@ -42,7 +42,6 @@ from fastapi import HTTPException
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
-from server.core.hashing import sha256_value
 from server.core.naming import SENTINEL, named
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -77,6 +76,7 @@ from server.memory.app.upstream import RowRef
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.record_kinds import (
+    ASSESSMENT,
     EVIDENCE,
     EVIDENCE_RELATIONS,
     KINDS,
@@ -253,7 +253,9 @@ class RecordedKind(NamedTuple):
     watches_upstream: bool
     kind_state: KindState
     status_set: list[StatusSet]
-    # The fields of the writer's own record this call superseded; None for none.
+    # The fields of the record written, and of the writer's own record this call
+    # superseded (None for none).
+    record_fields: dict[str, Any]
     prior_fields: dict[str, Any] | None
 
 
@@ -336,8 +338,9 @@ async def record_kind(
         owned: tuple[str, ...] = STATUS_FAMILY
     else:
         owned = (STATUS,) if status_tags else ()
-    # This call sets its hypothesis's status below, after its record and edges.
-    with state_writer(owned), kind_status.caller_sets_status():
+    # This call sets its hypothesis's status below, after its record and edges; what the
+    # liveness hook sets meanwhile (an experiment that starts counting) is `heard`.
+    with state_writer(owned), kind_status.caller_sets_status() as heard:
         written = await handle_memory_set(
             MemorySetInput(
                 org=org,
@@ -432,7 +435,8 @@ async def record_kind(
             if keys
         ),
         kind_state=await _written_state(org, namespace, key, identity, spec.kind),
-        status_set=status_set,
+        status_set=kind_status.merged(heard, status_set),
+        record_fields=record._fields,
         prior_fields=record._prior_fields,
     )
 
@@ -686,23 +690,19 @@ def _reads_outcome(heads: Sequence[KindHead], key: str, experiment: str, relatio
     return True
 
 
-# The evidence entry of an `experiment.record` edge that names what it asserts.
-_ASSESSED: Final = "assessed-sha256:"
-
-
-def _assessed(fields: Mapping[str, Any]) -> str:
-    """The evidence entry naming the result and evidence an experiment's edge asserts: 16
-    hex of their SHA-256, never the text, which an edge has no user to erase it by."""
-    return _ASSESSED + sha256_value([fields["result"], fields["evidence_refs"]])[:16]
+# The evidence entry of an `experiment.record` edge that names the assessment it asserts:
+# this prefix and the record's assessment id (`record_kinds.ASSESSMENT`).
+_ASSESSED: Final = "assessed:"
 
 
 def _asserts_again(evidence: Sequence[str], assessed: str, rerun: bool) -> bool:
     """Whether a done experiment's live edge, whose evidence is `evidence`, is written
-    again as a new assessment: it asserts another result or evidence than this call's
-    (`assessed`), or, naming none (memory.link wrote it), the record this call superseded
-    held another (`rerun`)."""
+    again as a new assessment: it names another assessment than this call's record
+    (`assessed`), or, naming none (memory.link wrote it) or with no id on the record (a
+    schema registered by hand), the record this call superseded held another result or
+    evidence (`rerun`)."""
     stated = next((e for e in evidence if e.startswith(_ASSESSED)), None)
-    return rerun if stated is None else stated != assessed
+    return rerun if stated is None or not assessed else stated != assessed
 
 
 async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRecordOutput:
@@ -768,11 +768,12 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
         status_tags=[f"{STATUS}{input.status}"],
     )
     # A done experiment recorded again with a new result or new evidence ran again: each
-    # outcome it restates is a new assessment, declared now. Decided from what the live
-    # edge asserts, so a resend after a failed edge insert still restates; an edge that
-    # asserts nothing (memory.link wrote it) is compared with the record this call
-    # superseded.
-    assessed = _assessed(fields)
+    # outcome it restates is a new assessment, declared now. Decided from the assessment
+    # the live edge names, which the record keeps while its result and evidence do, so a
+    # resend after a failed edge insert still restates; an edge that names none
+    # (memory.link wrote it) is compared with the record this call superseded.
+    aid = done.record_fields.get(ASSESSMENT)
+    assessed = f"{_ASSESSED}{aid}" if aid else ""
     prior = done.prior_fields or {}
     before = (prior.get("result") or "", prior.get("evidence_refs") or "")
     after = (fields["result"], fields["evidence_refs"])
@@ -804,7 +805,7 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
                 to_key=t.key,
                 relation=rel,
                 explanation="",
-                evidence=["experiment.record", assessed],
+                evidence=["experiment.record", *([assessed] if assessed else [])],
                 confidence=1.0,
                 run_id=run_id,
                 tombstone=rel != want,
@@ -820,7 +821,13 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
         else []
     )
     return ExperimentRecordOutput(
-        **_answer(done) | {"status_set": status_set, "edges_written": len(written)},
+        # With what the liveness hook set during the row's write: an experiment that starts
+        # counting again, as after a delete, sets the hypotheses its standing edges reach.
+        **_answer(done)
+        | {
+            "status_set": kind_status.merged(done.status_set, status_set),
+            "edges_written": len(written),
+        },
         tests_missing=[k for k in tested if k not in readable],
         next=(
             f"experiment {done.memory_key} recorded. A supports or refutes outcome sets the "

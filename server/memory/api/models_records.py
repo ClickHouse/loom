@@ -170,8 +170,8 @@ class MemoryRecordWriteInput(BaseModel):
     user_id: IdentityName = "-"
     session_id: IdentityName = "-"
     # Field name → value and state; names outside the schema or missing required ones are 400,
-    # and a hypothesis record's stated_status, stated_at and stated_by 422: hypothesis.record
-    # sets them, and the record keeps its writer's.
+    # and a field the server sets 422: a hypothesis record's stated_status, stated_at and
+    # stated_by, which a write keeps, or an experiment's assessment_id.
     fields: dict[str, RecordFieldInput] = Field(fail_fast=True)
     # When the fact became true in the world; closes the superseded record's `valid_to`.
     valid_at: datetime | None = None
@@ -201,7 +201,9 @@ class MemoryRecordWriteOutput(BaseModel):
     superseded_record_id: str = ""
     # Field disagreements with the superseded record written to the conflicts table.
     conflicts: int = 0
-    # The fields of the record this write superseded, None for none: not on the wire.
+    # The fields of the record written, and of the record this write superseded (None for
+    # none): not on the wire.
+    _fields: dict[str, Any] = PrivateAttr(default_factory=dict)
     _prior_fields: dict[str, Any] | None = PrivateAttr(default=None)
 
 

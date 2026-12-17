@@ -19,7 +19,7 @@ import logging
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from datetime import datetime
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, Protocol
 
 from server.core import jobs, pg, pg_lease
 from server.core.ch import sequential_reads, set_query_tag
@@ -94,8 +94,21 @@ def counts_as_evidence(
     )
 
 
-# (org, namespace, experiment keys, *, hypotheses, actor) -> the hypothesis rows changed.
-ExperimentHook = Callable[..., Awaitable[int]]
+class ExperimentHook(Protocol):
+    """What hears one namespace's `KindChange`: its experiment keys, hypothesis keys and
+    actor."""
+
+    async def __call__(
+        self,
+        org: str,
+        namespace: str,
+        keys: Sequence[str],
+        *,
+        hypotheses: Sequence[str],
+        actor: str,
+    ) -> None: ...
+
+
 _experiment_hook: ExperimentHook | None = None
 
 
@@ -107,9 +120,9 @@ def on_experiment_liveness(hook: ExperimentHook) -> None:
 
 
 class KindChange(NamedTuple):
-    """The keys one namespace's writes changed the evidence of, and the `actor` of the
-    first row changed: a copy keeps its row's, so the hook takes the request's principal
-    and this only where none writes (a worker)."""
+    """The keys one namespace's writes changed the evidence of. `actor` is the first
+    changed row's, which a copy keeps from the row it copies: the hook writes as the
+    request's principal, and as `actor` only where none writes (a worker)."""
 
     experiments: list[str]
     hypotheses: list[str]

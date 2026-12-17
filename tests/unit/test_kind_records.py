@@ -5,8 +5,9 @@ tags dropped; the gate and a key of another type refused before any write; and a
 hypothesis's status recomputed when it was stated, or when the writer's row was not live
 and assessed before. An experiment's evidence edges: one insert for every change, a
 planned experiment refused an outcome, a tested key the caller cannot read reported
-missing, a restated edge a hypothesis does not read (a recompute failed) set again, and a
-rerun told by what the live edge asserts, so a resend after a failed insert restates it.
+missing, a restated edge a hypothesis does not read (a recompute failed) set again, a
+rerun told by the assessment the live edge names, so a resend after a failed insert
+restates it, and a status the row's own write set answered.
 The memory.set stub stores the tags `carry_state` gives over the head, so the
 state a write carries is what is checked."""
 
@@ -55,6 +56,8 @@ class _World:
         self.recompute_tags: list[str] | None = None  # the status tags a recompute writes
         self.head_reads: list[tuple[Any, bool]] = []  # each head read's identity, sequential
         self.prior_fields: dict[str, Any] | None = None  # the record the write superseded
+        # The assessment id the record write keeps or mints (`records._with_assessment`).
+        self.assessment = "a-80"
         self.held: list[dict[str, Any]] = []  # stored evidence edges out of the experiment
         self.unreadable: set[str] = set()  # tested keys the caller cannot read
         self.hypothesis_tags: dict[str, list[str]] = {}  # each tested key's row, by key
@@ -110,9 +113,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def record_write(inp: Any) -> Any:
         w.events.append("record")
         w.records.append(inp)
+        fields = {name: f.value for name, f in inp.fields.items()}
         return SimpleNamespace(
             record_id="rec-1",
             superseded_record_id="rec-0" if w.prior else "",
+            _fields=fields | ({"assessment_id": w.assessment} if w.assessment else {}),
             _prior_fields=w.prior_fields,
         )
 
@@ -214,26 +219,23 @@ def _experiment(**kw: Any) -> Any:
     return asyncio.run(kind_records.handle_experiment_record(ExperimentRecordInput(**body)))
 
 
-def _assessed(result: str = "p99 was 80 ms", refs: str = "") -> str:
-    return kind_records._assessed({"result": result, "evidence_refs": refs})
-
-
 def _held(
     to_key: str,
     relation: str,
     *,
     tombstoned: bool = False,
-    result: str = "p99 was 80 ms",
+    assessed: str = "a-80",
     linked: bool = False,
 ) -> dict[str, Any]:
     """A stored edge out of the experiment, written by an experiment.record call whose
-    result was `result`, or with `linked` by memory.link, which asserts none."""
+    record's assessment id was `assessed`, or with `linked` by memory.link, which names
+    none."""
     at = datetime(2026, 1, 1)
     return {
         "from_key": EXP,
         "to_key": to_key,
         "relation": relation,
-        "evidence": [] if linked else ["experiment.record", _assessed(result)],
+        "evidence": [] if linked else ["experiment.record", f"assessed:{assessed}"],
         "created_at": at,
         "declared_at": at,
         "tombstoned_at": at if tombstoned else None,
@@ -441,8 +443,8 @@ def test_an_experiment_row_holds_its_status_and_writes_its_evidence(world: _Worl
     assert values["status"] == "done" and values["evidence_refs"] == "run-7"
     assert values["tests"] == '[{"key": "hyp:a", "outcome": "refutes"}]'
     assert _edges(world.edges) == [("hyp:a", "refutes", False)]
-    # The edge names what it asserts, as a digest: no text of the call.
-    assert world.edges[0]["evidence"] == ["experiment.record", _assessed(refs="run-7")]
+    # The edge names the record's assessment id: no text of the call.
+    assert world.edges[0]["evidence"] == ["experiment.record", "assessed:a-80"]
     assert world.recomputed == [["hyp:a"]]
     assert out.edges_written == 1 and out.tests_missing == []
 
@@ -545,6 +547,7 @@ def test_a_rerun_with_a_new_result_reasserts_its_outcome(world: _World) -> None:
     world.held = [_held("hyp:a", "refutes")]
     world.prior = True
     world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    world.assessment = "a-95"
     out = _experiment(result="p99 was 95 ms", tests=[{"key": "hyp:a", "outcome": "refutes"}])
     assert _edges(world.edges) == [("hyp:a", "refutes", False)]
     assert world.edges[0]["declared_at"] > world.held[0]["declared_at"]
@@ -552,6 +555,7 @@ def test_a_rerun_with_a_new_result_reasserts_its_outcome(world: _World) -> None:
     # New evidence behind the same result is a rerun too.
     world.edges.clear()
     world.prior_fields = {"status": "done", "result": "p99 was 95 ms", "evidence_refs": ""}
+    world.assessment = "a-95-run-8"
     _experiment(
         result="p99 was 95 ms",
         evidence_refs=["run-8"],
@@ -568,6 +572,7 @@ def test_a_rerun_resent_after_a_failed_insert_writes_its_edge(world: _World) -> 
     world.prior = True
     world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
     world.link_fails = True
+    world.assessment = "a-95"
     rerun = {"result": "p99 was 95 ms", "tests": [{"key": "hyp:a", "outcome": "refutes"}]}
     with pytest.raises(RuntimeError):
         _experiment(**rerun)
@@ -576,10 +581,10 @@ def test_a_rerun_resent_after_a_failed_insert_writes_its_edge(world: _World) -> 
     world.link_calls.clear()
     out = _experiment(**rerun)
     assert [_edges(call) for call in world.link_calls] == [[("hyp:a", "refutes", False)]]
-    assert world.edges[0]["evidence"] == ["experiment.record", _assessed("p99 was 95 ms")]
+    assert world.edges[0]["evidence"] == ["experiment.record", "assessed:a-95"]
     assert world.recomputed == [["hyp:a"]] and out.edges_written == 1
     # Once the edge asserts it, the same body writes nothing.
-    world.held = [_held("hyp:a", "refutes", result="p99 was 95 ms")]
+    world.held = [_held("hyp:a", "refutes", assessed="a-95")]
     world.hypothesis_tags = {"hyp:a": ["kind-status:refuted", f"kind-status-by:{EXP}"]}
     world.link_calls.clear()
     assert _experiment(**rerun).edges_written == 0 and world.link_calls == []
@@ -594,6 +599,69 @@ def test_an_edge_memory_link_wrote_is_restated_on_a_changed_record(world: _World
     tests = [{"key": "hyp:a", "outcome": "refutes"}]
     assert _experiment(tests=tests).edges_written == 0 and world.link_calls == []
     assert _experiment(result="p99 was 95 ms", tests=tests).edges_written == 1
+
+
+def test_a_record_with_no_assessment_id_compares_with_the_record_it_superseded(
+    world: _World,
+) -> None:
+    # A schema registered by hand without the field: the edges name no assessment.
+    world.assessment = ""
+    world.held = [_held("hyp:a", "refutes")]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:refuted", f"kind-status-by:{EXP}"]}
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    tests = [{"key": "hyp:a", "outcome": "refutes"}]
+    assert _experiment(tests=tests).edges_written == 0
+    assert _experiment(result="p99 was 95 ms", tests=tests).edges_written == 1
+    assert world.edges[0]["evidence"] == ["experiment.record"]
+
+
+def test_a_status_the_rows_write_set_is_answered(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # E was deleted, so H reopened, and its refutes edge stands. Recording E again makes
+    # it count: the liveness hook, inside the row's write, sets H refuted by E. The edge
+    # stands and H reads it by the time the op looks, yet the call set H's status.
+    import server.memory.app.kind_status as kind_status
+    import server.memory.app.write as write
+
+    def status_set(status: str) -> StatusSet:
+        return StatusSet(
+            memory_key="hyp:a",
+            memory_id="m-h",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            status=status,
+            status_by=EXP,
+            status_on="2026-12-16",
+        )
+
+    async def after_experiments(
+        org: str, ns: str, keys: Any, *, hypotheses: Any, actor: str
+    ) -> list[StatusSet]:
+        return [status_set("refuted")]
+
+    stored = write.handle_memory_set
+
+    async def memory_set(inp: Any) -> Any:
+        out = await stored(inp)
+        await kind_status._heard("o", "n", [EXP], hypotheses=[], actor="agent:a")
+        return out
+
+    monkeypatch.setattr(kind_status, "after_experiments", after_experiments)
+    monkeypatch.setattr(write, "handle_memory_set", memory_set)
+    world.held = [_held("hyp:a", "refutes")]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:refuted", f"kind-status-by:{EXP}"]}
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    out = _experiment(tests=[{"key": "hyp:a", "outcome": "refutes"}])
+    assert world.link_calls == [] and world.recomputed == []
+    assert out.status_set == [status_set("refuted")]
+    # A row the op sets again after the hook is answered once, with the op's status.
+    assert kind_status.merged([status_set("refuted")], [status_set("supported")]) == [
+        status_set("supported")
+    ]
 
 
 def test_a_changed_outcome_tombstones_and_writes_in_one_insert(world: _World) -> None:

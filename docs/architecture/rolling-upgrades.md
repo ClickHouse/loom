@@ -8151,9 +8151,16 @@ those tables in ClickHouse as before.
      `supports`, `validates` or `refutes` link from an experiment whose readable rows are
      all `planned` (422 `planned_has_outcome`), which N-1 writes; N reads an outcome edge
      from a planned experiment as assessing nothing until it is recorded done, so the edge
-     N-1 wrote sets no status early. `memory.link`'s answer gains `status_set` and
-     `status_deferred`, each left out when empty or false, so a link that writes no evidence
-     edge answers N-1's JSON. **Rollback**: the status tags and the edges stay, and N-1
+     N-1 wrote sets no status early. N's `memory.link` of a live evidence edge keeps its
+     `declared_at`, which N-1's sets to the time of the link, so N dates the assessment of
+     an edge N-1 linked again at that link. N adds an optional `assessment_id` field to the
+     `experiment` record schema of a namespace when it records an experiment there, and
+     names it on the outcome edges it writes; an N-1 `memory.record.write` under that
+     schema writes a record without it, so N's next `experiment.record` of that experiment
+     restates each outcome it names as a new assessment. `memory.link`'s answer gains
+     `status_set` and `status_deferred`, each left out when empty or false, so a link that
+     writes no evidence edge answers N-1's JSON. **Rollback**: the status tags and the edges
+     stay, and N-1
      serves the status the tags hold until N runs again. The erasure step erases no table;
      the hypothesis versions it writes hold an experiment key in a tag and no text. The
      mixed-version gate does not check this rule.

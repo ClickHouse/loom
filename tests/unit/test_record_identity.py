@@ -1,5 +1,7 @@
 """Derived record identity: canonicalisation per field kind,
-a stable key, parity with the stored record, and no repair of missing identity."""
+a stable key, parity with the stored record, and no repair of missing identity. A kind's
+record is its writer's own, restated whole, and an experiment record keeps its assessment
+id while its result and evidence do."""
 
 from __future__ import annotations
 
@@ -360,6 +362,73 @@ def test_memory_record_write_refuses_a_hypothesis_records_stated_status(named: s
     # Another schema's field of that name is the caller's.
     out = _kind_write("incident", "agent-a", {named: "2099-01-01"}, ch, [named])
     assert out.record_id and named in ch.inserts[0][1][0]["record_json"]
+
+
+EXP_FIELDS = ["name", "tried", "result", "evidence_refs", "assessment_id"]
+EXP_RECORD = {"name": "x", "tried": "replay", "result": "p99 80 ms"}
+
+
+@pytest.mark.parametrize(
+    ("fields", "kept"),
+    [
+        # Another field changed: the same assessment.
+        ({**EXP_RECORD, "tried": "replay at 2,000 rps"}, True),
+        # Another result, or new evidence behind it: a new assessment.
+        ({**EXP_RECORD, "result": "p99 95 ms"}, False),
+        ({**EXP_RECORD, "evidence_refs": "run-8"}, False),
+    ],
+)
+def test_an_experiment_record_keeps_its_assessment_while_its_result_does(
+    fields: dict[str, Any], kept: bool
+) -> None:
+    ch = _KindCH({("agent-a", "-", "-"): {**EXP_RECORD, "assessment_id": "a-1"}})
+    out = _kind_write("experiment", "agent-a", fields, ch, EXP_FIELDS)
+    aid = json.loads(ch.inserts[0][1][0]["record_json"])["assessment_id"]
+    # A new one is opaque: no function of the text, which only the record holds.
+    assert aid == "a-1" if kept else len(aid) == 32
+    assert out._fields["assessment_id"] == aid
+    assert {r["field_name"]: r["value_string"] for r in ch.inserts[1][1]}["assessment_id"] == aid
+
+
+def test_an_experiment_record_with_no_assessment_before_gets_a_new_one() -> None:
+    for held in ({}, {("agent-a", "-", "-"): EXP_RECORD}):
+        out = _kind_write("experiment", "agent-a", EXP_RECORD, _KindCH(held), EXP_FIELDS)
+        assert len(out._fields["assessment_id"]) == 32
+    # A schema registered by hand without the field holds none.
+    ch = _KindCH({})
+    _kind_write("experiment", "agent-a", EXP_RECORD, ch, EXP_FIELDS[:-1])
+    assert "assessment_id" not in json.loads(ch.inserts[0][1][0]["record_json"])
+
+
+class _ClosedCH(_KindCH):
+    """Holds each writer's record closed, as a delete of its kind row leaves it."""
+
+    async def query_one(self, sql, params=None):
+        return None if "status = 'active'" in sql else await super().query_one(sql, params)
+
+
+def test_a_deleted_experiments_closed_record_keeps_its_assessment() -> None:
+    # Recorded again with the same result after a delete: the edges standing from before
+    # name the closed record's assessment, which the new record keeps.
+    held = {("agent-a", "-", "-"): {**EXP_RECORD, "assessment_id": "a-1"}}
+    out = _kind_write("experiment", "agent-a", EXP_RECORD, _ClosedCH(held), EXP_FIELDS)
+    assert out.superseded_record_id == "" and out._fields["assessment_id"] == "a-1"
+    changed = {**EXP_RECORD, "result": "p99 95 ms"}
+    out = _kind_write("experiment", "agent-a", changed, _ClosedCH(held), EXP_FIELDS)
+    assert out._fields["assessment_id"] != "a-1"
+
+
+def test_memory_record_write_refuses_an_experiments_assessment_id() -> None:
+    from server.core.errors import ValidationError
+
+    ch = _KindCH({})
+    with pytest.raises(ValidationError) as e:
+        _kind_write("experiment", "agent-a", {**EXP_RECORD, "assessment_id": "a-1"}, ch, EXP_FIELDS)
+    assert (e.value.extra["reason"], e.value.extra["field"]) == (
+        "field_not_allowed",
+        "assessment_id",
+    )
+    assert ch.inserts == []
 
 
 def test_a_decision_record_still_supersedes_key_wide() -> None:

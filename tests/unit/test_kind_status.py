@@ -423,8 +423,11 @@ def after(monkeypatch: pytest.MonkeyPatch) -> _After:
 
 
 def _after(keys: list[str], hypotheses: tuple[str, ...] = ()) -> int:
-    return asyncio.run(
-        kind_status.after_experiments("o", "n", keys, actor="agent:a", hypotheses=hypotheses)
+    """How many status sets `after_experiments` answers."""
+    return len(
+        asyncio.run(
+            kind_status.after_experiments("o", "n", keys, actor="agent:a", hypotheses=hypotheses)
+        )
     )
 
 

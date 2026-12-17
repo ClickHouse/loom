@@ -899,7 +899,9 @@ A hypothesis reads `open` until something assesses it. Its writer states `open`,
 `supported` or `refuted` with `status`, and the `supports`, `validates` or `refutes` links
 into the key from experiment rows that are done assess it too. The status a read serves in
 `kind_state` is the latest of these assessments: `status_by` is `writer` for a stated
-status, or the experiment's key. An experiment assesses a hypothesis row only when every
+status, or the experiment's key. A link dates its assessment by when it was first
+written: the same live link written again with `memory.link` keeps that time, so it
+assesses nothing anew. An experiment assesses a hypothesis row only when every
 reader of that row can read the experiment, so a team experiment never sets a user's or a
 session's hypothesis. Every write that changes the evidence sets the status again: an
 `experiment.record`, a `memory.link` that writes or removes a `supports`, `validates`,
@@ -926,9 +928,11 @@ removes the experiment's other evidence link to that hypothesis in the same inse
 hypothesis the call leaves out keeps its links. An outcome recorded again with the same
 result writes nothing; a `done` experiment recorded again with a new `result` or
 `evidence_refs` ran again, so each outcome it names is a new assessment, dated now. Each
-link the record writes names in its `evidence`, beside `experiment.record`, a digest of the
-result and `evidence_refs` it asserts (`assessed-sha256:` and 16 hex digits), so the same
-call sent again after its links failed to land still writes them. A
+link the record writes names in its `evidence`, beside `experiment.record`, the record's
+`assessment_id` after `assessed:`. The server sets that opaque id and keeps it while
+`result` and `evidence_refs` stay the same, so the same call sent again after its links
+failed to land still writes them, and a link holds no text of the result.
+`memory.record.write` under the `experiment` schema refuses `assessment_id`. A
 `planned` experiment takes only `inconclusive`, and is refused over a live `supports`,
 `validates` or `refutes` link of its own (422 `planned_has_outcome`): remove that link
 first with `memory.link(tombstone=true)`, or record the experiment `done`. `memory.link`

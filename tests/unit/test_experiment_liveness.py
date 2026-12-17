@@ -8,7 +8,8 @@ page it tombstones, and a copy or a snapshot restore hears its rows as new; a se
 set hears its landed rows when a follow-up then fails, and memory.delete_version's copy
 above its tombstone is heard on ClickHouse. A status write, a set-aside or a retype that
 changes no evidence calls nothing, a failing hook leaves the write, the hook writes as the
-request's principal and prices the call by its `kinds` shape, and the erasure step
+request's principal, prices the call by its `kinds` shape and keeps what it set for the
+answer of a caller that sets its hypothesis's status itself, and the erasure step
 recomputes the erased user's experiments, namespace by namespace, raising a failure of the
 moment once each ran."""
 
@@ -51,11 +52,10 @@ def heard(monkeypatch: pytest.MonkeyPatch) -> _Heard:
 
     async def hook(
         org: str, namespace: str, keys: list[str], *, hypotheses: list[str], actor: str
-    ) -> int:
+    ) -> None:
         w.calls.append((namespace, actor, list(keys), list(hypotheses)))
         if w.fails:
             raise RuntimeError("ClickHouse is down")
-        return 0
 
     async def inserted(rows: list[dict[str, Any]], *, on_inserted: Any = None, **_k: Any) -> None:
         if w.refuses:
@@ -222,9 +222,9 @@ def test_the_hook_writes_as_the_requests_principal(monkeypatch: pytest.MonkeyPat
 
     async def after_experiments(
         org: str, ns: str, keys: Any, *, hypotheses: Any, actor: str
-    ) -> int:
+    ) -> list[Any]:
         seen.append(actor)
-        return 0
+        return []
 
     monkeypatch.setattr(kind_status, "after_experiments", after_experiments)
     for principal, expected in (("user:maya", "user:maya"), ("", "agent:a")):
@@ -346,6 +346,39 @@ def test_a_record_op_or_a_move_leaves_its_hypothesis_to_itself(heard: _Heard) ->
     assert heard.calls == [("n", "agent:a", [EXP], [])]
     _set([_over(fact, memory_type="hypothesis")], [None])
     assert heard.calls[-1] == ("n", "agent:a", [], [HYP])
+
+
+def test_inside_a_callers_write_the_hooks_status_sets_are_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_kinds import StatusSet
+
+    written = StatusSet(
+        memory_key=HYP,
+        memory_id="m-h",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        status="refuted",
+        status_by=EXP,
+        status_on="2026-12-16",
+    )
+
+    async def after_experiments(
+        org: str, ns: str, keys: Any, *, hypotheses: Any, actor: str
+    ) -> list[StatusSet]:
+        return [written]
+
+    monkeypatch.setattr(kind_status, "after_experiments", after_experiments)
+
+    def hear() -> None:
+        asyncio.run(kind_status._heard("o", "n", [EXP], hypotheses=[], actor="agent:a"))
+
+    hear()  # no caller answers it
+    with kind_status.caller_sets_status() as kept:
+        hear()
+    # The record op answers it beside the statuses it sets itself.
+    assert kept == [written]
 
 
 def test_bulk_set_passes_new_hypothesis_rows_once_per_batch(heard: _Heard) -> None:
@@ -732,13 +765,13 @@ def _erasure_step(
         assert (org, user_id) == ("o", "alice")
         return [("a", ["exp:1", "exp:2"]), ("b", ["exp:3"]), ("c", ["exp:4"])]
 
-    async def after_experiments(org: str, ns: str, keys: list[str], *, actor: str) -> int:
+    async def after_experiments(org: str, ns: str, keys: list[str], *, actor: str) -> list[Any]:
         # Its status versions do not wait for the erasure the step runs in.
         assert refusals._own_erasure.get() == ("user_id", "alice")
         recomputed.append((ns, keys, actor))
         if ns in fails:
             raise fails[ns]
-        return len(keys)
+        return [object() for _ in keys]  # one status set a key
 
     monkeypatch.setattr(kind_status, "experiment_keys_of_user", keys_of_user)
     monkeypatch.setattr(kind_status, "after_experiments", after_experiments)

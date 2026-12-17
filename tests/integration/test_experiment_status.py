@@ -2,9 +2,10 @@
 
 `experiment.record` sets the status of each hypothesis it supports or refutes, naming
 the experiment, and its writer reads it at once; a later experiment's assessment wins. A
-`refutes` link sets it only from an experiment, and one from a planned experiment counts
-once the experiment is recorded done. Deleting, clearing, retiring or retyping the
-experiment opens the hypothesis again; moving it keeps the status under the new key, and a
+`refutes` link sets it only from an experiment, the same link again assesses nothing anew,
+and one from a planned experiment counts once the experiment is recorded done. Deleting,
+clearing, retiring or retyping the experiment opens the hypothesis again, and recording a
+deleted one again answers the status it sets; moving it keeps the status under the new key, and a
 moved refuted hypothesis stays refuted. Erasing the experiment's writer opens it again.
 Another writer's row of the key, a row `newest_wins` retired, a restored row and a copy in
 another namespace read the evidence of their namespace. A team experiment never labels a
@@ -165,6 +166,20 @@ async def test_a_refutes_link_from_an_experiment_sets_refuted(ns: _Caller) -> No
     assert await ns.state() == ("refuted", EXP)
 
 
+async def test_linking_an_evidence_edge_again_is_no_new_assessment(ns: _Caller) -> None:
+    await ns.hypothesis()
+    later = "exp:latency-rerun"
+    await ns.experiment()
+    await ns.experiment(later, name="latency rerun")
+    await ns.call("memory.link", from_key=EXP, to_key=HYP, relation="supports")
+    await ns.call("memory.link", from_key=later, to_key=HYP, relation="refutes")
+    assert await ns.state() == ("refuted", later)
+    # The same link again, as a retried client sends it: no new evidence.
+    out = await ns.call("memory.link", from_key=EXP, to_key=HYP, relation="supports")
+    assert "status_set" not in out
+    assert await ns.state() == ("refuted", later)
+
+
 async def test_an_outcome_edge_from_a_planned_experiment_counts_once_it_is_done(
     ns: _Caller,
 ) -> None:
@@ -218,6 +233,23 @@ async def test_deleting_the_experiment_reopens_the_hypothesis(ns: _Caller) -> No
     await _refuted(ns)
     await ns.call("memory.delete", memory_key=EXP)
     assert await ns.state() == ("open", "")
+
+
+async def test_recording_a_deleted_experiment_again_answers_the_status_it_sets(
+    ns: _Caller,
+) -> None:
+    tests = [{"key": HYP, "outcome": "refutes"}]
+    await _refuted(ns, result="p99 80 ms")
+    await ns.call("memory.delete", memory_key=EXP)
+    assert await ns.state() == ("open", "")
+    # The same result under new conditions (the delete refuses the deleted text): its edge
+    # stands, so it writes none, and the experiment counts again.
+    out = await ns.experiment(tests=tests, result="p99 80 ms", conditions="staging")
+    assert out["edges_written"] == 0
+    assert [(s["memory_key"], s["status"], s["status_by"]) for s in out["status_set"]] == [
+        (HYP, "refuted", EXP)
+    ]
+    assert await ns.state() == ("refuted", EXP)
 
 
 async def test_clearing_the_experiments_writer_reopens_the_hypothesis(ns: _Caller) -> None:

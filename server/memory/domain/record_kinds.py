@@ -119,6 +119,12 @@ PLANNED_HAS_OUTCOME: Final = (
 # A hypothesis record's stated status, when and by whom: only `hypothesis.record` writes
 # them, at the server's time and as the caller's actor from its token (`writer_actor`).
 STATED_FIELDS: Final = ("stated_status", "stated_at", "stated_by")
+# An experiment record's assessment id: an opaque id the server sets, new whenever the
+# result or the evidence references change. The evidence edges `experiment.record` writes
+# name it, never the text, which an edge has no user to erase it by.
+ASSESSMENT: Final = "assessment_id"
+# The experiment record fields an assessment id stands for.
+ASSESSED_FIELDS: Final = ("result", "evidence_refs")
 # not a setting: the longest key a record op derives from a name, after its prefix
 SLUG_CHARS: Final = 64
 
@@ -165,6 +171,10 @@ SCHEMA_FIELDS: Final[Mapping[str, list[dict[str, Any]]]] = {
             "tests", "The hypotheses it tests, each with its outcome, as JSON [{key, outcome}]."
         ),
         _field("evidence_refs", "Links, run ids or file paths behind the result, one a line."),
+        _field(
+            ASSESSMENT,
+            "Set by the server: an opaque id, new whenever result or evidence_refs changes.",
+        ),
     ],
 }
 
