@@ -799,7 +799,9 @@ async def test_the_worker_reads_the_trusts_once_a_period_and_only_its_process_ex
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         if "loom.mirror_deliveries" in sql:
             return [{"org": "acme"}]
-        assert "FROM loom.namespaces" in sql and "active" in sql and args[0] == ["acme"]
+        assert "FROM loom.namespaces" in sql and args[0] == ["acme"]
+        # The head rows are the live, machine-tagged ones the statement counts.
+        assert "AND (active AND EXISTS" in sql and "starts_with(mark, 'machine:')" in sql
         return head
 
     monkeypatch.setattr(pg_machines, "agent_trusts", agent_trusts)
