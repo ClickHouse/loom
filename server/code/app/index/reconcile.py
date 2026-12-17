@@ -219,7 +219,12 @@ async def find_stale_paths(
 
     await asyncio.gather(*(_one(c, p) for c, p in ordered))
     dropped = set(res.dropped)
-    res.stale = sorted(stale - dropped)
+    # A path the tree already retired is not also handed out as stale: the diff walk
+    # still grouped the blobless rows (only blob rows are judged away), and a clean
+    # diff reports the deletion as a change — yet the heal cannot reindex a file the
+    # head no longer holds, and the owed record and the batch's prefix bookkeeping
+    # would count the path twice. The tree's absence retires it, once.
+    res.stale = sorted(stale - dropped - set(res.gone))
     res.gone = sorted({*res.gone, *dropped})
     res.took_ms = int((time.monotonic() - started) * 1000)
     return res
