@@ -293,6 +293,27 @@ describe("Sidebar admin drawer", () => {
     }
   });
 
+  // Fails when the badges wait on the health read, which feeds none of them.
+  it("draws the badges while the health read has not answered", async () => {
+    sessionStorage.clear();
+    invalidateShared("health");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    vi.mocked(countReview).mockResolvedValueOnce({ total: 2, open_conflicts: 1, proposals: 0 });
+    try {
+      seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+      useStore.setState({ view: "admin:health" });
+      render(<Sidebar />);
+      await painted();
+      await waitFor(() => expect(useStore.getState().adminBadges?.conflicts).toBe(1));
+    } finally {
+      vi.unstubAllGlobals();
+      invalidateShared("health");
+    }
+  });
+
   it("an admin claim polls even when list_mine failed", async () => {
     seed({ ...viewer, roles: ["ADMIN"] }, null);
     render(<Sidebar />);

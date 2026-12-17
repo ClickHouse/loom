@@ -1229,12 +1229,12 @@ def served(monkeypatch):
             for a in links.get(h["mid"], [])
         ]
 
-    async def served_heads(org, keys, *, scope):
+    async def served_heads(org, idents, *, scope):
         scopes.append(scope)
         return [
             h
             for h in heads
-            if (h["namespace"], h["memory_key"]) in set(keys)
+            if tuple(h[c] for c in IDENT) in set(idents)
             and row_in_read_scope(scope, h["user_id"], h["session_id"])
         ]
 

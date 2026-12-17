@@ -2543,6 +2543,69 @@ def test_a_set_aside_reaches_only_team_rows_and_the_callers_own(
     assert [r["changed"] for r in own.json()["rows"]] == [True], own.text
 
 
+def test_a_chain_through_another_users_row_counts_it_and_names_nothing(
+    control_plane_url, mint_test_token
+) -> None:
+    """memory.chain from user u-b's row, which rests on user u-a's row, which rests on
+    another of u-b's: a token pinned to u-b gets its seed alone, the u-a row counted in
+    `not_shown` and neither its key nor its text, and the row past it never walked. u-a's
+    row as the seed answers as a key no one wrote. A writer of the whole namespace reads
+    all three, so the count is not vacuous."""
+    org, tag = unique_org("leak-chain"), uuid.uuid4().hex[:6]
+    ns = f"chain-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    seed, theirs, past = f"plan:{tag}", f"note:canary-{tag}", f"note:past-{tag}"
+    unknown, canary = f"note:never-{tag}", _canary()
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
+    for key, user, value in (
+        (seed, "u-b", "the rollout plan"),
+        (theirs, "u-a", f"{canary} what u-a keeps"),
+        (past, "u-b", "the step past it"),
+    ):
+        body = {**ident, "user_id": user, "memory_key": key, "value": value}
+        wrote = _post(control_plane_url, admin, "memory.set", body)
+        assert wrote.status_code == 200, wrote.text
+    for a, b in ((seed, theirs), (theirs, past)):
+        body = {**ident, "from_key": a, "to_key": b, "relation": "depends_on"}
+        linked = _post(control_plane_url, admin, "memory.link", body)
+        assert linked.status_code == 200, linked.text
+
+    def chain(token: str, key: str) -> httpx.Response:
+        return _post(control_plane_url, token, "memory.chain", {**ident, "memory_key": key})
+
+    whole = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="lead")
+    # Under the Postgres authority a row is read once its write is published.
+    wait_until(
+        lambda: (
+            {n["memory_key"] for n in chain(whole, seed).json()["nodes"]} == {seed, theirs, past}
+        ),
+        max_wait=15,
+        description="the whole chain to be read",
+    )
+    pinned = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["writer"],
+        subject="u-b",
+        is_service_account=False,
+        read_scope="own_user",
+        read_user_id="u-b",
+    )
+    narrowed = chain(pinned, seed)
+    assert narrowed.status_code == 200, narrowed.text
+    answer = narrowed.json()
+    assert [n["memory_key"] for n in answer["nodes"]] == [seed]
+    assert (answer["not_shown"], answer["edges"]) == (1, [])
+    for leaked in (theirs, canary, past):
+        assert leaked not in narrowed.text
+
+    hidden, absent = chain(pinned, theirs), chain(pinned, unknown)
+    assert (hidden.status_code, absent.status_code) == (404, 404), hidden.text
+    assert hidden.json()["detail"]["code"] == "NOT_FOUND", hidden.text
+    assert _missing(hidden, theirs) == _missing(absent, unknown)
+    assert canary not in hidden.text
+
+
 def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:
     """A refusal's status and body with the id it names and its request id blanked: what
     two answers for two ids must share when neither confirms the id exists."""
@@ -4073,6 +4136,7 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
                         "reason": "no memory holds this key",
                         "code": "not_found",
                         "memory_id": "",
+                        "self_accepted": False,
                         "citation_check": None,
                     }
                 ],
@@ -13538,7 +13602,7 @@ async def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
         assert got.status_code == 403, (named, got.text[:500])
         detail = got.json()["detail"]
         assert detail["code"] == "AUTH_INSUFFICIENT", got.text[:500]
-        assert detail["message"] == f"Previewing an erasure needs admin on {r}.", detail
+        assert detail["message"] == f"Previewing an erasure needs admin on '{r}'.", detail
         for secret in ("Interview", interview, planning, '"documents"'):
             assert secret not in got.text, (named, got.text[:500])
     got = preview(boss, ["*"])
@@ -13730,3 +13794,125 @@ async def test_words_kept_out_answer_only_the_admins_of_their_namespace(
     assert nonce not in r.text and entry_id not in r.text, r.text[:300]
     again = _post(control_plane_url, ada, "erasure.suppressions_list", {"org": org, "namespace": a})
     assert [e["entry_id"] for e in again.json()["entries"]] == [entry_id], again.text[:300]
+
+
+def test_an_org_admin_administers_its_orgs_standard_namespaces_and_no_other(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """An org admin signed in as itself, its claim naming only its own namespace, reads a
+    standard namespace of its org it holds no grant on and lists its grants (the positive
+    control). On a restricted namespace of its org it is refused as a writer of the org is,
+    and so are its third-party client session on the standard namespace and another org's
+    admin on both. No refusal holds a canary or says the namespace is restricted."""
+    nonce = _canary()
+    tag = uuid.uuid4().hex[:6]
+    org, other = unique_org("leak-oa"), unique_org("leak-ob")
+    team, vault = f"team-{tag}", f"vault-{tag}"
+    vera = f"vera-{tag}@example.com"
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(ch_client, org, vault, vera)
+
+    def person(org_: str, namespaces: list[str], roles: list[str], name: str, **kw: Any) -> str:
+        return mint_test_token(
+            org=org_,
+            namespaces=namespaces,
+            roles=roles,
+            subject=name if "@" in name else f"{name}-{tag}@example.com",
+            is_service_account=False,
+            **kw,
+        )
+
+    def read(token: str, namespace: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "agent": "a", "memory_key": "plan"}
+        return _post(control_plane_url, token, "memory.get", body)
+
+    writer = person(org, [team], ["writer"], "wren")
+    for token, ns in ((writer, team), (person(org, [vault], ["admin", "writer"], vera), vault)):
+        body = {"org": org, "namespace": ns, "agent": "a", "memory_key": "plan"}
+        r = _post(control_plane_url, token, "memory.set", {**body, "value": f"{ns} {nonce}"})
+        assert r.status_code == 200, r.text[:300]
+
+    own = [f"ann-{tag}"]
+    dashboard = {"session_id": f"dash-{tag}", "first_party": True}
+    admin = person(org, own, ["org_admin"], "ann", **dashboard)
+    got = read(admin, team)
+    assert got.status_code == 200 and nonce in got.text, got.text[:300]
+    grants = _post(control_plane_url, admin, "grants.list", {"org": org, "namespace": team})
+    assert grants.status_code == 200, grants.text[:300]
+
+    session = person(org, own, ["org_admin"], "ann", session_id=f"client-{tag}")
+    other_admin = person(other, own, ["org_admin"], "ben", **dashboard)
+    writer_on_vault = read(person(org, [team], ["writer"], "wren"), vault)
+    for who, token, ns in (
+        ("org admin on the restricted namespace", admin, vault),
+        ("third-party session", session, team),
+        ("other org's admin", other_admin, team),
+        ("other org's admin on the restricted namespace", other_admin, vault),
+    ):
+        r = read(token, ns)
+        assert r.status_code in (403, 404), f"{who}: {r.status_code} {r.text[:300]}"
+        assert nonce not in r.text and "restricted" not in r.text.lower(), f"{who}: {r.text[:300]}"
+    assert read(admin, vault).status_code == writer_on_vault.status_code
+
+
+def test_an_org_admins_org_wide_audit_leaves_out_a_repository_it_cannot_read(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """An org admin's own reach admits no repository, so `audit.list` over the whole org
+    answers an org admin signed in as itself the rows of a standard namespace of its org
+    and none of a repository that members join by approval. A platform admin, who reads
+    every repository, is answered both (the positive control)."""
+    from server.code.app.index import repo_registry
+    from server.code.store.index import CodeRepo
+
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("leak-orepo")
+    team, code_ns = f"team-{tag}", f"code-closed-{tag}"
+    standard, closed = _canary(), _canary()
+
+    async def register() -> None:
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=code_ns,
+            repo=f"acme/closed-{tag}",
+            branch="main",
+            classification="standard",
+            join_policy="approval",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="leakage-suite",
+        )
+
+    _in_process.run(register)
+    try:
+        ch_client.insert(
+            "loom.audit_log",
+            [
+                ["leakage.check", org, ns, "leakage-suite", json.dumps({"note": note}), tag]
+                for ns, note in ((team, standard), (code_ns, closed))
+            ],
+            column_names=["event_type", "org", "namespace", "actor", "subject", "request_id"],
+        )
+        dashboard = {"session_id": f"dash-{tag}", "first_party": True}
+
+        def listed(role: str, name: str) -> str:
+            token = mint_test_token(
+                org=org,
+                namespaces=[f"{name}-{tag}"],
+                roles=[role],
+                subject=f"{name}-{tag}@example.com",
+                is_service_account=False,
+                **dashboard,
+            )
+            r = _post(control_plane_url, token, "audit.list", {"org": org, "limit": 100})
+            assert r.status_code == 200, r.text[:300]
+            return r.text
+
+        everything = listed("platform_admin", "pat")
+        assert standard in everything and closed in everything, everything[:300]
+        org_admin = listed("org_admin", "ann")
+        assert standard in org_admin, org_admin[:300]
+        assert closed not in org_admin and code_ns not in org_admin, org_admin[:300]
+    finally:
+        _in_process.run(lambda: CodeRepo().deactivate_code_repo(org, code_ns))

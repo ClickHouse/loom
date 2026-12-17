@@ -1484,15 +1484,16 @@ describe("Skills", () => {
     });
     render(<Skills />);
     expect(await screen.findByText("No skills yet")).toBeInTheDocument();
-    const line = "This server runs without sign-in, so skills saved here stay drafts.";
+    const line =
+      "This server runs without sign-in, so a skill saved here stays a draft until an administrator publishes it with a token.";
     expect(screen.getByText(new RegExp(`${line.replace(/\./g, "\\.")}$`))).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "New skill" }));
     const dialog = await screen.findByRole("dialog", { name: "New skill" });
     expect(within(dialog).getByText(line)).toBeInTheDocument();
-    expect(within(dialog).queryByText(/other than you publishes this draft/)).toBeNull();
+    expect(within(dialog).queryByText(/It is served once an administrator/)).toBeNull();
   });
 
-  const WAITS = "Waits for an administrator other than its author, signed in as a person.";
+  const WAITS = "Waits for an administrator, signed in as a person, to publish it.";
   /** The cell of the State row. */
   const stateCell = () => screen.getByText("State", { selector: "dt" }).nextElementSibling as HTMLElement;
 
@@ -1529,6 +1530,26 @@ describe("Skills", () => {
       expect(within(decision).queryByRole("button", { name: "Members…" })).toBeNull();
       cleanup();
     }
+  });
+
+  // Fails if a draft sent back still reads as waiting, or if the line keeps from its author
+  // a publish the server answered they may make.
+  it("prints the waiting line only for the draft that waits, in the server's terms", async () => {
+    at("/skills?skill=ns/deploy-notes");
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished", self_publish: true });
+    render(<Skills />);
+    await screen.findByRole("region", { name: "Decision" });
+    expect(within(stateCell()).getByText("Waits to be published. You can publish it.")).toBeVisible();
+    cleanup();
+    vi.mocked(getLatestSkill).mockResolvedValue({
+      ...DRAFT,
+      state: "unpublished",
+      revision_state: "rejected",
+      open_draft: null,
+    });
+    render(<Skills />);
+    await screen.findByText("State", { selector: "dt" });
+    expect(within(stateCell()).queryByText(/^Waits/)).toBeNull();
   });
 
   /** `count` published skills of the header's namespace, named by their place from `from`. */

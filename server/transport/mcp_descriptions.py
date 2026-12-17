@@ -263,9 +263,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
-        "Copy a private memory to scope=shared so other agents in the same "
-        "namespace can see it. Call on 'share this with the team' / 'make "
-        "this visible to other bots'. A definition: promote its namespace-wide "
+        "Copy a private memory into the namespace's shared layer, which "
+        "memory.search reads with scope=shared (the default private scope "
+        "already reads every agent's rows). Call on 'share this with the "
+        "team'. A definition: promote its namespace-wide "
         "row (agent='-') with approved_sha256 set to the content_sha256 "
         "memory.get served."
     ),
@@ -1075,6 +1076,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "links it to each hypothesis it tests with supports, refutes or inconclusive; a "
         "supports or refutes outcome sets the hypothesis's status, naming this experiment."
     ),
+    "memory.chain": (
+        "Read the typed path behind a memory (why: what it rests on and the evidence "
+        "for and against it) or in front of it (impact: what rests on it), up to 4 "
+        "edges, with each row's kind, status and label. Suggestions come apart and "
+        "are never reasons."
+    ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
         "semantic search over past decisions (optionally within a category), "
@@ -1117,8 +1124,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on a completed run they also count as positive evidence. A PROCEDURE "
         "key in memories_used also records a run in that procedure's ledger "
         "(ok = the run's outcome), so following a procedure and reporting it "
-        "here is what lets it evolve. loom fills "
-        "in what the run wrote and recalled from the run_id itself. Add a "
+        "here is what lets it evolve. loom fills in what the run wrote from "
+        "the run_id itself, and what it recalled only where the search trace "
+        "log is on. A second call keeps your first close's status and credits "
+        "only memories that close did not report, as used. Add a "
         "`reflection` (what_worked / what_failed / assumptions / lessons / "
         "improvements) for PROCESS learning: it is stored apart from facts "
         "and never surfaces in a plain memory search — ask for it with "

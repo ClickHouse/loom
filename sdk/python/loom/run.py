@@ -309,7 +309,7 @@ class AmbientRun:
                 status="failed" if failed else "completed",
                 outcome="negative" if failed else "none",
                 duration_ms=int((time.perf_counter() - self._t0) * 1000) if self._t0 else 0,
-                metadata={"closed_by": "sdk_close", "calls": self.calls},
+                metadata={"calls": self.calls},
             )
         except Exception:  # noqa: BLE001 — never masks the caller's exit
             self.completed = None
@@ -544,9 +544,11 @@ class RunClient:
         omitted keeps the stored one. `checks`, `commits` and `pr_number` = the
         checks the run ran, the commits it made and the pull request it opened,
         as `progress` takes them. Returns {run_id, status, duration_ms,
-        used_applied, evidence_applied, undelivered, memories_written,
-        recalled, observations, reflection_key, checks_recorded,
-        commits_recorded}."""
+        already_closed, used_applied, evidence_applied, undelivered,
+        memories_written, recalled, observations, reflection_key,
+        checks_recorded, commits_recorded}; `already_closed` means your
+        earlier close stands: this one credited only the memories it did not
+        report."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -613,8 +615,8 @@ class RunClient:
         return RunScope(self, **begin_kwargs)
 
     async def get(self, run_id: str) -> dict[str, Any]:
-        """Replay one run: the row plus live derivations (recalled keys,
-        memories written, observations, turns, cost_usd, elapsed_seconds and
+        """Replay one run: the row, its `memories_written` read live, plus live
+        derivations (recalled keys, observations, turns, cost_usd, elapsed_seconds and
         the `over_budget` list), its live `state` (`state`, `reason`,
         `state_since`, `doing`, `waiting` and the reported repository fields;
         null for a run that reports none) and `own`, whether the run is the
@@ -867,8 +869,9 @@ class RunClient:
     ) -> dict[str, Any]:
         """Runs in `order_by` order (newest first by default).
 
-        `memory_activity="with"` keeps only runs that relied on or wrote a
-        memory or went off the record, `"without"` only the others;
+        `memory_activity="with"` keeps active runs, whose lists their close
+        writes, and runs that relied on or wrote a memory or went off the
+        record, `"without"` only the others;
         `grade="ungraded"` the closed runs still owed a verdict (`"graded"`,
         `"pass"`, `"fail"` also work).
         `q` matches the goal, run id or agent, in any case; `offset` skips at

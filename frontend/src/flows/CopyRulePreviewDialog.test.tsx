@@ -236,7 +236,7 @@ describe("CopyRulePreviewDialog", () => {
     ).toBeInTheDocument();
     expect(
       within(box).getByText(
-        "An administrator of team other than the rule's owner accepts or rejects each one in the review queue.",
+        "An administrator of team accepts or rejects each one in the review queue: one other than the rule's owner where team requires independent review.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("members")).toBeNull();
@@ -443,12 +443,12 @@ describe("CopyRulePreviewDialog", () => {
       new ApiError({
         status: 403,
         code: "AUTH_INSUFFICIENT",
-        message: "the caller cannot read acme/ops, the source of copy rule 'runbooks'",
+        message: "the caller cannot read 'acme/ops', the source of copy rule 'runbooks'",
       }),
     );
     open();
     const box = await dialog();
-    expect(await within(box).findByRole("alert")).toHaveTextContent(/the caller cannot read acme\/ops/);
+    expect(await within(box).findByRole("alert")).toHaveTextContent(/the caller cannot read 'acme\/ops'/);
     expect(within(box).queryByText("Nothing new to propose.")).toBeNull();
     expect(within(box).queryByRole("table")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Propose/ })).toBeNull();
@@ -787,10 +787,10 @@ describe("CopyRulePreviewDialog: consent", () => {
 
     // A refused preview shows the server's reason; the button stays, off, beside Preview again.
     vi.mocked(runCopyRule).mockRejectedValue(
-      new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "the caller cannot read acme/ops" }),
+      new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "the caller cannot read 'acme/ops'" }),
     );
     consent();
-    expect(await within(await dialog()).findByRole("alert")).toHaveTextContent(/the caller cannot read acme\/ops/);
+    expect(await within(await dialog()).findByRole("alert")).toHaveTextContent(/the caller cannot read 'acme\/ops'/);
     expect(await scheduleButton()).toBeDisabled();
     expect(screen.getByRole("button", { name: "Preview again" })).toBeInTheDocument();
     // No form under a preview that did not answer.

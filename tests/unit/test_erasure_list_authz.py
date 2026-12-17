@@ -128,6 +128,28 @@ async def test_an_org_admin_does_not_see_restricted_namespaces_it_cannot_read(mo
 
 
 @pytest.mark.asyncio
+async def test_an_org_admin_reading_by_its_reach_lists_no_saga_of_a_repository_it_cannot_read(
+    monkeypatch,
+):
+    """Its reach covers no repository, so the namespace, session and speaker sagas of a
+    repository it cannot read are left out as a hidden restricted namespace's are; an
+    unread registry lists nothing. The repositories are read once for the request."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+
+    repositories = AsyncMock(return_value=["code-closed"])
+    monkeypatch.setattr(ctx, "repositories_hidden", repositories)
+    own = _auth("ops", ("ops",), (Role.ORG_ADMIN,))
+    ch = await _list(monkeypatch, own, hidden=["vault"])
+    assert ch.params["hidden"] == ["code-closed", "vault"]
+    assert ch.params["sp_hidden"] == ["code-closed", "vault"]
+    repositories.return_value = ["*"]
+    ch = await _list(monkeypatch, own, hidden=["vault"])
+    assert ch.sql == ""  # no read
+
+
+@pytest.mark.asyncio
 async def test_a_scoped_token_never_gets_the_org_wide_view(monkeypatch):
     scoped = AuthInfo(
         subject="sa:bot",

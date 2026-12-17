@@ -192,10 +192,9 @@ def test_the_config_rows_meaning_names_the_commands_whose_server_the_file_never_
 def test_the_sdk_rows_default_is_what_the_sdk_falls_back_to(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from loom.agent import _credentials
     from loom.credentials import StoredLogin
     from loom.machine import MachineLogin
-    from loom.transport import TOKEN_FILE
+    from loom.transport import TOKEN_FILE, resolve_credential
 
     home = empty_home(monkeypatch, tmp_path)
     monkeypatch.setenv("LOOM_CLIENT_ID", "bot-1")
@@ -204,7 +203,7 @@ def test_the_sdk_rows_default_is_what_the_sdk_falls_back_to(
     saved.write_text("SAVED\n")
     order: list[str] = []
     for _ in range(4):
-        _, key, auth = _credentials(None, None, None)
+        _, key, auth, _ = resolve_credential(None, None, None)
         if isinstance(auth, MachineLogin):
             order.append("LOOM_CLIENT_ID")
             monkeypatch.delenv("LOOM_CLIENT_ID")

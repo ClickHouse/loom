@@ -1133,8 +1133,9 @@ class MemoryClient:
 
         `proposed=True` stores the fact as a proposal (`status: "proposed"`):
         not served by default, served to a read that passes `include_proposed`,
-        live once a human administrator who is not its proposer accepts it
-        (`memory.proposal_decide`); a key that holds an accepted fact raises a
+        live once a human administrator accepts it (`memory.proposal_decide`):
+        its proposer only from the dashboard, the CLI or an SDK, where the
+        namespace's `review_policy` is `off`; a key that holds an accepted fact raises a
         `LoomError` with code `KEY_HOLDS_FACT` (409). `citations` go only with
         `proposed` (422 otherwise), at most 10, each `{"ref": {"key": <a
         knowledge hit's source_uri>, "version": <its revision>}, "quote": "<the
@@ -2782,7 +2783,7 @@ class MemoryClient:
         explain: bool | None = None,
         **extra: Any,
     ) -> MemorySearchResult:
-        """Search this agent's memory: ranked hits over the searchable types
+        """Search the namespace's memories: ranked hits over the searchable types
         (`semantic`, `procedural`, `preference`; episodic and profile rows are
         not embedded), each with cosine `distance` and `similarity`.
 
