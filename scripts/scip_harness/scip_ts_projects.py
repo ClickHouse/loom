@@ -324,7 +324,7 @@ def _glob_to_regex(pattern: str, guarded: bool = False) -> re.Pattern[str]:
     drop the extension. `guarded` is TypeScript's include resolution: a
     wildcard never names a dot-prefixed or node_modules segment, while
     `exclude` matching does reach those files."""
-    pattern = posix_path(pattern)
+    pattern = _normalize_literal_path(pattern)
     if pattern in ("", ".", "**", "**/*"):
         # `posix_path` strips a `./` prefix, so `./` arrives empty: it, a
         # bare `.` and the wildcard `**/*` all name the config's whole tree.
@@ -364,6 +364,29 @@ def _glob_to_regex(pattern: str, guarded: bool = False) -> re.Pattern[str]:
         out.append(re.escape(pattern[i]))
         i += 1
     return re.compile("".join(out) + "$")
+
+
+def _normalize_literal_path(path: str) -> str:
+    """Resolve the literal path segments of a pattern before matching it, as
+    path resolution does: an include entry such as `src/../pkg/**/*.ts` names
+    `pkg/**/*.ts`. A `..` after a wildcard stays literal, since that segment's
+    match is unknown here, and a trailing slash stays so a directory entry
+    keeps naming its whole subtree."""
+    path = posix_path(path)
+    trailing = path.endswith("/")
+    absolute = path.startswith("/")
+    out: list[str] = []
+    for part in path.split("/"):
+        if part in ("", "."):
+            continue
+        if part == ".." and out and out[-1] != ".." and not _GLOB_CHARS.search(out[-1]):
+            out.pop()
+            continue
+        out.append(part)
+    normalized = ("/" if absolute else "") + "/".join(out)
+    if trailing and normalized and not normalized.endswith("/"):
+        normalized += "/"
+    return normalized
 
 
 def _matchers(data: dict[str, Any], key: str) -> list[re.Pattern[str]]:
@@ -601,17 +624,19 @@ def _discover(
         for entry in entries
         if entry
     ]
+    base = posix_path(os.path.relpath(root.parent, checkout))
+    prefix = "" if base in ("", ".") else base + "/"
     for directory in _tsconfig_dirs(tracked, checkout):
-        if directory == ".":
-            continue
         # `include` and `exclude` resolve from the config's own directory.
         rel = posix_path(os.path.relpath(checkout / directory, root.parent))
+        if rel in ("", ".") or rel.startswith(".."):
+            continue
         under = files.get(directory, []) if files is not None else _tree_files(checkout, directory)
-        if (
-            rel.startswith("..")
-            or _excludes(excluded, reached, rel, under)
-            or not _reaches(reached, rel, under)
-        ):
+        if prefix:
+            # Tracked paths are checkout-relative; the patterns are relative
+            # to the config's directory, as `rel` already is.
+            under = [name[len(prefix) :] for name in under if name.startswith(prefix)]
+        if _excludes(excluded, reached, rel, under) or not _reaches(reached, rel, under):
             continue
         add(directory)
     for directory in _workspace_package_dirs(checkout):
@@ -1071,7 +1096,7 @@ def _default_exclude(config: Path) -> list[str]:
             continue
         base, entry = declared
         if entry.startswith(_CONFIG_DIR_EXACT):
-            entry = posix_path(entry[len(_CONFIG_DIR_EXACT) :].lstrip("/"))
+            entry = posix_path(os.path.normpath(entry[len(_CONFIG_DIR_EXACT) :].lstrip("/")))
         elif base != config:
             entry = posix_path(
                 os.path.normpath(
@@ -1079,7 +1104,7 @@ def _default_exclude(config: Path) -> list[str]:
                 )
             )
         else:
-            entry = posix_path(entry)
+            entry = posix_path(os.path.normpath(entry))
         if entry and entry not in out:
             out.append(entry)
     return out

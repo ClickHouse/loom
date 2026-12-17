@@ -2416,3 +2416,85 @@ def test_filter_reads_base_only_for_config_names(tmp_path: Path) -> None:
     assert run("fixtures/rows.json") == []
     # an explicit member config keeps its BASE content whatever it is named
     assert run("app/build.json") == ["app/build.json", "other"]
+
+
+def test_a_literal_parent_segment_in_an_include_is_normalized(tmp_path: Path) -> None:
+    """TypeScript normalizes the literal `..` segments of an include entry
+    before matching it: `src/../pkg/**/*.ts` reaches `pkg/a.ts` beside
+    `keep/b.ts`, as a direct entry and as an inherited one (tsc 5.9.3
+    --showConfig lists both files), so `pkg` is a member with its own
+    config."""
+    for inherited in (False, True):
+        root = tmp_path / ("inherited" if inherited else "direct")
+        if inherited:
+            _write(root, "tsconfig.json", json.dumps({"extends": "./configs/base.json"}))
+            _write(
+                root,
+                "configs/base.json",
+                json.dumps({"include": ["../main.ts", "../keep/**/*.ts", "../src/../pkg/**/*.ts"]}),
+            )
+        else:
+            _write(
+                root,
+                "tsconfig.json",
+                json.dumps({"include": ["main.ts", "keep/**/*.ts", "src/../pkg/**/*.ts"]}),
+            )
+        for name, source in (("keep", "b"), ("pkg", "a")):
+            _write(root, f"{name}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+            _write(root, f"{name}/{source}.ts", "export const x = 1;\n")
+        _write(root, "main.ts", "export const m = 1;\n")
+        _commit(root)
+        assert discover_umbrella_projects(root) == ["keep", "pkg", "."], inherited
+
+
+def test_a_direct_output_directory_normalizes_parent_segments(tmp_path: Path) -> None:
+    """A direct `outDir` is resolved against the config's directory before
+    it is compared with tracked paths: `build/../pkg` names `pkg`, whose
+    files TypeScript's default exclude omits (tsc 5.9.3 --showConfig omits
+    `pkg/a.ts`), so `pkg` is no member and the generated root excludes it."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["**/*"], "compilerOptions": {"outDir": "build/../pkg"}}),
+    )
+    for name, source in (("keep", "b"), ("pkg", "a")):
+        _write(tmp_path, f"{name}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, f"{name}/{source}.ts", "export const x = 1;\n")
+    _write(tmp_path, "main.ts", "export const m = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["keep", "."]
+    records = write_plan(tmp_path, ["keep", "."], ["keep", "."])
+    generated = json.loads(Path(next(r[1] for r in records if r[0] == "config")).read_text())
+    assert "pkg" in generated["exclude"]
+
+
+def test_a_nested_umbrella_matches_inherited_include_at_its_own_base(
+    tmp_path: Path,
+) -> None:
+    """A nested umbrella reached by a reference runs its own walk with its
+    config-relative `include`: a `files: []` config inheriting
+    `include: ["src/**/*.ts"]` selects the member `sub/src/app` under it,
+    whose tracked source matches the inherited pattern."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "sub"}]}),
+    )
+    _write(tmp_path, "sub/base.json", json.dumps({"include": ["src/**/*.ts"]}))
+    _write(
+        tmp_path,
+        "sub/tsconfig.json",
+        json.dumps(
+            {
+                "extends": "./base.json",
+                "files": [],
+                "references": [{"path": "../other"}],
+            }
+        ),
+    )
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "other/o.ts", "export const o = 1;\n")
+    _write(tmp_path, "sub/src/app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "sub/src/app/a.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["other", "sub/src/app"]
