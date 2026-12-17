@@ -158,6 +158,10 @@ forwarded address for port 7777); the installer's `http://127.0.0.1:7777/` above
 codespace's own address. In the codespace's terminal, run `cd ~ && claude` (outside the
 checkout, whose instructions are for working on Loom itself), sign in, and say "Remember
 that I never deploy on Friday"; in a new `claude` session, ask "When can I deploy?".
+[Adoption telemetry](#adoption-telemetry) is on there as in any install. To turn it off,
+add `LOOM_ADOPTION_TELEMETRY_ENABLED=false` to `/workspaces/.loom/.env` and run
+`docker compose --project-directory /workspaces/.loom up -d --force-recreate loom` in the
+codespace's terminal.
 
 The try-out runs single-user, with no sign-in. In the browser, port 7777 is forwarded
 privately: its address answers only your GitHub account. Keep it private: public, or

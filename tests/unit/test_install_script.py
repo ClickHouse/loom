@@ -379,6 +379,28 @@ def test_ctrl_c_stops_the_agent_cli_and_cleans_up(
     assert list(tmp.iterdir()) == []
 
 
+def test_ctrl_c_while_the_images_download_stops_the_run_before_the_server_starts(
+    installer_env: dict[str, str],
+) -> None:
+    """The telemetry notice's way out: ^C during `compose pull` ends the run with 130 and
+    no `compose up`, so the server does not start and sends no report."""
+    pulling = Path(installer_env["PATH"].split(":")[0]) / "pulling"
+    _, docker_log = _start_stubs(
+        installer_env,
+        docker_body=f'case "$*" in *" pull"*) touch {pulling}; sleep 30 ;; esac\nexit 0',
+    )
+    seen = _on_terminal(
+        {**installer_env, "LOOM_SKIP_START": "0"},
+        [],
+        None,
+        b"\x03",
+        ready=pulling.exists,
+        exit_code=130,
+    )
+    assert TELEMETRY_NOTICE.encode() in seen.replace(b"\r\n", b"\n"), seen
+    assert not any(" up " in c for c in docker_log.read_text().splitlines())
+
+
 def _running(pid: int) -> bool:
     """Alive and not a zombie an init that does not reap has kept."""
     try:
@@ -493,10 +515,13 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
         in again.stdout
     )
     assert "Ctrl-C" not in again.stdout and "first report" not in again.stdout
-    # A files-only run over it says the same.
+    # A files-only run over it, whose rerun would start nothing, gives the .env route.
     files_again = run()
     assert files_again.returncode == 0, files_again.stderr
-    assert "The server reports while it runs." in files_again.stdout
+    assert (
+        "The server reports while it runs. To turn it off, set LOOM_ADOPTION_TELEMETRY_ENABLED"
+        f"=false in {target}/.env and recreate the server."
+    ) in files_again.stdout
     assert "no report has gone out" not in files_again.stdout
 
 

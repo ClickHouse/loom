@@ -487,7 +487,10 @@ main() {
   # comes after the image pull: minutes on a new machine, seconds where the images are.
   if [ "$(bool_of "$(get_env LOOM_ADOPTION_TELEMETRY_ENABLED)")" != false ]; then
     printf '\nAdoption telemetry is on. The server sends ClickHouse a usage report every 12 hours and an activity snapshot every 30 minutes: an installation UUID, versions, request and active-user counts, and the email domains of namespace contact addresses with their activity, which the public adoption page lists (https://loom.clickhouse.com/adoption). No full email address, name, content or credential is sent.\n'
-    if [ ! -f "$INSTALL_DIR/.memory-check-pending" ]; then
+    if [ ! -f "$INSTALL_DIR/.memory-check-pending" ] && [ "$SKIP_START" = 1 ]; then
+      # A rerun that starts nothing would leave the running server as it is.
+      printf 'The server reports while it runs. To turn it off, set LOOM_ADOPTION_TELEMETRY_ENABLED=false in %s/.env and recreate the server.' "$INSTALL_DIR"
+    elif [ ! -f "$INSTALL_DIR/.memory-check-pending" ]; then
       printf 'The server reports while it runs. To turn it off, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     elif [ "$SKIP_START" = 1 ]; then
       printf 'If the server of this install has not run before, no report has gone out: to turn it off before it starts, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
