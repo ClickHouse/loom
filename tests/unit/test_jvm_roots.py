@@ -276,9 +276,42 @@ def test_reactor_dirs(tmp_path: Path) -> None:
             "out/pom.xml": _pom("out"),
         },
     )
+    root = jvm_roots.Root("maven", "r", "")
+    poms = jvm_roots._pom_dirs(root, tree.paths)
+    assert poms == {"r", "r/j", "r/j/deep", "r/k", "r/k/m4", "r/p", "r/bad", "r/bad/c"}
     with jvm_roots.CommitReader(str(tree.work), tree.head) as reader:
-        reactor = jvm_roots.reactor_dirs(jvm_roots.Root("maven", "r", ""), tree.paths, reader.read)
+        reactor = jvm_roots.reactor_dirs(root, poms, reader.read)
     assert reactor == {"r", "r/j", "r/j/deep", "r/k", "r/k/m4", "r/bad"}
+
+
+def test_langs_reads_only_the_root_s_own_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`langs` hands reactor_langs the root's own paths, as find_roots hands maven_skip,
+    never every tracked path of the repository: a sibling root's, or one whose directory
+    only starts with the root's name."""
+    tree = _Tree(
+        tmp_path,
+        {
+            "a/pom.xml": _pom("a"),
+            "a/src/main/java/A.java": "class A {}\n",
+            "ab/pom.xml": _pom("ab"),
+            "ab/src/main/scala/B.scala": "object B\n",
+        },
+    )
+    seen: list[list[str]] = []
+    real = jvm_roots.reactor_langs
+
+    def spy(root: object, paths: list[str], read: object) -> set[str]:
+        seen.append(list(paths))
+        return real(root, paths, read)
+
+    monkeypatch.setattr(jvm_roots, "reactor_langs", spy)
+    tracked = str(_nul(tmp_path / "tracked_all.txt", tree.paths))
+    argv = ["langs", "--root", "a", "--paths", tracked, "--repo", str(tree.work)]
+    assert jvm_roots.main([*argv, "--commit", tree.head]) == 0
+    assert seen == [["a/pom.xml", "a/src/main/java/A.java"]]
+    assert capsys.readouterr().out == "java\n"
 
 
 def test_langs_default_reactor(tmp_path: Path) -> None:
@@ -1003,7 +1036,7 @@ def test_gradle_jvmargs_reads_the_commit(tmp_path: Path) -> None:
 
 _MISSING = "sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR"
 _OLD_SBT = "sbt 1.8.3 is older than 1.9.0, the first sbt that runs on JDK 21"
-_SBT_NO_SCALA = "no Scala source outside project/; Java under sbt is not indexed"
+_SBT_NO_SCALA = "no Scala source outside project/ and resources; Java under sbt is not indexed"
 
 
 def _sbt(version: str | None, d: str = "") -> dict[str, str | bytes]:
@@ -2234,7 +2267,7 @@ _END = "# root rules: end\n"
 # ROOT_RULES and the digest of the block it counts. An edit to the block fails
 # test_root_rules_pinned until the new digest is recorded here; raise ROOT_RULES with it
 # when a root an earlier release skipped can now build, or a skip reason changed.
-PINNED = (3, "4b89e243413a5c529e8a3e2af9bd393dd22142698654d61dd84d8fc75e62ad7b")
+PINNED = (3, "7cf78351172e25cc71fb46e98af22ee072079b7f3acaa225466357f04369f03a")
 
 
 def _rules_digest(text: str) -> str:

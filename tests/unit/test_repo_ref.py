@@ -29,6 +29,21 @@ def test_a_remote_or_host_owner_name_names_its_id_and_owner_name(ref: str) -> No
     assert parse(ref) == RepoRef(ACME_ID, "acme/api")
 
 
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "https://ci@corp.example:made-up@git.example/acme/api.git",
+        "https://ci:made/up@git.example/acme/api.git",
+        "\ufeffhttps://ci:made-up@git.example/acme/api.git",
+    ],
+    ids=["at-in-user", "raw-slash", "u+feff"],
+)
+def test_a_url_with_user_info_names_the_id_and_owner_name_of_the_url_without_it(ref: str) -> None:
+    """Fails when a part of a URL's user info is read as its host, owner or name."""
+    assert parse(ref) == RepoRef("f838eeb29e", "acme/api")
+    assert parse(ref) == parse("https://git.example/acme/api.git")
+
+
 def test_a_repo_tag_or_bare_id_names_the_id_and_no_name() -> None:
     assert parse(f"repo:{ACME_ID}") == RepoRef(ACME_ID, "")
     assert parse(ACME_ID) == RepoRef(ACME_ID, "")

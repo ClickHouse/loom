@@ -3953,6 +3953,9 @@ async def test_search_never_serves_a_hit_the_authority_moved_past(
     before = (await call("memory.search", query)).json()
     assert "deploy" in [h["memory_key"] for h in before["results"]], before
     assert before["stale_dropped"] == 0
+    # The search may have scored the writes from Postgres: ClickHouse must hold their
+    # documents before the head moves, or no lane sends one to drop.
+    await _published(pg_conn, org, ns)
     await pg_conn.execute(
         "UPDATE loom.memory_current SET version = version + 1, content_sha256 = 'changed', "
         "row = jsonb_set(row, '{version}', to_jsonb(version + 1)) "
@@ -3975,11 +3978,10 @@ async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_serve
     control_plane_url: str,
 ) -> None:
     """A person's review is withdrawn in the authority and its revision is not published,
-    so ClickHouse still holds the row as attested. While the revision's writer holds its
-    lease, a `reviewed_only` search waits for it and answers 503 PROJECTION_BEHIND. Once
-    the delivery is parked, which no search waits for, the search is served, and the
-    review check judges the head in Postgres: the row is dropped before the cut and the
-    other reviewed row is served."""
+    so ClickHouse still holds the row as attested. The revoke changes no search document,
+    so a `reviewed_only` search waits for nothing, while the revision's writer holds its
+    lease as once the delivery is parked, and the review check judges the head in
+    Postgres: the row is dropped before the cut and the other reviewed row is served."""
     from server.core import pg
     from server.memory.store import inserts, rows
 
@@ -4038,42 +4040,59 @@ async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_serve
         "AND NOT settled AND seq = (SELECT max(seq) FROM loom.memory_revisions "
         "WHERE org = $1 AND namespace = $2) RETURNING seq"
     )
-    # A writer still publishing: the search waits for it, no longer than its bound.
     held = await pg_conn.fetchval(
         lease.format("lease_until = now() + interval '60 seconds'"), org, ns
     )
     assert held is not None, "the revoke's delivery was published before its lease was held"
-    behind = await call("memory.search", query)
-    assert behind.status_code == 503, behind.text
-    assert behind.json()["detail"]["code"] == "PROJECTION_BEHIND", behind.text
-
-    # Parked: no search waits for it, and ClickHouse keeps the attested row.
-    parked = await pg_conn.fetchval(
-        lease.format("lease_until = 'infinity', fenced_until = now()"), org, ns
-    )
-    assert parked == held
-    projected = ch_client.query(
-        "SELECT verified_by FROM loom.memory FINAL WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND memory_key = 'deploy'",
-        parameters={"org": org, "ns": ns},
-        settings=_SEQUENTIAL,
-    ).result_rows
-    assert [row[0] for row in projected] == [head.verified_by], projected
-    served = await call("memory.search", query)
-    assert served.status_code == 200, served.text
-    out = served.json()
-    assert [h["memory_key"] for h in out["results"]] == ["freeze"], out
-    # The review check dropped it on the head it read, before the stale check saw the page.
-    assert out["retrieval_work"]["review_filter_dropped"] == 1, out["retrieval_work"]
-    assert out["stale_dropped"] == 0, out
+    for state in ("held by its writer", "parked"):
+        if state == "parked":
+            parked = await pg_conn.fetchval(
+                lease.format("lease_until = 'infinity', fenced_until = now()"), org, ns
+            )
+            assert parked == held
+        projected = ch_client.query(
+            "SELECT verified_by FROM loom.memory FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND memory_key = 'deploy'",
+            parameters={"org": org, "ns": ns},
+            settings=_SEQUENTIAL,
+        ).result_rows
+        assert [row[0] for row in projected] == [head.verified_by], (state, projected)
+        served = await call("memory.search", query)
+        assert served.status_code == 200, (state, served.text)
+        out = served.json()
+        assert [h["memory_key"] for h in out["results"]] == ["freeze"], (state, out)
+        # The review check dropped it on the head it read, before the stale check saw it.
+        assert out["retrieval_work"]["review_filter_dropped"] == 1, (state, out)
+        assert out["stale_dropped"] == 0, (state, out)
 
 
-async def test_a_search_sees_through_its_barrier(call: Any, pg_conn: Any, org: str) -> None:
-    """A revision committed before the search and not yet published: the search waits
-    until the publication lanes publish it before it retrieves, and serves the new
-    version."""
+async def test_a_search_scores_a_revision_clickhouse_lacks_without_waiting(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A revision committed before the search, with the vectors its writer staged, whose
+    delivery the writer still holds, so no lane publishes it: the search waits for nothing,
+    scores the revision's document from Postgres and serves the new version, which
+    ClickHouse does not hold yet. Once published, the search serves it from ClickHouse."""
+    from server.memory.store import pg_memory
+
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     first = (await call("memory.set", _set(ns, "deploy", "deploys run on tuesday"))).json()
+    await _published(pg_conn, org, ns)
+
+    def documents() -> list[tuple[int, str, list[float], list[float]]]:
+        return [
+            (int(version), model, list(vector), list(key_vector))
+            for version, model, vector, key_vector in ch_client.query(
+                "SELECT version, embedding_model, arrayMap(x -> toFloat32(x), embedding), "
+                "arrayMap(x -> toFloat32(x), memory_key_embedding) "
+                "FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+                "AND namespace = {n:String} AND memory_key = 'deploy'",
+                settings=_SEQUENTIAL,
+                parameters={"o": org, "n": ns},
+            ).result_rows
+        ]
+
+    ((_, model, vector, key_vector),) = documents()
     async with pg_conn.transaction():
         seq = await pg_conn.fetchval(
             "UPDATE loom.scope_generations SET generation = generation + 1 "
@@ -4090,12 +4109,48 @@ async def test_a_search_sees_through_its_barrier(call: Any, pg_conn: Any, org: s
             seq,
         )
         await _unpublished_revision(pg_conn, org, ns, seq)
-    out = (
-        await call("memory.search", {"namespace": ns, "agent": "a", "query": "when do deploys run"})
-    ).json()
-    hits = {h["memory_key"]: h["version"] for h in out["results"]}
-    assert hits.get("deploy") == first["version"] + 1, out
-    assert out["stale_dropped"] == 0
+        # Its writer still holds the delivery, so no lane publishes it.
+        await pg_conn.execute(
+            "UPDATE loom.memory_deliveries SET lease_until = now() + interval '60 seconds' "
+            "WHERE org = $1 AND namespace = $2 AND seq = $3",
+            org,
+            ns,
+            seq,
+        )
+        await pg_conn.execute(
+            "INSERT INTO loom.memory_vector_stage (org, namespace, agent, user_id, session_id, "
+            "memory_id, version, content_sha256, embedding_model, embedding, key_embedding) "
+            "SELECT j.org, j.namespace, j.agent, j.user_id, j.session_id, j.memory_id, "
+            "j.version, j.content_sha256, $4, $5, $6 "
+            "FROM loom.memory_journal j WHERE j.org = $1 AND j.namespace = $2 AND j.seq = $3",
+            org,
+            ns,
+            seq,
+            model,
+            pg_memory.bfloat16_bytes(vector),
+            pg_memory.bfloat16_bytes(key_vector),
+        )
+    query = {"namespace": ns, "agent": "a", "query": "when do deploys run"}
+    r = await call("memory.search", query)
+    assert r.status_code == 200, r.text
+    hits = {h["memory_key"]: h["version"] for h in r.json()["results"]}
+    assert hits.get("deploy") == first["version"] + 1, r.json()
+    assert r.json()["stale_dropped"] == 0
+    assert [d[0] for d in documents()] == [first["version"]]
+
+    await pg_conn.execute(
+        "UPDATE loom.memory_deliveries SET lease_until = now() "
+        "WHERE org = $1 AND namespace = $2 AND seq = $3",
+        org,
+        ns,
+        seq,
+    )
+    await _published(pg_conn, org, ns)
+    assert [d[0] for d in documents()] == [first["version"] + 1]
+    out = (await call("memory.search", query)).json()
+    assert {h["memory_key"]: h["version"] for h in out["results"]}.get("deploy") == (
+        first["version"] + 1
+    ), out
 
 
 async def test_list_postgres_barrier_then_read(call: Any, pg_conn: Any, org: str) -> None:
@@ -5852,9 +5907,8 @@ async def test_a_redaction_fences_the_claim_still_sending_the_old_text(
         assert await pg_memory.renew([claim]) == []
     finally:
         await pg.close_pool()
-    # The lanes publish the delivery under a new claim; a search waits for them.
-    r = await call("memory.search", {"namespace": ns, "query": "the token"})
-    assert r.status_code == 200, r.text
+    # The lanes publish the delivery under a new claim.
+    await _published(pg_conn, org, ns)
     owed = await pg_conn.fetchval(
         "SELECT coalesce(max(targets), 0) FROM loom.memory_deliveries "
         "WHERE org = $1 AND namespace = $2 AND seq = $3",
@@ -8022,8 +8076,9 @@ async def test_a_redacted_head_is_not_served_until_a_new_value_is_written(
     search leaves it out and counts it. A new value written over it is served."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     first = (await call("memory.set", _set(ns, "k", "the office is in Berlin"))).json()
-    # A first write answers at its commit; the old search document must exist before
-    # the head is scrubbed, or there is no stale hit for validation to count.
+    # A first write answers at its commit, and a search may score it from Postgres: the
+    # old search document must exist before the head is scrubbed, or there is no stale
+    # hit for validation to count.
     before = (
         await call(
             "memory.search", {"namespace": ns, "query": "office Berlin", "auto_touch": False}
@@ -8031,6 +8086,7 @@ async def test_a_redacted_head_is_not_served_until_a_new_value_is_written(
     ).json()
     assert "k" in [h["memory_key"] for h in before["results"]], before
     assert before["stale_dropped"] == 0, before
+    await _published(pg_conn, org, ns)
     # The head as a profile redaction leaves it: scrubbed in Postgres, its ClickHouse
     # document not yet.
     await pg_conn.execute(
@@ -8325,9 +8381,8 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """A decision's tombstone committed with nothing after it (its writer's answer lost)
-    owes its record's retirement, which the delivery worker does once it publishes it
-    (here through a search's barrier); a decision recorded again before an old tombstone
-    is delivered keeps its new record."""
+    owes its record's retirement, which the publication lanes do once they publish it; a
+    decision recorded again before an old tombstone is delivered keeps its new record."""
     from server.core import pg
     from server.memory.store import inserts, pg_memory, rows
 
@@ -8368,10 +8423,6 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
             ).result_rows
         }
 
-    async def deliver() -> None:
-        found = await call("memory.search", {"namespace": ns, "query": "live memory"})
-        assert found.status_code == 200, found.text
-
     key, first = await record("postgres")
     await delete_unpublished(key)
     assert statuses(key) == {first: "active"}  # nothing retired it before its publication
@@ -8382,7 +8433,7 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
         ns,
     )
     assert owed & pg_memory.DECISION_RECORD, owed
-    await deliver()
+    await _published(pg_conn, org, ns)
     assert statuses(key) == {first: "tombstoned"}
     chain = await call("decision.chain", {"namespace": ns, "agent": "a", "memory_key": key})
     assert chain.status_code == 200 and chain.json().get("seed_decision") is None, chain.text
@@ -8391,7 +8442,7 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
     again, _ = await record("still postgres")
     await delete_unpublished(again)
     _, newest = await record("postgres, again")
-    await deliver()
+    await _published(pg_conn, org, ns)
     # The new record survives the old tombstone, and is the key's only active one.
     assert [rid for rid, status in statuses(key).items() if status == "active"] == [newest]
 
@@ -8801,8 +8852,8 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
         await inserts.insert_memory_versions([scrubbed], publish_now=False)
     finally:
         await pg.close_pool()
-    # A search's barrier publishes it to ClickHouse first.
-    assert (await call("memory.search", {"namespace": ns, "query": "fact"})).status_code == 200
+    # The lanes publish it to ClickHouse first.
+    await _published(pg_conn, org, ns)
     try:
         await inserts.insert_memory_versions([rewrite], publish_now=False)
     finally:

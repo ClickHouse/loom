@@ -9,10 +9,10 @@ searched table, in its own transaction (`pg_memory.complete_each`), and a direct
 per table, namespace and partition of its insert (`direct_markers`): a replica takes a part
 whole, so one row of it, the witness, stands for the rest. A direct write inserts its
 markers in the `pg.transaction()` block it runs in, before that block commits, or else in a
-transaction of its own before it returns (`mark_direct`). A search's barrier waits on the
-markers it captured and confirms them itself (`captured`), a publication lane sweeps its
-share of the rest (`oldest`), and an erasure deletes the markers of what it erases
-(storage-authority.md, "Confirmed publication").
+transaction of its own before it returns (`mark_direct`). A read waits on the markers its
+barrier, or a search's gap read, captured and confirms them itself (`captured`), a
+publication lane sweeps its share of the rest (`oldest`), and an erasure deletes the
+markers of what it erases (storage-authority.md, "Confirmed publication").
 
 On one server there is no listing: an insert is visible at its acknowledgement, and no
 marker is written. Boot refuses a replicated `loom.memory` with no cluster listing its
@@ -379,10 +379,10 @@ async def captured(
     behind: Mapping[str, int],
     limit: int,
 ) -> list[Stored]:
-    """Up to `limit` markers a search's barrier captured in these namespaces (any of the
-    org's when None), by id: those up to the newest it saw (`marked`), and those of a
-    revision at or below the generation it saw of a namespace `behind`, which the
-    publication it waited for may have left since."""
+    """Up to `limit` markers a barrier or a search's gap read captured in these namespaces
+    (any of the org's when None), by id: those up to the newest it saw (`marked`), and
+    those of a revision at or below the generation it saw of a namespace `behind`, which
+    the publication it waited for may have left since."""
     from server.core import pg
 
     args: list[Any] = [org, marked, list(behind), list(behind.values()), list(TABLES), limit]

@@ -15,15 +15,26 @@ from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.event_reads import MASKED_EVENTS
 
-# A read kept to the orgs its caller may read (`orgs`); a read given None reads every org.
+# A read kept to the orgs its caller may read (`orgs`), without the namespaces of them
+# it may not (`hidden`, as `(org, namespace)`: a name is another org's too); a read given
+# None for the orgs reads every org and binds neither list.
 _IN_ORGS = "org IN {orgs:Array(String)}"
+_NOT_HIDDEN = "(org, namespace) NOT IN {ns_hidden:Array(Tuple(String, String))}"
+# The pairs a read leaves out: `admin_routes.hidden_namespaces`.
+Hidden = Sequence[tuple[str, str]]
 
 
-def _orgs_filter(orgs: Sequence[str] | None) -> tuple[str, dict[str, Any]]:
-    """The `AND` term and parameters that keep a read to `orgs`; nothing for None."""
+def _orgs_filter(orgs: Sequence[str] | None, hidden: Hidden = ()) -> tuple[str, dict[str, Any]]:
+    """The `AND` terms and parameters that keep a read to `orgs` without `hidden`; nothing
+    for None. Both lists are bound with the orgs, the pair list empty too, so a read has
+    one statement text whatever its caller may read."""
     if orgs is None:
         return "", {}
-    return f" AND {_IN_ORGS}", {"orgs": list(orgs)}
+    return f" AND {_IN_ORGS} AND {_NOT_HIDDEN}", _orgs_params(orgs, hidden)
+
+
+def _orgs_params(orgs: Sequence[str], hidden: Hidden) -> dict[str, Any]:
+    return {"orgs": list(orgs), "ns_hidden": list(hidden)}
 
 
 # ----------------------------------------------------------------------
@@ -112,11 +123,13 @@ async def events_tail(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     filters: dict[str, str | bool] | None = None,
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Recent rows from loom.agent_events for live debugging, of `orgs` (None: every org).
+    """Recent rows from loom.agent_events for live debugging, of `orgs` (None: every org)
+    without the `hidden` namespaces.
 
     `filters` keys: namespace, agent, operation (str), success (bool).
     Unknown keys are ignored — caller validates.
@@ -135,8 +148,8 @@ async def events_tail(
     ]
     params: dict[str, Any] = {"since": int(since_seconds), "lim": int(limit)}
     if orgs is not None:
-        where.append(_IN_ORGS)
-        params["orgs"] = list(orgs)
+        where += [_IN_ORGS, _NOT_HIDDEN]
+        params |= _orgs_params(orgs, hidden)
     filters = filters or {}
     for key in ("namespace", "agent", "operation"):
         val = filters.get(key)
@@ -175,13 +188,14 @@ async def budget_violations(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The violations of `orgs` (None: every org)."""
+    """The violations of `orgs` (None: every org) without the `hidden` namespaces."""
     if orgs is not None and not orgs:
         return []  # no org to read
     ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs)
+    extra_where, params = _orgs_filter(orgs, hidden)
     params.update(since=int(since_seconds), lim=int(limit))
     return await ch.query_all(budget_violations_sql(extra_where), params=params)
 
@@ -221,6 +235,7 @@ async def consumers(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -231,11 +246,11 @@ async def consumers(
     only — a worker pass is nobody's consumer. `claimed_calls` /
     `claimed_spend_usd` count the rows whose tag a token claim bound
     (`args['consumer_source'] = 'claimed'`); the rest were the request's own
-    word or the subject class."""
+    word or the subject class. The rows of the `hidden` namespaces count in no number."""
     if orgs is not None and not orgs:
         return []  # no org to read
     ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs)
+    extra_where, params = _orgs_filter(orgs, hidden)
     params.update(since=int(since_seconds), lim=int(limit))
     consumer_key = _CONSUMER_KEY
     return await ch.query_all(
@@ -279,6 +294,7 @@ async def consumer_tagging(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -289,7 +305,7 @@ async def consumer_tagging(
     if orgs is not None and not orgs:
         return []  # no org to read
     ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs)
+    extra_where, params = _orgs_filter(orgs, hidden)
     params.update(since=int(since_seconds), lim=int(limit))
     consumer_key = _CONSUMER_KEY
     return await ch.query_all(
@@ -324,6 +340,7 @@ async def consumer_outcomes(
     limit: int,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Outcome feedback per client over a window: the `source` a code.outcome
@@ -332,7 +349,7 @@ async def consumer_outcomes(
     if orgs is not None and not orgs:
         return []  # no org to read
     ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs)
+    extra_where, params = _orgs_filter(orgs, hidden)
     params.update(since=int(since_seconds), lim=int(limit))
     return await ch.query_all(
         f"""
@@ -426,15 +443,16 @@ async def fleet_cost(
     group_by: str,
     *,
     orgs: Sequence[str] | None = None,
+    hidden: Hidden = (),
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Top-N rollup over agent_events of `orgs` (None: every org). group_by ∈ {namespace,
-    agent, org}."""
+    """Top-N rollup over agent_events of `orgs` (None: every org) without the `hidden`
+    namespaces. group_by ∈ {namespace, agent, org}."""
     if orgs is not None and not orgs:
         return []  # no org to read
     ch = ch or _default_client()
-    extra_where, params = _orgs_filter(orgs)
+    extra_where, params = _orgs_filter(orgs, hidden)
     params.update(since=int(since_seconds), top_n=int(top_n))
     namespaces_select = (
         ", uniqExact(namespace) AS namespaces_distinct" if group_by != "namespace" else ""

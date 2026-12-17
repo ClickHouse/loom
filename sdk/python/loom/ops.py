@@ -7720,6 +7720,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
+    "erasure.list": {"person_email": ""},
     "namespace.register": {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
@@ -11028,7 +11029,7 @@ class CodeRepoAddInput(TypedDict, total=False):
     path_prefixes: NotRequired[list[str]]
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
-    scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python"]]
+    scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
     branches: NotRequired[list[str]]
 
 
@@ -11045,7 +11046,7 @@ class CodeRepoAddBody(TypedDict, total=False):
     path_prefixes: NotRequired[list[str]]
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
-    scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python"]]
+    scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
     branches: NotRequired[list[str]]
 
 
@@ -15163,6 +15164,7 @@ class ErasureListInput(TypedDict, total=False):
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
     cursor: NotRequired[Optional[str]]
+    person_email: NotRequired[str]
 
 
 class ErasureListBody(TypedDict, total=False):
@@ -15170,6 +15172,7 @@ class ErasureListBody(TypedDict, total=False):
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
     cursor: NotRequired[Optional[str]]
+    person_email: NotRequired[str]
 
 
 class ErasureListOutput(TypedDict, total=False):
@@ -15194,6 +15197,10 @@ class ErasureListRow(TypedDict, total=False):
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
+    reference: NotRequired[str]
+    documents_rewritten: NotRequired[Optional[int]]
+    turns_removed: NotRequired[Optional[int]]
+    decisions_purged: NotRequired[Optional[int]]
 
 
 class WaitingOnHold(TypedDict, total=False):
@@ -15205,22 +15212,26 @@ class WaitingOnHold(TypedDict, total=False):
 
 class ErasureRequestInput(TypedDict, total=False):
     org: Required[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
     requester: Required[str]
     urgency: NotRequired[Literal["normal", "urgent"]]
     purge: NotRequired[bool]
     external: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+    reference: NotRequired[str]
 
 
 class ErasureRequestBody(TypedDict, total=False):
     org: NotRequired[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
     requester: Required[str]
     urgency: NotRequired[Literal["normal", "urgent"]]
     purge: NotRequired[bool]
     external: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+    reference: NotRequired[str]
 
 
 class ErasureRequestOutput(TypedDict, total=False):
@@ -15412,6 +15423,16 @@ class ErasureStatusOutput(TypedDict, total=False):
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
+    reference: NotRequired[str]
+    documents_rewritten: NotRequired[Optional[int]]
+    turns_removed: NotRequired[Optional[int]]
+    titles_rewritten: NotRequired[Optional[int]]
+    titles_kept: NotRequired[Optional[int]]
+    decisions_purged: NotRequired[Optional[int]]
+    decisions_outside_scope: NotRequired[Optional[int]]
+    found_after_preview: NotRequired[Optional[int]]
+    name_only_not_erased: NotRequired[Optional[int]]
+    deleted_documents_purged: NotRequired[Optional[int]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
@@ -19324,7 +19345,10 @@ class KnowledgeMoveOutput(TypedDict, total=False):
 class KnowledgeMoveResult(TypedDict, total=False):
     source_uri: Required[str]
     moved: NotRequired[bool]
-    reason: NotRequired[Literal["", "not_found", "exists", "synced", "busy", "erased"]]
+    reason: NotRequired[
+        Literal["", "not_found", "exists", "synced", "busy", "erased", "suppressed"]
+    ]
+    suppression_entry: NotRequired[str]
 
 
 class KnowledgeOutlineInput(TypedDict, total=False):

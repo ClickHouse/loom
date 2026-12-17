@@ -17,7 +17,6 @@ import subprocess
 import threading
 import time
 import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -330,7 +329,7 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Env:
 
     monkeypatch.setattr(time, "sleep", sleep)
     loom = Loom()
-    monkeypatch.setattr(urllib.request, "urlopen", loom.urlopen)
+    monkeypatch.setattr(_client, "open_request", loom.urlopen)
     project = project.resolve()
     return Env(home, project, tmp_path / "tmp", loom, slept, inm.project_scope(project, ME)[0])
 
@@ -801,7 +800,7 @@ def test_interrupted_apply_names_its_undo(
             raise KeyboardInterrupt
         return fake(req, timeout)
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_client, "open_request", urlopen)
     with pytest.raises(KeyboardInterrupt):
         imp(env, "--apply")
     captured = capsys.readouterr()
@@ -1691,7 +1690,7 @@ def test_probe_error_is_failed(env: Env, capsys: pytest.CaptureFixture[str], cas
                 raise urllib.error.URLError("refused")
             return original(req, timeout)
 
-        urllib.request.urlopen = urlopen  # type: ignore[assignment]  # restored by the fixture
+        _client.open_request = urlopen  # type: ignore[assignment]  # restored by the fixture
         want = "— no answer from Loom: URLError: <urlopen error refused>"
     assert imp(env, "--apply") == 1
     out = out_of(capsys)
@@ -2025,7 +2024,7 @@ def _plain_and_noted(
     for keys in ({}, NOTED):
         loom = Loom()
         loom.noted = keys
-        monkeypatch.setattr(urllib.request, "urlopen", loom.urlopen)
+        monkeypatch.setattr(_client, "open_request", loom.urlopen)
         rc = command(loom)
         printed = capsys.readouterr()
         runs.append((rc, printed.out, printed.err))
@@ -2067,7 +2066,7 @@ def test_an_interrupted_apply_ends_with_its_undo_then_the_notes(
             raise KeyboardInterrupt
         return fake(req, timeout)
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_client, "open_request", urlopen)
     with pytest.raises(KeyboardInterrupt):
         imp(env, "--apply")
     captured = capsys.readouterr()

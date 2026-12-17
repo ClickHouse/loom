@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import traceback
 from typing import Any
 
 import httpx
@@ -169,6 +171,48 @@ def test_another_namespace_is_named_per_call() -> None:
 
     with pytest.raises(AuthInsufficient):
         _collect(_agent(handler), namespace="library")
+
+
+#: A namespace a header cannot carry, made up: it holds a line break.
+_UNSENDABLE_NAMESPACE = "word-a\nword-b"
+
+
+async def _stream(a: Agent) -> None:
+    async for _ in a.assistant.stream("q", namespace=_UNSENDABLE_NAMESPACE):
+        pass
+
+
+async def _ask(a: Agent) -> None:
+    await a.assistant.ask("q", namespace=_UNSENDABLE_NAMESPACE)
+
+
+@pytest.mark.parametrize("send", [_stream, _ask], ids=["stream", "ask"])
+def test_a_namespace_a_header_cannot_carry_is_refused_naming_the_argument_and_nothing_is_sent(
+    send: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the assistant sends a `namespace` a header cannot carry, or when its
+    refusal names another route than the assistant's or anything but the argument, has a
+    cause, or when a text of it or a log record holds a part of the namespace."""
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        asyncio.run(send(_agent(handler)))
+    err = refused.value
+    assert type(err) is LoomError
+    assert str(err) == (
+        "/v1/assistant/chat/completions: not sent: namespace must be printable ASCII text "
+        "with no space at either end"
+    )
+    assert (err.category, err.retryable, err.status) == ("input", False, 0)
+    assert err.__cause__ is None and err.__context__ is None
+    assert sent == []
+    lines = [frame.line or "" for frame in traceback.extract_tb(err.__traceback__)]
+    assert "word-" not in "\n".join([str(err), repr(err), repr(err.args), *lines])
+    assert [r.name for r in caplog.records if "word-" in r.getMessage() + repr(r.args)] == []
 
 
 def test_an_error_event_after_the_text_raises_the_typed_error() -> None:

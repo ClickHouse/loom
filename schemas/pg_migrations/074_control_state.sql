@@ -11,9 +11,9 @@
 -- so rev never restarts; `by` is a nonce of the live write that made the value (a delete
 -- keeps it, so a tombstone names the write it superseded). The ClickHouse
 -- authority keeps the same documents in the KeeperMap table of the same name (ClickHouse
--- migration 261); the table knows no feature.
+-- migration 262); the table knows no feature.
 --
--- Numbered one above the highest on origin/main (071_drop_namespace_write_stamps.sql).
+-- Numbered one above the highest on origin/main (073_speaker_erasure_items.sql).
 CREATE TABLE IF NOT EXISTS loom.control_state (
     key text COLLATE "C" PRIMARY KEY,
     rev bigint NOT NULL DEFAULT 1,

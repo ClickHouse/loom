@@ -273,6 +273,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.erasure.workers.recovery",
         "erasure_recovery_enabled",
         "erasure_recovery_interval_seconds",
+        max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Erases the orgs org.delete moved to `deleting`.
     _Worker(
@@ -1424,10 +1425,12 @@ LANE_PICKS = _picks(
 NOT_PICKS: dict[str, str] = {
     "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
+    "server.core.jobs._ERASE_FINISHED_NAMESPACES": "deletes an erased scope's finished jobs",
+    "server.core.jobs._ERASE_FINISHED_USER": "deletes an erased scope's finished jobs",
     "server.core.jobs._SWEEP_ENQUEUED": "deletes jobs enqueued before their retention",
     "server.core.jobs._SWEEP_EXPIRED": "deletes jobs a retention past their expiry",
     "server.core.jobs._SWEEP_FINISHED": "deletes jobs finished before their retention",
-    "server.core.jobs._TAKE": "takes by id what `jobs.claim` picked past the refused orgs",
+    "server.core.jobs._TAKE": "takes by id what `jobs.claim`, `claim_keys` or `claim_ids` picked",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
@@ -1528,6 +1531,8 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.memory.store.pg_memory.fail_outbox": "(b) under a `claim_outbox` claim",
     "server.core.jobs._TAKE": "(b) a job's claim: a run writes under the job's token",
     "server.core.jobs.renewed": "(b) a run's writes, each under the job's token",
+    "server.core.jobs._ERASE_FINISHED_NAMESPACES": "(a) an erasure's step, a request's too",
+    "server.core.jobs._ERASE_FINISHED_USER": "(a) an erasure's step, a request's too",
     "server.knowledge.store.pg_jobs._TAKE": "(b) a job's claim, by its lease",
     "server.cli.instance_jobs._run": "(b) a ledger transfer's run, under its lease",
     "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",

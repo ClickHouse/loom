@@ -37,7 +37,7 @@ import datetime
 import enum
 import types
 import typing
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -315,9 +315,15 @@ def _app() -> Iterator[_Env]:
         yield from _patched_app(monkeypatch)
 
 
-def _patched_app(monkeypatch: pytest.MonkeyPatch, *, real: Collection[str] = ()) -> Iterator[_Env]:
+def _patched_app(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    real: Collection[str] = (),
+    answers: Mapping[str, Mapping[str, Any]] | None = None,
+) -> Iterator[_Env]:
     """The router and the MCP dispatch over every op, each with a stub handler but the ops
-    `real` names, which keep their own."""
+    `real` names, which keep their own. A stub answers its op's output model with no field
+    set, or with the fields `answers` holds for the op."""
     import server.auth.authz as authz
     import server.auth.bearer as bearer_mod
     import server.code.app.member_writes as member_writes
@@ -327,9 +333,11 @@ def _patched_app(monkeypatch: pytest.MonkeyPatch, *, real: Collection[str] = ())
     ran: list[str] = []
 
     def _stub(op: Operation) -> Operation:
+        fields = (answers or {}).get(op.name, {})
+
         async def _handler(_inp: Any) -> BaseModel:
             ran.append(op.name)
-            return op.output_model.model_construct()
+            return op.output_model.model_construct(**fields)
 
         return dataclasses.replace(op, handler=_handler)
 

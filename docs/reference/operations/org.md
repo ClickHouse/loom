@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Create an active org with a one-time owner claim, under a router on the open cell with the most room.
 
-`POST /v1/org.create` · not served over MCP · role `platform_admin` · idempotent · audited
+`POST /v1/org.create` · not served over MCP · role `platform_admin` · idempotent, no replay · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -43,7 +43,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 
 Start the deletion of a suspended org: it moves to `deleting`, and the org_delete job of its cell (with no router, of the deployment) erases its rows and moves it to `deleted`…
 
-`POST /v1/org.delete` · not served over MCP · role `platform_admin` · idempotent · audited
+`POST /v1/org.delete` · not served over MCP · role `platform_admin` · idempotent, no replay · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -344,7 +344,7 @@ Set the org's default retention.
 
 A field left out keeps its stored value on a change, or takes its default on a create.
 
-`POST /v1/org.sso.set` · MCP `loom_org_sso_set` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/org.sso.set` · MCP `loom_org_sso_set` · role `org_admin` · idempotent, no replay · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -369,7 +369,7 @@ A field left out keeps its stored value on a change, or takes its default on a c
 
 At its version: rename an org's display name, reissue its owner claim, revoke an org admin a claim made, ending its org admin tokens in the org, or suspend or reactivate the org.
 
-`POST /v1/org.update` · not served over MCP · role `platform_admin` · idempotent · audited
+`POST /v1/org.update` · not served over MCP · role `platform_admin` · idempotent, no replay · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

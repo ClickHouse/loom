@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.code.domain.index.remote import RepoReference
 from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.knowledge.api.models_anchors import (
     AnchorOut,
@@ -64,7 +65,7 @@ class CheckTextIn(BaseModel):
 
     # The repository the file belongs to: its code namespace, owner/name, host/owner/name,
     # remote URL or id.
-    repo: str = Field(min_length=1, max_length=256)
+    repo: RepoReference = Field(min_length=1, max_length=256)
     # The file's path from the repository root, written with /.
     repo_path: str = Field(min_length=1, max_length=REPO_PATH_CHARS_MAX)
     # The file's text as the checkout holds it; the texts of one call hold at most 1 MiB.
@@ -809,7 +810,7 @@ class CheckTextLink(BaseModel):
 class CheckTextResult(BaseModel):
     """What one checked text holds, in the order `check_texts` sent it."""
 
-    repo: str  # as sent
+    repo: str  # as read
     repo_path: str
     # False when the repository is unknown to this server or you cannot read it, which
     # answer alike: the text was not checked.

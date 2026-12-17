@@ -117,8 +117,7 @@ def wait_s(out: dict[str, Any]) -> float:
 def failure_line(status: int, out: dict[str, Any]) -> str:
     if status == 0:
         return f"no answer from Loom: {str(out.get('detail', ''))[:200]}"
-    detail = out.get("detail")
-    return _client.detail_line(status, "", None if isinstance(detail, str) else detail)
+    return _client.detail_line(status, "", _client.answered_detail(out))
 
 
 class OpCaller:

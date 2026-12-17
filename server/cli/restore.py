@@ -1,6 +1,7 @@
 """`loom reconcile`: after a restore of ClickHouse or of the Postgres authority, run again
 in the restored store what the other records past the restore point, so nothing erased
-or redacted after it comes back (docs/operations/backup-and-recovery.md).
+or redacted after it comes back (docs/operations/backup-and-recovery.md). It then asks
+every document vector index to be built again, and searches scan until each is ready.
 
 Run it with every server and worker stopped: nothing it does waits for one, and a live
 delivery worker would publish what it holds back before the erasures it predates. It
@@ -44,8 +45,9 @@ def _add_reconcile_parser(sub: Any) -> None:
         "reconcile",
         help="After a restore of ClickHouse or Postgres, run again in the restored store "
         "the erasures and redactions the other records past the restore point, and (after "
-        "a ClickHouse restore) publish again every revision committed after it. Stop every "
-        "server and worker first. Dry run by default.",
+        "a ClickHouse restore) publish again every revision committed after it. Every "
+        "document vector index is then built again, and searches scan until each is ready. "
+        "Stop every server and worker first. Dry run by default.",
     )
     p.add_argument(
         "--restored",
@@ -75,7 +77,11 @@ def _add_reconcile_parser(sub: Any) -> None:
         help="print each step's start, end, seconds and rows as one JSON object on stdout, "
         "and the report on stderr",
     )
-    add_apply_flags(p, writes="run the erasures and redactions again and publish")
+    add_apply_flags(
+        p,
+        writes="run the erasures and redactions again, ask every document vector index to "
+        "be built again and publish",
+    )
     p.set_defaults(func=_cmd_reconcile)
 
 
@@ -395,6 +401,7 @@ async def _reconcile(
     ):
         return 1
     failed = await _erasures(store, point, erasures, still_open, steps)
+    failed += await _index_reset(steps)
     if store == "clickhouse":
         with _timed(steps, "publish") as step:
             memory = await restore_reconcile.publish_held()
@@ -421,7 +428,8 @@ async def _reconcile(
                 print(f"  org deletion reopened: {org}")
     if failed:
         print(
-            f"loom reconcile: {failed} erasure(s) or redaction(s) did not complete; run again",
+            f"loom reconcile: {failed} of the erasures, redactions and the index reset did "
+            "not complete; run again",
             file=sys.stderr,
         )
         return 1
@@ -454,6 +462,19 @@ async def _erasures(
     return failed
 
 
+async def _index_reset(steps: list[StepTime]) -> int:
+    """Every document vector index asked to be built again, after the erasures: 1 when that
+    did not complete."""
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+
+    with _timed(steps, "index_reset"):
+        if await _run_entry(knowledge_reconcile.reset_document_indexes()) == "failed":
+            print("  document vector indexes: failed")
+            return 1
+        print("  document vector indexes: reset")
+    return 0
+
+
 async def _copy_refusals_back(
     entries: list[dict[str, Any]], point: datetime, steps: list[StepTime]
 ) -> bool:
@@ -477,7 +498,8 @@ async def _listed(
     store: Restored, point: datetime, after: datetime, steps: list[StepTime]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """The erasures to run again, each named with its scope, those still open and the
-    redactions to run again, printed with the sources to ingest again."""
+    redactions to run again, printed with the document vector indexes to build again and
+    the sources to ingest again."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.domain.scopes import shown_scope
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
@@ -487,6 +509,7 @@ async def _listed(
         erasures = await erasure_replay.completed_since(store, point)
         still_open = await erasure_replay.still_open(store)
         redactions = await restore_reconcile.redactions_lost_by(store, after)
+        indexes = await knowledge_reconcile.count_document_indexes()
         # A dataset's rows live in ClickHouse alone too, and only an ingest builds them.
         lost: list[dict[str, Any]] = []
         if store == "clickhouse":
@@ -502,6 +525,10 @@ async def _listed(
         "the restored ledger shows them ended"
     )
     print(f"  redactions to run again: {len(redactions)}")
+    print(
+        f"  document vector indexes to build again: {indexes}, searches scanning until each "
+        "is ready"
+    )
     for s in lost:
         print(
             f"  to ingest again (its datasets may miss rows): org {s['org']}, "

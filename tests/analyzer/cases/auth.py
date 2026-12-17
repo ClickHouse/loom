@@ -23,6 +23,9 @@ async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grant_cache._read(ORG, "alice@x.io")
     await revocation._read_revocations(["alice"])
     await revocation.list_active()
+    # The admin listing: the orgs its rows name, then the rows of the orgs it may read.
+    await revocation.named_orgs()
+    await revocation.list_active(orgs=[ORG])
     await jit.registry_row(ORG, NS)
     await jit.accounts_naming(ORG, "alice@x.io")
     await jit._ever_granted(ORG, {"namespace": NS, "owner": "alice"})

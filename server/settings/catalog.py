@@ -935,7 +935,8 @@ class ClickHouseSettings(BaseModel):
     # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
     # with select_sequential_consistency and a hit this recent re-reads; in both storage
     # modes, facts.traverse and identity decisions read that way. Under Postgres a search
-    # reads no window: its barrier decides from the owed deliveries and unconfirmed markers.
+    # reads no window: its gap read decides, and it reads sequentially only when an
+    # unconfirmed marker stands or it waited for a namespace past the overlay's cap.
     # 0 turns the window off; the empty-pool retry stays. See
     # docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
@@ -1704,8 +1705,9 @@ class CodeSettings(BaseModel):
     code_scip_go_jobs: int = 2
     # Root of the Go module caches kept across passes: one per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the entry.
-    # Give it its own directory, not one that holds HOME, the Loom install or Loom's data,
-    # nor one that is, holds or sits in code_scip_jvm_cache.
+    # Give it its own directory, not one that holds HOME, the Loom install or the env file,
+    # nor one that is, holds or sits in code_repos_root, code_scip_checkout_dir, a tier
+    # checkout beside it (<code_scip_checkout_dir>.<tier>) or code_scip_jvm_cache.
     code_scip_go_modcache: str = "var/gocache"
     # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
     # without the proxy or checksum database (a vanity import host). Empty = none.
@@ -1735,8 +1737,9 @@ class CodeSettings(BaseModel):
     # Root of the JVM build caches kept across passes: one directory per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the
     # entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that
-    # holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in
-    # code_scip_go_modcache.
+    # holds HOME, the Loom install or the env file, nor one that is, holds or sits in
+    # code_repos_root, code_scip_checkout_dir, a tier checkout beside it
+    # (<code_scip_checkout_dir>.<tier>) or code_scip_go_modcache.
     code_scip_jvm_cache: str = "var/jvmcache"
 
     # --- PR history ---
@@ -6745,6 +6748,9 @@ class StorageSettings(BaseModel):
     # Revisions committed in a write's namespace during its check that its commit
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
+    # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
+    # from Postgres beside its legs; a search of a namespace with more waits for them.
+    pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.
     pg_admission_recent_vectors: int = Field(default=4096, ge=1)
