@@ -1576,6 +1576,7 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.core.jobs.sweep_enqueued": (
         "server.memory.store.pg_delete_checks",
         "server.memory.app.extraction_queue",
+        "server.memory.workers.webhook_deliver",
     ),
     "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
     "server.core.jobs.delete_quiet": ("server.code.store.index.pg_scip_jobs",),
