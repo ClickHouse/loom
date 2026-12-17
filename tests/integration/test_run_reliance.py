@@ -1108,8 +1108,11 @@ async def test_complete_sent_again_with_the_same_body_stores_the_same_keys_and_v
             rows.append(await _run_row(a, run))
 
     # `gone` names no live memory: it leaves with its version, and the close sent again
-    # leaves the row as the first one wrote it.
-    assert rows[0] == rows[1]
+    # leaves the row as the first one wrote it, but for the run's end.
+    ended = ("completed_at", "duration_ms")
+    assert [{k: v for k, v in r.items() if k not in ended} for r in rows[1:]] == [
+        {k: v for k, v in rows[0].items() if k not in ended}
+    ]
     assert (rows[0]["memories_used"], rows[0]["used_versions"]) == (
         ["snapshots", "billing"],
         [str(CLAIMED), "0"],

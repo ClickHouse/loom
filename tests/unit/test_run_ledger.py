@@ -1664,10 +1664,11 @@ def test_a_callers_complete_after_an_idle_close_drops_the_mark(env) -> None:
 
 def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> None:
     """Fails when a close sent after the client's own credits a memory that close
-    reported again, judges the run again (an outcome on what it adds, the live state's
-    close time), writes over how it said the run ended, or drops what it adds: the
-    memories no close reported, its retain, metadata and recalled keys, as a coding
-    plugin's session-end close sends them after the agent's."""
+    reported again, judges the run again (an outcome on what it adds), writes over how it
+    said the run ended, leaves the run's end at that close (which cuts the session it
+    closes out of run.get's turns and cost), or drops what it adds: the memories no close
+    reported, its retain, metadata and recalled keys, as a coding plugin's session-end
+    close sends them after the agent's."""
     fake, events, h = env
     fake.one.append(
         _run_row(
@@ -1698,19 +1699,16 @@ def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> N
         )
     )
     assert out.already_closed is True
-    assert (out.status, out.duration_ms, out.retain) == ("completed", 5, "demote")
+    assert (out.status, out.retain) == ("completed", "demote") and out.duration_ms > 5
     # Only the memory no close reported is credited, as used: the first close said how
-    # the run ended, and the live state keeps the close time it set.
+    # the run ended. This close ends the run, its live state with it.
     (credit,) = [p for _, sql, p in fake.calls if "memory_key IN" in sql]
     assert "auth.login.timeout" not in str(credit) and "ci:flaky" in str(credit)
     assert [(e["memory_id"], e["event_type"]) for e in events] == [("id-b", "used")]
-    assert not [sql for _, sql, _ in fake.calls if "loom.run_state" in sql]
+    assert [sql for _, sql, _ in fake.calls if "FROM loom.run_state" in sql]
     written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
-    assert (written["status"], written["completed_at"], written["duration_ms"]) == (
-        "completed",
-        T0,
-        5,
-    )
+    assert written["status"] == "completed" and written["completed_at"] > T0
+    assert written["duration_ms"] == out.duration_ms
     assert written["confidence"] == 0.9
     assert written["final_response"] == "Raised the login timeout."
     assert (written["memories_used"], written["used_versions"]) == (
@@ -1894,7 +1892,7 @@ def test_a_closed_by_the_server_never_writes_is_a_clients_close(env) -> None:
             )
         )
     )
-    assert (out.already_closed, out.status, out.duration_ms) == (True, "completed", 5)
+    assert (out.already_closed, out.status) == (True, "completed")
     assert events == []
 
 

@@ -2125,17 +2125,18 @@ of the reviewed content. See [writing memory](memory/writing.md).
 ## One close a run
 
 The first close a run's client sends says how the run ended. A `run.complete` sent after
-it keeps that close's status, `completed_at`, `duration_ms`, `confidence` and live-state
-close time, labels no session, and credits a memory only when the run's `memories_used`
-does not hold it yet, as used, with no outcome. It adds the rest: those memories to
-`memories_used` (500 at most a run), its checks, commits, metadata, recalled keys,
-summary and, when it sends one, its `final_response`; its reflection replaces the run's,
-tagged with the status the run keeps. Its `retain` applies when it names a mode other
-than the one the run's last close applied; with none, that mode stands and is not applied
-again. The answer carries `already_closed: true` with the first close's status and
-duration. So a coding plugin's session-end close, which comes after the agent's own
-`run.complete`, records the session's response, checks and off-the-record mark without
-judging the run again, and a close sent twice credits nothing the second time.
+it keeps that close's status and `confidence`, labels no session, and credits a memory
+only when the run's `memories_used` does not hold it yet, as used, with no outcome. It
+ends the run at its own time (`completed_at`, `duration_ms` and the live state's close),
+so `run.get`'s turns and cost cover the session it closes. It adds the rest: those
+memories to `memories_used` (500 at most a run), its checks, commits, metadata, recalled
+keys, summary and, when it sends one, its `final_response`; its reflection replaces the
+run's, tagged with the status the run keeps. Its `retain` applies when it names a mode
+other than the one the run's last close applied; with none, that mode stands and is not
+applied again. The answer carries `already_closed: true` with the first close's status.
+So a coding plugin's session-end close, which comes after the agent's own `run.complete`,
+records the session's response, checks and off-the-record mark without judging the run
+again, and a close sent twice credits nothing the second time.
 
 A run the server closed, which `metadata.closed_by` names (the
 [idle sweep](#a-run-its-client-never-completes), an [MCP session's](#mcp-sessions) end

@@ -566,9 +566,10 @@ class RunCompleteOutput(BaseModel):
     status: RunStatus
     # Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`.
     duration_ms: int
-    # True when the run's client had closed it already: `status` and `duration_ms` are
-    # that close's, which stand, and this call credited only the memories no close of the
-    # run had reported, as used. A run the server closed (`metadata.closed_by`) is not one.
+    # True when the run's client had closed it already: `status` is that close's, which
+    # stands, this call ended the run at its own time and credited only the memories no
+    # close of the run had reported, as used. A run the server closed
+    # (`metadata.closed_by`) is not one.
     already_closed: bool = False
     # memories_used keys that resolved to a live memory row (each got `used`).
     used_applied: int = 0

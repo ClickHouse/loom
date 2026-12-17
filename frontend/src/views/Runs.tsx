@@ -269,10 +269,10 @@ function OffRecordBadge() {
 /** A run with no memory activity: nothing relied on, nothing written under
  * its run_id. This holds for an implicit MCP run AND for a run a program opened and
  * closed with nothing threaded in between — thousands of such rows a week can read as
- * green "completed" work. Both are folded by default and revealed with one toggle; the
- * implicit ones keep their own "auto" / "idle-closed" wording. */
+ * green "completed" work. Once closed, both are folded by default and revealed with one
+ * toggle; the implicit ones keep their own "auto" / "idle-closed" wording. */
 export function hasNoMemoryActivity(r: RunRow): boolean {
-  // An open run's lists are written at its close: it has reported nothing yet. A projected
+  // An open run is not judged until its close writes its lists. A projected
   // row carries only the fields the page asked for; a list field the request forgot reads
   // as [] here, never as a crash.
   if (r.status === "active") return false;

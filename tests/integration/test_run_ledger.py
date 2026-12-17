@@ -95,7 +95,7 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
         assert [r["run_id"] for r in listed["runs"]] == [run_id]
 
         # A second close credits no memory the first reported and keeps how it said the run
-        # ended: the record stays as the first close wrote it.
+        # ended: the record stays as the first close wrote it, but for the run's end.
         again = await a.run.complete(
             run_id, status="failed", memories_used=["ci:flaky-runner"], final_response=""
         )
@@ -105,7 +105,12 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
             0,
             0,
         )
-        assert (await a.run.get(run_id))["run"] == run
+        ended = ("completed_at", "duration_ms")
+        after = (await a.run.get(run_id))["run"]
+        assert {k: v for k, v in after.items() if k not in ended} == {
+            k: v for k, v in run.items() if k not in ended
+        }
+        assert [after[k] >= run[k] for k in ended] == [True, True]
 
         # The reflection is a memory (readable by key) that plain recall never
         # returns; memory_type="reflection" reaches it.
@@ -178,8 +183,9 @@ async def test_a_close_after_the_agents_adds_what_the_session_end_sends(
     control_plane_url: str,
 ) -> None:
     """A coding plugin closes its session's run at the session's end, after the agent's own
-    close: the agent's status and credit stand, a memory it did not report is credited, and
-    the session's response and off-the-record mark are recorded."""
+    close: the agent's status and credit stand, the run ends at the session's close, a
+    memory it did not report is credited, and the session's response and off-the-record
+    mark are recorded."""
     from loom import Agent
 
     ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
@@ -201,8 +207,10 @@ async def test_a_close_after_the_agents_adds_what_the_session_end_sends(
         )
         assert (end["already_closed"], end["used_applied"], end["status"]) == (True, 1, "completed")
         run = (await a.run.get(run_id))["run"]
-        keep = ("status", "completed_at", "duration_ms", "confidence")
+        keep = ("status", "confidence")
         assert [run[k] for k in keep] == [closed[k] for k in keep] and run["status"] == "completed"
+        assert run["completed_at"] >= closed["completed_at"]
+        assert run["duration_ms"] >= closed["duration_ms"]
         assert run["memories_used"] == ["ci:flaky-runner", "ci:cache"]
         assert run["final_response"] == "Pinned the runner image."
         assert run["metadata"]["off_record"] is True

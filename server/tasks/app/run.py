@@ -939,11 +939,11 @@ async def _complete(
 ) -> RunCompleteOutput:
     """Close the run from its stored row `existing`; the caller checked access.
     `closed_by` names a close the server makes (`CLOSED_BY`), "" a client's. A close after
-    the client's own keeps that close's account of how the run ended (its status, time,
-    duration, confidence and session label) and the credit of the memories it reported:
-    it credits only the memories no close of the run reported yet, and adds its own
-    checks, retain, metadata, summary and response, as a coding plugin's session-end close
-    does after the agent's.
+    the client's own keeps that close's account of how the run ended (its status,
+    confidence and session label) and the credit of the memories it reported: it credits
+    only the memories no close of the run reported yet, adds its own checks, retain,
+    metadata, summary and response, and ends the run at its own time, as a coding plugin's
+    session-end close does after the agent's.
     `scope` bounds what it counts as written (default: the request's read scope);
     `version` replaces the server's as the closed row's version; `idle_since`, the idle
     close's, is the start of the idle window it judged the run in, and a live-state row
@@ -953,9 +953,7 @@ async def _complete(
     later = _closed_by_client(existing)
     status = existing["status"] if later else input.status
     duration_ms = int(input.duration_ms or 0)
-    if later:
-        duration_ms = int(existing.get("duration_ms") or 0)
-    elif duration_ms <= 0 and isinstance(started, datetime):
+    if duration_ms <= 0 and isinstance(started, datetime):
         duration_ms = max(0, int((now - started.replace(tzinfo=None)).total_seconds() * 1000))
 
     # A later close does not judge the run, the first one did: what it adds is credited as
@@ -1030,7 +1028,7 @@ async def _complete(
         {
             "status": status,
             "started_at": started if isinstance(started, datetime) else now,
-            "completed_at": (existing.get("completed_at") or now) if later else now,
+            "completed_at": now,
             "duration_ms": duration_ms,
             "final_response": input.final_response
             or (str(existing.get("final_response") or "") if later else ""),
@@ -1048,10 +1046,10 @@ async def _complete(
         row["version"] = version
     from server.tasks.app import run_progress  # run_progress imports this module
 
-    writes = [runs_store.insert_runs(ch, [row])]
-    if not later:  # a later close leaves the live state, and its closed_at, as the first set it
-        writes.append(run_progress.write_close_state(ch, existing, status, idle_since=idle_since))
-    await asyncio.gather(*writes)
+    await asyncio.gather(
+        runs_store.insert_runs(ch, [row]),
+        run_progress.write_close_state(ch, existing, status, idle_since=idle_since),
+    )
     if drop_claim:  # run.begin already dropped its claim; this drops one a begin left behind
         await runs_store.delete_claim(ch, input.org, input.namespace, input.run_id)
     from server.memory.app.recall_credit import note_closer_from_request
