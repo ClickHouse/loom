@@ -288,6 +288,16 @@ async def controls_in_force(*, ch: _CHClient | None = None) -> set[tuple[str, st
     return {_key(r) for r in rows}
 
 
+async def following_sources(*, ch: _CHClient | None = None) -> set[tuple[str, str, str, str]]:
+    """(org, namespace, name, source_id) of every source whose controls follow the store:
+    one keys-only statement over the deployment."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, source_name, toString(source_id) AS source_id "
+        f"FROM {TABLE_CONTROLS} FINAL WHERE follow_store = 1 LIMIT {_FLEET_READ}"
+    )
+    return {_key(r) for r in rows}
+
+
 async def due_changes(
     *, now: datetime, ch: _CHClient | None = None
 ) -> set[tuple[str, str, str, str]]:

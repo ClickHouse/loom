@@ -22,7 +22,6 @@ head's `source_class`, since the claim is unchanged, and the caller's `actor`.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
-from typing import Final
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import end_of_second
@@ -48,10 +47,8 @@ from server.memory.store import (
     pg_memory,
     write_versions_by_ids,
 )
+from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.reads import kind_heads
-
-# not a setting: passes without one that writes nothing before the call answers 503
-PASSES: Final = 3
 
 
 class _HeadMoved(Exception):
@@ -76,7 +73,7 @@ async def recompute(
     if len(wanted) > operator_edges.EDGE_KEYS:
         raise ValueError(f"a recompute takes at most {operator_edges.EDGE_KEYS} keys")
     written: dict[str, StatusSet] = {}
-    for _ in range(PASSES):
+    for _ in range(CONTENDED_TRIES):
         try:
             batch = await _pass(org, namespace, wanted, actor=actor, writer=writer)
         except (pg_memory.AdmissionContendedError, _HeadMoved):

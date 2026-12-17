@@ -25,6 +25,7 @@ from server.memory.app import kind_status
 from server.memory.domain.record_kinds import KindHead
 from server.memory.domain.upstream import Edge
 from server.memory.store import KindRecord, operator_edges, pg_memory
+from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.records import active_kind_records
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.kinds_rows import head
@@ -308,7 +309,7 @@ def test_three_passes_that_all_write_answer_503(world: _World) -> None:
     world.at_read = flip
     with pytest.raises(pg_memory.AdmissionContendedError) as e:
         _recompute()
-    assert e.value.status_code == 503 and len(world.writes) == kind_status.PASSES
+    assert e.value.status_code == 503 and len(world.writes) == CONTENDED_TRIES
 
 
 def test_recompute_retries_a_contended_write_then_answers_503(world: _World) -> None:
@@ -317,7 +318,7 @@ def test_recompute_retries_a_contended_write_then_answers_503(world: _World) -> 
     world.contended = 1
     assert [s.status for s in _recompute()] == ["refuted"]
     world.put(("perf",))
-    world.contended = kind_status.PASSES
+    world.contended = CONTENDED_TRIES
     with pytest.raises(pg_memory.AdmissionContendedError):
         _recompute()
     assert world.hypothesis().tags == ("perf",)

@@ -62,12 +62,14 @@ ITEM_TYPE_SQL = (
 )
 # The source's own live copies, as `store.sources.source_documents` filters them; the
 # source tag is served by the `tags_bloom` skip index.
-_OWN = (
+OWN_COPIES = (
     "FROM loom.documents FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
     "AND actor = {actor:String} AND superseded_at IS NULL"
 )
-_ITEMS = f"SELECT source_uri, {ITEM_TIME_SQL} AS item_time, {ITEM_TYPE_SQL} AS item_type {_OWN}"
+_ITEMS = (
+    f"SELECT source_uri, {ITEM_TIME_SQL} AS item_time, {ITEM_TYPE_SQL} AS item_type {OWN_COPIES}"
+)
 _TOO_LARGE = (
     f"This source holds more than {PLAN_ROWS:,} documents in scope, more than one preview "
     "reads; nothing was changed."
@@ -85,7 +87,7 @@ def _items(rows: Sequence[Mapping[str, Any]]) -> list[Item]:
     ]
 
 
-def _params(org: str, namespace: str, tag: str, **more: Any) -> dict[str, Any]:
+def own_params(org: str, namespace: str, tag: str, **more: Any) -> dict[str, Any]:
     return {"org": org, "ns": namespace, "tag": tag, "actor": SYNC_WORKER_ACTOR, **more}
 
 
@@ -105,7 +107,9 @@ async def plan_items(
         "WHERE item_type IN {types:Array(String)} "
         "AND (item_time IS NULL OR item_time < {cutoff:DateTime64(3, 'UTC')}) "
         "ORDER BY source_uri LIMIT {limit:UInt32}",
-        params=_params(org, namespace, tag, types=list(types), cutoff=cutoff, limit=PLAN_ROWS + 1),
+        params=own_params(
+            org, namespace, tag, types=list(types), cutoff=cutoff, limit=PLAN_ROWS + 1
+        ),
     )
     if len(rows) > PLAN_ROWS:
         raise ScopeTooLargeError(_TOO_LARGE)
@@ -142,7 +146,7 @@ async def counts(
             "countIf(item_time < {cutoff:DateTime64(3, 'UTC')} "
             "AND source_uri IN {held:Array(String)}) AS past_held "
             f"FROM ({_ITEMS}) WHERE item_type IN {{types:Array(String)}}",
-            params=_params(org, namespace, tag, types=list(types), cutoff=cutoff, held=part),
+            params=own_params(org, namespace, tag, types=list(types), cutoff=cutoff, held=part),
         )
         row = row or {}
         if i == 0:
@@ -175,7 +179,7 @@ async def retention_page(
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_name = {name:String} AND state = 'deferred' AND cause = 'retention') "
         "ORDER BY item_time, source_uri LIMIT {limit:UInt32}",
-        params=_params(
+        params=own_params(
             org,
             namespace,
             tag,
@@ -254,9 +258,9 @@ async def stored_items(
     with the first `content_head` characters of its content when asked (`part_head` for
     a row of one of `part_types`)."""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_copy_columns(content_head, part_types)} {_OWN} "
+        f"SELECT {_copy_columns(content_head, part_types)} {OWN_COPIES} "
         "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
-        params=_params(
+        params=own_params(
             org,
             namespace,
             tag,
@@ -286,9 +290,9 @@ async def stored_copies(
     out: dict[str, StoredItem] = {}
     for part in ch_params.chunks(sorted(set(uris))):
         rows = await client.query_all(
-            f"SELECT {_copy_columns(content_head, part_types)} {_OWN} "
+            f"SELECT {_copy_columns(content_head, part_types)} {OWN_COPIES} "
             "AND source_uri IN {uris:Array(String)} LIMIT {cap:UInt32}",
-            params=_params(
+            params=own_params(
                 org,
                 namespace,
                 tag,

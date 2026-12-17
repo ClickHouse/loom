@@ -1927,6 +1927,9 @@ class CodeSettings(BaseModel):
     # Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a
     # crash-repair probe still runs every 10 minutes while it rests.
     code_doc_anchors_reconcile_cycle_seconds: int = Field(default=21600, ge=600, le=604800)
+    # Seconds between decision-link passes, which mark documents resting on a decision that
+    # changed (enabled with code_doc_anchors_enabled).
+    code_doc_decision_links_interval_seconds: int = Field(default=20, ge=5)
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call
     # sites or edges reference symbols it added, removed or tombstoned (or,
@@ -3151,6 +3154,10 @@ class KnowledgeSettings(BaseModel):
     # at once (what a released legal hold let go beyond one pass's share); a pass with
     # nothing left waits the worker's 900 s interval.
     knowledge_source_governance_behind_interval_seconds: int = Field(default=30, ge=1)
+    # Seconds the store check waits after a pass that left checking to do (a check or a
+    # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
+    # interval.
+    knowledge_store_check_behind_interval_seconds: int = Field(default=15, ge=1)
     # Documents one pass fetches, writes, retires or mines for decisions across the
     # namespace sources; the rest wait for the next pass. Also the documents the turns a
     # sync request starts may fetch, write or retire in one sync interval, all of them
@@ -8152,6 +8159,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (the graph legs run concurrently; each waits for its row links, then its edges
     # or triples).
     "memory.set": 250,
+    # The kinds gate's fleet read, the key's kind heads, a version write of the set-aside
+    # tags and its vector-row mirror (20, as in hypothesis.record's recompute) and the
+    # audit row: 23 statements on ClickHouse. Against a local server, timed over HTTP
+    # after 20 warm-up calls, three runs of 200 calls alternating a set-aside and a
+    # restore measured p50 375, 375 and 373 ms, p99 425, 429 and 428 ms, at a statement
+    # p99 of 39 ms. Priced as statements times the statement p99: 23 at 39 ms, about
+    # 900 ms.
+    "memory.set_aside": 900,
     # LLM extraction (~7K-token prompt) + bulk_set (~200 ms) + ~4 batched-insert waits.
     "memory.set_from_messages": 2700,
     # Profile + pinned + score-ordered recall (+ optional knowledge.search),

@@ -11,6 +11,10 @@ the keys it rests on. A hypothesis's status is then written through
 assessed before: a first record, or one over a deleted or retired row, reads the evidence
 already at its key.
 
+`memory.set_aside` writes the set-aside tags, or with `restore` removes them, on every live
+row at a key that the caller may change: a team row or one of the caller's own user. The
+row stays served with its status; only the set-aside family of its tags changes.
+
 A reserved tag (`record_kinds.RESERVED`) is written only once every live replica runs
 `KINDS_MIGRATION`: an older build replaces a row's whole tag list on its next write, so it
 would drop the kind status and set-aside tags it does not know.
@@ -25,8 +29,9 @@ from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
-from server.core.ch import get_client, own_write_reads
-from server.core.errors import OverloadedError, ValidationError
+from server.core.ch import get_client, own_write_reads, sequential_reads
+from server.core.datetimes import utc_now
+from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.core.naming import SENTINEL, named
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -37,8 +42,11 @@ from server.memory.api.models_kinds import (
     HypothesisRecordOutput,
     KindRecordInput,
     KindState,
+    MemorySetAsideInput,
+    MemorySetAsideOutput,
     RequirementRecordInput,
     RequirementRecordOutput,
+    SetAsideRow,
     StatusSet,
 )
 from server.memory.api.models_records import (
@@ -50,9 +58,11 @@ from server.memory.api.models_records import (
 from server.memory.app import upstream_settle
 from server.memory.app.kind_edges import edge_keys, link_structural, not_linked
 from server.memory.app.provenance import writer_actor
-from server.memory.app.sensitivity_level import decoded_text, resolve_level
+from server.memory.app.sensitivity_level import decoded_text, detect_level, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, count_write
 from server.memory.app.upstream import RowRef
+from server.memory.domain.delete_marks import carried_trace, set_aside_trace
+from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.record_kinds import (
     KINDS,
     KINDS_MIGRATION,
@@ -61,22 +71,28 @@ from server.memory.domain.record_kinds import (
     STATUS_BY,
     STATUS_FAMILY,
     KindSpec,
+    clean_note,
     is_reserved,
     record_key,
     row_text,
     state_of,
     state_writer,
     tag_value,
+    with_set_aside,
+    without_set_aside,
 )
-from server.memory.domain.sensitivity import Sensitivity, attribute_tags
+from server.memory.domain.sensitivity import HIGH, Sensitivity, attribute_tags
 from server.memory.domain.upstream import watches_upstream
 from server.memory.store import (
     MemoryRow,
     memory_rows_by_identity_keys,
     next_version,
     tombstone_kind_records,
+    write_versions_by_ids,
 )
-from server.memory.store.lifecycle import is_live
+from server.memory.store.lifecycle import CONTENDED_TRIES, is_live
+from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.reads import kind_heads
 
 log = logging.getLogger(__name__)
 
@@ -471,4 +487,143 @@ async def handle_requirement_record(input: RequirementRecordInput) -> Requiremen
             f"requirement {done.memory_key} recorded. Rows that rest on it are told when it "
             "changes."
         ),
+    )
+
+
+async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideOutput:
+    """Set aside every live requirement, hypothesis, experiment or decision row at the key
+    that the caller may change (a team row, or one of the caller's own user) for a reason
+    and a note, or with `restore` take each back; its status stays. A row already as asked
+    is left as it is. Every version written carries `SET_ASIDE_TRACE`, and the head's
+    `source_class`: the claim is unchanged. Refused before any read when the note is
+    blacklisted or reads as high sensitivity; a key with no row the caller can read
+    answers as missing, one with no kind row `not_a_kind`, and one whose kind rows are all
+    another person's `not_permitted`."""
+    await require_kinds_open()
+    org, namespace, key = input.org, input.namespace, input.memory_key
+    reason, note = "", ""
+    if not input.restore:
+        if input.reason is None:
+            raise ValidationError(
+                "reason is required unless restore is true", reason="field_missing", field="reason"
+            )
+        reason, note = input.reason, clean_note(input.note)
+        if reason == "other" and not note:
+            # Its label words are the note's first words.
+            raise ValidationError(
+                "note is required when reason is other", reason="field_missing", field="note"
+            )
+        if note:
+            await _check_note(org, namespace, note)
+    scope = request_scope()
+    own_user = (scope.user_id or SENTINEL) if scope.narrowed else input.user_id
+    caller = (input.agent, own_user, input.session_id)
+    with sequential_reads():
+        heads = await kind_heads(org, namespace, [key], scope=scope, first=caller)
+    if not heads:
+        raise _missing(key)
+    kinds = [h for h in heads if h.memory_type in KIND_TYPES]
+    if not kinds:
+        raise ValidationError(
+            f"{key} is a {heads[0].memory_type} row; only a requirement, hypothesis, "
+            "experiment or decision can be set aside",
+            reason="not_a_kind",
+        )
+    # On the row, not on the caller's role: an admin cannot set aside another person's row.
+    permitted = [h for h in kinds if h.user_id in (SENTINEL, own_user)]
+    if not permitted:
+        raise AuthInsufficientError(
+            f"{key} belongs to another person; ask them to set it aside", reason="not_permitted"
+        )
+    actor, today = writer_actor(), utc_now().date()
+    # Each row the write re-read, by memory id: its type and the tags asked of it.
+    asked: dict[str, tuple[str, list[str]]] = {}
+    written: set[str] = set()
+
+    def skip(row: MemoryRow) -> bool:
+        if row.memory_type not in KIND_TYPES:  # retyped since the read
+            return True
+        tags = (
+            without_set_aside(row.tags)
+            if input.restore
+            else with_set_aside(row.tags, reason, note, today)
+        )
+        asked[str(row.memory_id)] = (row.memory_type, tags)
+        return set(tags) == set(row.tags)
+
+    def update(row: MemoryRow) -> dict[str, Any]:
+        mid = str(row.memory_id)
+        written.add(mid)
+        return {
+            "tags": asked[mid][1],
+            "actor": actor,
+            "source_trace": set_aside_trace(carried_trace(row.source_trace)),
+        }
+
+    for tried in range(1, CONTENDED_TRIES + 1):
+        asked.clear()
+        written.clear()
+        try:
+            await write_versions_by_ids(
+                org,
+                [h.memory_id for h in permitted],
+                update,
+                namespace=namespace,
+                skip=skip,
+                exact=True,
+                strong=True,
+                carry=("tags", "memory_type"),
+            )
+            break
+        except AdmissionContendedError:
+            # A head moved since the write re-read it; nothing was written.
+            if tried == CONTENDED_TRIES:
+                raise
+    found = [h for h in permitted if h.memory_id in asked]
+    if not found:  # every row was deleted or retyped since the read
+        raise _missing(key)
+    own = min(
+        found,
+        key=lambda h: (h.user_id != own_user, (h.agent, h.session_id) != (caller[0], caller[2])),
+    )
+    # The row's state whatever its kind: a restored decision still answers it.
+    state = state_of(*asked[own.memory_id])
+    assert state is not None  # a kind's row reads a state
+    return MemorySetAsideOutput(
+        memory_key=key,
+        rows=[
+            SetAsideRow(
+                memory_id=h.memory_id,
+                agent=h.agent,
+                user_id=h.user_id,
+                session_id=h.session_id,
+                changed=h.memory_id in written,
+            )
+            for h in found
+        ],
+        kind_state=KindState.of(state),
+    )
+
+
+async def _check_note(org: str, namespace: str, note: str) -> None:
+    """Refuse a set-aside note a blacklist pattern matches (422 `BLACKLISTED`, as memory.set
+    answers it) or that reads as high sensitivity: it is served to every reader of the row
+    and copied to its vector rows."""
+    from server.memory.app.blacklist_guard import enforce_on_insert
+
+    await enforce_on_insert(org=org, namespace=namespace, value=note)
+    if await detect_level(note) == HIGH:
+        raise ValidationError(
+            "the note reads as a secret or other high-sensitivity text; set it aside without "
+            "it or reword it",
+            reason="note_sensitive",
+            field="note",
+        )
+
+
+def _missing(key: str) -> HTTPException:
+    """The answer for a key with no live row the caller can read, as memory.move's: it never
+    says whether the key holds a row outside the caller's read scope."""
+    return HTTPException(
+        status_code=404, detail={"code": "NOT_FOUND", "message": f"no live row under {key!r}"}
     )

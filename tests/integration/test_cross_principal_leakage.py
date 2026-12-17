@@ -2474,6 +2474,63 @@ def test_a_kind_is_recorded_only_by_a_writer_of_its_whole_namespace(
     assert listed.json()["entries"] == []
 
 
+def test_a_set_aside_reaches_only_team_rows_and_the_callers_own(
+    control_plane_url, mint_test_token
+) -> None:
+    """memory.set_aside of user u-a's hypothesis: a token pinned to user u-b gets the
+    404 a key no one wrote gets, a writer of the whole namespace declaring user u-c the
+    403 `not_permitted` (it can read the row), and a viewer the role gate's 403 before
+    the handler. None of them changes the row; u-a's own pinned token then sets it
+    aside, so the refusals are not vacuous."""
+    org, tag = unique_org("leak-set-aside"), uuid.uuid4().hex[:6]
+    ns = f"aside-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    key, unknown = f"hyp:canary-{tag}", f"hyp:never-{tag}"
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
+    row = {**ident, "user_id": "u-a", "memory_key": key, "memory_type": "hypothesis"}
+    written = _post(control_plane_url, admin, "memory.set", {**row, "value": "a claim"})
+    assert written.status_code == 200, written.text
+
+    def pinned(user: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            is_service_account=False,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+
+    def aside(token: str, user: str, memory_key: str = key) -> httpx.Response:
+        body = {**ident, "user_id": user, "memory_key": memory_key, "reason": "priority"}
+        return _post(control_plane_url, token, "memory.set_aside", body)
+
+    other = aside(pinned("u-b"), "u-b")
+    absent = aside(pinned("u-b"), "u-b", unknown)
+    assert (other.status_code, absent.status_code) == (404, 404), other.text
+    assert other.json()["detail"]["code"] == "NOT_FOUND", other.text
+    assert other.text.replace(key, "<key>") == absent.text.replace(unknown, "<key>")
+
+    wide = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="dave")
+    refused = aside(wide, "u-c")
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["reason"] == "not_permitted", refused.text
+
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol")
+    gated = aside(viewer, "u-a")
+    assert gated.status_code == 403 and "not_permitted" not in gated.text, gated.text
+
+    got = _post(
+        control_plane_url, admin, "memory.get", {**ident, "user_id": "u-a", "memory_key": key}
+    )
+    assert got.status_code == 200 and "kind_state" in got.json(), got.text
+    assert got.json()["kind_state"]["set_aside"] is None, got.text
+    own = aside(pinned("u-a"), "u-a")
+    assert own.status_code == 200, own.text
+    assert [r["changed"] for r in own.json()["rows"]] == [True], own.text
+
+
 def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:
     """A refusal's status and body with the id it names and its request id blanked: what
     two answers for two ids must share when neither confirms the id exists."""
@@ -7309,12 +7366,12 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
     """A source's pending retention change is shown to every reader of its namespace,
-    and its values, who confirmed it and the deletions holds defer to its admins alone.
-    A viewer, writer and admin of another namespace of the org and an admin of another
-    org get the gate's refusal for `list`, `inspect` and `set_retention` (a dry run and
-    a cancel) on it, none of the answers names the source, its id or the confirmer, an
-    admin naming the change from its own namespace is answered as for a missing source,
-    and the change stays pending."""
+    and its values, who confirmed it, the deletions holds defer and its Zoom check to its
+    admins alone. A viewer, writer and admin of another namespace of the org and an admin
+    of another org get the gate's refusal for `list`, `inspect` and `set_retention` (a dry
+    run, a cancel and a store check) on it, none of the answers names the source, its id
+    or the confirmer, an admin naming the change from its own namespace is answered as
+    for a missing source, and the change stays pending."""
     org, nonce = unique_org("leak-retention"), _canary()
     home, other = f"calls-{nonce[-6:]}", f"other-{nonce[-6:]}"
     name, source_id, confirmer = f"s{nonce[-12:]}", str(uuid.uuid4()), f"{nonce}@acme.com"
@@ -7361,6 +7418,13 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
     ch_client.insert(
         "loom.knowledge_source_changes", [list(change.values())], column_names=list(change)
     )
+    done = {"v": 1, "state": "done", "check_id": "sc_1", "checked": 3, "total": 3}
+    done |= {"missing_at_store": 2, "finished_at": datetime.now(UTC).isoformat()}
+    ch_client.insert(
+        "loom.code_index_state",
+        [[org, home, f"knowledge_source_store_check:{name}", source_id, json.dumps(done)]],
+        column_names=["org", "namespace", "state_key", "state_value", "detail"],
+    )
     human = {"is_service_account": False}
     admin = mint_test_token(org=org, namespaces=[home], roles=["admin"], subject="ana", **human)
     reader = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject="rita", **human)
@@ -7372,12 +7436,17 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
         (pending,) = entry["pending_changes"]
         assert (pending["id"], pending["confirmed_by"]) == ("pc_1", confirmer), entry
         assert pending["next"] == {"retention_days": 30, "retention_scope": "all"}
+        assert (entry["store_check"]["state"], entry["store_check"]["missing_at_store"]) == (
+            "done",
+            2,
+        ), entry
     # A viewer is shown the change, its count and time, and nothing an admin decides on.
     for entry in _source_answers(control_plane_url, reader, at, name):
         (pending,) = entry["pending_changes"]
         assert (pending["id"], pending["documents"]) == ("pc_1", 2), entry
         assert (pending["previous"], pending["next"], pending["confirmed_by"]) == (None,) * 3
         assert entry.get("deferred_deletions") is None
+        assert entry.get("store_check") is None and entry["follow_store"] is False
         assert confirmer not in json.dumps(entry)
 
     secrets = (nonce, name, source_id)
@@ -7396,6 +7465,7 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
             ("knowledge.source.inspect", named),
             ("knowledge.source.set_retention", {**named, "retention_days": 7, "dry_run": True}),
             ("knowledge.source.set_retention", {**named, "cancel_pending": "pc_1"}),
+            ("knowledge.source.set_retention", {**named, "start_store_check": True}),
         ):
             r = _post(control_plane_url, token, op, body)
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
