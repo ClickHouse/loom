@@ -14,16 +14,20 @@ as the agent a server-assigned id names, else as the default agent.
 An `initialize` sent with a verified token draws its caller's rate limit before a session
 id is assigned or anything is kept, and one with no verified token draws nothing.
 
-The kept agents count toward the share of a holder: the token's org claim, the person at
-the root of the token (its `creator` claim, else its subject) and the end user it is pinned
-to. A person's own sessions and those of every token minted from that person's token,
-directly or through another minted token, count toward one share. A holder keeps the agents
-of a sixty-fourth of the cache's cap, and at least one: past that share its next session
-drops the holder's least recently used one first. The cap over all holders stays."""
+The kept agents count toward the share of a holder: the token's org claim, the root of
+its chain (the first of its `parent_subjects`, else its `creator` claim, else its subject)
+and the end user it is pinned to. A person's own sessions and those of every token minted
+from that person's token, directly or through another minted token, count toward one share,
+and so do the sessions of a workload trust, of its agents and of every token minted from
+one of theirs. A holder keeps the agents of a sixty-fourth of the cache's cap, and at least
+one: past that share its next session drops the holder's least recently used one first. The
+cap over all holders stays."""
 
 from __future__ import annotations
 
 import ast
+import asyncio
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,8 +37,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
+from server.auth import agents, delegation, machines, oauth, revocation
 from server.auth.context import current_auth
-from server.auth.jwt import AuthInfo
+from server.auth.jwt import AuthInfo, verify_token
 from server.core import fail_open
 from server.core.ratelimit import CallerCharge, CheckResult
 from server.identity.domain import read_scope
@@ -550,9 +555,10 @@ def test_tools_call_and_session_end_are_charged_as_before(
 
 # ---------------------------------------------------------------- a holder's share
 #
-# One share counts the sessions of one holder: the token's org claim, the person at the root
-# of the token and the end user it is pinned to. A token that names no creator is its own
-# holder; a person and the tokens minted from that person's token are one.
+# One share counts the sessions of one holder: the token's org claim, the root of its chain
+# and the end user it is pinned to. A token that names no parent and no creator is its own
+# holder; a person and the tokens minted from that person's token are one, and so are a
+# workload trust, its agents and the tokens minted from theirs.
 
 
 def _minted_token(
@@ -578,6 +584,63 @@ def _minted_token(
 def _minted(monkeypatch: pytest.MonkeyPatch, subject: str, *ancestors: str, **claims: str) -> str:
     """The bearer of a minted token (`_minted_token`), verified for this case: its subject."""
     monkeypatch.setitem(_TOKENS, subject, _minted_token(subject, *ancestors, **claims))
+    return subject
+
+
+def _trust_token(monkeypatch: pytest.MonkeyPatch, trust: str, agent: str = "") -> str:
+    """The bearer of the token the bot of the workload trust `trust` is issued, or its
+    `agent`, verified for this case: its subject. `oauth._machine_tokens` mints it, so it
+    carries the claims that mint signs: an agent's names the trust as its one parent and
+    no creator, and the bot's own names neither."""
+
+    async def _none_revoked(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def _roles(_bot: Any) -> list[tuple[str, str]]:
+        return [("n", "writer")]
+
+    async def _granted(_bot: Any, _agent: str, roles: list[tuple[str, str]]) -> Any:
+        return roles
+
+    async def _audited(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(revocation, "subjects_revoked", _none_revoked)
+    monkeypatch.setattr(machines, "live_roles", _roles)
+    monkeypatch.setattr(agents, "with_grants", _granted)
+    monkeypatch.setattr(oauth.audit, "emit", _audited)
+    bot: Any = {"name": trust, "org": "o"}
+    now = int(time.time())
+    issued = asyncio.run(oauth._machine_tokens(bot, now, now + 3600, {"by": "key"}, agent))
+    token = verify_token(issued["access_token"])
+    monkeypatch.setitem(_TOKENS, token.subject, token)
+    return token.subject
+
+
+def _minted_from(monkeypatch: pytest.MonkeyPatch, parent: str, subject: str) -> str:
+    """The bearer of a token minted from the token `parent`, for this case: its subject.
+    `delegation.delegate` allows it, so the token is the identity that mint verifies as,
+    with the creator and the parent chain it signs."""
+
+    async def _none_revoked(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _roles(*_a: Any, **_k: Any) -> dict[str, Role]:
+        return {"n": Role.WRITER}
+
+    monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _none_revoked)
+    monkeypatch.setattr(delegation, "_allowed_roles", _roles)
+    allowed = asyncio.run(
+        delegation.delegate(
+            _TOKENS[parent],
+            org="o",
+            requested={"n": "writer"},
+            scoped=True,
+            ttl_seconds=600,
+            is_service_account=True,
+        )
+    )
+    monkeypatch.setitem(_TOKENS, subject, allowed.as_auth(subject))
     return subject
 
 
@@ -655,6 +718,56 @@ def test_holders_are_apart_by_person_org_claim_and_pin(
 
     assert _kept() == 8
     assert {_kept_agent(bearer, session) for bearer in minted for session in "ab"} == {_AGENT}
+
+
+def test_the_agents_of_one_workload_trust_hold_one_share(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agents of one workload trust count toward the trust's one share: under a cap of
+    128 the trust's third session drops its least recently used one, whichever agent opened
+    it, and that session writes as the default agent. The sessions of two other holders
+    stay: a person and an agent of another trust each still write as their client's agent,
+    with their own answer shape."""
+    monkeypatch.setattr(mcp_identity._MCP_AGENT_BY_SESSION, "_maxsize", 128)
+    elsewhere = _trust_token(monkeypatch, "depot", "scout")
+    assert sessions.initialize("bob", _CLIENT, _CHOSEN) == _CHOSEN
+    assert sessions.initialize(elsewhere, _SINGLE, _CHOSEN) == _CHOSEN
+    scout, mapper = (_trust_token(monkeypatch, "fleet", agent) for agent in ("scout", "mapper"))
+    opened = ((scout, "first"), (mapper, "second"), (mapper, "third"))
+
+    for bearer, session in opened:
+        assert sessions.initialize(bearer, _CLIENT, session) == session
+
+    assert _kept() == 4
+    assert [_kept_agent(*session) for session in opened] == [None, _AGENT, _AGENT]
+    assert sessions.write(scout, "first") == (_DEFAULT_MCP_AGENT, _RESULT)
+    assert sessions.write(mapper, "third") == (_AGENT, _RESULT)
+    assert sessions.write("bob", _CHOSEN) == (_AGENT, _RESULT)
+    assert sessions.write(elsewhere, _CHOSEN) == (_SINGLE, STRUCTURED_POINTER)
+
+
+def test_a_token_minted_from_an_agents_token_counts_under_the_trust(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A workload trust's own token, the token of one of its agents and a token minted from
+    the agent's token count toward one share. The minted token names the agent as its
+    creator and the trust as the root of its chain: under a cap of 128 its session drops
+    the least recently used of the three, the trust's own, which writes as the default
+    agent."""
+    monkeypatch.setattr(mcp_identity._MCP_AGENT_BY_SESSION, "_maxsize", 128)
+    trust = _trust_token(monkeypatch, "fleet")
+    scout = _trust_token(monkeypatch, "fleet", "scout")
+    child = _minted_from(monkeypatch, scout, "sa:scout-job")
+    assert (_TOKENS[child].creator, _TOKENS[child].parent_subjects) == (scout, (trust, scout))
+    opened = ((trust, "own"), (scout, "agents"), (child, "childs"))
+
+    for bearer, session in opened:
+        assert sessions.initialize(bearer, _CLIENT, session) == session
+
+    assert _kept() == 2
+    assert [_kept_agent(*session) for session in opened] == [None, _AGENT, _AGENT]
+    assert sessions.write(trust, "own") == (_DEFAULT_MCP_AGENT, _RESULT)
+    assert sessions.write(child, "childs") == (_AGENT, _RESULT)
 
 
 # The caller whose handshakes arrive in number, and the mode that serves them.
@@ -750,10 +863,9 @@ def test_the_share_follows_the_caches_cap(
 ) -> None:
     """The share is a sixty-fourth of the cap as it is now: under a cap of 128 a holder
     keeps the agents of its two most recent sessions, and the session another holder keeps
-    under one of the same ids stays. A holder is the org claim, the person at the root of
-    the token and the pinned end user, so a token of another org claim or pinned end user,
-    or of another subject that names no creator, has a share of its own; a minted token has
-    none of its own and counts under its creator's."""
+    under one of the same ids stays. A holder is the org claim, the root of the token's
+    chain and the pinned end user, so a token of another org claim or pinned end user, or
+    of another subject that names no parent and no creator, has a share of its own."""
     if not second:
         monkeypatch.setattr(settings, "mcp_auth_mode", "discovery_only")
     monkeypatch.setattr(mcp_identity._MCP_AGENT_BY_SESSION, "_maxsize", 128)
@@ -1041,7 +1153,10 @@ def test_a_cache_under_the_holders_share_is_written_where_the_share_is_kept() ->
     """Each cache keyed by the caller's session says what bounds one holder's entries, and
     one bounded by the holder's share is written (`put`, the cache's one writer) by one
     function of the transport: the one that lists the holder's keys and drops down to the
-    share first. A second function that writes it would keep entries past the share."""
+    share first. A second function that writes it would keep entries past the share. The
+    scan finds a write by the cache's name, reached directly or through its module, in the
+    files under `server/transport`: a write through another name the cache is bound to, or
+    from another package, is not found."""
     unbounded = {name for name, (_annotation, bound) in _BY_CALLER_SESSION.items() if not bound}
     assert not unbounded, f"says nothing of what bounds one holder's entries: {unbounded}"
     found = _cache_calls(
@@ -1055,15 +1170,15 @@ def test_a_cache_under_the_holders_share_is_written_where_the_share_is_kept() ->
     shared = [name for name, (_annotation, bound) in _BY_CALLER_SESSION.items() if bound == _SHARE]
     assert shared == ["_MCP_AGENT_BY_SESSION"]
     for cache in shared:
-        writers = [
-            (path.relative_to(_TRANSPORT).as_posix(), function, sorted(methods))
+        writers = {
+            (path.relative_to(_TRANSPORT).as_posix(), function): methods
             for path in sorted(_TRANSPORT.rglob("*.py"))
             for function, methods in _cache_calls(path.read_text(encoding="utf-8"), cache).items()
             if "put" in methods
-        ]
-        assert writers == [
-            ("mcp_identity.py", "_remember_client_for_session", ["evict", "keys_where", "put"])
-        ]
+        }
+        writer = ("mcp_identity.py", "_remember_client_for_session")
+        assert list(writers) == [writer]
+        assert writers[writer] >= {"keys_where", "evict", "put"}
 
 
 class _Keys(ast.NodeVisitor):
@@ -1132,14 +1247,17 @@ def test_a_key_is_found_however_it_is_built_or_handed_a_constant() -> None:
     assert keys.constant == ["four", "five", "six"]
 
 
-def test_one_function_builds_a_callers_session() -> None:
+def test_one_function_builds_a_callers_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """`mcp_runs.caller_session` is the one place a `CallerSession` is built: the token's
     own org claim and subject, the id, empty when none is named, the end user the token is
     pinned to, empty for a token with no pin, and the holder its share counts under. The pin
     is the claim as the read scope gate resolves it: stripped, and a blank one is no pin.
-    The holder is the token's `creator` claim, else its subject: a minted token holds the
-    person at the root of its chain, a token that names no creator holds itself, and a token
-    whose creator is its own subject builds the key of that subject's token without one."""
+    The holder is the root of the token's chain, the first of its `parent_subjects`, else
+    its `creator` claim, else its subject: a minted token holds the person at the root of
+    its chain, a token that names no parent and no creator holds itself, and a token whose
+    creator is its own subject builds the key of that subject's token without one. An agent
+    of a workload trust holds the trust, as the trust's own token does, and so does a token
+    minted from the agent's, whose creator is the agent."""
     built, _constant = _server_keys()
     assert built == [("transport/mcp_runs.py", "caller_session")]
     alice = mcp_runs.caller_session(_TOKENS["alice"], "s")
@@ -1156,6 +1274,12 @@ def test_one_function_builds_a_callers_session() -> None:
     grandchild = _minted_token("sa:alice-step", "alice", "sa:alice-job", read_user_id="u1")
     assert mcp_runs.caller_session(grandchild, "s") == ("o", "sa:alice-step", "s", "u1", "alice")
     assert mcp_runs.caller_session(_token("alice", creator="alice"), "s") == alice
+    trust = _trust_token(monkeypatch, "fleet")
+    scout = _trust_token(monkeypatch, "fleet", "scout")
+    job = _minted_from(monkeypatch, scout, "sa:scout-job")
+    assert (trust, scout, _TOKENS[job].creator) == ("sa:fleet", "sa:fleet:scout", scout)
+    keys = [mcp_runs.caller_session(_TOKENS[bearer], "s") for bearer in (trust, scout, job)]
+    assert keys == [("o", bearer, "s", "", "sa:fleet") for bearer in (trust, scout, job)]
 
 
 def test_every_key_is_built_from_the_token_of_its_request() -> None:

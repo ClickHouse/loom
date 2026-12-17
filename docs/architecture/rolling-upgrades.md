@@ -8245,13 +8245,17 @@ those tables in ClickHouse as before.
      before it assigns a session id or keeps an agent, and past the limit answers that
      entry a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s`
      and `status: 429`. An `initialize` sent with no verified token draws nothing. A
-     holder is the token's org claim, the person at the root of the token (its `creator`
-     claim, else its subject) and the end user it is pinned to: a person's own token and
-     every token minted from it are one. N
-     keeps for one holder the agents of at most a sixty-fourth of the cap of its session
-     agent cache, and at least one (64 at the default cap), and drops that holder's own
-     least recently used sessions first. A session whose kept agent was dropped writes
-     as the agent its id names, else the default agent. The limiter's buckets are where
+     holder is the token's org claim, the root of its chain (the person at the root of a
+     token, or the workload trust of an agent: the first of its `parent_subjects`, else
+     its `creator` claim, else its subject) and the end user it is pinned to: under the
+     same org claim a person's own token and every token minted from it are one, and so
+     are the agents of one workload trust. N keeps for one holder the agents of at most a
+     sixty-fourth of the cap of its session agent cache, and at least one (64 at the
+     default cap, which `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`),
+     and drops that holder's own least recently used sessions first, so the agents of
+     one workload trust keep one share between them. A session whose kept agent was
+     dropped writes as the agent its id names, else the default agent, and one under an
+     id the server assigned loses nothing. The limiter's buckets are where
      the tool calls' buckets are and the kept agents are each process's own, so an
      `initialize` is charged and bounded by the process that answers it. A client that
      is refused sends `initialize` again after `retry_after_s`. No fleet gate, and a

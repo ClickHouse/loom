@@ -2,8 +2,9 @@
 
 Leaf module: client-name slugification, the agent kept for a caller's session (the
 token's org, subject and pinned end user and the session id together,
-`mcp_runs.CallerSession`; the kept agents of a person's token and of the tokens minted
-from it count toward one share), the org
+`mcp_runs.CallerSession`; the kept agents of the tokens under one root, a person's own
+token and those minted from it or the agents of one workload trust, count toward one
+share), the org
 the defaults fill into a call (`filled_org`, which the fill writes) and the org a call acts
 in (`acting_org`, read by the pre-dispatch screen and the cell pre-check), and the caller's
 default workspace (its namespace from `server.identity.app.caller_home`, which the token
@@ -47,8 +48,9 @@ _MCP_AGENT_BY_SESSION: TtlCache[CallerSession, str] = TtlCache(
 # not a setting: the cache's cap is the knob, and the share is read from it at each handshake
 _HOLDERS_AT_FULL_SHARE = 64
 # The holder of a key, whose sessions count toward one share: the token's org claim, the
-# person at the root of the token and the end user it is pinned to. A person's own token
-# and every token minted from it, directly or through another minted token, are one.
+# root of its chain and the end user it is pinned to. A person's own token and every token
+# minted from it, directly or through another minted token, are one; so are a workload
+# trust's own token, the tokens of its agents and every token minted from one of those.
 _holder_of = operator.attrgetter("org", "holder", "pinned_user")
 
 

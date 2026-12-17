@@ -313,8 +313,9 @@ What a client gets with and without a plugin is in
   the caller that sends it: the token's org claim (`*` for an org-wide token), its
   subject and the end user it is pinned to (`read_user_id`), and one caller for every
   request with no verified token. A token with no pin and a token of the same subject
-  pinned to an end user are two callers; two tokens of one org claim, subject and pin are
-  one. The agent a session's client name gave it, whether the reading rule of
+  pinned to an end user are two callers; two tokens of one org claim, subject, pin and
+  root (the root of a token's chain, which the share below names) are one. The agent a
+  session's client name gave it, whether the reading rule of
   `loom_search` was sent, and the positive check of a run `X-Loom-Run-Id` claims are kept
   for that caller and that id together: under the same id a token of another org claim or
   subject, or one pinned to another end user, has its own of each, as under an id nobody
@@ -329,20 +330,26 @@ What a client gets with and without a plugin is in
   writes as the agent it already has, else the agent its id names, else the default
   agent. The kept agent, the reading-rule mark and the claimed-run check are kept
   in-process and bounded. The kept agents count toward the share of a holder: the
-  token's org claim, the person at the root of the token (its `creator` claim, else its
-  subject) and the end user it is pinned to. The sessions of a token minted from another
-  (`service_accounts.create`, `personal_tokens.create`, `admin/token.mint`) count with
-  those of the person who minted it and of that person's other tokens, and every request
-  with no verified token is one holder. A holder keeps the agents of at most a
-  sixty-fourth of the cache's cap, and at least one: 64 in each server process at the
-  default cap of 4,096 entries, which `LOOM_PROCESS_CACHE_ENTRIES` sets for
-  `transport.mcp_agents`. An `initialize` that keeps an agent under an id not yet kept
+  token's org claim, the root of its chain and the end user it is pinned to. The root is
+  the person at the root of a token, or the workload trust of an agent: the first of the
+  token's `parent_subjects`, else its `creator` claim, else its subject. Under the same
+  org claim, the sessions of a token minted from another (`service_accounts.create`,
+  `personal_tokens.create`, and `admin/token.mint` with auth on) count with those of the
+  person who minted it and of that person's other tokens, and the sessions of the agents
+  of one workload trust count with one another, with those of the trust's own token and
+  with those of every token minted from an agent's. Every request with no verified token
+  is one holder. A holder keeps the agents of at most a sixty-fourth of the cache's cap,
+  and at least one: 64 in each server process at the default cap of 4,096 entries, which
+  `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`. The agents of one
+  workload trust therefore keep the agents of one share of sessions in each server
+  process in all, and a fleet that keeps more raises that cap. An `initialize` that keeps
+  an agent under an id not yet kept
   lists the cache once, so its cost grows with the cap. For a holder at that share, such
   an `initialize` drops the holder's own least recently used session first, whichever of
   its tokens opened it; one under an id already kept lists nothing and drops none. A
   session whose kept agent was dropped writes as the agent its id names, else the default
   agent, until it sends `initialize` again: a session under an id the server assigned is
-  named by its id and loses nothing.
+  named by its id and loses nothing, and it takes a place in the share of its holder.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default

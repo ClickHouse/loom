@@ -130,21 +130,28 @@ class CallerSession(NamedTuple):
     # The end user the token is pinned to (`read_scope.pinned_user`); "" for a token with
     # no pin and with no verified token.
     pinned_user: str
-    # Whose share of what is kept the session counts under: the person at the root of a
-    # token minted from another (`caller_home.home_subject`), else the subject; "" with no
-    # verified token. It follows from the token, and the tokens minted for one subject name
-    # one root, so it tells no two callers apart that the four fields above do not.
+    # Whose share of what is kept the session counts under, the root of the token's chain:
+    # the first of its `parent_subjects` (the person a token was minted from, directly or
+    # through another minted token, or the workload trust of an agent), else its `creator`,
+    # else its subject; "" with no verified token. It follows from the token, so two tokens
+    # of one org claim, subject, pin and root are one caller.
     holder: str
 
 
 def caller_session(auth: AuthInfo | None, session_id: str | None) -> CallerSession:
     """The caller's session a request names: the one place a `CallerSession` is built.
-    `auth` is the request's verified token, None when it has none."""
-    from server.identity.app.caller_home import home_subject
+    `auth` is the request's verified token, None when it has none. Every mint that signs a
+    parent chain puts the root first (`delegation.delegate`, `oauth._machine_tokens`), so
+    the tokens under one root name one holder."""
     from server.identity.domain.read_scope import pinned_user
 
-    org, subject = ("", "") if auth is None else (auth.org, auth.subject)
-    return CallerSession(org, subject, session_id or "", pinned_user(auth), home_subject(auth))
+    if auth is None:
+        org = subject = root = ""
+    else:
+        org, subject = auth.org, auth.subject
+        chain = getattr(auth, "parent_subjects", ())
+        root = str(next(iter(chain), "") or getattr(auth, "creator", "") or subject)
+    return CallerSession(org, subject, session_id or "", pinned_user(auth), root)
 
 
 @dataclass
