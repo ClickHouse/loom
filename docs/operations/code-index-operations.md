@@ -708,7 +708,10 @@ nonempty directories without their own working tree are refused without replacin
 their contents. Use a separate empty path for the compiler checkout, or point
 `scip_checkout_dir` at an existing standalone checkout root.
 A worker whose project prerequisites are absent records a skip in `workers.status`; the Tree-sitter tier
-remains available. TypeScript projects have their dependencies installed
+remains available. The text a pass records there (a skip, a failed installer and its
+exit, a timeout) is served to a caller that every org admits, and with auth off
+([worker status](./monitoring.md#worker-status) says where it is for any other caller).
+TypeScript projects have their dependencies installed
 automatically in their checkout.
 
 Compiler reconciliation batches file paths and symbol keys by both item count and
@@ -942,7 +945,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   times before it ended (a lost lease, a store that did not answer, a pass too short for it,
   a stopped process) fails with that reason. The retry starts the count again. A batch past
   `LOOM_CODE_SCIP_MAX_BATCH_BYTES` is refused at its upload: to take a larger delta, raise
-  the setting and give the workers process about 20 times it in memory.
+  the setting and give the workers process about 20 times it in memory. A deployment's
+  first boot under the Postgres authority keeps the batches still pending and those that
+  failed; `code.scip_status` answers 404 for a batch applied before it. A kept batch past
+  the cap fails at its apply, naming it: raise the setting the same way, then run
+  `loom code scip-retry` on it.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).

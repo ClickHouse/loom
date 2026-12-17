@@ -10,6 +10,9 @@ hypothesis row gets the status of its latest assessment (`record_kinds.status_fr
 read the experiment (`record_kinds.reaches`), so no label names an experiment its reader
 cannot read.
 
+An experiment assesses only while it is done (`record_kinds.planned_experiment`): the
+outcome edges of a planned one stand and set nothing until it is recorded done.
+
 One pass reads, derives and writes, over the heads it read: a head that moved before the
 write starts the pass again, so an older pass never overwrites a newer status, and a pass
 that wrote is checked by the next. The call ends at the first pass that writes nothing,
@@ -17,21 +20,39 @@ whether every row holds its status or the rows it would write are gone, and answ
 status it wrote, though a concurrent write may have set another since. A status that keeps
 moving answers 503, retryable, and what was written stands. A status version carries the
 head's `source_class`, since the claim is unchanged, and the caller's `actor`.
+
+What calls it: `experiment.record`, `hypothesis.record` and `memory.link` for the keys
+they wrote evidence or a status for; and `after_experiments` for every other write that
+changes a hypothesis's evidence: a version written over a head (`lifecycle`'s hook, which
+this module registers), `memory.set` and bulk set (`after_set`), and the user erasure
+saga (`after_erased_user`). A record op and `memory.move` set or carry their hypothesis's
+status themselves, so their `memory.set` runs inside `caller_sets_status`, and a record op
+answers what the hook set during it beside its own.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+import logging
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from itertools import batched
+from typing import Any
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import end_of_second
+from server.core.error_summary import error_summary
+from server.core.errors import BackendUnavailableError, LoomServerError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_kinds import StatusSet
+from server.memory.app.provenance import writer_actor
 from server.memory.domain.record_kinds import (
     EVIDENCE,
+    EVIDENCE_RELATIONS,
     KINDS,
     Assessment,
     KindHead,
+    planned_experiment,
     reaches,
     state_of,
     status_from,
@@ -43,12 +64,16 @@ from server.memory.store import (
     KindRecord,
     MemoryRow,
     active_kind_records,
+    lifecycle,
     operator_edges,
     pg_memory,
+    refusals,
     write_versions_by_ids,
 )
 from server.memory.store.lifecycle import CONTENDED_TRIES
-from server.memory.store.reads import kind_heads
+from server.memory.store.reads import experiment_keys_of_user, kind_heads
+
+log = logging.getLogger(__name__)
 
 
 class _HeadMoved(Exception):
@@ -160,7 +185,7 @@ def _winners(
     """The assessment that sets each of the live `hypotheses` rows, by memory id."""
     experiments: dict[str, list[tuple[str, str]]] = {}
     for h in heads:
-        if h.memory_type == "experiment":
+        if h.memory_type == "experiment" and not planned_experiment(h.memory_type, h.tags):
             experiments.setdefault(h.memory_key, []).append((h.user_id, h.session_id))
     # Each writer's stated status, by key and writer.
     told = {
@@ -202,4 +227,141 @@ def _status_set(row: MemoryRow, tags: list[str]) -> StatusSet:
         status=state.status,
         status_by=state.status_by,
         status_on=state.status_on,
+    )
+
+
+async def after_experiments(
+    org: str,
+    namespace: str,
+    keys: Collection[str],
+    *,
+    actor: str,
+    hypotheses: Collection[str] = (),
+) -> list[StatusSet]:
+    """Recompute the hypotheses the live evidence edges out of the experiment `keys`
+    point at, and the hypothesis keys `hypotheses` (rows made live at their identity, or
+    retyped, over status tags set against other evidence), `operator_edges.EDGE_KEYS` keys
+    a recompute; each row written, as `recompute` answers it. Nothing while the kinds gate
+    is closed: the next evidence write once it opens sets the status."""
+    from server.memory.app.kind_records import kinds_open
+
+    if not await kinds_open():
+        return []
+    targets = set(hypotheses)
+    if keys:
+        # Read sequentially: a lagging replica could miss an edge linked just before.
+        with sequential_reads():
+            rows = await operator_edges.edge_rows_out(
+                org, namespace, list(keys), relations=EVIDENCE_RELATIONS
+            )
+        targets |= {str(r["to_key"]) for r in rows if r["tombstoned_at"] is None}
+    written: list[StatusSet] = []
+    for part in batched(sorted(targets), operator_edges.EDGE_KEYS):
+        written += await recompute(org, namespace, part, actor=actor)
+    return written
+
+
+async def _heard(
+    org: str, namespace: str, keys: Sequence[str], *, hypotheses: Sequence[str], actor: str
+) -> None:
+    """`after_experiments` for the writes `lifecycle` hears (`lifecycle.KindChange`), as
+    the request's principal; inside `caller_sets_status`, what it wrote is kept for the
+    caller's answer."""
+    written = await after_experiments(
+        org, namespace, keys, hypotheses=hypotheses, actor=writer_actor(fallback=actor)
+    )
+    if (kept := _CALLER_SETS.get()) is not None:
+        kept += written
+
+
+lifecycle.on_experiment_liveness(_heard)
+
+
+class WaitsForErasure(BackendUnavailableError):
+    """The status `after_erased_user` sets waits for another unfinished erasure that may
+    reach the hypothesis rows: the saga runs the step again once it ends, and that erasure
+    never waits for this one (`refusals.within_erasure`)."""
+
+
+async def after_erased_user(org: str, user_id: str, *, actor: str) -> int:
+    """Recompute the hypotheses an erased user's experiments assessed, namespace by
+    namespace, once the user's rows are tombstoned: their assessments no longer count. The
+    rows changed. Called by that user's erasure saga, while the erasure is unfinished: its
+    status versions, of other writers' rows, wait for neither it nor another user's
+    erasure (`refusals.within_erasure`). A namespace that fails for the moment (a 503: an
+    erasure that may reach its rows is unfinished, a store is down) is raised once every
+    namespace ran, so the saga runs the step again, `WaitsForErasure` for an erasure;
+    another failure is logged."""
+    changed, retry = 0, None
+    for namespace, keys in await experiment_keys_of_user(org, user_id):
+        try:
+            with refusals.within_erasure("user_id", user_id):
+                changed += len(await after_experiments(org, namespace, keys, actor=actor))
+        except Exception as e:  # noqa: BLE001 — one namespace's failure never stops the others
+            log.warning(
+                "hypothesis status after erasing %s in %s/%s failed: %s",
+                user_id,
+                org,
+                namespace,
+                error_summary(e),
+            )
+            if retry is None and isinstance(e, LoomServerError) and e.status_code == 503:
+                retry = e
+    if isinstance(retry, refusals.ErasureUnfinished):
+        raise WaitsForErasure(str(retry)) from retry
+    if retry is not None:
+        raise retry
+    return changed
+
+
+# Inside `caller_sets_status`, whose caller sets its hypothesis's status: the status sets
+# the liveness hook wrote meanwhile.
+_CALLER_SETS: ContextVar[list[StatusSet] | None] = ContextVar(
+    "kind_status_caller_sets", default=None
+)
+
+
+@contextmanager
+def caller_sets_status() -> Iterator[list[StatusSet]]:
+    """Inside, a `memory.set` or bulk set leaves the status of the hypothesis rows it
+    writes to its caller: a record op recomputes after its record, and `memory.move`
+    carries the source row's. The experiments it makes start or stop counting are still
+    heard, and the list yielded collects the status sets that wrote, for the caller's
+    answer."""
+    kept: list[StatusSet] = []
+    token = _CALLER_SETS.set(kept)
+    try:
+        yield kept
+    finally:
+        _CALLER_SETS.reset(token)
+
+
+def merged(*answers: Iterable[StatusSet]) -> list[StatusSet]:
+    """The status sets of `answers`, one a row: the last written."""
+    by_row = {s.memory_id: s for answer in answers for s in answer}
+    return list(by_row.values())
+
+
+async def after_set(rows: Sequence[Mapping[str, Any]], heads: Sequence[Any]) -> None:
+    """What a `memory.set` or bulk set of `rows`, each over its identity's prior head in
+    `heads` (None for none), changed of a hypothesis's evidence, recomputed: an experiment
+    row that starts or stops counting (a retype, a new row where an older one's edges
+    outlived it, a planned experiment recorded done), and a hypothesis row live over no
+    live row of its identity (none, deleted, or retired by a later write or a review) or
+    over a row of another type, whose status tags were set against other evidence or are
+    none. A write of no kind reads nothing."""
+    own = _CALLER_SETS.get() is not None
+    await lifecycle.hear_kind_changes(
+        lifecycle.kind_changes(
+            rows,
+            heads,
+            revives=lambda _row, head: (
+                not own
+                and (
+                    head is None
+                    or not lifecycle.is_live(head.status, head.tombstoned_at)
+                    or head.memory_type != "hypothesis"
+                )
+            ),
+        )
     )

@@ -1401,7 +1401,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
     by the five checks that note the namespace they admitted the caller on, once each.
-    `files_row` is passed by the checks of the twelve functions listed, which decide the
+    `files_row` is passed by the checks of the thirteen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
     caller chose), and by no other check of those files. The transport passes it once,
     for the namespace a stored answer of a call by a row's id records. And
@@ -1425,6 +1425,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("files_row", "server/insights/app/audit.py", "handle_audit_list"): 1,
         ("files_row", "server/memory/app/apply_everywhere.py", "_resolve"): 1,
         ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_remove"): 1,
+        ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_sweep"): 1,
         ("files_row", "server/memory/app/copy_ops.py", "handle_memory_copy_to"): 1,
         ("files_row", "server/memory/app/copy_ops.py", "handle_memory_cross_promote"): 1,
         ("files_row", "server/memory/app/curation.py", "handle_memory_redact"): 1,
@@ -1460,6 +1461,7 @@ _ASKS_THE_RULES = {
     ("server/memory/app/decision_review.py", "handle_decision_review"): "decision.review",
     ("server/memory/app/curation.py", "handle_memory_redact"): "memory.redact",
     ("server/memory/app/blacklist.py", "handle_blacklist_remove"): "blacklist.remove",
+    ("server/memory/app/blacklist.py", "handle_blacklist_sweep"): "blacklist.sweep",
     ("server/erasure/app/handlers.py", "handle_erasure_status"): "erasure.status",
     ("server/memory/app/copy_ops.py", "handle_memory_copy_to"): "memory.copy_to",
     ("server/memory/app/copy_ops.py", "handle_memory_cross_promote"): "memory.cross_promote",
@@ -1528,7 +1530,7 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
     when a function that calls such a finder, in the finder's file or in another, is not
     one the finder names, or is one that neither asks after the call nor is a finder
     itself: the history rules of that namespace would not judge its call. Or when the ops
-    those functions ask for are not the seventeen whose handler notes a row's namespace, or
+    those functions ask for are not the eighteen whose handler notes a row's namespace, or
     an op marked `row_scoped` is neither one of them nor listed in `_NOTES_NO_ROW`:
     whoever adds an op addressed by a row's id, or a handler that calls a finder, places
     it."""
@@ -1543,11 +1545,17 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
             assert -1 < source.find(f"{finder[1]}(") < source.rfind("await gate_row("), caller
     judged = set(_ASKS_THE_RULES.values())
     assert judged <= set(OPERATIONS_BY_NAME)
-    assert len(judged) == 17
+    assert len(judged) == 18
     row_scoped = {op.name for op in ALL_OPERATIONS if op.row_scoped}
     # A copy names the namespace it writes to, and an update of a registered namespace
-    # the one it updates, which the handler's check notes.
-    assert judged - row_scoped == {"memory.copy_to", "memory.cross_promote", "namespace.register"}
+    # the one it updates, which the handler's check notes. A sweep names a namespace the
+    # role gate checks and acts in the one that holds its pattern.
+    assert judged - row_scoped == {
+        "blacklist.sweep",
+        "memory.copy_to",
+        "memory.cross_promote",
+        "namespace.register",
+    }
     assert row_scoped - judged == _NOTES_NO_ROW
 
 

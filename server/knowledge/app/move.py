@@ -564,14 +564,6 @@ def _table_shapes(catalogs: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
     ]
 
 
-def _kept_protection(doc: DocumentRow, there: DocumentRow | None) -> dict[str, Any]:
-    """The protection of `there` when the moved `doc` has none: a protection stays at its
-    address, a deleted document's too, until its setter or an admin removes it."""
-    if doc.protected_by or there is None or not there.protected_by:
-        return {}
-    return protection.columns_of(there)
-
-
 async def _copy(
     doc: DocumentRow,
     dst: str,
@@ -604,7 +596,7 @@ async def _copy(
         revision=revision,
         actor=writer_actor(),
         **originals,
-        **_kept_protection(doc, there),
+        **protection.kept(doc, there),
     )
     copy = _Copy(doc, dst, version, _tables_of(catalogs, dst, version), models, row, there)
     try:

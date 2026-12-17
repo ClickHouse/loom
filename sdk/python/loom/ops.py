@@ -185,6 +185,7 @@ OpName = Literal[
     "erasure.status",
     "erasure.suppressions_list",
     "erasure.suppressions_remove",
+    "experiment.record",
     "extraction_policy.clear",
     "extraction_policy.get",
     "extraction_policy.set",
@@ -732,6 +733,7 @@ OP_NAMES: tuple[str, ...] = (
     "erasure.status",
     "erasure.suppressions_list",
     "erasure.suppressions_remove",
+    "experiment.record",
     "extraction_policy.clear",
     "extraction_policy.get",
     "extraction_policy.set",
@@ -2802,6 +2804,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         1000,
+        True,
+        False,
+    ),
+    "experiment.record": OpSpec(
+        "experiment.record",
+        "ExperimentRecordInput",
+        "ExperimentRecordBody",
+        "ExperimentRecordOutput",
+        True,
+        "writer",
+        "experimental",
+        3000,
         True,
         False,
     ),
@@ -15578,6 +15592,80 @@ class ErasureSuppressionsRemoveOutput(TypedDict, total=False):
     returns: Required[str]
 
 
+class ExperimentRecordInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    name: Required[str]
+    depends_on: NotRequired[list[str]]
+    tags: NotRequired[list[str]]
+    sensitivity: NotRequired[Optional[Literal["", "low", "medium", "high"]]]
+    tried: Required[str]
+    conditions: NotRequired[str]
+    result: NotRequired[str]
+    status: Required[Literal["planned", "done"]]
+    tests: NotRequired[list["TestedHypothesis"]]
+    evidence_refs: NotRequired[list[str]]
+
+
+class TestedHypothesis(TypedDict, total=False):
+    key: Required[str]
+    outcome: Required[Literal["supports", "refutes", "inconclusive"]]
+
+
+class ExperimentRecordBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    name: Required[str]
+    depends_on: NotRequired[list[str]]
+    tags: NotRequired[list[str]]
+    sensitivity: NotRequired[Optional[Literal["", "low", "medium", "high"]]]
+    tried: Required[str]
+    conditions: NotRequired[str]
+    result: NotRequired[str]
+    status: Required[Literal["planned", "done"]]
+    tests: NotRequired[list["TestedHypothesis"]]
+    evidence_refs: NotRequired[list[str]]
+
+
+class ExperimentRecordOutput(TypedDict, total=False):
+    memory_key: Required[str]
+    memory_id: Required[str]
+    record_id: Required[str]
+    superseded_prior: NotRequired[bool]
+    edges_written: NotRequired[int]
+    depends_on_linked: NotRequired[list[str]]
+    depends_on_unknown: NotRequired[list[str]]
+    upstream_not_live: NotRequired[list["NotLive"]]
+    watches_upstream: NotRequired[bool]
+    notes_settled: NotRequired[list["SettledNote"]]
+    kind_state: Required["KindState"]
+    status_set: NotRequired[list["StatusSet"]]
+    ignored_args: NotRequired[list[str]]
+    next: NotRequired[str]
+    tests_missing: NotRequired[list[str]]
+
+
+class StatusSet(TypedDict, total=False):
+    memory_key: Required[str]
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    status: Required[str]
+    status_by: NotRequired[str]
+    status_on: NotRequired[str]
+
+
 class ExtractionPolicyClearInput(TypedDict, total=False):
     org: Required[str]
     scope: Required[Literal["org", "namespace"]]
@@ -16366,17 +16454,6 @@ class HypothesisRecordOutput(TypedDict, total=False):
     status_set: NotRequired[list["StatusSet"]]
     ignored_args: NotRequired[list[str]]
     next: NotRequired[str]
-
-
-class StatusSet(TypedDict, total=False):
-    memory_key: Required[str]
-    memory_id: Required[str]
-    agent: Required[str]
-    user_id: Required[str]
-    session_id: Required[str]
-    status: Required[str]
-    status_by: NotRequired[str]
-    status_on: NotRequired[str]
 
 
 class InboxListInput(TypedDict, total=False):
@@ -26416,6 +26493,8 @@ class MemoryLinkOutput(TypedDict, total=False):
     upstream_unknown: NotRequired[bool]
     repointed_to: NotRequired[Optional[str]]
     kept_old_edge: NotRequired[Optional["KeptOldEdge"]]
+    status_set: NotRequired[list["StatusSet"]]
+    status_deferred: NotRequired[bool]
 
 
 class KeptOldEdge(TypedDict, total=False):

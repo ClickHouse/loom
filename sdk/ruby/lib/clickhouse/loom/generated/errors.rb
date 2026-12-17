@@ -390,7 +390,7 @@ module ClickHouse
       CODE = "DEFINITION_PROMOTION_REFUSED"
     end
 
-    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`) recorded its row and record…
+    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`, `experiment.record`)…
     class DependsOnNotLinked < Error
       CODE = "DEPENDS_ON_NOT_LINKED"
     end

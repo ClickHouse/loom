@@ -194,8 +194,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     An undecided row ([stage and speaker](../features/memory/extraction.md#stage-and-speaker),
     `memory/domain/memory_stage.py`) disputes nothing, and a decision disputes no idea.
     Each peer statement selects the stage with its SQL twin
-    (`UNDECIDED_SQL AS undecided`; under Postgres a write reads it from each peer's head, and
-    from each gap row its commit absorbs),
+    (`UNDECIDED_SQL AS undecided`; under Postgres a write reads it from each scoped peer's
+    head, and `memory.set` from each gap row its commit absorbs),
     and the conflict and the resolver's mark read only the decided peers
     (`_disputed_verdict`). An idea is
     no rule to contradict, whoever floated it: flagging a decision against it would put
@@ -239,7 +239,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     conflicted event an older build judged is read once more for its release (`_UNJUDGED`
     matches its vector row by the distiller's tags and the `observed` class). An event
     joins no cluster (`_LIVE_VECTORS`, `_PEER_ROWS_SQL`), so the resolver never judges,
-    flags or retires one.
+    flags or retires one. A release makes no model call but runs on the resolver's passes,
+    so it waits where a judgement waits: with the resolver off or its model's key missing,
+    and for a namespace the queue reads leave out
+    ([the conflict resolver](#the-conflict-resolver)).
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))
@@ -2721,6 +2724,16 @@ The steps that reach the user's chunks, entity vectors, graph rows and version h
 treat those summaries as the user's rows, and the census counts them the same way:
 
 - `consolidated.tombstone` runs right after the user's rows are tombstoned.
+- `kinds.recompute` runs after `consolidated.tombstone`: it reads the keys of the user's
+  experiment rows, tombstoned by then, and sets again, as the process over each whole
+  namespace, the status of the hypotheses their evidence links assessed. It writes new
+  versions of those hypothesis rows and erases no table. The links stay: each holds the two
+  keys, the op that wrote it and, from `experiment.record`, the experiment record's opaque
+  `assessment_id`, which only that record, erased with the user, ties to a result. An
+  experiment written after the step is recomputed by its own write. A namespace whose status fails for the moment
+  (another unfinished erasure may reach its rows, or a store is down) fails the step once
+  every namespace ran, so the saga runs it again; a wait for another erasure counts no
+  attempt. Any other failure is logged and the step goes on.
 - `graph_links.delete` deletes the triples, edges and communities that only the user's
   and the summaries' links hold before it deletes those links, so a run the census
   reopens leaves none unlinked.

@@ -175,7 +175,9 @@ func TestSearchHitCarriesADecisionsOriginConfirmationAndCheckFlags(t *testing.T)
 		{"memory_key":"d1","memory_type":"decision","content_excerpt":"Ship on Tuesday.","similarity":0.8,"version":1,
 		 "origin":"meeting","confirmation":{"state":"unconfirmed","by":[]},
 		 "check_flags":[{"category":"number","text":"Tuesday","field":"outcome","char_start":8,"char_end":15}]},
-		{"memory_key":"f1","memory_type":"semantic","content_excerpt":"Deploys run Tue.","similarity":0.6}
+		{"memory_key":"f1","memory_type":"semantic","content_excerpt":"Deploys run Tue.","similarity":0.6},
+		{"memory_key":"d2","memory_type":"decision","content_excerpt":"Use Postgres.","similarity":0.5,"version":1,
+		 "origin":"recorded","confirmation":{"state":"confirmed","by":[]},"check_flags":[]}
 	]}`, nil)
 
 	out, err := newClient(srv).Search(context.Background(), "when do we ship?", nil)
@@ -183,15 +185,23 @@ func TestSearchHitCarriesADecisionsOriginConfirmationAndCheckFlags(t *testing.T)
 		t.Fatal(err)
 	}
 	d := out.Results[0]
+	byHit := map[SearchHit]string{d: "decision"}
+	if byHit[out.Results[0]] != "decision" {
+		t.Fatal("a copy of the hit could not retrieve its map entry")
+	}
 	if d.Origin != "meeting" || d.Confirmation == nil || d.Confirmation.State == nil || *d.Confirmation.State != "unconfirmed" {
 		t.Errorf("decision hit = %+v, want an unconfirmed meeting decision", d)
 	}
-	if len(d.CheckFlags) != 1 || d.CheckFlags[0].Text != "Tuesday" {
+	if d.CheckFlags == nil || len(*d.CheckFlags) != 1 || (*d.CheckFlags)[0].Text != "Tuesday" {
 		t.Errorf("check flags = %+v", d.CheckFlags)
 	}
 	f := out.Results[1]
 	if f.Origin != "" || f.Confirmation != nil || f.CheckFlags != nil {
 		t.Errorf("a row that is no decision carries no trust fields: %+v", f)
+	}
+	r := out.Results[2]
+	if r.CheckFlags == nil || len(*r.CheckFlags) != 0 {
+		t.Errorf("a decision not from a meeting has an empty list of check flags: %+v", r.CheckFlags)
 	}
 }
 

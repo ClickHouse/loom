@@ -976,8 +976,8 @@ caller there, and so do the calls it lists whose namespace only their handler ch
 call answered as for an id no namespace holds writes none. A call by a row's id answered
 from a stored idempotent result writes it for the namespace that result records, once the
 caller is admitted there, and so does `memory.verify` by key answered from a stored
-result. A stored result of an op whose namespace only its handler checks and that is not
-addressed by a row's id runs no handler and writes none.
+result. A stored result of any other op runs no handler and writes none from a handler's
+check.
 Code search traces keep only the query digest. Neither the audit row nor the digest-only
 trace can be switched off.
 
@@ -1128,12 +1128,24 @@ tokens.
 `policy.set` over the event ledger (`server/identity/app/history_policy.py`, `policy_gate.py`). A
 rule can `forbid` or `require` an op given what the same agent, session or user did
 before. The gate runs after authorization and before the handler, for the namespace the
-role gate checked the caller's role on, and for no other. For a call addressed
+role gate checked the caller's role on, and for no other. Every ask the transports' gate
+and a handler's `gate_row` make for one call binds the `formerly`, `count_within` and
+`not_since` leaves, and files the decision row, under the agent, user and session the
+call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
+the ones the call sent, an empty one as it is, whether or not the op's input declares the
+field, `-` for one it did not send, and the user a token is pinned to. For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
 asks for no namespace it does not admit the caller on: a call by id is then answered as
-for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. An op whose namespace
+for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. The handler of
+`blacklist.sweep` asks for the namespace of a namespace pattern once it has admitted the
+caller as a writer there, beside the gate's ask for the namespace the call names; for an
+org or a global pattern it admits the caller on no namespace and asks for none. The
+handler of `erasure.status` checks the caller on the namespace of the erasure of a
+namespace or of a session, with a token and on a server that verifies none, and asks for
+that namespace; an org admin's read of the status of a collection's erasure is admitted on
+the org and asks for none. An op whose namespace
 only its handler checks is judged the same way, once the handler has admitted the caller.
 The handlers of `code.why`, `code.catch_up` and `code.draft_targets` ask for the code
 namespace they read, which for a call that names a repository and no branch namespace of
@@ -1151,7 +1163,11 @@ on no single namespace is judged by no namespace's rules
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. See [tokens and grants](../guides/tokens-and-grants.md).
+credential is shown per window. A read files its exposure row under the agent, user and
+session of its validated input (`*` for a search that names no agent), so a leaf keyed by
+one of them is bound, before the handler, to the three of the judged call's validated
+input, and in a handler's ask to the ones the call's ledger row is filed under. See
+[tokens and grants](../guides/tokens-and-grants.md).
 
 ## Identity modes
 
@@ -1371,9 +1387,49 @@ that org's data too. Three listings keep to the same orgs: `bots.list` lists the
 those orgs, `revocations` leaves out the rows that name another org (an org admin
 removal there, or a revocation of one of its end users, `<org>/user:<id>`) before its
 limit and lists every row that names no org, and `workers.status` lists the repositories
-of those orgs. A decision it cannot read in one org answers 503 for the whole read, and
-so does a restricted set a diagnostic cannot read in an org it reads; `workers.status`
-leaves its repositories out instead and answers the rest.
+of those orgs. A row of a registered bot (`sa:<name>`) or of one of its agents
+(`sa:<name>:<agent>`) follows the org the bot is registered in, under its own key, an
+operator cutoff's or SCIM's, and so does a row such a bot or agent revoked: a row is the
+org's whose bot its key or its revoker names. An `sa:` subject that is no registered
+bot's, such as a person's own token, names no org and is listed. A decision it cannot
+read in one org answers 503 for the whole read, and so does a restricted set a diagnostic
+cannot read in an org it reads; `workers.status` leaves its repositories out instead and
+answers the rest.
+
+What names no org and holds for every org is served or set only where every org of the
+namespace directory admits the person (and with auth off). A worker's pass runs for every
+org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
+strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
+every token caller while the orgs or one decision cannot be read, gets each worker with
+its state, its failure's class (`last_error_kind`), its counts and the numbers and flags
+of its outcome, as `/v1/health` and `ops.health` serve them. The error's text is in the
+server log, and the outcome's strings and the namespace are in `loom.worker_status` for
+an operator with database access. A namespace's rate limit (`ratelimit.set` with
+`namespace`) applies to the namespace of that name in every org, so only such a caller
+installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
+name, and 503 while the orgs or a decision cannot be read.
+
+An account route that finds its row by a name the body gave, and its org from the row,
+answers a row in an org that refuses the person as it answers a name nobody holds:
+`bots.disable` answers `disabled: false`, `bots.provision_agent` the 422 of an unknown
+bot, and `sso.unlink`, `sso.password_link` and `sso.adopt` naming no org act on the
+accounts of the orgs that admit the person. `sso.unlink` and `sso.password_link` answer
+as if the others held none. The plan of `sso.adopt` lists the accounts of the orgs that
+admit the person and reads its skip reasons over them together; the reason that an
+address already signs in with SSO is read across the deployment and names no org.
+`bots.create` over a name such an org holds answers 403 and names the bot alone: a bot's
+name is one across the deployment, so the create cannot answer as if it were free. Its
+422 for a name or a token that another trust could take names that trust where the
+trust's org admits the person, and no trust where it refuses. `sso.link` to an address
+that another account names answers its 422 the same way: it names that account where the
+account's org admits the person, and the address alone where it refuses, since an address
+is one across the deployment. A call whose body names the org answers that org's 403, the
+same whether the row exists.
+
+Suspension refuses calls made in an org. A platform-admin read that names no org is a
+call in no one org and keeps the rows of a suspended org that admits the person; the
+same read naming that org is a call in it and answers 403 `ORG_SUSPENDED`.
+
 `verify_token` remains synchronous; OAuth revoke uses it only to end an existing credential,
 so provisioning refusal or outage cannot prevent logout or grant read/write authority.
 
@@ -2802,7 +2858,8 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   keys are encrypted at rest with a key derived from `LOOM_JWT_SECRET` and a
   per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
   the signing keys in `loom.signing_keys`. Changing the secret makes them
-  undecryptable; re-enter the credentials and re-mint tokens.
+  undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
+  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
