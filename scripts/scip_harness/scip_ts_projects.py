@@ -529,7 +529,9 @@ def _outside_entries(
     return _entries_outside_directory(config, directory, checkout, data, seen)
 
 
-def _local_directory_entries(checkout: Path, config: Path, known: list[str]) -> list[str]:
+def _local_directory_entries(
+    checkout: Path, config: Path, known: list[str], changed_paths: list[str] | None = None
+) -> list[str]:
     """Checkout-relative entries of a kept project no member owns whose local
     documents the merge keeps: the directory itself, or — when it holds member
     scopes (an ancestor like the packages root a member references with `../`)
@@ -538,7 +540,11 @@ def _local_directory_entries(checkout: Path, config: Path, known: list[str]) -> 
     keeps it; a child holding a member scope belongs to that member as a
     whole, so its files keep that owner rather than reading as unowned. Files
     directly in the ancestor's own directory keep the unowned full-set
-    fallback: no entry can name them without also naming a member scope."""
+    fallback: no entry can name them without also naming a member scope.
+    `changed_paths` are the delta's paths: a child directory a changed path
+    implies under the ancestor is listed too, because HEAD's listing no longer
+    names one git removed when its last file was deleted, yet the merge still
+    keeps that child's documents."""
     try:
         rel = posix_path(str(config.parent.relative_to(checkout)))
     except ValueError:
@@ -561,6 +567,19 @@ def _local_directory_entries(checkout: Path, config: Path, known: list[str]) -> 
         if any(project_owns(entry, project) for project in held):
             continue
         out.append(entry)
+    for path in changed_paths or []:
+        path = posix_path(path)
+        if not path.startswith(rel + "/"):
+            continue
+        rest = path[len(rel) + 1 :]
+        if "/" not in rest:
+            # a file directly in the ancestor's own directory: the full-set
+            # fallback, as above — no entry can name it without a member scope
+            continue
+        entry = f"{rel}/{rest.split('/', 1)[0]}"
+        if entry in out or any(project_owns(entry, project) for project in held):
+            continue
+        out.append(entry)
     return out
 
 
@@ -569,6 +588,7 @@ def _member_outside_entries(
     member: str,
     known: list[str],
     base_config: tuple[Path, dict[str, Any]] | None = None,
+    changed_paths: list[str] | None = None,
 ) -> list[str] | None:
     """Outside entries of every project `member`'s plan indexes and keeps for
     its merge: its own config and the referenced projects the merge keeps, so
@@ -576,7 +596,9 @@ def _member_outside_entries(
     project no member owns also contributes its directory: its local documents
     are unowned outside documents in `member`'s merged index. `base_config`
     replaces the read of one config (path, parsed BASE content), so a dropped
-    reference is still walked."""
+    reference is still walked. `changed_paths` are the delta's paths, so a
+    child directory of a kept ancestor that HEAD no longer lists — git deleted
+    its last file — still covers the change."""
     base = Path(os.path.abspath(checkout))
     overrides = {} if base_config is None else {base_config[0]: base_config[1]}
     out: list[str] = []
@@ -616,7 +638,7 @@ def _member_outside_entries(
         )
         if entries is None:
             return False
-        local = _local_directory_entries(base, config, known)
+        local = _local_directory_entries(base, config, known, changed_paths)
         for entry in local:
             if entry not in entries:
                 entries.append(entry)
@@ -1073,7 +1095,8 @@ def select_projects_for_delta(
     if checkout is not None:
         base = Path(os.path.abspath(checkout))
         outside = {
-            project: _member_outside_entries(base, project, projects) for project in projects
+            project: _member_outside_entries(base, project, projects, None, changed_paths)
+            for project in projects
         }
     if outside is not None and base is not None and base_configs:
         for relpath, base_data in base_configs.items():
@@ -1082,7 +1105,9 @@ def select_projects_for_delta(
             if project is None:
                 continue
             config = _indexer_config(base, project)
-            previous = _member_outside_entries(base, project, projects, (config, base_data))
+            previous = _member_outside_entries(
+                base, project, projects, (config, base_data), changed_paths
+            )
             current = outside[project]
             if previous is None or any(entry not in (current or []) for entry in previous):
                 # A config that drops outside coverage can retire a document a

@@ -1783,6 +1783,40 @@ def test_delta_ancestor_reference_selects_the_keeping_member_for_a_lone_file(
     ]
 
 
+def test_delta_ancestor_reference_covers_a_deleted_child_directory(
+    tmp_path: Path,
+) -> None:
+    """The same parent project kept for app, and a file deleted under
+    packages/legacy: git removed the now-empty directory, so HEAD's listing of
+    packages no longer names that child. The change still lands in app's
+    merged index, so app is selected; the sibling keeps its own files, a file
+    directly in the ancestor keeps the unowned fallback, and a lone such file
+    still selects nothing."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src"], "references": [{"path": ".."}]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/tsconfig.json", json.dumps({"include": ["shared"]}))
+    _write(tmp_path, "packages/shared/util.ts", "export {}\n")
+    assert select_projects_for_delta(projects, ["packages/legacy/gone.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(
+        projects,
+        ["packages/legacy/gone.ts", "packages/other/src/b.ts"],
+        checkout=tmp_path,
+    ) == ["packages/app", "packages/other"]
+    assert select_projects_for_delta(projects, ["packages/index.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(
+        projects,
+        ["packages/index.ts", "packages/other/src/b.ts"],
+        checkout=tmp_path,
+    ) == ["packages/app", "packages/other"]
+
+
 def test_delta_glob_star_at_component_start_never_consumes_a_leading_dot(
     tmp_path: Path,
 ) -> None:
