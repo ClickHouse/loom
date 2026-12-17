@@ -301,9 +301,10 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   names the repository for any `code.*` call that names none, the `code.repo.*` writes
   included.
 - An idempotent replay is looked up only after authorization and policy admit
-  the call, so a stored answer never reaches another principal, nor another end user a
-  token of the same subject is pinned to. A replayed call judged in its handler is served
-  from the stored answer and asks no rule.
+  the call, so a stored answer never reaches another principal; its key also holds the
+  end user the token is pinned to, so it never reaches another end user of the same
+  subject. A replayed call judged in its handler is served from the stored answer and
+  asks no rule.
 - The history policy step of this sequence judges a call by the rules of the
   namespace the role gate checked the caller's role on, and of no other. The
   history policy of a call addressed by a row's id, and of a copy into a

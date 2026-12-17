@@ -3372,9 +3372,9 @@ class McpSettings(BaseModel):
     # list overrides the toolset defaults. Empty leaves loading to the host.
     mcp_always_load_tools: str = "auto"
     # Seconds without a tool call after which the mcp_session_run_sweep worker
-    # closes an MCP session's implicit run (one per token and `Mcp-Session-Id`,
-    # begun on the first run-scoped tool call); with no background workers
-    # anywhere, idle runs stay open. At least 60: each web process re-checks its
+    # closes an MCP session's implicit run (one per token subject, pinned end user
+    # and `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background
+    # workers anywhere, idle runs stay open. At least 60: each web process re-checks its
     # cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window
     # would close runs a process still treats as open.
     mcp_session_run_idle_seconds: int = Field(default=1800, ge=60)

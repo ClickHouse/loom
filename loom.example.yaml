@@ -3951,11 +3951,11 @@ settings:
   # mcp_always_load_tools: "auto"
 
   # Seconds without a tool call after which the mcp_session_run_sweep worker closes an
-  # MCP session's implicit run (one per token and `Mcp-Session-Id`, begun on the first
-  # run-scoped tool call); with no background workers anywhere, idle runs stay open. At
-  # least 60: each web process re-checks its cached run once a minute
-  # (mcp_runs.CHECK_INTERVAL_S), so a shorter window would close runs a process still
-  # treats as open. [restart]
+  # MCP session's implicit run (one per token subject, pinned end user and
+  # `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background
+  # workers anywhere, idle runs stay open. At least 60: each web process re-checks its
+  # cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window would
+  # close runs a process still treats as open. [restart]
   # mcp_session_run_idle_seconds: 1800
 
   # Seconds without a request naming it after which the mcp_session_run_sweep worker

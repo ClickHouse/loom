@@ -839,7 +839,8 @@ cause and fix, is in the [errors reference](./errors.md).
 - **Idempotency**: MCP has no idempotency header, so an idempotent op takes
   `_idempotency_key` (or `idempotency_key`) in its arguments. It is removed
   before validation and replays exactly as the HTTP `Idempotency-Key` does: only
-  after authorization, and only to the principal that stored it.
+  after authorization, and only to the caller that stored it (its org, subject and
+  pinned end user).
 
 ## Exporting the action schema
 
