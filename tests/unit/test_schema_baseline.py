@@ -326,6 +326,7 @@ def test_the_journal_files() -> None:
         "263_idempotency_row_namespace.sql",
         "264_code_repo_removed_tokens.sql",
         "265_idempotency_handler_checks.sql",
+        "265_conversation_states.sql",
     ]
 
 
