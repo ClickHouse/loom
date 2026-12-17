@@ -821,7 +821,12 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
         order.append("reset")
         await _RESTORE_RESET(*a, **k)
 
+    async def no_projection(*a: Any, **k: Any) -> int:
+        return 0
+
     monkeypatch.setattr(index_state, "request_restore_reset", reset)
+    # The thread projection step rebuilds from Postgres heads; it has tests of its own.
+    monkeypatch.setattr(cli_restore, "_thread_projection", no_projection)
     rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=[]))
     assert rc == 0
     assert [n for n in order if n in ("erase", "requeue", "reset")] == ["erase", "requeue", "reset"]
