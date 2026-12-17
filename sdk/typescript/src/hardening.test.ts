@@ -869,8 +869,8 @@ describe("a redirect", () => {
   const STATUSES = [301, 302, 303, 307, 308];
   const ELSEWHERE = "https://other.example/x";
   const PAGE = `moved to ${ELSEWHERE}`;
-  /** No part of the redirect's `Location` or of its body. */
-  const ANSWER_PARTS = ["moved", "other.example", "word-a"];
+  /** No part of the redirect's `Location` or of its body, nor the request id an answer from elsewhere names. */
+  const ANSWER_PARTS = ["moved", "other.example", "word-a", "word-e"];
   const said = (status: number) =>
     `the server answered a redirect${status ? ` (HTTP ${status})` : ""}, ` +
     "which the client does not follow: set baseUrl to the address it redirects to";
@@ -968,6 +968,64 @@ describe("a redirect", () => {
     expect(f.calls).toHaveLength(1);
   });
 
+  /** A redirect whose body is `source`: a stream the caller's read waits on. */
+  const streamed = (source: UnderlyingSource<Uint8Array>) =>
+    new Response(new ReadableStream<Uint8Array>(source), { status: 307, headers: { Location: ELSEWHERE } });
+
+  describe.each(SENDS)("%s answered a redirect whose body is not read whole", (_, op, send) => {
+    it.each([
+      ["cut off", (): UnderlyingSource<Uint8Array> => ({ pull: (c) => c.error(new Error("moved, then cut off")) })],
+      ["never ends", (): UnderlyingSource<Uint8Array> => ({})],
+    ])("is the same error and is sent once when the body %s", async (_, source) => {
+      // Of the three, memory.set is deduplicated: a cut-off answer or a timeout of it is asked again.
+      const f = answering(() => streamed(source()));
+      const err = await refused(f, op, send, { timeoutMs: 20, retry: { maxAttempts: 3, backoffMs: 1 } });
+      expect([err.status, err.message]).toEqual([307, said(307)]);
+    });
+  });
+
+  /** A 200 that came through a redirect: what a `fetch` that does not honour `redirect: "manual"` hands over. */
+  const followed = (body: string, headers: Record<string, string> = {}) =>
+    Object.defineProperty(
+      new Response(body, { status: 200, headers: { "X-Request-Id": "word-e", ...headers } }),
+      "redirected",
+      {
+        value: true,
+      },
+    );
+
+  describe.each(SENDS)("%s answered through a redirect its fetch followed", (_, op, send) => {
+    it("is the redirect error with no status, and holds nothing of the answer", async () => {
+      const f = answering(() => followed(JSON.stringify({ stored: true, value: "word-a" })));
+      const err = await refused(f, op, send);
+      expect([err.status, err.message]).toEqual([0, said(0)]);
+      // The request id is the one the client sent, not the one the answer names.
+      expect(err.requestId).toBe((f.calls[0].init.headers as Record<string, string>)["X-Request-Id"]);
+    });
+
+    it("is the same error for an event stream, which is not read", async () => {
+      const f = answering(() => followed("data: word-a\n\n", { "Content-Type": "text/event-stream" }));
+      const err = await refused(f, op, send);
+      expect([err.status, err.message]).toEqual([0, said(0)]);
+    });
+  });
+
+  it("an answer that came through a redirect is not sent again with a fresh token", async () => {
+    const f = answering(() =>
+      Object.defineProperty(new Response("{}", { status: 401 }), "redirected", { value: true }),
+    );
+    const handed: string[] = [];
+    const tokenProvider = {
+      token: (refusedToken = "") => {
+        handed.push(refusedToken);
+        return `token-${handed.length}`;
+      },
+    };
+    const err = await refused(f, "memory.set", SENDS[0][2], { tokenProvider });
+    expect([err.status, err.message]).toEqual([0, said(0)]);
+    expect(handed).toEqual([""]);
+  });
+
   type Asked = { method: string; path: string; headers: IncomingHttpHeaders; body: string };
 
   /** A listener on loopback that keeps each request it is sent and answers it with `answer()`. */
@@ -1039,17 +1097,16 @@ describe("a redirect", () => {
   }
 
   describe.each(SENDS)("%s answered a redirect under a session protection store", (_, op, send) => {
-    it("is observed first when its body is a JSON object, then raised as the redirect", async () => {
+    // The store reads the marker of a private source in the redirect's body, as in any answer.
+    const marked = JSON.stringify({ mirrored: true, detail: { message: "word-a" } });
+
+    it.each([
+      ["a redirect", 307, () => redirect(307, marked)],
+      ["an answer that came through a redirect", 0, () => followed(marked)],
+    ])("is observed first when %s holds a JSON object, then raised as the redirect", async (_, status, answer) => {
       const { state, root } = family();
-      // The store reads the marker of a private source in the redirect's body, as in any answer.
-      const body = JSON.stringify({ mirrored: true, detail: { message: "word-a" } });
-      const err = await refused(
-        answering(() => redirect(307, body)),
-        op,
-        send,
-        { sessionProtection: root },
-      );
-      expect([err.status, err.message]).toEqual([307, said(307)]);
+      const err = await refused(answering(answer), op, send, { sessionProtection: root });
+      expect([err.status, err.message]).toEqual([status, said(status)]);
       expect(state).toEqual({ value: "protected", marks: 1 });
     });
 
@@ -1057,6 +1114,7 @@ describe("a redirect", () => {
       ["an empty body", () => redirect(307, "")],
       ["a page", () => redirect(307)],
       ["an opaque redirect", opaque],
+      ["a page that came through a redirect", () => followed(PAGE)],
     ])("is withheld and marks the store when it is %s", async (_, answer) => {
       const { state, root } = family();
       const f = answering(answer);

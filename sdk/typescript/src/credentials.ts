@@ -19,6 +19,10 @@
  * sent nothing: its token is not read, renewed or revoked, and the error names
  * the sign-in command.
  *
+ * No sign-in request follows a redirect: one answered a redirect raises its
+ * sign-in's error with the transport's sentence for one, which holds nothing of
+ * the answer's `Location` header or of its body.
+ *
  * A message that tells you to sign in, to sign out or to check a session names
  * the whole command, with the profile and, for a sign-in, the server
  * (`loginCommand`): a bare `loom login` signs in at `LOOM_BASE_URL`, else
@@ -50,6 +54,7 @@ import {
 import type { TokenProvider } from "./machine.js";
 import { envVar, HEADER_TEXT, proc } from "./runtime.js";
 import { trimTrailingSlashes } from "./slashes.js";
+import { dropBody, redirected, redirectSaid, redirectStatus } from "./transport.js";
 
 export const DEFAULT_SERVER = "http://localhost:7777";
 export const CLIENT_ID = "loom-cli";
@@ -92,7 +97,7 @@ export const CLAIM_POLL_MS = 20;
 type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface CredentialOptions {
-  /** Injected fetch (tests). Default: globalThis.fetch. */
+  /** Injected fetch (tests). Default: globalThis.fetch. It must honour `redirect: "manual"`, which every request asks it for. */
   fetch?: FetchFn;
 }
 
@@ -645,10 +650,15 @@ function nameAndCode(e: unknown): Error {
  * cause. For an address `URL` does not read, or reads a user name or a password in, the
  * cause is the name and code of the runtime's error alone (`nameAndCode`), so the error
  * names the address as its message shows it.
+ *
+ * A redirect is no answer: it raises the sign-in's error here, for every request, as
+ * `doing` (what the sign-in was doing) followed by the transport's sentence, with the
+ * transport's class (`input`, not retryable). Its body is not read.
  */
 async function exchange(
   f: FetchFn | undefined,
   url: string,
+  doing: string,
   init: { method?: string; form?: Record<string, string>; headers?: Record<string, string> },
   timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<Answer> {
@@ -656,16 +666,20 @@ async function exchange(
   if (!fetchFn) throw new LoomError("no fetch available: pass `fetch`");
   const headers: Record<string, string> = { Accept: "application/json", ...init.headers };
   if (init.form) headers["Content-Type"] = "application/x-www-form-urlencoded";
+  let res: Response;
+  let moved = false;
+  let text = "";
   try {
     // Not followed, as the Python SDK's client does not: a code or token goes nowhere else.
-    const res = await fetchFn(url, {
+    res = await fetchFn(url, {
       method: init.method ?? (init.form ? "POST" : "GET"),
       headers,
       body: init.form ? new URLSearchParams(init.form).toString() : undefined,
       redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return { status: res.status, headers: res.headers, text: await res.text(), url };
+    moved = redirected(res);
+    if (!moved) text = await res.text();
   } catch (e) {
     const why = (e as { cause?: { code?: string } }).cause?.code ?? (e as Error).name ?? "error";
     // The sign-in request was not answered: asked again, as the transport does.
@@ -675,6 +689,12 @@ async function exchange(
     });
     throw classed(err, "dependency", true);
   }
+  if (moved) {
+    dropBody(res);
+    const status = redirectStatus(res);
+    throw classed(new LoomError(`${doing}: ${redirectSaid(status)}`, { status }), "input", false);
+  }
+  return { status: res.status, headers: res.headers, text, url };
 }
 
 function parsed(r: Answer): unknown {
@@ -783,8 +803,9 @@ async function endpoints(
   signedIn = false,
   timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<Endpoints> {
-  const r = await exchange(f, `${server}/.well-known/oauth-authorization-server`, {}, timeoutMs);
-  if (r.status !== 200 && r.status !== 404) throw failed(r, "reading the server's sign-in endpoints", profile, server);
+  const doing = "reading the server's sign-in endpoints";
+  const r = await exchange(f, `${server}/.well-known/oauth-authorization-server`, doing, {}, timeoutMs);
+  if (r.status !== 200 && r.status !== 404) throw failed(r, doing, profile, server);
   const meta = r.status === 200 ? json(r) : {};
   const shown = serverShown(server);
   const own = handedTo(r);
@@ -869,8 +890,9 @@ export async function login(server?: string, opts: LoginOptions = {}): Promise<W
   const profile = opts.profile || defaultProfile();
   const echo = opts.echo ?? ((line: string) => console.log(line));
   const meta = await endpoints(opts.fetch, base, profile);
-  const r = await exchange(opts.fetch, meta.device_authorization_endpoint, { form: { client_id: CLIENT_ID } });
-  if (r.status !== 200) throw failed(r, "starting the sign-in", profile, base);
+  const doing = "starting the sign-in";
+  const r = await exchange(opts.fetch, meta.device_authorization_endpoint, doing, { form: { client_id: CLIENT_ID } });
+  if (r.status !== 200) throw failed(r, doing, profile, base);
   const grant = json(r);
   const missing = ["device_code", "user_code", "verification_uri", "verification_uri_complete"].filter(
     (k) => !(k in grant),
@@ -931,13 +953,14 @@ async function poll(
   server: string,
 ): Promise<Answer> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const doing = "sign-in failed";
   let interval = Number(grant.interval ?? 5);
   const deadline = performance.now() + Number(grant.expires_in ?? 600) * 1000;
   while (performance.now() < deadline) {
     await sleep(interval * 1000);
     let r: Answer;
     try {
-      r = await exchange(opts.fetch, tokenEndpoint, {
+      r = await exchange(opts.fetch, tokenEndpoint, doing, {
         form: { grant_type: DEVICE_GRANT, device_code: String(grant.device_code), client_id: CLIENT_ID },
       });
     } catch (e) {
@@ -963,7 +986,7 @@ async function poll(
       });
     }
     if (error === "expired_token") break;
-    throw failed(r, "sign-in failed", profile, server);
+    throw failed(r, doing, profile, server);
   }
   throw new AuthError(`the sign-in code expired; run \`${loginCommand(profile, server)}\` again`);
 }
@@ -973,8 +996,20 @@ function usable(entry: Entry, refused: string): boolean {
 }
 
 /** Whether a session's stored address holds an `@`: user information, or an `@` no text can tell from one. No request goes to it. */
-function addressRefused(entry: Entry): boolean {
-  return String(entry.server).includes("@");
+function addressRefused(server: string): boolean {
+  return String(server).includes("@");
+}
+
+/**
+ * Refuse the session `profile` stored under `server` when that address holds an `@`: the
+ * profile is told to sign in again, before a token is read or a client is built on it.
+ */
+export function checkStoredAddress(profile: string, server: string): void {
+  if (addressRefused(server))
+    throw new AuthError(
+      `the session for profile '${profile}' is stored under an address the client does not send to; ` +
+        `run \`${loginCommand(profile, server)}\``,
+    );
 }
 
 /**
@@ -988,11 +1023,7 @@ function addressRefused(entry: Entry): boolean {
 function entryFor(n: NodeModules, profile: string, server?: string): Entry {
   const entry = read(n).profiles[profile];
   if (!entry) throw new AuthError(`not signed in (profile '${profile}'); run \`${loginCommand(profile, server)}\``);
-  if (addressRefused(entry))
-    throw new AuthError(
-      `the session for profile '${profile}' is stored under an address the client does not send to; ` +
-        `run \`${loginCommand(profile, entry.server)}\``,
-    );
+  checkStoredAddress(profile, entry.server);
   if (server !== undefined && entry.server !== server) {
     const [held, asked] = [serverShown(entry.server), serverShown(server)];
     // The two differ only in what a text does not show.
@@ -1018,6 +1049,7 @@ async function refresh(
   if (!entry.refresh_token) throw new AuthError(`the session for profile '${profile}' ended; run \`${again}\``);
   const form = { grant_type: "refresh_token", refresh_token: entry.refresh_token, client_id: CLIENT_ID };
   const shown = serverShown(entry.server);
+  const doing = `refreshing the session at ${shown}`;
   const deadline = performance.now() + REFRESH_DEADLINE_MS;
   // At most `usual`, and no more than the deadline leaves; nothing left, nothing is sent.
   const left = (usual: number): number => {
@@ -1031,13 +1063,13 @@ async function refresh(
   const endpoint = (await endpoints(f, entry.server, profile, true, left(REQUEST_TIMEOUT_MS))).token_endpoint;
   let r: Answer;
   try {
-    r = await exchange(f, endpoint, { form }, left(REFRESH_TIMEOUT_MS));
+    r = await exchange(f, endpoint, doing, { form }, left(REFRESH_TIMEOUT_MS));
   } catch (e) {
     // Nothing reached the server, so nothing was spent: try once more. (A
     // lost answer cannot be asked again: the server spent the token, and
     // presenting it twice ends the session.)
     if (!connectFailed(e)) throw e;
-    r = await exchange(f, endpoint, { form }, left(REFRESH_TIMEOUT_MS));
+    r = await exchange(f, endpoint, doing, { form }, left(REFRESH_TIMEOUT_MS));
   }
   const marked = Boolean(entry.marked);
   if (marked && r.status >= 400 && r.status < 500 && !r.headers.has(SESSIONS_HEADER))
@@ -1063,7 +1095,7 @@ async function refresh(
     });
   }
   // A 503 spent nothing (the identity provider could not be asked): retry later.
-  if (r.status !== 200) throw failed(r, `refreshing the session at ${shown}`, profile, entry.server);
+  if (r.status !== 200) throw failed(r, doing, profile, entry.server);
   // The marker, seen once, is kept: a previous build's refusal must not end it later.
   save(n, profile, entry.server, json(r), entry.session ?? "", marked || r.headers.has(SESSIONS_HEADER));
   return { ...read(n).profiles[profile] };
@@ -1122,10 +1154,10 @@ export async function logout(profile?: string, opts: CredentialOptions = {}): Pr
  * confirmed. A session stored under an address that holds an `@` is asked nothing.
  */
 async function endSession(f: FetchFn | undefined, entry: Entry, profile: string): Promise<boolean> {
-  if (addressRefused(entry)) return false;
+  if (addressRefused(entry.server)) return false;
   try {
     const meta = await endpoints(f, entry.server, profile, true);
-    const r = await exchange(f, meta.revocation_endpoint, {
+    const r = await exchange(f, meta.revocation_endpoint, "ending the session", {
       form: { token: entry.refresh_token || entry.access_token, client_id: CLIENT_ID },
     });
     return r.status === 200;
@@ -1150,8 +1182,9 @@ export async function whoami(profile?: string, opts: CredentialOptions = {}): Pr
       `the token from login:${name} must be printable ASCII: ` +
         "it holds a line break or another character outside printable ASCII",
     );
-  const r = await exchange(opts.fetch, `${server}/v1/whoami`, { headers: { Authorization: `Bearer ${sent}` } });
-  if (r.status !== 200) throw failed(r, "asking the server who you are", name, server);
+  const doing = "asking the server who you are";
+  const r = await exchange(opts.fetch, `${server}/v1/whoami`, doing, { headers: { Authorization: `Bearer ${sent}` } });
+  if (r.status !== 200) throw failed(r, doing, name, server);
   return { profile: name, server: serverShown(server), ...json(r) } as WhoAmI;
 }
 

@@ -62,8 +62,14 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-type Scripted = { status: number; body?: unknown; previousBuild?: boolean };
-type Sent = { url: string; path: string; form: URLSearchParams; auth: string | null };
+type Scripted = { status: number; body?: unknown; previousBuild?: boolean; headers?: Record<string, string> };
+type Sent = {
+  url: string;
+  path: string;
+  form: URLSearchParams;
+  auth: string | null;
+  redirect: RequestInit["redirect"];
+};
 
 /**
  * A fake Loom: discovery, the device grant (pending once, then approved),
@@ -90,13 +96,13 @@ function fakeServer() {
       const u = new URL(url);
       const form = new URLSearchParams(typeof init.body === "string" ? init.body : "");
       const auth = new Headers(init.headers).get("authorization");
-      s.sent.push({ url, path: u.pathname, form, auth });
+      s.sent.push({ url, path: u.pathname, form, auth, redirect: init.redirect });
       const a = await answer(u, form, auth);
       const marked =
         s.marks && !a.previousBuild && ["/oauth/token", "/oauth/device_authorization"].includes(u.pathname);
       return new Response(JSON.stringify(a.body ?? {}), {
         status: a.status,
-        headers: marked ? { "Loom-Sessions": "1" } : {},
+        headers: { ...(marked ? { "Loom-Sessions": "1" } : {}), ...a.headers },
       });
     },
   };
@@ -1083,6 +1089,121 @@ describe("logout and whoami", () => {
   });
 });
 
+describe("a sign-in request answered a redirect", () => {
+  const ELSEWHERE = "https://other.example/x";
+  /** A redirect whose JSON body holds made-up words in the fields a refusal's text is read from. */
+  const REDIRECT: Scripted = {
+    status: 307,
+    body: { error: "word-a", error_description: "word-b" },
+    headers: { Location: ELSEWHERE },
+  };
+  /** No part of the redirect's `Location` or of its body. */
+  const ANSWER_PARTS = ["word-a", "word-b", "other.example"];
+  const said = (doing: string, status = 307) =>
+    `${doing}: the server answered a redirect${status ? ` (HTTP ${status})` : ""}, which the client does not follow`;
+  const DISCOVERY = "/.well-known/oauth-authorization-server";
+
+  type Fake = ReturnType<typeof fakeServer>;
+  const signIn = (srv: Fake) =>
+    login(SERVER, { fetch: srv.fetch, echo: () => undefined, sleep: noSleep, openBrowser: false });
+  const renew = (srv: Fake) => accessToken("default", { fetch: srv.fetch });
+  const ask = (srv: Fake) => whoami("default", { fetch: srv.fetch });
+
+  /** The error `done` rejects with: the sign-in's own, with the fixed sentence and nothing of the answer. */
+  async function refused(done: Promise<unknown>, doing: string, status = 307): Promise<void> {
+    const err = (await done.catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(LoomError);
+    expect(err.constructor).toBe(LoomError);
+    expect([err.message, err.status, err.code]).toEqual([said(doing, status), status, ""]);
+    expect([err.category, err.retryable, err.cause]).toEqual(["input", false, undefined]);
+    const printed = `${JSON.stringify(err.detail)} ${inspect(err, { depth: 5, showHidden: true })}`;
+    for (const part of ANSWER_PARTS) expect(printed).not.toContain(part);
+  }
+
+  it("every sign-in request asks its fetch for redirect manual", async () => {
+    const srv = fakeServer();
+    await signIn(srv);
+    store("default", { expires_at: now() - 1 });
+    await renew(srv);
+    await ask(srv);
+    expect(await logout("default", { fetch: srv.fetch })).toBe(true);
+    // Discovery, the device grant, the token poll, the renewal, whoami and the revoke.
+    expect([...new Set(srv.paths())].sort()).toEqual([
+      DISCOVERY,
+      "/oauth/device_authorization",
+      "/oauth/revoke",
+      "/oauth/token",
+      "/v1/whoami",
+    ]);
+    expect(srv.sent.filter((c) => c.path === "/oauth/token").map((c) => c.form.get("grant_type"))).toEqual([
+      "urn:ietf:params:oauth:grant-type:device_code",
+      "urn:ietf:params:oauth:grant-type:device_code",
+      "refresh_token",
+    ]);
+    expect(srv.sent.map((c) => c.redirect)).toEqual(srv.sent.map(() => "manual"));
+  });
+
+  it.each([
+    ["a sign-in's discovery", DISCOVERY, signIn, undefined, "reading the server's sign-in endpoints"],
+    ["the device grant", "/oauth/device_authorization", signIn, undefined, "starting the sign-in"],
+    ["the token poll", "/oauth/token", signIn, undefined, "sign-in failed"],
+    ["a renewal's discovery", DISCOVERY, renew, now() - 1, "reading the server's sign-in endpoints"],
+    ["a renewal", "/oauth/token", renew, now() - 1, `refreshing the session at ${SERVER}`],
+    ["whoami()", "/v1/whoami", ask, now() + 3600, "asking the server who you are"],
+  ] as const)(
+    "%s raises the sign-in's error with the fixed sentence, is sent once and stores nothing",
+    async (_, path, send, expiresAt, doing) => {
+      const srv = fakeServer();
+      if (expiresAt !== undefined) store("default", { expires_at: expiresAt });
+      const before = existsSync(credentialsPath()) ? readFileSync(credentialsPath(), "utf8") : undefined;
+      srv.queue(path, REDIRECT);
+      await refused(send(srv), doing);
+      expect(srv.paths().filter((asked) => asked === path)).toHaveLength(1);
+      expect(srv.sent.every((c) => c.url.startsWith(SERVER))).toBe(true);
+      expect(existsSync(credentialsPath()) ? readFileSync(credentialsPath(), "utf8") : undefined).toBe(before);
+    },
+  );
+
+  it("a token poll answered a redirect ends the sign-in, whatever its body names", async () => {
+    const srv = fakeServer();
+    srv.pending = 0;
+    srv.queue("/oauth/token", { status: 307, body: { error: "authorization_pending" } });
+    await refused(signIn(srv), "sign-in failed");
+    expect(srv.paths().filter((asked) => asked === "/oauth/token")).toHaveLength(1);
+    expect(profiles()).toEqual({});
+  });
+
+  it("a revoke answered a redirect is no confirmation, and the session is forgotten here", async () => {
+    const srv = fakeServer();
+    store("default");
+    srv.queue("/oauth/revoke", REDIRECT);
+    expect(await logout("default", { fetch: srv.fetch })).toBe(false);
+    expect(srv.paths()).toEqual([DISCOVERY, "/oauth/revoke"]);
+    expect(profiles()).toEqual({});
+  });
+
+  it("an opaque redirect is the same error, with no status to name", async () => {
+    store("default");
+    // What a browser hands a caller for a redirect it was told not to follow.
+    const opaque = async () =>
+      ({ type: "opaqueredirect", status: 0, ok: false, headers: new Headers(), body: null }) as unknown as Response;
+    await refused(whoami("default", { fetch: opaque }), "asking the server who you are", 0);
+  });
+
+  it("an answer that came through a redirect its fetch followed is the same error, and is not read", async () => {
+    store("default");
+    const sent: string[] = [];
+    // A 200 with the flag set: what a `fetch` that does not honour `redirect: "manual"` hands over.
+    const followed = async (url: string) => {
+      sent.push(url);
+      const answer = Response.json({ subject: "word-a", org: "word-b" }, { headers: { Location: ELSEWHERE } });
+      return Object.defineProperty(answer, "redirected", { value: true });
+    };
+    await refused(whoami("default", { fetch: followed }), "asking the server who you are", 0);
+    expect(sent).toEqual([`${SERVER}/v1/whoami`]);
+  });
+});
+
 describe("StoredLogin through the transport", () => {
   it("refreshes once on a 401 and resends with the new token", async () => {
     const srv = fakeServer();
@@ -1444,10 +1565,11 @@ describe("a server address in the sign-in's texts", () => {
     await refusedSession(t.post("memory.get", {}), S, ["ci:", "made-up", "@"]);
     // A login built on the stored address hands no token either.
     await refusedSession(new StoredLogin("p", HELD, { fetch: srv.fetch }).token(), S, ["ci:", "made-up", "@"]);
-    // A client given the profile is on the stored address, which the transport refuses when it is built.
-    expect(() => new Transport(readEnv({ profile: "p", fetch: srv.fetch }))).toThrow(
-      "Transport: baseUrl must be an http(s) URL without user:password@, query or fragment",
-    );
+    // A client given the profile is told to sign in again, whatever is passed beside the profile.
+    for (const beside of [{}, { baseUrl: S }, { apiKey: "key-1" }]) {
+      const built = Promise.resolve().then(() => readEnv({ profile: "p", fetch: srv.fetch, ...beside }));
+      await refusedSession(built, S, ["ci:", "made-up", "@"]);
+    }
     expect(srv.sent).toEqual([]);
     expect(readFileSync(credentialsPath(), "utf8")).toBe(before);
   });
@@ -1529,7 +1651,7 @@ describe("a server address in the sign-in's texts", () => {
   );
 
   it("names a stored session's server by the rule when a client is given the profile and a key", () => {
-    store("p", { server: HELD });
+    store("p", { server: QUERIED });
     expect(() => readEnv({ profile: "p", apiKey: "k" })).toThrow(
       `profile 'p' is a session for ${S}; pass one or the other`,
     );
