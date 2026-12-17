@@ -1746,6 +1746,7 @@ jobs:
           tests/integration/test_past_time_list.py::test_list_refused_value_withheld_on_a_page_of_many_users
           tests/integration/test_pg_memory_reads_from_heads.py
           tests/integration/test_pg_head_readers.py
+          tests/integration/test_pg_key_rows_left.py
           tests/integration/test_memory_code_links_pg.py
           tests/integration/test_memory_code_link_cursors_pg.py
           tests/integration/test_code_link_view_drop_pg.py

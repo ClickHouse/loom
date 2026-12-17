@@ -113,6 +113,7 @@ def _migrate_args(**flags: object) -> argparse.Namespace:
 @pytest.fixture
 def postgres_step(monkeypatch: pytest.MonkeyPatch):
     from server.core.schema import pg_migrate
+    from server.memory.store import pg_journal
 
     client = AsyncMock()
     monkeypatch.setattr(core_ch, "get_client", lambda: client)
@@ -126,15 +127,21 @@ def postgres_step(monkeypatch: pytest.MonkeyPatch):
         order.append("applied")
         return ["046_more.sql"]
 
+    async def start(*, migrating: bool) -> None:
+        order.append(f"journal migrating={migrating}")
+
     monkeypatch.setattr(pg_profile, "check_recorded_deployment", check)
     monkeypatch.setattr(pg_migrate, "migrate", apply)
+    monkeypatch.setattr(pg_journal, "start", start)
     return client, order
 
 
 def test_the_postgres_step_checks_the_deployment_before_its_files(postgres_step, capsys) -> None:
+    """The journal is readied after the files, as a boot that migrates readies it, so a
+    server that boots without migrating finds a delivery's commit time required."""
     client, order = postgres_step
     assert _ch.run_postgres_migrations() == 0
-    assert order == ["checked", "applied"]
+    assert order == ["checked", "applied", "journal migrating=True"]
     assert "Postgres: 1 migration(s) applied" in capsys.readouterr().out
     client.disconnect.assert_awaited_once()
 
@@ -160,9 +167,11 @@ def test_the_postgres_step_on_another_deployment_applies_nothing(
 def test_a_failed_postgres_file_says_so(postgres_step, monkeypatch, capsys) -> None:
     from server.core.schema import pg_migrate
 
+    _, order = postgres_step
     monkeypatch.setattr(pg_migrate, "migrate", AsyncMock(side_effect=OSError("refused")))
     assert _ch.run_postgres_migrations() == 1
     assert "the Postgres migrations failed: refused" in capsys.readouterr().err
+    assert order == ["checked"]  # the journal is not readied on a failed file
 
 
 @pytest.mark.parametrize("one_time_steps", [True, False])

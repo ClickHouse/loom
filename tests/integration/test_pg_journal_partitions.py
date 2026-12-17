@@ -6,8 +6,9 @@ attached again, the partitions past the horizon dropped beside an open read with
 namespace's floor raised, a delivery's row carried forward before its partition is dropped,
 a marked revision and a row delivered late carried forward, each beside a redaction or a
 purge of it, the late row with its stamp, the boot's pointing of an older build's delivery
-beside a redaction, the lost-version rule across a key's memories, a pending detach finished
-before an older partition's, and two passes at once."""
+beside a redaction, the lost-version rule across a key's memories, a reconcile that cannot
+count a write a drop took, a pending detach finished before an older partition's, and two
+passes at once."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import pg, settings_overrides
 from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
 from server.settings import settings
@@ -38,8 +39,10 @@ async def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "cell", "")
-        # An hour of horizon: a partition two hours old is past it.
+        # An hour of horizon: a partition two hours old is past it. The pass drops only
+        # once the process adopted the deployment's overrides, as a server's does at boot.
         monkeypatch.setattr(pg_journal_partitions, "keep", lambda: timedelta(hours=1))
+        monkeypatch.setattr(settings_overrides, "adopted", lambda: True)
         c = await asyncpg.connect(target)
         try:
             yield c
@@ -123,6 +126,34 @@ async def test_a_pass_keeps_48_hours_ahead_and_drops_the_partitions_past_the_hor
     assert set(await _partitions(conn)) == wanted | {last_hour}
 
 
+async def test_a_reconcile_cannot_count_a_write_whose_partition_dropped(conn: Any) -> None:
+    """The journal is the only dated record of a memory write. Once a write committed after
+    an erasure leaves with its partition, the floor's commit time tells the reconcile that
+    the journal dropped one: in its namespace's scope, and in every user's of its org, since
+    the floor keeps no user."""
+    from server.erasure.store import steps_pg
+
+    count, steps = steps_pg.pg_written_after, {"pg_memory.delete"}
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    _, at = await _past(conn, 3)
+    await _row(conn, f"'{at.isoformat()}'", seq=4)
+    cut = at - timedelta(minutes=10)
+    # A floor migration 067 started dates no write.
+    await conn.execute(
+        "INSERT INTO loom.memory_journal_floor (org, namespace, through_seq) VALUES ('o', 'n', 2)"
+    )
+    assert await count("o", "user_id", "u", cut, steps) == 1
+    assert (await pg_journal_partitions.run_pass())["dropped"] == 1
+    assert await _floor(conn) == 4
+    assert await count("o", "user_id", "u", cut, steps) is None
+    assert await count("o", "user_id", "v", cut, steps) is None
+    assert await count("o", "namespace", ["n"], cut, steps) is None
+    # Another namespace, a cut at the write, or no memory step: nothing dropped to count.
+    assert await count("o", "namespace", ["m"], cut, steps) == 0
+    assert await count("o", "user_id", "u", at, steps) == 0
+    assert await count("o", "user_id", "u", cut, {"pg_knowledge.delete"}) == 0
+
+
 async def test_a_row_a_delivery_points_at_is_carried_forward_before_its_partition_drops(
     conn: Any,
 ) -> None:
@@ -131,11 +162,6 @@ async def test_a_row_a_delivery_points_at_is_carried_forward_before_its_partitio
     assert (await pg_journal_partitions.run_pass())["added"] == 49
     old, at = await _past(conn, 3)
     await _row(conn, f"'{at.isoformat()}'", seq=4)
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', "
-        "gen_random_uuid(), 1, '', 't', 'asserted', '{}', '{}')"
-    )
     await conn.execute(
         "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
         "committed_at) VALUES ('o', 'n', 4, 1, now() + interval '1 hour', $1)",
@@ -633,8 +659,8 @@ async def test_a_late_row_a_purge_under_way_deleted_is_not_carried_forward(
     conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A deletion of a memory (the decision purge, whose statements an erasure page shares)
-    that has deleted a row delivered late, and not yet committed, holds the row: the drop's
-    late carry waits for it and finds nothing to copy."""
+    that has locked a row delivered late to delete it, and not yet committed, holds the row:
+    the drop's late carry waits for it and finds nothing to copy."""
     import asyncpg
 
     monkeypatch.setattr(pg_journal, "LOCK_TIMEOUT", "10s")
@@ -643,7 +669,8 @@ async def test_a_late_row_a_purge_under_way_deleted_is_not_carried_forward(
     name, at = await _past(conn, 3)
     memory_id = await _late_secret(conn, at)
     await _revision(conn, memory_id)
-    # Held, the usage counter keeps the purge open past its journal delete.
+    # Held, the usage counter keeps the purge open past its lock on the late row, before
+    # it deletes the deliveries and then the journal rows.
     await conn.execute(
         "INSERT INTO loom.memory_usage_counters (org, namespace, memory_id, evidence_count, "
         "recall_count) VALUES ('o', 'n', $1, 0, 0)",
