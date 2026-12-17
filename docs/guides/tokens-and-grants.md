@@ -234,9 +234,26 @@ covers it, and `ns_write`, on a token that has one, holds it.
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
 no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …), ops
-addressed by a row id, and the listings that scope themselves to the token's namespaces
-(`audit.list`, `erasure.list`): those pass on the token's best namespace role, inside the
-token's own org only. A scoped token's `namespaces` order is the search order across tiers.
+addressed by a row id, the listings that scope themselves to the token's namespaces
+(`audit.list`, `erasure.list`), and the ops whose handler checks each namespace they name:
+those pass on the token's best namespace role, inside the token's own org only. Each of
+the last acts only on a namespace the token's role map reaches, at the role it needs
+there, and refuses any other with 403 `AUTH_INSUFFICIENT`:
+
+- `memory.copy_to`: viewer on the source, writer on the target.
+- `memory.cross_promote`: admin on both.
+- `namespace.register`: admin on a registered namespace, writer to complete one a first
+  write registered, and writer on a new name, which the map must name.
+  `namespace.restore` likewise: admin on a registered target, writer on a new one. A
+  delegated token's creator must also hold the role, so a delegated scoped token
+  registers no new name and restores into no new target.
+- `collection.create`: writer on the new collection's name, and on the parent it names.
+- `namespace.join`, `namespace.leave`, `namespace.cancel_request` and
+  `namespace.mark_seen`: a namespace the map names. A join writes a grant for the token's
+  subject and does not widen the token.
+
+[Operations whose handler checks the namespaces](../architecture/security.md#operations-whose-handler-checks-the-namespaces)
+has the checks. A scoped token's `namespaces` order is the search order across tiers.
 
 A token can read a shared namespace and write only its own:
 
@@ -430,7 +447,10 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   (anything else, such as a repository, a collection or a namespace it only reads, is
   a 422 naming it), else the first such namespace in the list's order, else nowhere by
   default: a call names where it saves (with no write role it only reads). So a token
-  can search a shared namespace first and save to another. Switching namespace on the
+  can search a shared namespace first and save to another; the coding-agent plugins'
+  hooks save their captures there too, unless `LOOM_NAMESPACE` or `~/.loom/config.json`
+  names another namespace or `LOOM_PROJECT_SCOPE=namespace` saves each project in a
+  namespace of its name. Switching namespace on the
   dashboard never moves it. If the token may no longer write there, a call lands in the
   first memory namespace of its list it may write (never a collection), then, to read,
   in the recorded one or the first namespace of its list it may read, a collection only
@@ -983,8 +1003,10 @@ platform admin does the same from anywhere with `POST /v1/admin/revoke_subject`
 ([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)), and reads
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
 `?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
-(an org admin removal there, or a revocation of one of its end users); `loom revoke-token
---list` on the host lists every row.
+(an org admin removal there, or a revocation of one of its end users) and a row of a bot
+registered in such an org, or of one of the bot's agents, whether the row's key or its
+revoker names the bot; a revoked service account's row (`sa:<name>-<6 hex>`) names no org
+and is listed. `loom revoke-token --list` on the host lists every row.
 
 Every process that verifies tokens keeps its own copy of the set, loaded at start-up and
 refreshed every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (default 30 s), so a revocation

@@ -319,7 +319,12 @@ export interface TrackerSourceCheckResult {
 /** The server's rules (`server/tracker/app/sources.py`), said before the round trip. */
 const NAME_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const NS_RE = /^(?:tracker|qa)-[a-z0-9][a-z0-9-]{1,62}$/;
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+
+/** The `repos` entries the server accepts. It refuses a whole list for one entry it does not. */
+export function acceptedRepos(repos: string[]): string[] {
+  return repos.filter((r) => REPO_RE.test(r));
+}
 
 /** `tracker-<name>`, the namespace a source's form proposes (`_` is not a namespace character). */
 export function defaultNamespaceFor(name: string): string {
@@ -342,7 +347,7 @@ export function sourceFormProblems(f: TrackerSourceForm): string[] {
   if (!f.password) out.push("Password is required.");
   if (!NS_RE.test(f.namespace.trim())) out.push("Namespace: tracker-<team>, lower-case letters, digits and -.");
   const bad = f.repos.find((r) => !REPO_RE.test(r));
-  if (bad) out.push(`Repositories are Org/repo, not “${bad}”.`);
+  if (bad) out.push(`Repositories are Org/repo, each part at most 100 characters, not “${bad}”.`);
   if (f.repos.length === 0) out.push("Name at least one repository: a tracker reads only the repositories it lists.");
   return out;
 }

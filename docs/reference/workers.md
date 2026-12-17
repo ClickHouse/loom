@@ -203,6 +203,18 @@ when its freshest report is a stored pass, what that pass counted: `items_planne
 `loom workers status` prints the state, the counts that are not zero and the numbers of
 the pass's outcome; `--failing` also lists a worker the server answered no state for.
 
+Four fields hold text a pass wrote, which can name any org the pass ran for:
+`last_error` (the failed leg's label and the error's message), `namespace` (the last
+namespace the pass reached), and the strings of `last_outcome` and `detail`. The route
+serves them with auth off and to a caller that every org of the namespace directory
+admits. Any other caller, and every token caller while the orgs or one org's decision
+cannot be read, gets each row without `last_error` and `namespace`, with `last_outcome`
+and `detail` cut to their numbers and flags; the state, `last_error_kind` (the error's
+class) and the counts are served to every caller. The error's text is in the server
+log, and the outcome's strings and the namespace are in `loom.worker_status` for an
+operator with database access
+([worker status](../operations/monitoring.md#worker-status)).
+
 Every finished pass, idle ones included, writes one `loom.worker_status` row.
 A pass that spent LLM or embedder money, or failed, also writes one
 `loom.agent_events` row with operation `worker.<name>.pass`, so maintenance

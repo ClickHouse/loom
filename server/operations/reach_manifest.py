@@ -472,6 +472,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "experiment.record": ("sdk_method",),
     "extraction_policy.clear": (
         "sdk_method",
         "dashboard",

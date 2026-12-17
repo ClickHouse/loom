@@ -1528,9 +1528,9 @@ async def test_an_unpublished_commit_keeps_its_original_from_the_sweep(
     assert await pg_documents.owed_originals(org, ns) == {sha}
     assert await steps_memory._others_owed_originals(org, "alice", [(ns, sha)]) == {(ns, sha)}
     assert await steps_memory._others_owed_originals(org, "bob", [(ns, sha)]) == set()
-    assert sha in await blobs.unreferenced(org, ns, 0, 10)  # ClickHouse names it nowhere
+    assert sha in (await blobs.unreferenced(org, ns, 0, 10)).shas  # ClickHouse names it nowhere
     await blob_gc.sweep_namespace(org, ns, 0)
-    assert sha in await blobs.unreferenced(org, ns, 0, 10)  # spared: still stored
+    assert sha in (await blobs.unreferenced(org, ns, 0, 10)).shas  # spared: still stored
     await pg_documents.complete_own([row])
     # A pending delete of it names the original, and needs none.
     tomb = {
@@ -1551,7 +1551,7 @@ async def test_an_unpublished_commit_keeps_its_original_from_the_sweep(
     assert await pg_documents.owed_originals(org, ns) == set()
     assert await steps_memory._others_owed_originals(org, "alice", [(ns, sha)]) == set()
     await blob_gc.sweep_namespace(org, ns, 0)
-    assert sha not in await blobs.unreferenced(org, ns, 0, 10)  # swept
+    assert sha not in (await blobs.unreferenced(org, ns, 0, 10)).shas  # swept
 
 
 async def test_a_settled_delivery_and_an_artifact_alone_are_read_as_the_fragment_says(

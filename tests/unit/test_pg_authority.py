@@ -6921,7 +6921,7 @@ async def test_a_copys_follow_up_left_by_an_ended_lease_answers_none_copied(
     copy = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     answer = await lifecycle.insert_versions_over_heads(
         [{**copy, "memory_key": "k", "version": 2}],
-        [SimpleNamespace(version=1)],
+        [_memory_head(version=1)],
         ch=None,
         then=_then,
     )
@@ -6965,7 +6965,7 @@ async def test_a_copys_follow_up_runs_under_its_lease_and_cannot_undo_the_commit
     copy = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     insert = lifecycle.insert_versions_over_heads(
         [{**copy, "memory_key": "k", "version": 2}],
-        [SimpleNamespace(version=1)],
+        [_memory_head(version=1)],
         ch=None,
         then=_then,
     )
@@ -7000,7 +7000,7 @@ async def test_a_copy_whose_publication_is_pending_is_done(
     monkeypatch.setattr(pg_publish, "publish", _publish)
     row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     copy = {**row, "memory_key": "k", "version": 2}
-    head = SimpleNamespace(version=1)
+    head = _memory_head(version=1)
     assert await lifecycle.insert_versions_over_heads([copy], [head], ch=None) == 0
     assert committed == [copy]
 
@@ -7076,6 +7076,10 @@ async def test_a_cleared_page_is_announced_before_its_vectors_retire(
         "session_id": "-",
         "memory_key": "k",
         "memory_id": "m1",
+        "memory_type": "semantic",
+        "tags": [],
+        "status": "active",
+        "tombstoned_at": None,
         "version": 1,
     }
     announced: list[Any] = []
@@ -7126,6 +7130,10 @@ async def test_a_cleared_page_whose_head_moved_is_read_again(
             "session_id": "-",
             "memory_key": "k",
             "memory_id": "m1",
+            "memory_type": "semantic",
+            "tags": [],
+            "status": "active",
+            "tombstoned_at": None,
             "version": version,
         }
 

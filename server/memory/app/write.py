@@ -27,7 +27,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import blacklist_guard, pg_admission, scan_ceiling
+from server.memory.app import blacklist_guard, kind_status, pg_admission, scan_ceiling
 from server.memory.app import provenance as app_provenance
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
@@ -792,8 +792,14 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         w.policy = await pg_memory.policy_generations(input.org)
     review, rules = await _review_outcome(w, ch)
     # The commit check of this pass reads the rule no second time.
-    with review_policy.known(rules):
-        out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+    try:
+        with review_policy.known(rules):
+            out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+    finally:
+        if w.inserted:
+            # The status of the hypotheses this row's evidence or retype changes, once the
+            # row is in, whether a follow-up failed or not: a retry finds it as the head.
+            await kind_status.after_set([w.memory_row], [head])
     if not out.noop:
         out._row = w.memory_row
     if review and _waits_for_review(out):

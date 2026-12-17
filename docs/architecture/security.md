@@ -465,7 +465,9 @@ authenticated call, from `gates.authorize` in both transports:
    the SCIM check and, for a subject a trusted caller acts for, its revocation check.
 2. A scoped token (with `ns_roles`) on a request missing its org or namespace gets 400
    `IDENTITY_INCOMPLETE`, unless the op is `deployment_scoped` or `row_scoped`; those pass
-   on the token's best namespace role in its own org.
+   on the token's best namespace role in its own org, and the handler of a namespace the
+   op names acts for the token only where its map reaches
+   ([operations whose handler checks the namespaces](#operations-whose-handler-checks-the-namespaces)).
 3. A delegated token (a `creator` claim, minted by `server/auth/delegation.py`) is refused
    when its creator's account is disabled, on an op with no namespace that writes unless the
    creator holds that role somewhere in the org, and on a namespace needs its own claim to reach
@@ -664,6 +666,45 @@ namespace reads the writing agent, the sampled key, the fact reported as harmful
 middle entity of a path, through the body the suite sends as another tenant, so an empty
 answer never passes. `curator.` is a covered group: `curator.status` needs the admin role,
 so it is not a read-only op, and the group is what brings it into the walk.
+
+### Operations whose handler checks the namespaces
+
+Some ops name a namespace the gate cannot check: a copy names two, and the membership,
+registration and collection ops name one the caller may not hold yet. They declare
+`skip_namespace_authz=True` and `deployment_scoped=True`. A flat token passes the gate on
+its own role, and a namespace-scoped token on its best namespace role in its own org.
+The handler then decides. A token with a role map (`ns_roles`) is its own ceiling: the
+handler acts for it only on a namespace its map reaches, and a grant its subject holds
+widens none of it.
+
+| Op                                                                                     | What a namespace-scoped token needs                                                                                                                              |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.copy_to`                                                                       | viewer on the source and writer on the target                                                                                                                    |
+| `memory.cross_promote`                                                                 | admin on the source and on the target                                                                                                                            |
+| `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered; writer on a new name, which the map must therefore name |
+| `namespace.restore`                                                                    | admin on a registered target; writer on a new one                                                                                                                |
+| `collection.create`                                                                    | writer on the new collection's name, by its map and write claim; writer on the parent it names                                                                   |
+| `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                   |
+
+The copy and registration roles are the gate's own check (`authz.row_in_scope`): the map
+entry, the token's write claim (`ns_write`) for writer and above, the cap its subject's
+grant row there puts on the claim, and for a delegated token its creator's live grant,
+which no one holds on a new name. `collection.create` reads the map and the write claim
+for the new name: a collection is reached only through its grants, so the gate's check
+refuses every name nobody holds a grant on yet. The membership ops read the map alone.
+They change the subject's own membership there, its grant rows or, for `mark_seen`, its
+`loom.namespace_visits` row, and a pending request caps a claim there at no access while
+the token must still be able to withdraw it.
+
+A refusal is 403 `AUTH_INSUFFICIENT`, the answer a caller without the role gets, and
+none of them tells whether the namespace exists. The copies refuse before they read a
+memory, the membership ops before they read the namespace's directory row, and
+`collection.create` before it reads the name's rows. A registered namespace the map names
+no role on is refused before its classification is read, so a restricted one answers as
+a standard one does. A new name or a new restore target the map does not reach is refused
+with the answer to a name already in use, so none of the three can be told apart. A join
+writes a grant for the token's subject and leaves the token as it was: its map stays its
+ceiling.
 
 ### Presence across namespaces
 
@@ -1387,9 +1428,49 @@ that org's data too. Three listings keep to the same orgs: `bots.list` lists the
 those orgs, `revocations` leaves out the rows that name another org (an org admin
 removal there, or a revocation of one of its end users, `<org>/user:<id>`) before its
 limit and lists every row that names no org, and `workers.status` lists the repositories
-of those orgs. A decision it cannot read in one org answers 503 for the whole read, and
-so does a restricted set a diagnostic cannot read in an org it reads; `workers.status`
-leaves its repositories out instead and answers the rest.
+of those orgs. A row of a registered bot (`sa:<name>`) or of one of its agents
+(`sa:<name>:<agent>`) follows the org the bot is registered in, under its own key, an
+operator cutoff's or SCIM's, and so does a row such a bot or agent revoked: a row is the
+org's whose bot its key or its revoker names. An `sa:` subject that is no registered
+bot's, such as a person's own token, names no org and is listed. A decision it cannot
+read in one org answers 503 for the whole read, and so does a restricted set a diagnostic
+cannot read in an org it reads; `workers.status` leaves its repositories out instead and
+answers the rest.
+
+What names no org and holds for every org is served or set only where every org of the
+namespace directory admits the person (and with auth off). A worker's pass runs for every
+org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
+strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
+every token caller while the orgs or one decision cannot be read, gets each worker with
+its state, its failure's class (`last_error_kind`), its counts and the numbers and flags
+of its outcome, as `/v1/health` and `ops.health` serve them. The error's text is in the
+server log, and the outcome's strings and the namespace are in `loom.worker_status` for
+an operator with database access. A namespace's rate limit (`ratelimit.set` with
+`namespace`) applies to the namespace of that name in every org, so only such a caller
+installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
+name, and 503 while the orgs or a decision cannot be read.
+
+An account route that finds its row by a name the body gave, and its org from the row,
+answers a row in an org that refuses the person as it answers a name nobody holds:
+`bots.disable` answers `disabled: false`, `bots.provision_agent` the 422 of an unknown
+bot, and `sso.unlink`, `sso.password_link` and `sso.adopt` naming no org act on the
+accounts of the orgs that admit the person. `sso.unlink` and `sso.password_link` answer
+as if the others held none. The plan of `sso.adopt` lists the accounts of the orgs that
+admit the person and reads its skip reasons over them together; the reason that an
+address already signs in with SSO is read across the deployment and names no org.
+`bots.create` over a name such an org holds answers 403 and names the bot alone: a bot's
+name is one across the deployment, so the create cannot answer as if it were free. Its
+422 for a name or a token that another trust could take names that trust where the
+trust's org admits the person, and no trust where it refuses. `sso.link` to an address
+that another account names answers its 422 the same way: it names that account where the
+account's org admits the person, and the address alone where it refuses, since an address
+is one across the deployment. A call whose body names the org answers that org's 403, the
+same whether the row exists.
+
+Suspension refuses calls made in an org. A platform-admin read that names no org is a
+call in no one org and keeps the rows of a suspended org that admits the person; the
+same read naming that org is a call in it and answers 403 `ORG_SUSPENDED`.
+
 `verify_token` remains synchronous; OAuth revoke uses it only to end an existing credential,
 so provisioning refusal or outage cannot prevent logout or grant read/write authority.
 
@@ -2818,7 +2899,8 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   keys are encrypted at rest with a key derived from `LOOM_JWT_SECRET` and a
   per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
   the signing keys in `loom.signing_keys`. Changing the secret makes them
-  undecryptable; re-enter the credentials and re-mint tokens.
+  undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
+  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
