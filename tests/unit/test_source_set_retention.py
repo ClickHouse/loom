@@ -681,6 +681,36 @@ def test_a_done_check_that_found_nothing_turns_it_on_at_once(world: World) -> No
     assert world.changes == []
 
 
+# Fails when turning it on at once leaves the check's candidates open: no change settles
+# them, so their records hide those addresses from every later follow sweep.
+def test_turning_it_on_at_once_settles_the_candidates_of_copies_gone_already(
+    world: World,
+) -> None:
+    world.done_check("zoom://rec/1")
+    world.live = set()  # deleted in Loom since the check
+    assert call(follow_store=True, dry_run=True).would_delete.documents == 0
+    out = call(follow_store=True)
+    assert out.changed and out.follow_store and world.changes == []
+    assert world.unsettled == ["sc_1"] and world.cancelled == ["sc_1"]
+    assert world.store_states("sc_1") == {"zoom://rec/1": "cancelled"}
+    (held,) = world.in_lease[:1]  # 10 with a block to clear
+    assert len(held) == 9 and held.index("insert governance row") < held.index("insert controls")
+
+
+# Fails when a check started on a source added again under a removed one's name writes
+# over that row's ids, whose candidates then stay open.
+def test_a_check_started_over_a_removed_sources_row_cancels_its_candidates_first(
+    world: World,
+) -> None:
+    gone = "11111111-2222-4333-8444-000000000099"
+    left = check.CheckState(state="done", check_id="sc_old", replaces="sc_older")
+    world.check_row = StoredCheck(gone, check.encode(left))
+    out = call(start_store_check=True)
+    assert out.changed and out.store_check.state == "running"
+    assert world.cancelled == [check.follow_change_id(gone), "sc_old", "sc_older"]
+    assert world.check().replaces == "" and world.check_row.source_id == SID
+
+
 def test_follow_store_names_its_product_on_kinds_that_always_follow(world: World) -> None:
     world.src = KnowledgeSource(org=ORG, namespace=NS, name=NAME, kind="gdrive", source_id=SID)
     for follow in (True, False):

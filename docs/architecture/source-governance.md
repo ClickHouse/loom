@@ -194,8 +194,9 @@ changes, source id) and refuses with the current counts when it moved. Statement
 the lease are bounded: a confirm that deletes nothing takes at most 7, one that opens a
 change at most 8 (10 when it also rewrites an unreadable controls row), a cancel 7.
 Turning `follow_store` on also re-reads the store check: at most 8 when it deletes
-nothing, 9 when it opens a change (11 with the rewrite). Turning it off takes at most 9,
-since it also writes `unsettled` (2 statements); starting a check takes 5.
+nothing (10 when the check found transcripts whose copies are gone already, since it
+writes `unsettled`, 2 statements), 9 when it opens a change (11 with the rewrite).
+Turning it off takes at most 9, since it also writes `unsettled`; starting a check takes 5.
 Governance takes the source's turn lease first, then the sources lease, the same order a
 sync turn takes them.
 
@@ -450,8 +451,10 @@ transcript's meeting instance (`metadata.ingested_from`):
 A series is visible when Zoom answers its instance listing for the meeting id. A
 transcript's meeting id is `metadata.source_meeting_id`, else the one its title names
 (`sources.meeting_id_of`), else the instance listings' uuid-to-id map, else the source's
-one configured id; an id still unknown is visible only when every configured id is. When
-no configured id is visible the check fails: "Zoom no longer shows this source's meetings
+one configured id. A meeting id the source no longer configures is listed too, once a
+slice, the first time Zoom answers 404 or no transcript for one of its transcripts; a
+transcript with no meeting id is visible only when every configured id is. When no
+configured id is visible the check fails: "Zoom no longer shows this source's meetings
 to its credential." Only a missing verdict writes a candidate record
 (`document_removals`, cause `store_deleted`); the check itself never deletes.
 
@@ -466,8 +469,9 @@ account. Either answer follows the store's deletion; only the timing differs:
   in the trash, so Loom removes its copy while the owner could still restore the
   recording.
 - 200 with the files: the recording reads present while it is in the trash, so Loom
-  removes its copy only after Zoom deletes it for good, up to 30 days after it was
-  trashed.
+  removes its copy at the first follow sweep after Zoom deletes it for good (30 days after
+  it was trashed), then the next governance pass. By then the meeting is more than 30 days
+  old and only the weekly sweep asks about it, so that is within a week of the deletion.
 
 An operator with a Zoom account finds out which applies:
 
@@ -518,7 +522,10 @@ field) and needs a done check: otherwise a dry run answers `store_check` with no
 `would_delete`, and a confirm answers 409 `PRECONDITION_FAILED` (`store_check_required`).
 From a done check, the plan is the check's candidates whose documents are still live
 copies of the source, the same at every `as_of`, so the preview hash and its buckets work
-as for retention. With no item it is on at once; otherwise the confirm opens a pending
+as for retention. With no item it is on at once, and when the check found transcripts
+whose copies are gone already, the check id goes into `unsettled` under the lease and
+its candidates are cancelled after it: no change settles them, and their open records
+would hide those addresses from the follow sweeps. Otherwise the confirm opens a pending
 change of cause `store_check`, `previous` `{"follow_store": false}` and `next`
 `{"follow_store": true, "check_id": …}`. The confirm also re-reads the check under the
 lease, so a check replaced or gone stale after the preview refuses. The check wrote the
@@ -545,8 +552,16 @@ run before its records.
 
 The `knowledge_store_check` worker (every 300 s, a pass of at most 240 s, 15 s after a
 pass that left work, `LOOM_KNOWLEDGE_STORE_CHECK_BEHIND_INTERVAL_SECONDS`) finds its
-sources with two statements: the running check rows and the controls rows with
-`follow_store` on, joined with the served recording sources. It serves them in lanes, one
+sources with three statements: the controls rows with `follow_store` on, every store check
+row that names a source id, and the active sources. A served recording source with a
+running check or with `follow_store` on is due. A store check row no active source holds
+(a removal by a build without follow-the-store leaves one, as does a slice that saved
+after its source was removed) is settled first: under that name's store check lease, the
+candidates of its source's follow id, its check and the check that one replaced are
+cancelled, then the row is emptied unless it changed meanwhile. One statement more finds
+which of their namespaces are inactive, and those rows are left alone. A source added
+again under such a name waits until its row is settled. It serves the due sources in
+lanes, one
 per credential (the first 16 hex characters of the credential's sha256, held in memory
 only), at most 32 lanes side by side; with more credentials, those left out come first in
 the next pass, from a cursor that names a lane by its first source's id. The next pass
@@ -625,10 +640,13 @@ and adding the changes just cancelled. A recording source's row also gains its f
 check it replaced, when that check has not run yet, and its store check row is written
 empty. A removal cancels those ids' candidate records after the lease; what it could not
 finish, and the ids of sources retired with their namespace or repository, the next
-governance pass settles while the namespace is active. A source added again under the name
-reads none of it: every row names the source id it was written for. Erasing the namespace
-deletes the four tables' rows once every sync turn and governance visit of its sources has
-ended.
+governance pass settles while the namespace is active. A store check row a removal left
+(by a build without follow-the-store) is settled by the store check worker
+([the worker](#the-worker)), and a check started on a source added again under the name
+cancels that row's candidates before it writes its own. A source added again under the
+name reads none of it: every row names the source id it was written for. Erasing the
+namespace deletes the four tables' rows once every sync turn and governance visit of its
+sources has ended.
 
 ## Every action on every surface
 

@@ -2378,7 +2378,7 @@ true` on `knowledge.source.set_retention`. Other kinds take no switch: a documen
 in Google Drive, Notion, Linear or Slack is always removed.
 
 Turning it on takes two steps. First a store check asks Zoom about each transcript the
-source holds, one request per meeting, and changes nothing: `start_store_check: true`,
+source holds, one request per transcript, and changes nothing: `start_store_check: true`,
 sent alone, or **Check Zoom now**. The `knowledge_store_check` worker runs it whether or
 not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts as
 deleted only on Zoom's word: Zoom answers that the recording or its transcript file is

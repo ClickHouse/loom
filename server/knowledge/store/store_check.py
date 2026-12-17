@@ -1,7 +1,7 @@
 """The statements of a recording source's store check and follow-the-store sweeps
 (docs/architecture/source-governance.md, "Follow-the-store"): its state row, the
-deployment-wide read of the sources with checking to do, and the page of stored
-transcripts a slice asks the store about.
+deployment-wide read of every such row, and the page of stored transcripts a slice asks
+the store about.
 
 The state row is one `loom.code_index_state` row per source,
 `knowledge_source_store_check:<name>` (`domain.store_check`), its value the source id it
@@ -26,7 +26,7 @@ from server.knowledge.store.source_governance import (
     own_params,
 )
 
-# not a setting: running checks and following sources the worker reads in one pass
+# not a setting: the store check rows the worker reads in one pass
 DISCOVERY_READ = 10_000
 PAGE = 500  # not a setting: stored transcripts one statement reads
 
@@ -102,27 +102,23 @@ async def write_checks(
     )
 
 
-async def checking_rows(
-    following_ids: Sequence[str], *, ch: _CHClient | None = None
-) -> list[CheckRow]:
-    """Every store check row whose check runs, and the rows of the following sources'
-    ids: one statement for each list of ids a parameter carries (one with none)."""
-    client = ch or _default_client()
-    out: dict[tuple[str, str, str], CheckRow] = {}
-    for part in list(ch_params.chunks(sorted(set(following_ids)))) or [[]]:
-        rows = await client.query_all(
-            f"SELECT org, namespace, state_key, state_value, detail FROM {STATE_TABLE} FINAL "
-            f"WHERE startsWith(state_key, '{STATE_KEY_PREFIX}') "
-            "AND (JSONExtractString(detail, 'state') = 'running' "
-            "OR state_value IN {ids:Array(String)}) "
-            f"LIMIT {DISCOVERY_READ}",
-            params={"ids": part},
+async def check_rows(*, ch: _CHClient | None = None) -> list[CheckRow]:
+    """Every store check row written for a source id (a removal empties its row): one
+    statement."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT org, namespace, state_key, state_value, detail FROM {STATE_TABLE} FINAL "
+        f"WHERE startsWith(state_key, '{STATE_KEY_PREFIX}') AND state_value != '' "
+        f"LIMIT {DISCOVERY_READ}"
+    )
+    return [
+        CheckRow(
+            str(r["org"]),
+            str(r["namespace"]),
+            str(r["state_key"]).removeprefix(STATE_KEY_PREFIX),
+            _stored(r),
         )
-        for r in rows:
-            name = str(r["state_key"]).removeprefix(STATE_KEY_PREFIX)
-            key = (str(r["org"]), str(r["namespace"]), name)
-            out[key] = CheckRow(*key, _stored(r))
-    return list(out.values())
+        for r in rows
+    ]
 
 
 _TRANSCRIPT_COLUMNS = (

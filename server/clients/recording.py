@@ -112,7 +112,8 @@ async def zoom_token(credential: str) -> ZoomToken:
 
 async def zoom_instances(token: str, meeting_id: str) -> list[dict[str, Any]]:
     """A meeting's ended instances (`uuid`, `start_time`); NotFound when the account
-    has no such meeting. `meeting_id` was checked by the caller (`parse_config`)."""
+    has no such meeting. `meeting_id` was checked by the caller (`parse_config`,
+    `sources.meeting_id_of`)."""
     data = await bearer_get(
         get_client(),
         f"{_ZOOM_URL}/past_meetings/{meeting_id}/instances",

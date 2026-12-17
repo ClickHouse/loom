@@ -722,6 +722,8 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
     elif days == 0 and answer.get("retention_scope") and not answer.get("pending_changes"):
         following = answer.get("follow_store") is True
         lines.append(f"{no_retention_label(kind, following=following)}.")
+    if kind == "recording" and "follow_store" in answer:
+        lines += _follow_lines(answer, namespace, name, args)
     for change in answer.get("pending_changes") or []:
         if not isinstance(change, Mapping):
             continue
@@ -735,13 +737,6 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
             lines += [f"  {line}" for line in _stop_line(namespace, name, args, change)]
     if kind == "recording" and "recording_links" in answer:
         lines.append(f"Recording links: {'on' if answer.get('recording_links') else 'off'}.")
-    if kind == "recording" and "follow_store" in answer:
-        following = answer.get("follow_store") is True
-        lines.append(f"Delete transcripts Zoom has deleted: {'on' if following else 'off'}.")
-        check = answer.get("store_check")
-        if isinstance(check, Mapping):
-            if line := store_check_line(check, namespace, name, args, following=following):
-                lines.append(line)
     if holds := [str(h) for h in answer.get("hold_ids") or []]:
         lines.append(f"On legal holds: {', '.join(_line(h) for h in holds)}.")
     deferred = answer.get("deferred_deletions")
@@ -751,6 +746,19 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
             words = ", ".join(f"{cause_words(c, kind)} {n}" for c, n in sorted(counts.items()))
             lines.append(f"Deferred by legal holds: {sum(counts.values())} ({words}).")
     return lines + cli_source_rules.excluded_lines(answer, namespace, args)
+
+
+def _follow_lines(
+    answer: Mapping[str, Any], namespace: str, name: str, args: argparse.Namespace
+) -> list[str]:
+    """A recording source's follow-the-store switch, then its store check when served."""
+    following = answer.get("follow_store") is True
+    lines = [f"Delete transcripts Zoom has deleted: {'on' if following else 'off'}."]
+    check = answer.get("store_check")
+    if isinstance(check, Mapping):
+        if line := store_check_line(check, namespace, name, args, following=following):
+            lines.append(line)
+    return lines
 
 
 async def _show(args: argparse.Namespace, base_url: str | None) -> int:

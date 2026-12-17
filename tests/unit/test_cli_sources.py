@@ -328,6 +328,21 @@ def test_show_prints_an_admins_view_with_a_cancel_command_that_reads_back(
     assert lines[6].startswith("Deferred by legal holds: 2 (")
 
 
+def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _admin_view() | {"follow_store": False, "recording_links": True}
+    wired(ScriptedServer(knowledge_source_inspect=[view | {"store_check": _check("done")}]))
+    code, out, _ = _run(capsys, "show")
+    lines = out.splitlines()
+    assert code == 0
+    assert lines[2] == "  2 documents have no date and are kept."
+    assert lines[3] == "Delete transcripts Zoom has deleted: off."
+    assert "Zoom check" in lines[4]
+    assert lines[5].startswith("Pending pc_31 (retention)")
+    assert lines[7] == "Recording links: on."
+
+
 @pytest.mark.parametrize(
     ("kind", "scope", "clause"),
     [

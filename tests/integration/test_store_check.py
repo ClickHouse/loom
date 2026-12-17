@@ -1,10 +1,12 @@
-"""Follow-the-store against a running server and a real ClickHouse: a recording source's
-store check is started, run by the `knowledge_store_check` worker until done, previewed
-and confirmed as a pending change, and once its hour has passed the governance pass
-removes the transcript Zoom answered it no longer has, and nothing Zoom refused to
-answer about. The transcripts are written in-process as the sync worker writes them; the
-check's start and both workers run in-process, with Zoom's answers
-(`recording.zoom_token`, `zoom_instances`, `recording_state`) patched there."""
+"""Follow-the-store against a running server and a real ClickHouse, under either memory
+authority: a recording source's store check is started, run by the
+`knowledge_store_check` worker until done, previewed and confirmed as a pending change,
+and once its hour has passed the governance pass removes the transcript Zoom answered it
+no longer has, and the decision cascade the decision mined from it alone; nothing Zoom
+refused to answer about goes, nor its decision. The transcripts and decisions are written
+in-process as the sync worker and the extractor write them; the check's start, both
+workers and the cascade run in-process, with Zoom's answers (`recording.zoom_token`,
+`zoom_instances`, `recording_state`) patched there."""
 
 from __future__ import annotations
 
@@ -12,12 +14,14 @@ import json
 import os
 import time
 import uuid
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 
+from tests.integration import _lineage as lineage
 from tests.integration._resources import unique_org
 
 ORG = unique_org("store-check")
@@ -99,6 +103,33 @@ async def _write(ns: str, uuid_: str, at: datetime) -> str:
         )
     assert written
     return uri
+
+
+async def _decision(ns: str, uri: str) -> str:
+    """The extractor's decision mined from the transcript at `uri`, with its edge; its
+    key."""
+    outcome = f"The board approved item {uri.rsplit('/', 2)[-2]}."
+    key = await lineage.record_as_extractor(
+        ORG, ns, f"knowledge:{ns}/{uri}#Board", f"board item of {uri}", outcome
+    )
+    origin = {"source_kind": "recording", "source_item_type": "meeting_transcript"}
+    await lineage.record_mined(ORG, ns, key, ns, uri, "Board", outcome, origin)
+    return key
+
+
+async def _cascaded(ns: str, key: str) -> dict[str, dict[str, Any]]:
+    """The namespace's edges by key once the cascade, as the lineage worker runs it, has
+    acted on `key`'s document."""
+    from server.memory.app import decision_cascade
+
+    edges: dict[str, dict[str, Any]] = {}
+    for _ in range(30):
+        await lineage.projected(ORG, ns)
+        await decision_cascade.cascade_namespace(ORG, ns, [ns], Counter())
+        edges = {e["memory_key"]: e for e in await lineage.edges(ORG, namespace=ns)}
+        if edges[key]["state"] != "live":
+            break
+    return edges
 
 
 @pytest.fixture
@@ -188,6 +219,8 @@ async def test_a_store_check_turns_on_deleting_what_zoom_deleted(
             f"refused-{ns}": recording.CredentialRefused("not this account's", status=403),
         }
     )
+    gone_decision = await _decision(ns, gone)
+    refused_decision = await _decision(ns, refused)
 
     # Without a finished check, turning it on starts nothing.
     first = _post(url, admin, OP, {**at, "follow_store": True, "dry_run": True})
@@ -220,6 +253,7 @@ async def test_a_store_check_turns_on_deleting_what_zoom_deleted(
     assert preview.status_code == 200, preview.text[:300]
     would = preview.json()["would_delete"]
     assert would["documents"] == 1 and len(would["preview_sha256"]) == 64
+    assert would["decisions_deleted"] == 1
     assert would["store_check"]["state"] == "done"
     confirm = {**at, "follow_store": True, "confirm": NAME}
     opened = _post(url, admin, OP, {**confirm, "preview_sha256": would["preview_sha256"]})
@@ -238,6 +272,11 @@ async def test_a_store_check_turns_on_deleting_what_zoom_deleted(
         await governance.run_pass()
     assert not _live(url, admin, ns, gone)
     assert _live(url, admin, ns, kept) and _live(url, admin, ns, refused)
+    edges = await _cascaded(ns, gone_decision)
+    gone_edge = edges[gone_decision]
+    assert (gone_edge["state"], gone_edge["cause"]) == ("deleted", "store_deleted")
+    assert edges[refused_decision]["state"] == "live"
+    assert set(await lineage.rows(ORG, ns)) == {refused_decision}
     after = _post(url, admin, "knowledge.source.inspect", at).json()
     assert (after["follow_store"], after["pending_changes"]) == (True, [])
     # A source that follows the store takes no check: its sweeps ask Zoom.

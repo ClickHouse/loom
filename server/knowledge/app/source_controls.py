@@ -549,17 +549,12 @@ async def governance_views(
             ns_days,
             ns_owner,
             admin=admin,
+            check_view=store_check.view(store_check.decoded(checks.get(s.name), s), now)
+            if admin and s.kind == "recording"
+            else None,
         )
         sync = domain.json_object((syncs.get(s.name) or {}).get("detail", ""))
         _rules_view(view, s, rules_by.get(s.name, []), states.get(s.name), sync, admin=admin)
-        if admin and s.kind == "recording":
-            row = checks.get(s.name)
-            state = (
-                check.decode(row.source_id, row.detail, source_id=s.source_id)
-                if row is not None
-                else CheckState()
-            )
-            view.store_check = store_check.view(state, now)
         views[s.name] = view
     return views
 
@@ -610,6 +605,7 @@ def _view(
     ns_owner: str,
     *,
     admin: bool,
+    check_view: StoreCheck | None,
 ) -> GovernanceView:
     controls_unreadable = False
     try:
@@ -650,6 +646,7 @@ def _view(
         recording_links=src.kind == "recording" and controls.recording_links,
         optout_reaction=controls.optout_reaction,
         follow_store=src.kind == "recording" and controls.follow_store,
+        store_check=check_view,
     )
 
 
@@ -667,9 +664,10 @@ async def handle_knowledge_source_set_retention(
     input: KnowledgeSourceSetRetentionInput,
 ) -> KnowledgeSourceSetRetentionOutput:
     name = domain.normalize_name(input.name)
-    if input.cancel_pending or input.start_store_check:  # each is sent alone
-        alone = _cancel_call if input.cancel_pending else _start_store_check
-        return await alone(input, name)
+    if input.cancel_pending:  # sent alone
+        return await _cancel_call(input, name)
+    if input.start_store_check:  # sent alone
+        return await _start_store_check(input, name)
     # Everything below reads outside the sources lease; a dry run never takes it.
     with sequential_reads():
         src = await source_ops._source_or_404(input.org, input.namespace, name)
@@ -802,7 +800,9 @@ async def _start_store_check(
 ) -> KnowledgeSourceSetRetentionOutput:
     """Start a store check, or answer the one running (`_start_refusal` first). The new
     check's first slice cancels the old check's candidates (`CheckState.replaces`), so
-    none of its open records hides an address from the new one."""
+    none of its open records hides an address from the new one. A row a removed source of
+    the same name left has its candidates cancelled first, since the new row replaces the
+    ids it holds."""
     if (
         input.retention_days is not None
         or input.retention_scope
@@ -825,7 +825,8 @@ async def _start_store_check(
         raise _change_unreadable(state)
     if (refusal := _start_refusal(state)) is not None:
         raise refusal
-    current = await store_check.read_check(src)
+    row = await store_check.read_row(src)
+    current = store_check.decoded(row, src)
     controls, unreadable = _in_force(src, state)
     if current.state == "running":
         return await _answer(
@@ -835,6 +836,9 @@ async def _start_store_check(
             unreadable=unreadable,
             store_check=store_check.view(current, utc_now()),
         )
+    if row is not None and row.source_id != src.source_id:
+        for change_id in check.left_open(row.source_id, row.detail):  # paged and idempotent
+            await document_removals.cancel_candidates(src.org, src.namespace, change_id)
     total = await sources_store.count_documents(src.org, src.namespace, domain.source_tag(src.name))
     written: CheckState | None = None
     async with source_ops.sources_lease(input.org, input.namespace):  # five statements
@@ -913,7 +917,10 @@ async def _follow_on(
 ) -> KnowledgeSourceSetRetentionOutput:
     """Turn follow-the-store on against a done check: what it found Zoom deleted is
     previewed and confirmed like a retention change, then pending for PENDING_DELAY as a
-    `store_check` change; with nothing to delete it is on at once."""
+    `store_check` change. With nothing to delete it is on at once, and no change settles
+    the check's candidates (their documents are gone already); their open records would
+    hide those addresses from the follow sweeps, so the check id goes into `unsettled`
+    under the lease and its candidates are cancelled after it."""
     before = stored.controls
     after = replace(before, follow_store=True)
     current = await store_check.read_check(src)
@@ -955,6 +962,8 @@ async def _follow_on(
             or now_check.shown(utc_now()) != "done"
         )
         if not moved and not deletes:  # deletes nothing: on at once
+            if current.missing_at_store:
+                await _add_unsettled(src, (current.check_id,))
             await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
         elif not moved:
@@ -974,6 +983,8 @@ async def _follow_on(
     if change is not None:
         await _after_controls_change(src, before, held)
         return await _answer(src, before, changed=True, pending_change=change, store_check=shown)
+    if current.missing_at_store:  # paged and idempotent; governance retries a failure
+        await document_removals.cancel_candidates(src.org, src.namespace, current.check_id)
     await _after_controls_change(src, after, held)
     return await _answer(
         src,

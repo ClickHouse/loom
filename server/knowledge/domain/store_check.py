@@ -18,7 +18,7 @@ import json
 import uuid
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal, get_args
 
 from server.knowledge.domain.source_controls import utc_instant
 from server.knowledge.domain.sources import source_key
@@ -37,8 +37,11 @@ FOLLOW_RECENT = timedelta(days=30)  # the listing window (source_sync_recording.
 FOLLOW_RECENT_EVERY = timedelta(days=1)  # not a setting: how often the recent sweep restarts
 FOLLOW_ALL_EVERY = timedelta(days=7)  # not a setting: how often every transcript is asked again
 
-CHECK_STATES = ("none", "running", "done", "failed")
+StateName = Literal["none", "running", "done", "failed"]
+ShownState = Literal["none", "running", "done", "failed", "stale"]  # the wire's
+CHECK_STATES: tuple[StateName, ...] = get_args(StateName)
 VERDICTS = ("present", "missing", "unknown")
+ABSENT = ("no_transcript", "not_found")  # the store's answers that may be a deletion
 UNREADABLE = "Loom couldn't read this check; check again."
 CREDENTIAL_REFUSED = "Zoom refused the credential: rotate it."
 NOTHING_VISIBLE = "Zoom no longer shows this source's meetings to its credential."
@@ -78,7 +81,7 @@ class Sweep:
 
 @dataclass(frozen=True, slots=True)
 class CheckState:
-    state: str = "none"  # CHECK_STATES
+    state: StateName = "none"
     check_id: str = ""
     checked: int = 0
     total: int = 0
@@ -102,7 +105,7 @@ class CheckState:
             return None
         return self.finished_at + USABLE_FOR
 
-    def shown(self, now: datetime) -> str:
+    def shown(self, now: datetime) -> ShownState:
         """`stale` for a done check past `usable_until`, else the state."""
         until = self.usable_until()
         return "stale" if until is not None and until <= now else self.state
@@ -150,7 +153,7 @@ def verdict(answer: str, *, series_visible: bool) -> str:
     the store still shows the meeting series to the credential."""
     if answer == "present":
         return "present"
-    if answer in ("no_transcript", "not_found") and series_visible:
+    if answer in ABSENT and series_visible:
         return "missing"
     return "unknown"
 
@@ -187,6 +190,13 @@ def _text(raw: Any) -> str:
     return raw
 
 
+def _state(raw: Any) -> StateName:
+    for state in CHECK_STATES:
+        if raw == state:
+            return state
+    raise ValueError("an unknown state")
+
+
 def _count(raw: Any) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
         raise ValueError("a count is not a count")
@@ -210,12 +220,11 @@ def decode(state_value: str, detail: str, *, source_id: str) -> CheckState:
         raw = json.loads(detail)
         if not isinstance(raw, dict):
             raise ValueError("not an object")
-        state = _text(raw.get("state", "none"))
         retry = raw.get("retry", [])
-        if state not in CHECK_STATES or not isinstance(retry, list):
-            raise ValueError("an unknown state")
+        if not isinstance(retry, list):
+            raise ValueError("a retry list is not a list")
         return CheckState(
-            state=state,
+            state=_state(raw.get("state", "none")),
             check_id=_text(raw.get("check_id", "")),
             checked=_count(raw.get("checked", 0)),
             total=_count(raw.get("total", 0)),
@@ -233,6 +242,16 @@ def decode(state_value: str, detail: str, *, source_id: str) -> CheckState:
         )
     except (TypeError, ValueError):
         return CheckState(state="failed", error=UNREADABLE)
+
+
+def left_open(state_value: str, detail: str) -> list[str]:
+    """The candidate ids a row written for source id `state_value` may hold open: that
+    source's follow id, its check's and the one that check replaced. For a row no active
+    source holds, these are cancelled before the row is emptied or written over."""
+    if not state_value:
+        return []
+    ran = decode(state_value, detail, source_id=state_value)
+    return [i for i in (follow_change_id(state_value), ran.check_id, ran.replaces) if i]
 
 
 def _iso(at: datetime | None) -> str | None:

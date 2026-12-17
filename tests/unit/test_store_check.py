@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import heapq
-import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -99,6 +98,8 @@ class World:
     answers: dict[str, Any] = field(default_factory=dict)  # uuid -> state, or an error
     instances: dict[str, Any] = field(default_factory=dict)  # meeting id -> list, or error
     token_error: Exception | None = None
+    inactive: set[tuple[str, str]] = field(default_factory=set)  # retired namespaces
+    busy: set[str] = field(default_factory=set)  # lease names another holder keeps
     # (virtual time, credential, what): every request Zoom saw
     requests: list[tuple[float, str, str]] = field(default_factory=list)
     candidates: list[tuple[str, list[str]]] = field(default_factory=list)  # (change id, uris)
@@ -204,13 +205,11 @@ class World:
             for name, row in rows.items():
                 w.rows[(org, ns, name)] = row
 
-        async def checking_rows(ids: Any, **_: Any) -> list[CheckRow]:
-            out = []
-            for key, row in w.rows.items():
-                running = json.loads(row.detail or "{}").get("state") == "running"
-                if running or row.source_id in ids:
-                    out.append(CheckRow(*key, row))
-            return out
+        async def check_rows(**_: Any) -> list[CheckRow]:
+            return [CheckRow(*key, row) for key, row in w.rows.items() if row.source_id]
+
+        async def inactive_namespaces(pairs: Any, **_: Any) -> set[tuple[str, str]]:
+            return {p for p in pairs if p in w.inactive}
 
         def own(name: str) -> list[Transcript]:
             return w.docs.get(name.removeprefix("source:"), [])
@@ -280,24 +279,31 @@ class World:
         async def lease(*_: Any, **__: Any) -> AsyncIterator[None]:
             yield
 
+        @asynccontextmanager
+        async def cluster_lease(name: str, **__: Any) -> AsyncIterator[None]:
+            if name in w.busy:
+                raise leases.LeaseBusy(name)
+            yield
+
         async def work_refused() -> list[str]:
             return []
 
         for target, name, fn in [
             (check_store, "read_checks", read_checks),
             (check_store, "write_checks", write_checks),
-            (check_store, "checking_rows", checking_rows),
+            (check_store, "check_rows", check_rows),
             (check_store, "stored_transcripts", stored_transcripts),
             (check_store, "transcripts_at", transcripts_at),
             (store_controls, "following_sources", following_sources),
             (store_controls, "read_controls", read_controls),
             (sources_store, "all_active_sources", all_active_sources),
+            (sources_store, "inactive_namespaces", inactive_namespaces),
             (recording, "zoom_token", zoom_token),
             (recording, "zoom_instances", zoom_instances),
             (recording, "recording_state", recording_state),
             (document_removals, "record_candidates", record_candidates),
             (document_removals, "cancel_candidates", cancel_candidates),
-            (leases, "cluster_lease", lease),
+            (leases, "cluster_lease", cluster_lease),
             (source_ops, "sources_lease", lease),
             (source_ops, "credential_of", lambda src, warn=True: w.creds.get(src.name, "")),
             (
@@ -327,7 +333,7 @@ class World:
 
     def lane(self, *srcs: KnowledgeSource, seconds: float) -> app.Tally:
         async def go() -> app.Tally:
-            dues = [d for d in await app.due_sources(refused=[]) if d.src in srcs]
+            dues = [d for d in (await app.due_sources(refused=[])).due if d.src in srcs]
             return await app.run_lane(dues, self.clock.now + seconds, refused=[])
 
         return self.clock.run(go())
@@ -379,25 +385,42 @@ def _t(*, meeting_id: str = "", title: str = "Weekly sync", uuid: str = "u1") ->
 
 def test_a_transcript_names_its_series_by_its_meeting_id_then_its_listing_title() -> None:
     series = _series({"84512345678": True, "91234567890": False})
-    assert series.shows(_t(meeting_id="84512345678"))
-    assert not series.shows(_t(meeting_id="91234567890"))
+    assert series.meeting_of(_t(meeting_id="84512345678")) == "84512345678"
+    assert series.meeting_of(_t(meeting_id="99999999999")) == "99999999999"
     titled = _t(title="Meeting 91234567890 2026-11-04 11:15 UTC")
-    assert not series.shows(titled)
-    assert series.shows(_t(title="Meeting 84512345678 2026-11-04 11:15 UTC"))
+    assert series.meeting_of(titled) == "91234567890"
+    assert series.meeting_of(_t(meeting_id="not-an-id", title="Weekly sync")) == ""
 
 
 def test_with_neither_the_listings_map_then_the_one_configured_id_name_it() -> None:
     two = _series({"84512345678": False, "91234567890": True}, {"u1": "91234567890"})
-    assert two.shows(_t(uuid="u1"))
-    assert not _series({"84512345678": False, "91234567890": True}).shows(_t(uuid="u9"))
-    assert _series({"84512345678": True}).shows(_t(uuid="u9"))
-    assert not _series({"84512345678": False}).shows(_t(uuid="u9"))
+    assert two.meeting_of(_t(uuid="u1")) == "91234567890"
+    assert two.meeting_of(_t(uuid="u9")) == ""
+    assert _series({"84512345678": False}).meeting_of(_t(uuid="u9")) == "84512345678"
 
 
-def test_an_id_not_configured_is_shown_only_while_every_configured_one_is() -> None:
-    other = _t(meeting_id="99999999999")
-    assert _series({"84512345678": True, "91234567890": True}).shows(other)
-    assert not _series({"84512345678": True, "91234567890": False}).shows(other)
+def test_a_transcript_with_no_meeting_id_is_shown_only_while_every_configured_one_is() -> None:
+    assert _series({"84512345678": True, "91234567890": True}).every_configured_shown()
+    assert not _series({"84512345678": True, "91234567890": False}).every_configured_shown()
+
+
+# Fails when a meeting the source no longer configures counts as shown whenever every
+# configured one is: a 404 for its recording then reads missing without Zoom's word.
+def test_a_meeting_no_longer_configured_is_listed_once_a_slice_for_an_absence(
+    world: World,
+) -> None:
+    src = world.source("board")
+    world.instances.update({"91234567890": [], "92345678901": recording.NotFound("x", status=404)})
+    world.transcript(src, "zoom://board/1", answer="present", meeting_id="91234567890")
+    world.transcript(src, "zoom://board/2", answer="not_found", meeting_id="91234567890")
+    world.transcript(src, "zoom://board/3", answer="not_found", meeting_id="91234567890")
+    world.transcript(src, "zoom://board/4", answer="not_found", meeting_id="92345678901")
+    world.running(src)
+    world.check_slice(src)
+    listed = [r[2] for r in world.requests if r[2].startswith("instances:")]
+    assert listed == [f"instances:{MEETING}", "instances:91234567890", "instances:92345678901"]
+    assert world.missing("sc_1") == ["zoom://board/2", "zoom://board/3"]
+    assert world.verdicts[-1] == ("check", "unknown")
 
 
 # ---- a check's slice -----------------------------------------------------------------
@@ -854,10 +877,12 @@ def test_discovery_leaves_out_refused_orgs_and_everything_while_unknown(world: W
     world.running(src)
     other = world.source("calls", n=2)
     world.follow(other)
-    assert asyncio.run(app.due_sources(refused=None)) == []
-    assert asyncio.run(app.due_sources(refused=["acme"])) == []
-    dues = asyncio.run(app.due_sources(refused=[]))
-    assert [(d.src.name, d.state.state, d.follows) for d in dues] == [
+    world.rows[(ORG, NS, "gone")] = StoredCheck(sid(9), "")
+    assert asyncio.run(app.due_sources(refused=None)) == app.Found([], [])
+    assert asyncio.run(app.due_sources(refused=["acme"])) == app.Found([], [])
+    found = asyncio.run(app.due_sources(refused=[]))
+    assert [r.name for r in found.orphans] == ["gone"]
+    assert [(d.src.name, d.state.state, d.follows) for d in found.due] == [
         ("board", "running", False),
         ("calls", "none", True),
     ]
@@ -872,7 +897,7 @@ def test_discovery_skips_a_follow_row_of_another_source_id_and_unserved_sources(
     world.sources[-1] = gdrive
     world.running(gdrive)
     world.put(src, replace(CheckState(), state="done", check_id="sc_1"))
-    assert asyncio.run(app.due_sources(refused=[])) == []
+    assert asyncio.run(app.due_sources(refused=[])) == app.Found([], [])
 
 
 def test_a_lane_skips_a_source_whose_org_takes_no_work(
@@ -881,10 +906,73 @@ def test_a_lane_skips_a_source_whose_org_takes_no_work(
     src = world.source("board")
     world.transcripts(src, 2)
     world.running(src)
-    dues = asyncio.run(app.due_sources(refused=[]))
+    dues = asyncio.run(app.due_sources(refused=[])).due
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: False)
     tally = world.clock.run(app.run_lane(dues, world.clock.now + 100, refused=[]))
     assert world.requests == [] and tally.checked == 0
+
+
+# ---- a state row no active source holds ----------------------------------------------
+
+
+def _orphan(world: World, name: str, n: int, **state: Any) -> StoredCheck:
+    """The row a removal by a build without the store check leaves for source id sid(n)."""
+    row = StoredCheck(sid(n), check.encode(CheckState(**state)))
+    world.rows[(ORG, NS, name)] = row
+    return row
+
+
+# Fails when a row a removal left keeps its candidates open: they hide their addresses
+# from a later check's records and from the follow sweeps.
+def test_a_row_no_active_source_holds_has_its_candidates_cancelled_and_is_emptied(
+    world: World,
+) -> None:
+    _orphan(world, "old-calls", 7, state="done", check_id="sc_7", replaces="sc_6")
+    tally, ctx = world.pass_()
+    assert world.cancelled == [check.follow_change_id(sid(7)), "sc_7", "sc_6"]
+    assert world.rows[(ORG, NS, "old-calls")] == StoredCheck("", "")
+    assert not tally.behind and not ctx.behind
+    world.cancelled.clear()
+    world.pass_()
+    assert world.cancelled == []  # an emptied row names no source id
+
+
+def test_a_source_added_again_under_the_name_waits_until_the_row_is_settled(
+    world: World,
+) -> None:
+    _orphan(world, "board", 1, state="running", check_id="sc_1")
+    src = world.source("board", n=2)
+    world.transcript(src, "zoom://board/1", days_old=3, answer="not_found")
+    world.follow(src)
+    world.busy.add(check.check_lease_name(ORG, NS, "board"))
+    tally, _ = world.pass_()
+    assert world.requests == [] and world.cancelled == [] and tally.behind
+    world.busy.clear()
+    world.pass_()
+    assert world.cancelled == [check.follow_change_id(sid(1)), "sc_1"]
+    assert world.rows[(ORG, NS, "board")].source_id == sid(2)
+    assert world.missing(check.follow_change_id(sid(2))) == ["zoom://board/1"] * 2
+
+
+def test_an_orphan_row_written_meanwhile_or_of_a_retired_namespace_stays(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retired = StoredCheck(sid(8), check.encode(CheckState(state="done", check_id="sc_8")))
+    world.rows[(ORG, "retired", "calls")] = retired
+    world.inactive.add((ORG, "retired"))
+    _orphan(world, "old-calls", 7, state="done", check_id="sc_7")
+    moved = StoredCheck(sid(7), check.encode(CheckState(state="done", check_id="sc_9")))
+    real = document_removals.cancel_candidates
+
+    async def cancel(org: str, ns: str, change_id: str) -> int:
+        world.rows[(ORG, NS, "old-calls")] = moved  # a slice still running saved
+        return await real(org, ns, change_id)
+
+    monkeypatch.setattr(document_removals, "cancel_candidates", cancel)
+    world.pass_()
+    assert world.rows[(ORG, NS, "old-calls")] == moved  # the next pass settles it
+    assert world.rows[(ORG, "retired", "calls")] == retired
+    assert "sc_8" not in world.cancelled
 
 
 # ---- the state row and its wire form -------------------------------------------------

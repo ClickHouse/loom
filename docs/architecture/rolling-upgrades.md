@@ -7724,7 +7724,12 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      that change it cancels the check's candidates instead of removing their transcripts;
      it leaves the follow candidates and the `("recording", "store_deleted")` deferrals
      waiting. Once N leads, its follow sweeps find the transcripts of those cancelled
-     candidates again within a week, and governance removes them. **Rollback**:
+     candidates again within a week, and governance removes them. A source such a
+     replica removes keeps its store check row and its open candidates, since that
+     replica's removal knows neither: N's `knowledge_store_check` worker finds the row,
+     which no active source holds, cancels the candidates of its follow id, its check
+     and the check that one replaced, and empties it, and a check N starts on a source
+     added again under the name cancels them before it writes its own row. **Rollback**:
      the state rows and the open candidates stay and are ignored; no transcript Zoom
      deleted is removed until N runs again. `tests/unit/test_store_check.py` and
      `tests/unit/test_source_set_retention.py` check N's side; the mixed-version gate does
