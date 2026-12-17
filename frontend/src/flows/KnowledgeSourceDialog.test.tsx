@@ -668,7 +668,7 @@ describe("AddSourceDialog's kinds", () => {
 
   // Fails when a Notion source's retention leaves out `all`, or a Slack source can turn on a
   // retention this build does not apply.
-  it("names every document on a Notion source and keeps a Slack source's retention off", async () => {
+  it("names every document on a Notion source and offers a Slack source's retention", async () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
     fireEvent.click(screen.getByRole("switch", { name: "Delete automatically" }));
@@ -678,10 +678,8 @@ describe("AddSourceDialog's kinds", () => {
       ),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
-    expect(screen.getByRole("switch", { name: "Delete automatically" })).toBeDisabled();
-    expect(
-      screen.getByText("This Loom version does not apply retention or exclusion rules to Slack sources yet."),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Delete automatically" })).toBeEnabled();
+    expect(screen.queryByText(/does not apply retention or exclusion rules/)).toBeNull();
   });
 
   it("routes Meet notes and transcripts through the shared folder form", async () => {

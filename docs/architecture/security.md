@@ -2530,7 +2530,7 @@ A worker pass is bounded:
   does not move the cursor past the agent it stopped in. A pass whose last page was an
   ordinary one, even one that crossed into the next agent, leaves its cursor at the agent
   it stopped in, and failures in an earlier agent leave the cursor where the pass
-  stopped. A cursor that names an agent too long for its 512 characters, at or past it,
+  stopped. A cursor that names an agent too long for its 4,096 characters, at or past it,
   is past its namespace (or org) instead, so that agent's remaining rows wait until the
   sweep comes back round. The cursor, in `loom.worker_status`, holds the org, namespace
   and agent only, so it names no user or memory key that would outlive an erasure.

@@ -32,6 +32,7 @@ import json
 import logging
 import math
 import time
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -3533,22 +3534,30 @@ async def heads_holding_ids(org: str, memory_ids: Sequence[str]) -> list[dict[st
     return [decode_head(r) for r in rows]
 
 
+_HEADS_HOLDING_IDS_IN = (
+    f"SELECT {HEAD_COLUMNS} FROM unnest($1::text[], $2::text[], $3::uuid[]) "
+    "AS k(org, namespace, memory_id) "
+    # each triple's heads through `memory_current_by_id`; OFFSET 0 keeps the planner
+    # from turning the probe into a join that may hash every head
+    "CROSS JOIN LATERAL (SELECT * FROM loom.memory_current m WHERE m.org = k.org "
+    "AND m.memory_id = k.memory_id AND m.namespace = k.namespace OFFSET 0) c"
+)
+
+
+def _id_triples(ids: Iterable[tuple[str, str, str]]) -> list[list[Any]]:
+    """(org, namespace, memory_id) triples as the three arrays `_HEADS_HOLDING_IDS_IN`
+    binds; [] when Postgres can hold none of them."""
+    keys = sorted({(o, n, UUID(mid)) for o, n, mid in ids if not pg.unstorable([o, n])})
+    return [[k[i] for k in keys] for i in range(3)] if keys else []
+
+
 async def heads_holding_ids_in(ids: Sequence[tuple[str, str, str]]) -> list[dict[str, Any]]:
     """`heads_holding_ids` for (org, namespace, memory_id) triples of any number of orgs,
     in one statement: every head of each triple's namespace that holds its id."""
-    keys = sorted({(o, n, UUID(mid)) for o, n, mid in ids if not pg.unstorable([o, n])})
-    if not keys:
+    args = _id_triples(ids)
+    if not args:
         return []
-    rows = await _read(
-        f"SELECT {HEAD_COLUMNS} FROM unnest($1::text[], $2::text[], $3::uuid[]) "
-        "AS k(org, namespace, memory_id) "
-        # each triple's heads through `memory_current_by_id`; OFFSET 0 keeps the planner
-        # from turning the probe into a join that may hash every head
-        "CROSS JOIN LATERAL (SELECT * FROM loom.memory_current m WHERE m.org = k.org "
-        "AND m.memory_id = k.memory_id AND m.namespace = k.namespace OFFSET 0) c",
-        *[[k[i] for k in keys] for i in range(3)],
-        durable=True,
-    )
+    rows = await _read(_HEADS_HOLDING_IDS_IN, *args, durable=True)
     return [decode_head(r) for r in rows]
 
 
@@ -3572,6 +3581,251 @@ async def linkable_ids(ids: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
         durable=True,
     )
     return {(str(r["org"]), str(r["memory_id"])) for r in rows}
+
+
+# ---- the code-link worker's revisions (`server.memory.app.code_link_cursors`) ---------
+
+# The namespaces whose revisions the link worker reads, on alias `g` of scope_generations:
+# no policy scope ($1), and no deleted org (`org_registry.pg_refused_sql`, $2 empty).
+_LINKED_SCOPES = "g.scope <> ALL($1::text[]) AND " + org_registry.pg_refused_sql("g.org", 2)
+
+
+async def link_generations() -> tuple[dict[tuple[str, str], int], float]:
+    """(org, namespace) -> generation of every namespace but a deleted org's, and Postgres's
+    clock at the read (epoch seconds). Read durably: a link cursor set to a generation is
+    never above what a failover keeps."""
+    async with pg.durable_transaction() as conn:
+        clock = await conn.fetchval("SELECT now()")
+        rows = await conn.fetch(
+            f"SELECT g.org, g.scope, g.generation FROM loom.scope_generations g "
+            f"WHERE {_LINKED_SCOPES}",
+            sorted(POLICY_SCOPE_NAMES),
+            [],
+        )
+    return {(r["org"], r["scope"]): int(r["generation"]) for r in rows}, clock.timestamp()
+
+
+@dataclass(frozen=True)
+class LinkShare:
+    """One namespace's share of a link page: the parked seqs its cursor lists, read first,
+    then up to `share` revisions in all after the cursor's seq (`after`) and at or below
+    its generation (`through`), from the journal rows stamped no earlier than an hour
+    before the cursor's `at` (epoch seconds)."""
+
+    org: str
+    namespace: str
+    after: int
+    through: int
+    share: int
+    parked: tuple[int, ...] = ()
+    at: float = 0.0
+
+
+@dataclass(frozen=True)
+class LinkRevision:
+    org: str
+    namespace: str
+    seq: int
+    memory_id: str
+    committed_at: float  # epoch seconds
+    parked: bool  # one of the cursor's listed parked seqs
+
+
+@dataclass(frozen=True)
+class LinkPage:
+    """A link page: the revisions to link, the heads of their memories, the shares that
+    left revisions unread (`full`), the commit time of each share's first revision after
+    its cursor (`first_at`), and each share's journal floor (`floors`)."""
+
+    revisions: list[LinkRevision]
+    heads: list[dict[str, Any]]
+    full: set[tuple[str, str]]
+    first_at: dict[tuple[str, str], float]
+    floors: dict[tuple[str, str], int]
+
+
+# The journal rows a share reads (alias `x`): stamped no earlier than an hour before its
+# cursor's `at`, since no transaction stays open an hour, and before an hour past this
+# statement's start, so a copy a carry-forward stamped during the pass is read too. The
+# partitions outside the bounds are left out of the read.
+_STAMPED = (
+    "j.committed_at >= to_timestamp(x.at) - interval '1 hour' "
+    "AND j.committed_at < now() + interval '1 hour'"
+)
+# A revision's commit time. A carry-forward or a hold copies a row under its seq at its
+# own time, and a seq is read from such a copy alone only at or below its namespace's
+# floor, so there the row's `updated_at`, written with the commit, counts too.
+_LINK_COMMITTED = (
+    "least(j.committed_at, CASE WHEN j.seq <= x.floor "
+    "THEN (j.payload->'row'->>'updated_at')::timestamp AT TIME ZONE 'UTC' END)"
+)
+_LINK_PAGE = (
+    "SELECT x.org, x.namespace, x.floor, v.seq, v.memory_id, v.committed_at, "
+    "false AS parked FROM (SELECT k.*, coalesce(f.through_seq, 0) AS floor "
+    "FROM unnest($1::text[], $2::text[], $3::bigint[], $4::bigint[], $5::int[], "
+    "$6::float8[]) AS k(org, namespace, after, through, n, at) "
+    "LEFT JOIN loom.memory_journal_floor f "
+    "ON (f.org, f.namespace) = (k.org, k.namespace)) x "
+    # the oldest copy of each seq
+    f"LEFT JOIN LATERAL (SELECT DISTINCT ON (j.seq) j.seq, j.memory_id, {_LINK_COMMITTED} "
+    "AS committed_at FROM loom.memory_journal j WHERE j.org = x.org "
+    "AND j.namespace = x.namespace AND j.seq > x.after AND j.seq <= x.through "
+    f"AND {_STAMPED} ORDER BY j.seq, j.committed_at LIMIT x.n) v ON true "
+    "UNION ALL "
+    "SELECT x.org, x.namespace, NULL, v.seq, v.memory_id, v.committed_at, true "
+    "FROM unnest($7::text[], $8::text[], $9::bigint[], $10::float8[]) "
+    "AS x(org, namespace, seq, at) "
+    "CROSS JOIN LATERAL (SELECT j.seq, j.memory_id, j.committed_at "
+    "FROM loom.memory_journal j WHERE j.org = x.org AND j.namespace = x.namespace "
+    f"AND j.seq = x.seq AND {_STAMPED} ORDER BY j.committed_at LIMIT 1) v"
+)
+
+
+async def link_page(shares: Sequence[LinkShare]) -> LinkPage:
+    """A page of revisions of every namespace in `shares` and the heads of their memories,
+    in one durable transaction: two statements, whatever the number of orgs. Each share
+    reads its first `share` listed parked seqs, then its next revisions by seq, one more
+    than it has room for: the share is full when that one came back, or when parked seqs
+    are left. It also reads its namespace's journal floor, in the same statement as its
+    rows, so a drop of the rows it misses has raised the floor it reads."""
+    news: list[tuple[str, str, int, int, int, float]] = []
+    parked: list[tuple[str, str, int, float]] = []
+    room: dict[tuple[str, str], int] = {}
+    full: set[tuple[str, str]] = set()
+    for s in shares:
+        pair = (s.org, s.namespace)
+        parked += [(s.org, s.namespace, seq, s.at) for seq in s.parked[: s.share]]
+        room[pair] = max(0, s.share - len(s.parked))
+        if len(s.parked) > s.share:
+            full.add(pair)  # parked seqs are left: no room for a revision after the cursor
+        n = 0 if pair in full else room[pair] + 1
+        news.append((s.org, s.namespace, s.after, s.through, n, s.at))
+    async with pg.durable_transaction() as conn:
+        rows = await conn.fetch(
+            _LINK_PAGE,
+            *[[n[i] for n in news] for i in range(6)],
+            *[[p[i] for p in parked] for i in range(4)],
+        )
+        # a share's rows carry its floor, a parked seq's none
+        floors = {
+            (r["org"], r["namespace"]): int(r["floor"]) for r in rows if r["floor"] is not None
+        }
+        revisions: list[LinkRevision] = []
+        first_at: dict[tuple[str, str], float] = {}
+        taken: dict[tuple[str, str], int] = defaultdict(int)
+        read = (r for r in rows if r["seq"] is not None)  # a share with none reads its floor
+        for r in sorted(read, key=lambda r: (r["org"], r["namespace"], r["seq"])):
+            pair = (r["org"], r["namespace"])
+            rev = LinkRevision(
+                pair[0], pair[1], int(r["seq"]), str(r["memory_id"]),
+                r["committed_at"].timestamp(), bool(r["parked"]),
+            )  # fmt: skip
+            if not rev.parked:
+                first_at.setdefault(pair, rev.committed_at)
+                if taken[pair] == room[pair]:
+                    full.add(pair)  # the one more: left for the next visit
+                    continue
+                taken[pair] += 1
+            revisions.append(rev)
+        args = _id_triples((r.org, r.namespace, r.memory_id) for r in revisions)
+        heads = await conn.fetch(_HEADS_HOLDING_IDS_IN, *args) if args else []
+    return LinkPage(revisions, [decode_head(h) for h in heads], full, first_at, floors)
+
+
+@dataclass(frozen=True)
+class LinkWatermark:
+    """Where a namespace's link cursor may stand: its generation; its link watermark, the
+    last seq below which every revision's memory row is in ClickHouse or parked; the
+    commit time of the revision just above it when one is owed (`owed_at`); and its
+    parked memory-row seqs at or below it, each with its commit time, in seq order."""
+
+    org: str
+    namespace: str
+    generation: int
+    watermark: int
+    owed_at: float | None
+    parked: tuple[tuple[int, float], ...]
+
+
+def _watermarks_sql(source: str, limit_param: int) -> str:
+    """The link watermarks of the namespaces `source` lists as (org, namespace, through),
+    each capped at its `through`: one probe of memory_deliveries_owed and one of
+    memory_deliveries_parked a namespace, each owing the memory row. Not `capture`'s
+    published watermark, which waits for the search document too. A delivery's commit
+    time is its stamp, or its row's `updated_at` when earlier: a carry-forward or a hold
+    stamps a delivery later than its commit (as `oldest_owed_row_commit` counts it)."""
+    deliveries = (
+        "least(d.committed_at, (j.payload->'row'->>'updated_at')::timestamp AT TIME ZONE "
+        f"'UTC') AS committed_at FROM loom.memory_deliveries d "
+        f"LEFT JOIN loom.memory_journal j ON {_POINTED} "
+        f"WHERE d.org = k.org AND d.namespace = k.namespace AND d.targets & {MEMORY_ROW} <> 0 "
+    )
+    return (
+        f"WITH k AS ({source}) "
+        "SELECT k.org, k.namespace, k.through, o.seq AS owed, o.committed_at AS owed_at, "
+        "p.seqs, p.ats FROM k "
+        f"LEFT JOIN LATERAL (SELECT d.seq, {deliveries}"
+        f"AND {_OWED_DELIVERY} AND d.seq <= k.through ORDER BY d.seq LIMIT 1) o ON true "
+        "LEFT JOIN LATERAL (SELECT array_agg(x.seq ORDER BY x.seq) AS seqs, "
+        "array_agg(x.committed_at ORDER BY x.seq) AS ats FROM ("
+        f"SELECT d.seq, {deliveries}AND {_PARKED_DELIVERY} "
+        "AND d.seq <= coalesce(o.seq - 1, k.through) "
+        f"ORDER BY d.seq LIMIT ${limit_param}) x) p ON true"
+    )
+
+
+async def link_watermarks(
+    scopes: Sequence[tuple[str, str, int]] | None, limit: int
+) -> tuple[list[LinkWatermark], float]:
+    """The link watermark (`LinkWatermark`) of each (org, namespace, generation) of
+    `scopes`, or with None of every namespace `link_generations` reads, at its generation
+    now, and Postgres's clock at the read (epoch seconds). Up to `limit` parked seqs a
+    namespace. One durable statement, whatever the number of namespaces."""
+    if scopes is None:
+        source = (
+            "SELECT g.org, g.scope AS namespace, g.generation AS through "
+            f"FROM loom.scope_generations g WHERE {_LINKED_SCOPES}"
+        )
+        args: list[Any] = [sorted(POLICY_SCOPE_NAMES), [], limit]
+    else:
+        source = (
+            "SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[]) "
+            "AS u(org, namespace, through)"
+        )
+        args = [[s[i] for s in scopes] for i in range(3)] + [limit]
+    async with pg.durable_transaction() as conn:
+        clock = await conn.fetchval("SELECT now()")
+        rows = await conn.fetch(_watermarks_sql(source, len(args)), *args)
+    out = []
+    for r in rows:
+        through, owed = int(r["through"]), r["owed"]
+        parked = zip(r["seqs"] or [], r["ats"] or [], strict=True)
+        out.append(
+            LinkWatermark(
+                r["org"],
+                r["namespace"],
+                through,
+                through if owed is None else int(owed) - 1,
+                None if owed is None else r["owed_at"].timestamp(),
+                tuple((int(seq), at.timestamp()) for seq, at in parked),
+            )
+        )
+    return out, clock.timestamp()
+
+
+async def head_seqs(org: str, namespace: str, memory_ids: Sequence[str]) -> dict[str, int]:
+    """memory_id -> the seq of the newest head of `namespace` that holds it: the revision
+    the namespace's link cursor must have passed for the memory to have been read."""
+    if not memory_ids or pg.unstorable([org, namespace]):
+        return {}
+    rows = await pg.fetch(
+        "SELECT memory_id, max(seq) AS seq FROM loom.memory_current "
+        "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3 GROUP BY memory_id",
+        org,
+        sorted({UUID(mid) for mid in memory_ids}),
+        namespace,
+    )
+    return {str(r["memory_id"]): int(r["seq"]) for r in rows}
 
 
 async def high_entities_by_ids(

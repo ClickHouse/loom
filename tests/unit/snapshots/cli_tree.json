@@ -45833,7 +45833,7 @@
     "sources": {
      "prog": "loom sources",
      "usage": null,
-     "description": "`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed\nand cancelled, and a Zoom source's recording links turned on or off.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32\n  loom sources links --namespace legal --name board-calls --on\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash; turning recording links on is confirmed with the source's name. Adding a\nsource, its items or channels, and letting an excluded document back in are the server\nCLI's `loom knowledge source` (in the server package and image; it reaches a remote server\nwith --server-url and a minted token).\n",
+     "description": "`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed\nand cancelled, a Zoom source's recording links turned on or off, and a Slack source's\nopt-out reaction set or cleared.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32\n  loom sources links --namespace legal --name board-calls --on\n  loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\\n      --confirm eng-chat\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash; turning recording links on and setting an opt-out reaction are confirmed\nwith the source's name. Adding a\nsource, its items or channels, and letting an excluded document back in are the server\nCLI's `loom knowledge source` (in the server package and image; it reaches a remote server\nwith --server-url and a minted token).\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -46478,6 +46478,201 @@
            "type": null,
            "required": false,
            "help": "the source's name, to turn links on",
+           "metavar": "NAME"
+          }
+         ]
+        },
+        "optout-reaction": {
+         "prog": "loom sources optout-reaction",
+         "usage": null,
+         "description": "Set or clear the opt-out reaction of one Slack source. Setting a new reaction removes from Loom the stored threads whose first message carries it; Loom cannot count them before it reads Slack, so the command takes the source's name, not a preview hash. (clickhouse-loom CLI; signed in with `loom login`.)",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "name",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "reaction",
+            "clear",
+            "confirm"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "reaction",
+            "clear"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--name"
+           ],
+           "dest": "name",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the source's name",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the source's namespace (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--reaction"
+           ],
+           "dest": "reaction",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "an emoji name, such as no_entry_sign",
+           "metavar": "E"
+          },
+          {
+           "option_strings": [
+            "--clear"
+           ],
+           "dest": "clear",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "stop excluding threads by reaction; removed threads come back at their channel's next read",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--confirm"
+           ],
+           "dest": "confirm",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the source's name, required for a new reaction",
            "metavar": "NAME"
           }
          ]
@@ -47433,6 +47628,7 @@
         "retention": "loom sources retention",
         "show": "loom sources show",
         "links": "loom sources links",
+        "optout-reaction": "loom sources optout-reaction",
         "rules": "loom sources rules"
        },
        "choices_help": [
@@ -47450,6 +47646,11 @@
          "dest": "links",
          "help": "turn a Zoom source's recording links on or off",
          "metavar": "links"
+        },
+        {
+         "dest": "optout-reaction",
+         "help": "set or clear a Slack source's opt-out reaction",
+         "metavar": "optout-reaction"
         },
         {
          "dest": "rules",
