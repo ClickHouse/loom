@@ -1,0 +1,53 @@
+Errata to preregistration.txt, written before any session ran
+
+preregistration.txt is kept byte for byte as it was sealed. The independent check of the pinned stage and the last
+review of the text found the sentences below wrong or incomplete. None of them changes a task, an arm, a setting,
+the order, a measure, the bootstrap or the decision rule. The line numbers are those of preregistration.txt.
+
+The pin, made after the text was sealed and before this file: product commit
+f355a1a8fb031e91d99e9ae4b946ccf862038536, plugin 1.2.518, agent CLI 2.1.332. The reader that prints the result:
+SHA-256 f0e9d30195711c07150f80904390ff1fff98f88d350c3bbe099dbdeb58d9c67e.
+
+1. Lines 66 to 70 and 209 to 210, what a hook can hand to a later session. The list is incomplete. A session's
+   end-of-session hand-over is also stored as passages of its turns, about 800 characters each, whether or not a
+   model reads the session. The recall of a prompt searches these passages with the rest of the namespace's memory
+   and can print them in the block the prompt gets. In the stand-in dry run on the pin, the two sessions that came
+   second in their repository were each handed such passages before their first model request (4 and 2); no session
+   that came first was. So a later session of arm L can be handed passages of what earlier sessions of its
+   repository said and did, and these gather with every session, not only with the sessions whose tests passed.
+   "Of the rows a hook hands on, what gathers along a timeline here is the fix records" is wrong: the fix records
+   and these passages gather. In the result, a session that was handed a passage is counted among the sessions
+   handed a row, under the sessions' own records (line 170). The count of rows a namespace held at a session's
+   start (lines 167 to 169) counts the turns and not the passages cut from them.
+   Line 50 stands: of the two things the long-task benchmark switched off, only the note stores anything. The
+   hand-over above is a third thing, and it was not switched off there either.
+
+2. Lines 69 to 70, each session's own records. "One row for each tool call" is one row for each tool call the
+   plugin records: a read repeated inside a minute is not sent, and identical calls share a row. The records also
+   hold the session's run: its prompt as the goal, its checks, its commits and the files it changed. No hook hands a
+   run to a later session by default. "The turns the session sent" are those of the hand-over of item 1, not the
+   chat turns of line 49.
+
+3. Lines 87 to 89, a model dollar of the server that no session takes. It is added in the figure and in every draw
+   of the figure's interval.
+
+4. Line 95, "the server has stored what those sessions handed over". The stage reads this as: the rows of the
+   step's namespaces count the same in two readings at least 25 seconds apart. A hand-over that failed once and
+   waits to be tried again would not hold the next step. In the dry run every hand-over was stored at its first
+   try, the slowest inside 15 seconds. The result states how many hand-overs were stored after the first session
+   of the following step had started.
+
+5. Line 115, "is started again". At most twice; after that the task-repetition is left out and named, as line 118
+   says. A session that the spend cuts is counted at 0.75 dollars against the lines of the Spend paragraph, and in
+   no figure.
+
+6. Line 81, the server's starts. The server is also started again when a run that stopped is taken up inside a
+   repetition. After each start the stage sends recall requests in a namespace of its own, which no session uses,
+   so that the first session does not wait for a cold server; a model dollar spent there would be one that no
+   session takes.
+
+7. Line 160, "from the same draws". The draws are those of the reading of all tasks: in each draw the drawn tasks
+   are split into thirds by their positions, and the difference is read in that draw.
+
+8. A limit that is missing. A fix record states the change its own session made. That change is not the fix that
+   was merged: the checkout of the next task holds the merged fix, and a record is handed on as it was written.

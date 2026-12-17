@@ -16,12 +16,28 @@ BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository
 SEALED = {
     "preregistration.txt": "489014dd21dc3fa83d24547b924c9b8029d729b700ec2eea4109699b8a74de4a",
     "tasks.json": "ee3e5c5f0b9795cc5eb4b5b1ef7baa0e52a37f2d7a0d26c386e0b1433879e6d5",
+    "preregistration-errata.txt": "33ac030753be81ff8645e3f8cb87688b8e3fa9734f1e3fe531c462ed59927ba3",
 }
 
 
 def test_the_files_are_the_sealed_ones() -> None:
     for name, digest in SEALED.items():
         assert hashlib.sha256((HERE / name).read_bytes()).hexdigest() == digest, name
+
+
+def test_the_errata_cites_lines_that_hold_what_it_quotes() -> None:
+    lines = (HERE / "preregistration.txt").read_text(encoding="utf-8").splitlines()
+    errata = " ".join((HERE / "preregistration-errata.txt").read_text(encoding="utf-8").split())
+    assert errata.startswith("Errata to preregistration.txt, written before any session ran")
+    for number, words in (
+        (50, "only the note stores anything"),
+        (69, "one row for each tool call"),
+        (95, "the server has stored what those"),
+        (115, "is started again"),
+        (160, "from the same draws"),
+        (210, "gathers along a timeline here is the fix records"),
+    ):
+        assert words in lines[number - 1], number
 
 
 def test_counts_are_the_stated_ones() -> None:
