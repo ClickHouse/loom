@@ -152,7 +152,11 @@ if [[ -n "$BASE" ]]; then
     echo ">> no python changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
   fi
-  CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
+  # The index is the whole tree's, so a changed file it holds no document for (one the
+  # project's config excludes, say) is compiled by no build now, and the delta retires
+  # its rows: the fast tier's row at the head would read them as current.
+  CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt"
+    --rebuilt-files "$WORK/changed.txt")
 else
   echo ">> no scip_commit_py watermark — full python backfill"
   CHANGED_ARGS=()

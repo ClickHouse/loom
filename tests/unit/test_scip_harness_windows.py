@@ -209,6 +209,25 @@ def test_a_delete_only_window_tombstones_without_indexing(tmp_path: Path, tier: 
     assert delta["files"] == [] and delta["deleted_files"] == [w.path("b")]
 
 
+@pytest.mark.parametrize("tier", ["python", "typescript"])
+def test_a_changed_file_the_index_leaves_out_is_retired(tmp_path: Path, tier: str) -> None:
+    """The window edits a and b, and the index holds a document for b alone, as when the
+    project excludes the unimported a. The rows an older build wrote for a describe bytes
+    no build compiles, and the fast tier's row for a names the window's head, so no mark
+    would read them as stale: the delta lists a as deleted. The Go worker marks such a
+    file stale instead, since another platform's build may compile it (`_left_out` in
+    `scip_go_delta.py`)."""
+    w = _Window(tmp_path, tier)
+    for name in ("a", "b"):
+        (w.repo / w.path(name)).write_text(f"x_{name} = 2\n")
+    head = _commit(w.repo, "edit a and b")
+    delta = w.run(head, [w.path("b")])
+    assert delta is not None and w.indexed
+    assert [f["path"] for f in delta["files"]] == [w.path("b")]
+    assert delta["deleted_files"] == [w.path("a")]
+    assert delta["skipped_files"] == []
+
+
 @pytest.mark.parametrize(
     ("tier", "suffix"),
     [
