@@ -263,9 +263,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
-        "Copy a private memory to scope=shared so other agents in the same "
-        "namespace can see it. Call on 'share this with the team' / 'make "
-        "this visible to other bots'. A definition: promote its namespace-wide "
+        "Copy a private memory into the namespace's shared layer, which "
+        "memory.search reads with scope=shared (the default private scope "
+        "already reads every agent's rows). Call on 'share this with the "
+        "team'. A definition: promote its namespace-wide "
         "row (agent='-') with approved_sha256 set to the content_sha256 "
         "memory.get served."
     ),

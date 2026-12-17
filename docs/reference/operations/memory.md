@@ -702,7 +702,7 @@ Self-service copy of a memory into another namespace.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `copied` | `bool` | False = source row not found / tombstoned |
+| `copied` | `bool` | always true: a source not found or deleted is refused with 404 |
 | `target_memory_id` | `str` | new UUID in the target namespace |
 | `target_namespace` | `str` | The namespace the copy was written into, echoed. |
 | `target_key` | `str` | The copy's memory_key: `target_key`, else the source row's key. |
@@ -725,7 +725,7 @@ Cross-namespace promotion with provenance.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `promoted` | `bool` | False = source row not found / tombstoned |
+| `promoted` | `bool` | always true: a source not found or deleted is refused with 404 |
 | `target_memory_id` | `str` | new UUID in the target namespace |
 | `target_namespace` | `str` | The namespace the copy was written into, echoed. |
 | `target_key` | `str` | The copy's memory_key: `target_key`, else the source row's key. |
@@ -861,7 +861,8 @@ WHAT: Tombstone a memory by key (14-day recovery in the dashboard).
 | --- | --- | --- |
 | `tombstoned` | `bool` | True when a live row was found and a tombstone version written over it. |
 | `version` | `int` | Nanosecond version of the tombstone row; when nothing was found, a fresh number that no row carries. |
-| `found` | `bool` | False when no live row of this key exists in the namespace under ANY identity — already deleted, or never written. |
+| `found` | `bool` | False when no live row of this key exists for the caller's user under any agent or session — already deleted, or never written. |
+| `next` | `str` | When nothing was deleted, why, and the user_id the key is live under when the call named no user; "" when a row was deleted. |
 | `dependents_tombstoned` | `int` | Consolidated summaries built from this row (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
 | `dependents_downgraded` | `int` | Summaries built from this row that keep a live source: set to `conflicted`. |
 
@@ -1157,7 +1158,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `agent` | `str` | `'-'` | The agent whose row is tried first; none named ('-') tries the row written under no agent. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
@@ -1189,6 +1190,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `redaction_reason` | `str \| None` | Why the version's content was removed; set with `verdict: "redacted"`. |
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
 | `found` | `bool` | False when no live, unexpired row of this user holds the key. |
+| `next` | `str` | On a miss of a get that named no user, the user_id the key is live under and how to read it; left out of the response when empty. |
 | `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `unchanged` | `bool` | True when `if_version` matched the live row: version below, no body. |
 | `memory_id` | `str` | Stable row id, surfaced so a key-recalled row can record an outcome without a second lookup. |
@@ -1367,7 +1369,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_recalled` | `list[MemoryHealthTopRow]` | The live rows with the most recall credits (then use count), at most `top_k`. |
 | `staleness` | `MemoryHealthStaleness` | Age buckets, validity-end, expiry and pin counts, and days since reinforced. |
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
-| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line and the Review queue badge read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. |
+| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line reads, and `total` beside the Review queue badge's `open_conflicts`, cached per read scope for… |
 | `store_writes` | `MemoryHealthStoreWrites \| None` | Where the coding agents saved, over the sessions closed in the last `silent_after_days` days (from 00:00 UTC): null with no counted session, with `events_only`, or when the totals could not be read. |
 | `user_corrections` | `UserCorrectionRate \| None` | The weekly user-correction rate over `correction_weeks`. |
 | `identity` | `MemoryHealthIdentity \| None` | The one-time identity pass in this namespace. |
@@ -1904,7 +1906,7 @@ WHAT: Save a standing fact and protect it.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespace` | `str` | required | The namespace to write to; MCP fills your default one. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
@@ -1932,7 +1934,7 @@ WHAT: Save a standing fact and protect it.
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
 | `sensitivity` | `Literal['', 'low', 'medium', 'high']` | `''` | Sensitivity tier. 'high' = never embedded, searched or in a recency pack; read by key only, audited. '' = detect from the value: credentials, card numbers, SSNs, PINs high; email, phone, IBAN medium. |
 | `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
-| `proposed` | `bool` | `False` | Write the fact as a PROPOSAL (`status='proposed'`): not served by default, served to a read that passes `include_proposed`, and live only once a human administrator who is not its proposer accepts it (`memory.proposal_decide`). |
+| `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
 
 | Output field | Type | Meaning |
@@ -1950,7 +1952,7 @@ WHAT: Save a standing fact and protect it.
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
 | `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.set with pinned=true on a merge the store has seen before, "" otherwise. |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, "" otherwise. |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), and `review_required: ...` when the namespace's review rule stored the write as… |
@@ -2342,7 +2344,7 @@ Reverse automatic retirement when no deletion or erasure refusal blocks the valu
 
 ## `memory.search`
 
-Semantic search over the agent's own memory.
+Search the namespace's memories.
 
 `POST /v1/memory.search` · MCP `loom_memory_search` on the `assistant` toolset only · role `viewer` · read
 
@@ -2355,7 +2357,7 @@ Semantic search over the agent's own memory.
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
 | `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = per-agent rows (narrowed to `agent` when it names one), "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine', 'taken_up'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. "taken_up" reads input.namespace as "this" does and answers up to three hits of the… |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
@@ -2496,7 +2498,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
 | `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
-| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = per-agent rows (narrowed to `agent` when it names one), "shared" = rows promoted to the namespace's shared scope. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
@@ -2610,7 +2612,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespace` | `str` | required | The namespace to write to; MCP fills your default one. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
@@ -2638,7 +2640,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `char_limit` | `int \| None` | `None` | Server-enforced char cap on the stringified value (422 on exceed). |
 | `sensitivity` | `Literal['', 'low', 'medium', 'high']` | `''` | Sensitivity tier. 'high' = never embedded, searched or in a recency pack; read by key only, audited. '' = detect from the value: credentials, card numbers, SSNs, PINs high; email, phone, IBAN medium. |
 | `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
-| `proposed` | `bool` | `False` | Write the fact as a PROPOSAL (`status='proposed'`): not served by default, served to a read that passes `include_proposed`, and live only once a human administrator who is not its proposer accepts it (`memory.proposal_decide`). |
+| `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
 
 | Output field | Type | Meaning |
@@ -2656,7 +2658,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
 | `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.set with pinned=true on a merge the store has seen before, "" otherwise. |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, "" otherwise. |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), and `review_required: ...` when the namespace's review rule stored the write as… |

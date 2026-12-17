@@ -192,8 +192,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             w.heads[memory_id] = w.heads[memory_id].model_copy(update={"status": "active"})
         return []
 
-    async def count(*_: Any, **__: Any) -> tuple[int, int]:
-        return 0, 0
+    async def count(*_: Any, **__: Any) -> tuple[int, int, int]:
+        return 0, 0, 0
 
     async def announce(events: Any) -> None:
         return None

@@ -41,7 +41,8 @@ const TILE_REST = "bg-surface-2 hover:bg-surface-3";
 /**
  * Everything the sidebar routes to, grouped the way the sheet shows it. The rail's groups
  * are the sidebar's own (`railGroups`, Review queue as `review` lists it) and the Admin
- * groups its admin list (`adminItems`), both with the badges the sidebar last read.
+ * groups its admin list (`adminItems`, Policies as `policiesOn` lists it), both with the
+ * badges the sidebar last read.
  */
 export function mobileMoreItems(
   whoami: WhoAmI | null,
@@ -49,12 +50,13 @@ export function mobileMoreItems(
   namespace: string,
   badges: AdminBadges | null,
   review: ReviewEntry,
+  policiesOn = false,
 ): MoreGroup[] {
   const groups: MoreGroup[] = railGroups(review, badges).map(({ label, items }) => ({
     group: label,
     items: items.filter(({ id }) => !PRIMARY_IDS.includes(id)),
   }));
-  const admin = groupAdminItems(adminItems(whoami, mine, namespace, badges));
+  const admin = groupAdminItems(adminItems(whoami, mine, namespace, badges, policiesOn));
   groups.push(...admin.map(({ label, items }) => ({ group: label, items })));
   groups.push({ group: "Workspace", items: [SETTINGS_ITEM], links: [DOCS_LINK] });
   return groups;
@@ -73,7 +75,9 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
   const roleRead = useNamespaceRoleRead(namespace || undefined);
   const role = roleRead.role;
   const review = reviewEntry(whoami, roleRead, namespace, roleRead.rows);
-  const groups = mobileMoreItems(whoami, myNamespaces, namespace, badges, review);
+  // The sidebar reads the deployment's policy mode; the sheet lists Policies as it does.
+  const policiesOn = useStore((s) => s.policiesOn);
+  const groups = mobileMoreItems(whoami, myNamespaces, namespace, badges, review, policiesOn);
   const libraryElsewhere = useStore((s) => s.libraryElsewhere);
   // The same rules as the header's New: a read-only role, or no namespace picked, sees both
   // unavailable with the reason, Document goes while the Library shows a collection (its
@@ -144,7 +148,9 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
                   {/* The accent icon marks the current tile, as the accent bar marks the rail's row: hover lifts a tile's fill too. */}
                   <Icon name={m.icon} size="md" color={active ? "var(--color-accent)" : undefined} aria-hidden="true" />
                   <span className="min-w-0 text-xs font-medium">{m.label}</span>
-                  {!!m.badge && <NavBadge count={m.badge} tone={m.badgeTone ?? "default"} collapsed={false} />}
+                  {!!m.badge && (
+                    <NavBadge count={m.badge} tone={m.badgeTone ?? "default"} collapsed={false} label={m.badgeLabel} />
+                  )}
                   {m.dot && <NavDot label={m.dot} collapsed={false} />}
                 </a>
               );

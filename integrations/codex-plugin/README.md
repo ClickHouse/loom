@@ -120,26 +120,28 @@ server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 session primer's bundle of the repository's indexed files (`0`, off; at most
 2,500), which `LOOM_CODE_PRIMER_BUNDLE` overrides.
 
-Where the Loom the session talks to holds the checkout's own
-repository (the one at its `origin` remote) in its code index, each prompt is
-searched there and up to three pointers are added to it. Such a checkout
-needs no instruction block once its index is ready: the pointer block of a
-search answer says what to do with it.
-Anywhere else no prompt text is sent to the code index, and
+Where the Loom the session talks to holds the checkout's own repository (the
+one at its `origin` remote) in its code index, each prompt is searched there
+and up to three pointers are added to it. Such a checkout needs no instruction
+block once its index is ready: the pointer block of a search answer says what
+to do with it. Anywhere else no prompt text is sent to the code index, and
 `LOOM_PROMPT_PACK=off` stops the pointers. Where prompts get none, run the
-`loom-setup` skill (`$loom-setup`) once in the repository: it writes a short block into
-`AGENTS.md`, which says `loom_code_search` is for code the agent's own search
-misses and for a task that names no file or symbol, and names
-`loom_code_edit_context` for reading two or more definitions the agent can
-name in one call. Without that block the agent rarely searches the index.
-The skill writes nothing under `LOOM_MODE=memory` or in a checkout no index
-holds, and where prompts get pointers it removes the block it finds: run it
-again after setting or unsetting the variable. Codex has no install option, so the variable is the setting: unset or
-`auto`, `on` (search whatever index Loom matched to the checkout, a fork's
+`loom-setup` skill (`$loom-setup`) once in the repository: it prints a short
+block for `AGENTS.md`, for you to paste, or writes it there with
+`$loom-setup --write`. The block says `loom_code_search` is for code the
+agent's own search misses and for a task that names no file or symbol, and
+names `loom_code_edit_context` for reading two or more definitions the agent
+can name in one call. Without that block the agent rarely searches the index.
+The skill has no block under `LOOM_MODE=memory` or in a checkout no index
+holds, and where prompts get pointers it says to remove the block it finds,
+and removes it with `--write`: run it again after setting or unsetting the
+variable. Codex has no install option, so the variable is the setting: unset
+or `auto`, `on` (search whatever index Loom matched to the checkout, a fork's
 parent's or the configured repository's too), or `off`. The `loom-status`
-skill's `pointers` line says why a prompt does or does not get them. `LOOM_PROMPT_CONTEXT=off` stops everything the hooks
-add to a prompt, the pointers and the memory recall, for a session whose
-prompt already carries Loom's answer; it does not change the block.
+skill's `pointers` line says why a prompt does or does not get them.
+`LOOM_PROMPT_CONTEXT=off` stops everything the hooks add to a prompt, the
+pointers and the memory recall, for a session whose prompt already carries
+Loom's answer; it does not change the block.
 
 ## What differs from the Claude Code build
 
@@ -178,15 +180,16 @@ observations](../../docs/operations/monitoring.md#loom-call-observations).
 `skills/` carries the same eleven skills as the Claude Code plugin:
 `loom-memory` (what to write and where, how to read what comes back, the
 end-of-task review), `loom-code` (route-then-read on an indexed repository),
-`loom-mentor` (which plane and op a hint points at), `loom-promote` (write
-the rules a person decided into the instruction file, on request), `loom-optimize` (rework
-a namespace from its audit with redirects), `loom-session` (save or resume a
-session brief, on request only), `loom-setup` (write the instruction block
-into the repository's `AGENTS.md`, or remove it where prompts get pointers), `loom-status` (why Loom is quiet),
+`loom-mentor` (which plane and op a hint points at), `loom-promote` (write the
+rules a person decided into the instruction file, on request), `loom-optimize`
+(rework a namespace from its audit with redirects), `loom-session` (save or
+resume a session brief, on request only), `loom-setup` (print the instruction
+block for the repository's `AGENTS.md`, or the one to remove where prompts get
+pointers; `--write` makes the change), `loom-status` (why Loom is quiet),
 `loom-switch` (relays a `loom:` switch, on request only), `loom-runs` (lists
-your active runs and the questions waiting for you, read only, on request only) and
-`improve-loom-for-my-repo`. Codex loads them from the plugin; invoke one by
-name (`$loom-memory`) or let the description trigger it.
+your active runs and the questions waiting for you, read only, on request
+only) and `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke
+one by name (`$loom-memory`) or let the description trigger it.
 
 A `loom:` switch typed as a prompt's first line steers one session:
 `loom: off-record` keeps the rest of it out of Loom until `loom: on-record`

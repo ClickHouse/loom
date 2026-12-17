@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
-import { Agents } from "./Agents";
+import { ClientsPanel } from "./Clients";
 import { ApiError } from "../../lib/errors";
 
 const listConnectedAgents = vi.fn();
@@ -30,10 +30,10 @@ afterEach(() => {
   useStore.setState({ identity: null });
 });
 
-describe("Agents: loading", () => {
+describe("Clients: loading", () => {
   it("draws the first load as the table's header over a skeleton, marked busy", async () => {
     listConnectedAgents.mockReturnValue(new Promise(() => {}));
-    render(<Agents />);
+    render(<ClientsPanel />);
     const table = await screen.findByRole("table", { name: "Connected clients" });
     expect(table).toHaveAttribute("aria-busy", "true");
     // The first read waits 300 ms before its loader shows, like every loader
@@ -45,27 +45,44 @@ describe("Agents: loading", () => {
 
   it("keeps the table on screen, marked busy, while Refresh reads again", async () => {
     listConnectedAgents.mockResolvedValueOnce({ rows: [ROW] });
-    render(<Agents />);
+    render(<ClientsPanel />);
     expect(await screen.findByText("claude-code")).toBeInTheDocument();
 
     let answer: (v: unknown) => void = () => {};
     listConnectedAgents.mockReturnValueOnce(new Promise((r) => (answer = r)));
     fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
     // The read starts from the effect, a microtask after the click.
-    await waitFor(() => expect(screen.getByTestId("agents-table")).toHaveAttribute("aria-busy", "true"));
+    await waitFor(() => expect(screen.getByTestId("clients-table")).toHaveAttribute("aria-busy", "true"));
     expect(screen.getByText("claude-code")).toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "Loading connected clients" })).toBeNull();
 
     await act(async () => answer({ rows: [ROW] }));
-    expect(screen.getByTestId("agents-table")).not.toHaveAttribute("aria-busy");
+    expect(screen.getByTestId("clients-table")).not.toHaveAttribute("aria-busy");
   });
 });
 
-describe("Agents: last seen", () => {
+// Fails if the tab repeats Usage's per-agent operations and model cost, which the Spend tab's
+// By agent breakdown already shows.
+describe("Clients: columns", () => {
+  it("shows each client's namespaces and last activity, not its operations or cost", async () => {
+    listConnectedAgents.mockResolvedValueOnce({ rows: [{ ...ROW, ops: 41, cost_usd: 0.5 }] });
+    render(<ClientsPanel />);
+    await screen.findByText("claude-code");
+    const table = screen.getByRole("table", { name: "Connected clients" });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    expect(headers).toEqual(["Client", "Namespaces", "Primary", "Last seen", "Actions"]);
+    expect(within(table).queryByText("41")).toBeNull();
+    expect(within(table).queryByText("$0.5000")).toBeNull();
+  });
+});
+
+describe("Clients: last seen", () => {
   it("marks a client not seen for a day with a Stale badge beside its time", async () => {
     const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
     listConnectedAgents.mockResolvedValueOnce({ rows: [ROW, { ...ROW, agent: "cursor", last_seen: old }] });
-    render(<Agents />);
+    render(<ClientsPanel />);
     const stale = (await screen.findByText("cursor")).closest("tr") as HTMLElement;
     const fresh = screen.getByText("claude-code").closest("tr") as HTMLElement;
     expect(within(stale).getByText("Stale")).toBeInTheDocument();
@@ -76,10 +93,10 @@ describe("Agents: last seen", () => {
 
 const toolbar = () => document.querySelector<HTMLElement>('[role="group"][aria-label="Time window and count"]');
 
-describe("Agents: count and failure", () => {
+describe("Clients: count and failure", () => {
   it("counts the clients at the end of the toolbar", async () => {
     listConnectedAgents.mockResolvedValueOnce({ rows: [ROW, { ...ROW, agent: "cursor" }] });
-    render(<Agents />);
+    render(<ClientsPanel />);
     await screen.findByText("cursor");
     expect(toolbar()).toHaveTextContent("2 clients");
   });
@@ -88,7 +105,7 @@ describe("Agents: count and failure", () => {
     listConnectedAgents.mockRejectedValueOnce(
       new ApiError({ status: 503, code: "UNAVAILABLE", message: "down", requestId: "req-9" }),
     );
-    render(<Agents />);
+    render(<ClientsPanel />);
     expect(await screen.findByText("Couldn't load connected clients")).toBeInTheDocument();
     expect(screen.getByText(/req-9/)).toBeInTheDocument();
     expect(screen.queryByText("No client has written in this window")).toBeNull();
@@ -101,10 +118,10 @@ describe("Agents: count and failure", () => {
 
 // A read started by Refresh or Retry is dropped when a newer read overtakes it, so an answer
 // for the window the page has left never lands after the new window's and draws stale rows.
-describe("Agents: late answers", () => {
+describe("Clients: late answers", () => {
   it("an empty window switched for another reads as loading until the new window answers", async () => {
     listConnectedAgents.mockResolvedValueOnce({ rows: [] });
-    render(<Agents />);
+    render(<ClientsPanel />);
     expect(await screen.findByText("No client has written in this window")).toBeInTheDocument();
     let answer: (v: unknown) => void = () => {};
     listConnectedAgents.mockReturnValueOnce(new Promise((r) => (answer = r)));
@@ -117,7 +134,7 @@ describe("Agents: late answers", () => {
 
   it("a switch away from a window with clients shows neither its rows nor its count", async () => {
     listConnectedAgents.mockResolvedValueOnce({ rows: [ROW] });
-    render(<Agents />);
+    render(<ClientsPanel />);
     await screen.findByText("claude-code");
     listConnectedAgents.mockReturnValueOnce(new Promise(() => {}));
     fireEvent.click(within(screen.getByRole("group", { name: "Time window" })).getByRole("button", { name: "7 days" }));
@@ -127,7 +144,7 @@ describe("Agents: late answers", () => {
 
   it("Refresh on an empty window keeps its empty state on screen", async () => {
     listConnectedAgents.mockResolvedValueOnce({ rows: [] });
-    render(<Agents />);
+    render(<ClientsPanel />);
     expect(await screen.findByText("No client has written in this window")).toBeInTheDocument();
     // The empty window offers the connect in place, not a trip to Settings.
     expect(screen.getByRole("button", { name: "Connect an agent" })).toBeInTheDocument();
@@ -141,7 +158,7 @@ describe("Agents: late answers", () => {
 
   it("drops a Refresh's answer that lands after a new window's", async () => {
     listConnectedAgents.mockResolvedValueOnce({ rows: [ROW] });
-    render(<Agents />);
+    render(<ClientsPanel />);
     await screen.findByText("claude-code");
     let late: (v: unknown) => void = () => {};
     listConnectedAgents.mockReturnValueOnce(new Promise((r) => (late = r)));
