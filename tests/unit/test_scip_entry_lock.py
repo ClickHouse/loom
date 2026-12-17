@@ -1067,11 +1067,11 @@ class _Restamping(_Applying):
     target newer than it. `pending` answers the reads of the pending batches in turn, its
     last answer again after it. With `upload`, a batch of the tier takes the rows right
     after the first of them, names itself under the `applying_key` before its first row,
-    and is held before its move."""
+    and is held before its move, so each later read finds it pending."""
 
-    def __init__(self, *, upload: bool = False, pending: list[set[str]] | None = None) -> None:
+    def __init__(self, *, upload: bool, pending: list[set[str]]) -> None:
         super().__init__("scip_commit_ts_applying", "", "pending", 2, total=2)
-        self.upload, self.pending = upload, list(pending or [set()])
+        self.upload, self.pending = upload, list(pending)
 
     async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
         from datetime import datetime
@@ -1088,7 +1088,9 @@ class _Restamping(_Applying):
         from server.code.app.index import entry_lock as el
 
         answer = self.pending.pop(0) if len(self.pending) > 1 else self.pending[0]
-        if self.upload and not self.batch:
+        if self.batch:
+            return answer | {"typescript"}
+        if self.upload:
             async with el.batch_held("typescript", "o", "n"):
                 self.batch = "b1"
         return answer
@@ -1112,9 +1114,9 @@ async def test_a_restamp_claims_its_tiers_rows_before_it_writes(
     its first read of the pending batches finds none of its tier. An upload whose apply
     began after that read, and whose move waits, holds the restamp, which would read the
     batch's older edges current. A batch pending at the first read returns it before the
-    claim, which would wait out the batch only to give up, and one whose last part
-    arrived since is found by the read under the claim. Without one the restamp writes,
-    one version past the row it read, and a batch waits for the run's end."""
+    claim, which would wait out its apply, or hold it off, only to give up, and one whose
+    last part arrived since is found by the read under the claim. Without one the restamp
+    writes, one version past the row it read, and a batch waits for the run's end."""
     from datetime import datetime
 
     from server.code.app.index import entry_lock as el

@@ -887,21 +887,20 @@ async def restamp_current(
     names the batch, which vouches only for the modules it holds), stays as it is, and so
     does one an uploaded batch waits to move (`pending_scip_producers`): it may have
     applied the edges of its commit to files whose rows the restamp would read current.
-    It claims the tier's rows only when that read finds none (`claim_tier_rows`, as a
+    It claims the tier's rows only when it finds no such batch (`claim_tier_rows`, as a
     build's first apply does), and reads the batches again under the claim: no batch
     applies from there to the write, the claim finds the row read unmoved or gives the
     restamp up (`BuildSuperseded`), and a batch whose apply began before the claim, whose
-    move waits, holds it (`BatchPending`). The caller took and gave up the file-rows
-    fence after it chose `stamp`
-    (`settle_file_rows`), so the rows stamped before it have landed, and the reads see
-    them on any replica (`own_write_reads`). The restamp keeps the entry's detail and
-    writes one version past the entry it read (`set_state`'s `past`): a batch that
-    publishes after the read writes past that and keeps its commit and its batch id. It
-    writes only once every write that took that version has landed when the read starts
-    (`_landed_by`), and leaves the stamp to a later pass until then: the previous build's
-    apply worker records its batch applied before it moves the watermark, so the batch
-    holds no restamp, and its move takes that version when ClickHouse's clock is not past
-    the row (rolling-upgrades rule 408)."""
+    move waits, holds it (`BatchPending`). The caller took and gave up the file-rows fence
+    after it chose `stamp` (`settle_file_rows`), so the rows stamped before it have
+    landed, and the reads see them on any replica (`own_write_reads`). The restamp keeps
+    the entry's detail and writes one version past the entry it read (`set_state`'s
+    `past`): a batch that publishes after the read writes past that and keeps its commit
+    and its batch id. It writes only once every write that took that version has landed
+    when the read starts (`_landed_by`), and leaves the stamp to a later pass until then:
+    the previous build's apply worker records its batch applied before it moves the
+    watermark, so the batch holds no restamp, and its move takes that version when
+    ClickHouse's clock is not past the row (rolling-upgrades rule 408)."""
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace

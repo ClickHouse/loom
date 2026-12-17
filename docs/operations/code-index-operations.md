@@ -2765,12 +2765,13 @@ as one whose private dependency only the uploading producer can fetch, has every
 compiler rows marked stale until its next batch applies. A native pass and a batch of its
 tier never write the entry's compiler rows at once, on one host or on two: from its first
 apply, or from before its first read of the marks when it applies nothing, or, when it
-finds its tier current and no batch of the tier pending, from before its restamp writes,
-to the end of its run the pass holds them, through the lease `scip_rows:<watermark>:<org>/<namespace>`
-(a key of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
-a batch waits for a later `code_scip_apply` pass (`batches_held` in its outcome), and while
-a batch holds the lease to apply and move the watermark the pass's first apply waits for
-it. A worker's pass and `loom code scip-full` hold it alike. While the lease store does not
+finds its tier current and no batch of the tier waiting to move, from before its restamp
+writes, to the end of its run the pass holds them, through the lease
+`scip_rows:<watermark>:<org>/<namespace>` (a key of `loom._migration_lock`, or a
+`loom.leases` row under the Postgres authority), so a batch waits for a later
+`code_scip_apply` pass (`batches_held` in its outcome), and while a batch holds the lease
+to apply and move the watermark the pass's first apply waits for it. A worker's pass and
+`loom code scip-full` hold it alike. While the lease store does not
 answer, a batch stays pending and a pass retries the lease as it waits for a batch: it
 fails the entry once the store has not answered for as long as a lease lives (three times
 `LOOM_CH_TIMEOUT_WRITE_S`, 180 s at least), and the pass's deadline cuts it with its tier's
