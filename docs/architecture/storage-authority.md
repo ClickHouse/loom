@@ -649,8 +649,7 @@ sequenceDiagram
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
    names one, and every pinned one)
    and passes them to `check_on_commit`, so a later round can add to them;
-   `memory.bulk_set` lets `check_on_commit` read them the same way (`_read_peers`), and
-   its value-update linking reads its peers the same way (`value_updates`). A
+   `memory.bulk_set` lets `check_on_commit` read them the same way (`_read_peers`). A
    revision (`memory.update`, `memory.update_by_id`) captures nothing and no commit
    judges its verdict again, so it first waits until ClickHouse holds every revision the
    namespace committed before its check (`pg_admission.wait_searchable`, 503
@@ -664,6 +663,9 @@ sequenceDiagram
    joins their `loom.memory` rows to their vectors, and a read that passes 2,048 vectors
    without enough live peers takes the one-statement join, as under ClickHouse. A head
    that moved after the capture is a revision of the gap the commit examines (below).
+   What runs after a commit, a batch's value-update linking (`value_updates`) and the
+   probe of a replaced value's restatements (`restates`), reads its peers from the heads
+   too, and writes only over a row that still holds the value it judged.
 4. **Commit.** A commit by a writer who is not a person whose rows the whole namespace
    would be served first takes the organisation's policy generations
    (`pg_memory.policy_generations`, unless the write's admission already holds them),

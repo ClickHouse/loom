@@ -241,6 +241,19 @@ def _lock(row: memory_repo.MemoryRow) -> Any:
     return key_write_lock.key_write_locks.hold("acme", "ops", *key_identity(row))
 
 
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_the_probe_reads_its_peers_as_the_authority_holds_them(
+    table: _Table, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Under the Postgres authority the probe's peers are their heads, as a write's are:
+    ClickHouse's copy of a peer can still hold the stage and scope key a revision changed,
+    which the mark does not read again."""
+    monkeypatch.setattr(settings, "storage_authority", authority)
+    await _flag(_probe(table))
+    assert table.peer_reads
+    assert {kw["from_heads"] for kw in table.peer_reads} == {authority == "postgres"}
+
+
 # ---- what counts as replaced, and as a restatement
 
 

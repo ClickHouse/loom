@@ -565,13 +565,14 @@ thresholds and windows over `sli_minute`. They are the org's alone and leave out
 Under the Postgres authority a write answers at its commit, and a publication lane then
 sends its memory row and search document to ClickHouse
 ([storage authority](../architecture/storage-authority.md#publication)). A search scores
-writes not yet there from Postgres. A read at the barrier, a revision's conflict check, or
-a search of a namespace with more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for
-them. On self-managed replicas a
+writes not yet there from Postgres. A read at the barrier, a revision's conflict check, a
+`memory.set` or `memory.bulk_set` to a namespace that owes more than
+`LOOM_PG_ADMISSION_GAP_ROWS` of them, or a search of a namespace with more of them than
+`LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for them. On self-managed replicas a
 search also waits for a sent write that no confirm has yet seen on every replica
 ([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). Each
 waits up to `LOOM_PG_PROJECTION_WAIT_MS` (default 2000 ms) and answers 503
-`PROJECTION_BEHIND` past it. A revision's wait records no `loom.pg.search_wait_ms`: one
+`PROJECTION_BEHIND` past it. Only the reads record `loom.pg.search_wait_ms`: a write's wait
 that runs out shows only in `loom.request.errors`.
 
 | Objective                                   | Target                                                                                                            | Signal                                                                              |

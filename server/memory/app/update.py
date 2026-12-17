@@ -713,9 +713,8 @@ async def _update_conflict_check(
     and a batch's commits do, so ClickHouse first holds every revision the namespace
     committed before the check (`wait_searchable`, PROJECTION_BEHIND past
     LOOM_PG_PROJECTION_WAIT_MS), read with sequential consistency as memory.set reads
-    its peers: those peers' vectors agree with the heads the check reads, but for a
-    parked revision's and, on self-managed replicas, one sent before a replica confirmed
-    it."""
+    its peers: those peers' vectors agree with the heads the check reads, except a parked
+    revision's and, on self-managed replicas, an unconfirmed one's."""
     from server.core.ch import sequential_reads
     from server.memory.app import pg_admission
     from server.memory.app.conflicts import check_on_commit

@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
 import server.memory.store as memory_repo
-from server.core import leases
+from server.core import leases, pg
 from server.core.ch import get_client
 from server.core.error_summary import error_summary
 from server.core.hashing import sha256_value_json
@@ -375,6 +375,8 @@ async def _restaters(
                 max_distance=query_max_distance(threshold),
                 user_id=probe.user_id,
                 write_scope=probe.write_scope,
+                # Under Postgres the peers' stage and scope key as their heads hold them.
+                from_heads=pg.enabled(),
             )
             for mt, threshold in thresholds.items()
         ),

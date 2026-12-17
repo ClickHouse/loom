@@ -107,6 +107,9 @@ class UpdateLink:
     older_key: str
     newer_key: str
     cosine: float
+    # The older side's stored value as it was judged: a row that holds another by the
+    # time it is retired is left as it is.
+    older_value: str
 
 
 @dataclass
@@ -149,12 +152,16 @@ def decide_links(
         new_is_newer = n_at > p_at
         if not new_is_newer and p.get("undecided"):
             continue
-        pid = str(p.get("memory_id") or "")
+        pid, pkey, ptext = (
+            str(p.get("memory_id") or ""),
+            str(p.get("memory_key") or ""),
+            str(p.get("value") or ""),
+        )
         cos = float(p.get("cos") or 0.0)
         if new_is_newer:
-            out.append(UpdateLink(pid, new_id, str(p.get("memory_key") or ""), new_key, cos))
+            out.append(UpdateLink(pid, new_id, pkey, new_key, cos, ptext))
         else:
-            out.append(UpdateLink(new_id, pid, new_key, str(p.get("memory_key") or ""), cos))
+            out.append(UpdateLink(new_id, pid, new_key, pkey, cos, new_text))
     return out
 
 
@@ -311,7 +318,14 @@ async def link_value_updates(
             for older_id, ln in by_older.items()
         ]
         behind = await row_standing.behind(org, namespace, planned, ch=ch, known=rows)
-        tracker = RetirementTracker(refuses_cross_key_retirement, behind=behind)
+
+        def _refused(row: Any) -> bool:
+            # Revised since it was judged: the peer read can trail the head, and a revision
+            # can commit before the write reads it again.
+            moved = memory_repo.stored_value_text(row) != by_older[str(row.memory_id)].older_value
+            return moved or refuses_cross_key_retirement(row)
+
+        tracker = RetirementTracker(_refused, behind=behind)
         try:
             for older_id, ln in by_older.items():
                 inv = _as_dt(newer_at.get(ln.newer_id))
