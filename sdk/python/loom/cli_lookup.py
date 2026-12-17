@@ -1,27 +1,29 @@
 """`loom lookup`: where a name is defined, what calls it and what a file declares, read
-from the code index and printed one place a line.
+from the code index and printed one `path:line` a line.
 
   loom lookup def parse_args --namespace code-api
   loom lookup callers Parser.parse_args --namespace code-api
   loom lookup outline src/cli/parser.py --namespace code-api
 
-`def NAME` asks `code.symbol` for the definitions of NAME, without their source, and
-prints each as `path:line  kind  name`. `callers NAME` asks `code.callers` for one hop and
-prints each call site as `path:line  caller`. NAME is a bare or qualified name, or the
-`path:line` of a line inside the definition. `outline PATH` asks `code.outline` for the
-declarations of a file, by its path in the repository, and prints each as
-`line-end  kind  signature`.
+`def NAME` asks `code.symbol` for the definitions of NAME, at most 10 and without their
+source, and prints each as `path:line  name(parameters)`. `callers NAME` asks
+`code.callers` for the calls one hop away and prints each call site as
+`path:line  caller`. NAME is a bare or qualified name, or the `path:line` of a line inside
+the definition. `outline PATH` asks `code.outline` for the declarations of a file, by its
+path in the repository, and prints each as `path:line  kind  name(parameters)`.
 
 `--namespace` names the repository's code namespace; without it the server reads its
-default one. `--json` prints the server's answer in place of the lines. Without it, what
-the walk says of itself (`note`, a list cut short) and what the server did not apply or
-could not read are printed on standard error, after the lines.
+default one, and refuses the request when it has none. `--json` prints the server's
+answer in place of the lines. Without it, what the server did not apply or could not read
+is printed on standard error, after the lines.
 
-Exit 0 for an answer. Exit 3 for a name that several unrelated definitions hold: `def`
-prints them, `callers` prints the qualified names to choose from on standard error.
-Exit 4 when the index holds nothing to print: no definition of the name, no recorded
-caller, or no declaration of the file. Recorded callers are a floor: a call bound at run
-time is in no index. Exit 1 when the server refuses the request and 2 for a usage error.
+Exit 0 for an answer. Exit 3 for a name that several definitions hold: `def` prints each
+of them; `callers` prints the call sites of all of them, each followed by the definition
+it calls, or, for a name too many hold to walk, only the qualified names to choose from
+on standard error. Exit 4 when the index holds nothing to print: no definition of the
+name, no recorded caller, or no declaration of the file. Recorded callers are a floor: a
+call bound at run time is in no index. Exit 1 when the server refuses the request, and 2
+for a usage error and for no stored session and no `--org`.
 """
 
 from __future__ import annotations
@@ -29,15 +31,18 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from loom import cli_output
 from loom.cli_curator import _line, _session_options
-from loom.cli_output import print_note_lines, print_notes
 from loom.cli_repo_groups import _agent, _mappings
+from loom.errors import NotFound
 
 AMBIGUOUS, NOTHING = 3, 4
-# `def` wants places: every block of code.symbol that costs a read is off.
+# `def` prints places: the source, the examples, the history, the linked memories and
+# the lead block are not asked for.
 _PLACES_ONLY = {
     "include_body": False,
     "include_history": False,
@@ -45,6 +50,8 @@ _PLACES_ONLY = {
     "include_lessons": False,
     "lead": False,
 }
+# `callers` prints bound calls: no other edge kind, and no site the resolver declined.
+_CALLS_ONLY = {"edge_kinds": ["calls"], "include_ambiguous": False, "include_lessons": False}
 
 
 def add_parser(sub: Any) -> None:
@@ -69,10 +76,14 @@ def add_parser(sub: Any) -> None:
         _session_options(k)
 
 
-def _definitions(answer: Mapping[str, Any]) -> tuple[list[str], list[str], int]:
+def _named(name: object, signature: object) -> str:
+    """`name(parameters)`, as the server's own outline line joins them."""
+    return f"{name or '-'}{' '.join(str(signature or '').split())}"
+
+
+def _definitions(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[str], int]:
     lines = [
-        f"{d.get('path')}:{d.get('start_line') or 1}  {d.get('kind') or '-'}  "
-        f"{d.get('symbol') or d.get('signature') or '-'}"
+        f"{d.get('path')}:{d.get('start_line') or 1}  {_named(d.get('symbol'), d.get('signature'))}"
         for d in _mappings(answer.get("definitions"))
     ]
     if not lines:
@@ -80,40 +91,44 @@ def _definitions(answer: Mapping[str, Any]) -> tuple[list[str], list[str], int]:
     return lines, [], AMBIGUOUS if answer.get("ambiguous") else 0
 
 
-def _callers(answer: Mapping[str, Any]) -> tuple[list[str], list[str], int]:
-    notes = [str(answer["note"])] if answer.get("note") else []
+def _callers(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[str], int]:
     if answer.get("ambiguous"):
         names = [str(c) for c in answer.get("candidates") or []]
-        return [], [*notes, "ambiguous: name one of", *(f"  {n}" for n in names)], AMBIGUOUS
+        return [], ["ambiguous: name one of", *(f"  {n}" for n in names)], AMBIGUOUS
+    seeds = list(dict.fromkeys(str(s) for s in answer.get("seed_symbols") or []))
+    # A name bound through a registration seeds the methods of the one class behind it.
+    several = len(seeds) > 1 and answer.get("resolved_by") != "registration"
     lines = [
         f"{e.get('path')}:{e.get('line')}  {e.get('from_symbol') or '-'}"
+        + (f"  -> {e.get('to_symbol') or '-'}" if several else "")
         for e in _mappings(answer.get("edges"))
     ]
-    if answer.get("truncated"):
-        notes.append("the list was cut short: more callers are recorded")
-    if lines:
-        return lines, notes, 0
-    found = "no caller recorded" if answer.get("seed_symbols") else "no definition of that name"
-    return [], [*notes, f"{found} in the index"], NOTHING
+    notes = ["the list was cut short: more callers are recorded"] if answer.get("truncated") else []
+    if several:
+        notes += ["ambiguous: the callers of", *(f"  {s}" for s in seeds)]
+    if not lines:
+        return [], [*notes, "no caller recorded in the index"], NOTHING
+    return lines, notes, AMBIGUOUS if several else 0
 
 
-def _outline(answer: Mapping[str, Any]) -> tuple[list[str], list[str], int]:
+def _outline(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[str], int]:
+    path = answer.get("path") or target
     lines = [
-        f"{e.get('start_line')}-{e.get('end_line')}  {e.get('kind') or '-'}  "
-        f"{e.get('signature') or e.get('qualified_name') or '-'}"
+        f"{path}:{e.get('start_line') or 1}  {e.get('kind') or '-'}  "
+        f"{_named(e.get('qualified_name'), e.get('signature'))}"
         for e in _mappings(answer.get("entries"))
     ]
-    notes = [f"{answer['elided']} more not listed"] if answer.get("elided") else []
     if lines:
-        return lines, notes, 0
-    return [], [f"no declaration in the index: {answer.get('verdict') or 'not indexed'}"], NOTHING
+        return lines, [], 0
+    why = f": {answer['verdict']}" if answer.get("verdict") else ""
+    return [], [f"no declaration of that file in the index{why}"], NOTHING
 
 
+_Render = Callable[[Mapping[str, Any], str], tuple[list[str], list[str], int]]
 # For each lookup: its op, the request it sends for a target, and how its answer prints.
-_Render = Callable[[Mapping[str, Any]], tuple[list[str], list[str], int]]
 _LOOKUPS: dict[str, tuple[str, Callable[[str], dict[str, Any]], _Render]] = {
     "def": ("code.symbol", lambda t: {"name": t, **_PLACES_ONLY}, _definitions),
-    "callers": ("code.callers", lambda t: {"name": t, "include_lessons": False}, _callers),
+    "callers": ("code.callers", lambda t: {"name": t, **_CALLS_ONLY}, _callers),
     "outline": ("code.outline", lambda t: {"path": t, "include_lessons": False}, _outline),
 }
 
@@ -121,18 +136,28 @@ _LOOKUPS: dict[str, tuple[str, Callable[[str], dict[str, Any]], _Render]] = {
 async def _run(args: argparse.Namespace, base_url: str | None) -> int:
     op, request, render = _LOOKUPS[args.lookup]
     async with _agent(args, base_url) as agent:
-        answer = await agent.call(op, {"namespace": args.namespace, **request(args.target)})
-    lines, notes, code = render(answer)
+        if not args.org and not agent.transport.has_credential:
+            login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
+            print(f"loom lookup: not signed in; run `{login}`, or pass --org", file=sys.stderr)
+            return 2
+        try:
+            answer = await agent.call(op, {"namespace": args.namespace, **request(args.target)})
+        except NotFound as e:
+            # code.callers refuses a name no definition holds, where code.symbol answers
+            # an empty list: both are nothing to print.
+            cli_output.report("lookup", e)
+            return NOTHING
+    lines, notes, code = render(answer, args.target)
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
         return code
     for text in lines:
         print(_line(text))
-    print_note_lines(_line(n) for n in notes)
-    print_notes(answer)
+    cli_output.print_note_lines(_line(n) for n in notes)
+    cli_output.print_notes(answer)
     return code
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom lookup`; a request the server refuses raises and exits 1."""
+    """Run `loom lookup`; any other refusal of the server raises and exits 1."""
     return asyncio.run(_run(args, base_url))
