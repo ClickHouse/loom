@@ -372,7 +372,8 @@ than `namespace`:
   the memory heads behind a hit's code-link state (`code_state`) in the pack,
   `memory.search` and `memory.ask`. A memory `out_of_date` lists is left out of the
   pack's other sections by its id, so another memory stored under the same key stays in
-  its section; a search hit whose stored row was not read is left out by its key.
+  its section; a search hit that holds no id of a stored memory row (its head was not
+  read or holds another revision, or it is a shared copy) is left out by its key.
 - `namespace.inventory` counts memories and runs, and the agents, authors and subjects on
   its memory rows, inside the scope; documents and members namespace-wide (as `knowledge.*`
   and `grants.list` read them), and lists records (one per key, whoever wrote it last)

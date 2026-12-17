@@ -1629,7 +1629,8 @@ and the line under them names no keep operation, since such a token is refused
 `memory.verify`: a memory you choose to keep stays listed until its text changes or a
 caller that reads the whole namespace keeps it. A memory listed here is left out of the
 primer's own sections; another memory stored under the same key stays in its section,
-unless it is a search hit whose stored row was not read, which is left out by its key. The
+unless it is a search hit that holds no id of a stored memory row (its head was not read
+or holds another revision, or it is a shared copy), which is left out by its key. The
 checks need the repository indexed with PR history
 (`LOOM_CODE_PR_HISTORY_ENABLED=true`), a token that reads closed issues for issues and,
 for a repository added through self-service, a token given when it is added. On
