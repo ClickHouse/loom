@@ -575,6 +575,28 @@ async def test_a_repo_name_is_stored_carried_and_answered_without_the_user_info_
     assert answered.repo_name == NAMED and "made-up" not in answered.model_dump_json()
 
 
+async def test_a_stored_repo_name_the_type_refuses_is_answered_empty(world: World) -> None:
+    """Fails when a memory read answers a stored ref's `repo_name` that the wire type of
+    a repository reference refuses (a value that is not read as a URL and may hold user
+    info) as written, or when a sync that sends no name writes it to the ref's row."""
+    refused = "ci:made-up@git.example/acme/api"
+    stored = MemoryRef(
+        repo_id="0123456789",
+        repo_name=refused,
+        path="AGENTS.md",
+        commit=C1,
+        state="present",
+        content_sha8=H1,
+        declined_sha8="",
+    )
+    answered = instructions._instruction_ref(stored, H1)
+    assert answered.repo_name == "" and "made-up" not in answered.model_dump_json()
+
+    world.ref(2, state="present", repo_name=refused)
+    await sync(kept=[marker(2, path="")])
+    assert (world.row(2).state, world.row(2).repo_name) == ("kept", "")
+
+
 async def test_one_row_per_key_per_insert(world: World) -> None:
     world.memory(1)
     await sync(commit=C1, committed_at=T1, markers=[marker(1)], declined=[marker(1, sha=H2)])

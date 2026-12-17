@@ -7896,6 +7896,27 @@ writes those tables in ClickHouse as before.
      behind. `tests/unit/test_refusal_scope_names.py` checks N's answers. The
      mixed-version gate does not check this rule.
 
+406. **A repository reference that is not read as a URL and may hold user info is
+     refused** (no migration): N refuses the `repo`, `repos`, `repo_name`,
+     `document_repo` and `source.repo` an op takes when the value does not start
+     with a URL scheme (after any remote-helper prefix), holds an `@`, and holds
+     `://` or a `:` followed by an `@` with no `/`, `\` or `:` between them: a 422
+     `VALIDATION_FAILED` whose text holds no part of the value. `--repo` of
+     `loom decisions extract` exits 2 for such a value and for one over 1,024
+     characters, before it connects. A replica of N-1 takes the value as sent, so while
+     both builds serve one request is stored by one replica and refused by the other,
+     and a retry on N of a request N-1 accepted is refused, because the input is
+     validated before a stored answer is looked up. A caller sends such a reference as
+     a URL that starts with its scheme, or as `login@host:path`. N answers a stored
+     value its wire type refuses as an empty text, whichever build stored the row:
+     `session.brief_get` leaves it out of `repos`, and `repo` of `session.brief_list`,
+     a skill's `origin.source.repo` and an instruction ref's `repo_name` are `""`. A
+     brief's next save that sends no `repo`, the row a brief's delete writes and a
+     sync that writes the ref's row store `""`; no other row is rewritten and nothing
+     is migrated. No fleet gate. After a rollback N-1 reads a row that stores `""` as
+     one that names no repository. `tests/unit/test_repo_reference_fields.py` checks
+     N's refusal. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
