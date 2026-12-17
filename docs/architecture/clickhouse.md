@@ -2641,12 +2641,12 @@ versions.
 `schemas/schema.sql` in the lists below, and `tests/unit/test_every_table_is_classified.py`
 fails on a table in none:
 
-| List                     | Holds                                                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(...)` per table that can hold content in scope: live predicate, user predicate, owner step. |
-| `STEP_ONLY_TABLES`       | Tables a saga step clears but the census does not count, with the reason.                                  |
-| `CANONICAL_OWNER_TABLES` | Authentication registries with an explicit canonical sign-in owner erasure lifecycle.                      |
-| `NO_MEMORY_CONTENT`      | Tables with no memory content, each with its documented reason.                                            |
+| List                     | Holds                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `_CENSUS`                | One `Substrate(...)` per table that can hold content in scope: user predicate, owner step per scope. |
+| `STEP_ONLY_TABLES`       | Tables a saga step clears but the census does not count, with the reason.                            |
+| `CANONICAL_OWNER_TABLES` | Authentication registries with an explicit canonical sign-in owner erasure lifecycle.                |
+| `NO_MEMORY_CONTENT`      | Tables with no memory content, each with its documented reason.                                      |
 
 The owner lifecycle for `loom.connected_accounts` physically erases provider identity
 and credential history, including sealed personal data. Its canonical sign-in subject
