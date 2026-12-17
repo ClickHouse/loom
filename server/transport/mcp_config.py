@@ -93,9 +93,9 @@ def cache_hints(ttl_ms: int, scope: str) -> dict[str, Any]:
 # blanket default. The `initialize` handshake's `params.clientInfo.name` is
 # the only self-identification the protocol gives us; we slugify it into an
 # agent id. The transport is stateless, so we keep the name for the caller's
-# session (the token's org and subject and the `Mcp-Session-Id` header together)
-# to correlate `initialize` with later `tools/call` POSTs. A miss reads the
-# agent a server-assigned id names, else the default agent.
+# session (the token's org, subject and pinned end user and the `Mcp-Session-Id`
+# header together) to correlate `initialize` with later `tools/call` POSTs. A miss
+# reads the agent a server-assigned id names, else the default agent.
 
 _DEFAULT_MCP_AGENT = "claude-desktop"
 

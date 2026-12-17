@@ -7707,6 +7707,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      stored, so a rollback needs no step. `tests/unit/test_ch_params.py` and
      `tests/unit/test_context_restricted_resolution.py` check N's side, and the
      mixed-version gate does not check this rule.
+
 397. **The end user a token is pinned to is part of its caller on N** (`POST /mcp`,
      `DELETE /mcp`, `Idempotency-Key`; no migration, no stored form): N keeps a session's
      agent, its reading-rule mark, its claimed-run check and its implicit run, and each

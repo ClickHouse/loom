@@ -976,12 +976,12 @@ def test_a_run_id_without_a_pin_is_hashed_as_before() -> None:
     assert session_run_id("o", "alice", "s", "") == session_run_id("o", "alice", "s")
     pinned = session_run_id("o", "alice", "s", "u1")
     assert is_session_run_id(pinned)
+    # Session ids that end in the pin's text, or in the bytes a fourth part is encoded with.
+    forged = ("su1", 's", "u1', 's","u1')
     others = [
         session_run_id("o", "alice", "s"),
         session_run_id("o", "alice", "s", "u2"),
-        session_run_id("o", "alice", "su1"),
-        session_run_id("o", "alice", 's", "u1'),
-        session_run_id("o", "alice", 's","u1'),
+        *(session_run_id("o", "alice", session) for session in forged),
     ]
     assert pinned not in others and len(set(others)) == len(others)
 
