@@ -24,6 +24,7 @@ from server.knowledge.api.models_knowledge import KnowledgeMoveInput
 from server.knowledge.app import move
 from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.app.document_effects import WriteContext
+from server.knowledge.domain.legal_holds import unreadable_message
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
 from server.knowledge.store import documents as documents_repo
@@ -590,6 +591,155 @@ async def test_which_erasures_reach_a_document(
     monkeypatch: pytest.MonkeyPatch, rows: dict[str, list[dict[str, Any]]], reached: bool
 ) -> None:
     assert (await _reads_of_erasing(monkeypatch, rows))[0] is reached
+
+
+_REAL_ERASING = move._erasing  # the handler's own read: the `store` fixture stands one in
+
+
+def _waits(
+    monkeypatch: pytest.MonkeyPatch,
+    waiting: dict[str, set[str]],
+    *,
+    unreadable: set[str] | None = None,
+) -> list[tuple[str, list[str], list[str]]]:
+    """The waiting erasures (`loom.erasure_hold_waits`) answering the addresses of
+    `waiting` by namespace, and failing for an address of `unreadable`, over a ledger
+    that lists no erasure; the reads asked."""
+    reads: list[tuple[str, list[str], list[str]]] = []
+
+    async def waiting_of(org: str, nss: list[str], uris: list[str], **_: Any) -> dict[str, str]:
+        reads.append((org, list(nss), list(uris)))
+        if unreadable and unreadable.intersection(uris):
+            raise RuntimeError("ClickHouse is down")
+        return {u: "E-1" for u in uris if any(u in waiting.get(ns, ()) for ns in nss)}
+
+    async def no_erasure(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr("server.knowledge.store.legal_holds.waiting_erasure_of", waiting_of)
+    monkeypatch.setattr(move.ledger_reads, "unfinished_reaching", no_erasure)
+    return reads
+
+
+@pytest.mark.parametrize("where", ["src", "dst"])
+async def test_an_erasure_waiting_on_either_address_reaches_the_document(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """A legal hold kept the address out of an erasure that completed: the release leg
+    still rewrites or deletes what is there, whatever the ledger lists."""
+    _waits(monkeypatch, {where: {URI}})
+    assert await move._erasing(_doc("src"), STARTED - 3600, "dst", STARTED) is True
+
+
+async def test_the_waiting_erasures_are_read_once_for_where_it_is_and_where_it_goes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads = _waits(monkeypatch, {"other": {URI}, "src": {"doc://b.md"}})
+    assert await move._erasing(_doc("src"), STARTED - 3600, "dst", STARTED) is False
+    assert reads == [(ORG, ["src", "dst"], [URI])]
+
+
+async def test_waiting_erasures_that_cannot_be_read_refuse_the_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _waits(monkeypatch, {}, unreadable={URI})
+    with pytest.raises(HoldsUnreadableError) as e:
+        await move._erasing(_doc("src"), STARTED - 3600, "dst", STARTED)
+    assert e.value.status_code == 503 and e.value.message == unreadable_message("move")
+
+
+@pytest.mark.parametrize("where", ["src", "dst"])
+async def test_a_waiting_erasure_leaves_the_document_where_it_was(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    monkeypatch.setattr(move, "_erasing", _REAL_ERASING)
+    _waits(monkeypatch, {where: {URI}})
+    assert _answers(await _run()) == [(URI, False, "erased")]
+    assert store["copied"] == [] and store["originals"] == [] and store["deleted"] == []
+    assert store["events"] == [] and store["audited"] == []
+
+
+async def test_a_waiting_erasure_first_read_under_the_claims_takes_the_copy_back(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure records its wait on the address the document goes to after the move's
+    first read: the copy is taken back before the source's delete."""
+    monkeypatch.setattr(move, "_erasing", _REAL_ERASING)
+    waiting: dict[str, set[str]] = {}
+    _waits(monkeypatch, waiting)
+    store["on_claim"] = lambda: waiting.update(dst={URI})
+    assert _answers(await _run()) == [(URI, False, "erased")]
+    assert store["copied"] == [URI] and store["taken_back"] == [URI]
+    assert store["deleted"] == [] and store["audited"] == []
+
+
+async def test_waiting_erasures_on_both_addresses_leave_the_document_where_it_was(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(move, "_erasing", _REAL_ERASING)
+    reads = _waits(monkeypatch, {"src": {URI}, "dst": {URI}})
+    assert _answers(await _run()) == [(URI, False, "erased")]
+    assert reads == [(ORG, ["src", "dst"], [URI])]  # one read answers for both
+    assert store["copied"] == [] and store["originals"] == [] and store["deleted"] == []
+    assert store["events"] == [] and store["audited"] == []
+
+
+async def test_a_waiting_erasure_on_one_document_leaves_the_others_moved(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = "doc://b.md"
+    store["src"][other] = _doc("src", other, title="B")
+    monkeypatch.setattr(move, "_erasing", _REAL_ERASING)
+    _waits(monkeypatch, {"src": {other}})
+    assert _answers(await _run(uris=[other, URI])) == [(other, False, "erased"), (URI, True, "")]
+    # Of the document an erasure waits on nothing is written; the other moved whole.
+    assert store["originals"] == [URI] and store["copied"] == [URI]
+    assert store["deleted"] == [URI] and store["taken_back"] == []
+    [row] = store["audited"]
+    assert row["subject"] == {"from_namespace": "src", "source_uris": [URI]}
+
+
+async def test_waiting_erasures_unreadable_under_the_claims_take_the_copy_back_and_reset_the_index(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unread waiting rows mean an erasure is owed: the copy goes, and the index where it
+    went is asked to be built again, as for an erasure met there."""
+    monkeypatch.setattr(move, "_erasing", _REAL_ERASING)
+    unread: set[str] = set()
+    resets: list[tuple[str, str]] = []
+
+    async def reset(org: str, ns: str) -> None:
+        resets.append((org, ns))
+
+    monkeypatch.setattr(move.chunk_writes, "reset_after_erasure", reset)
+    _waits(monkeypatch, {}, unreadable=unread)
+    store["on_claim"] = lambda: unread.add(URI)
+    with pytest.raises(HoldsUnreadableError) as e:
+        await _run()
+    assert e.value.message == unreadable_message("move") and e.value.extra["moved"] == []
+    assert store["copied"] == [URI] and store["taken_back"] == [URI]
+    assert resets == [(ORG, "dst")]
+    assert store["deleted"] == [] and store["audited"] == []
+
+
+async def test_unreadable_waiting_erasures_of_one_document_leave_the_others_moved(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = "doc://b.md"
+    store["src"][other] = _doc("src", other, title="B")
+    monkeypatch.setattr(move, "_erasing", _REAL_ERASING)
+    _waits(monkeypatch, {}, unreadable={other})
+    with pytest.raises(HoldsUnreadableError) as e:
+        await _run(uris=[URI, other])
+    assert (e.value.status_code, e.value.code) == (503, "HOLDS_UNREADABLE")
+    assert e.value.message == (
+        "Loom couldn't check legal holds, so 'B' was not moved; the call moved 1 of its 2 "
+        "documents. Try again in a minute."
+    )
+    assert e.value.extra["moved"] == [URI] and e.value.extra["source_uri"] == other
+    # Nothing of the refused document is written: no original, no copy, no tombstone.
+    assert store["originals"] == [URI] and store["copied"] == [URI]
+    assert store["deleted"] == [URI] and store["taken_back"] == []
 
 
 @pytest.fixture

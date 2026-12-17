@@ -18,6 +18,7 @@ import { versionTime } from "../../lib/versionTime";
 import { ReportActions } from "./ReportActions";
 import { ReportCorrections, useReportCorrections } from "./ReportCorrections";
 import { ReportSearch } from "./ReportSearch";
+import { useReportNames } from "./reportNames";
 
 // The served revisions of the item a report is about load when the section first opens.
 const ServedRevisions = lazy(() => import("../../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
@@ -308,6 +309,8 @@ function ReportBody({
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
   const corrections = useReportCorrections(org, namespace, report.report_id);
+  // A related report is served by its id: it is linked by what it is about.
+  const relatedName = useReportNames(org, namespace, (report.related ?? []).length > 0);
   // Only a correction the read listed as open warns: a failed, absent, pending or refused
   // read says nothing of one.
   const correctionOpen = corrections.read.at === "read" && corrections.read.rows.some((row) => row.state === "open");
@@ -528,11 +531,10 @@ function ReportBody({
                   component="button"
                   type="button"
                   size="sm"
-                  weight="mono"
-                  className="max-w-full break-all text-left"
+                  className="max-w-full text-left [overflow-wrap:anywhere]"
                   onClick={() => onOpen(id)}
                 >
-                  {id}
+                  {relatedName(id)}
                 </Link>
               </li>
             ))}

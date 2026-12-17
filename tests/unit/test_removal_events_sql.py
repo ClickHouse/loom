@@ -150,3 +150,27 @@ def test_a_row_from_before_the_tombstone_is_not_read() -> None:
     }
     # An earlier deletion a restore undid.
     assert _events({"d.md": _T + timedelta(seconds=90)}) == {}
+
+
+def test_the_restores_move_read_answers_as_the_removal_events() -> None:
+    """Fails when `moved_to`, the restore's read of one address's move row, answers other
+    than `removal_events`: a move that counts, the place it went; a delete, a transport's
+    row, a move before the tombstone or one long after it, None."""
+    minute = timedelta(minutes=1)
+    cases = {
+        "m.md": _T + minute,
+        "d.md": _T,
+        "r.md": _T + timedelta(minutes=20, seconds=40),
+        "l.md": _T + 39 * minute,
+        "w.md": _T + 50 * minute,
+    }
+    late = {"w.md": _T + timedelta(minutes=49, seconds=29)}
+    for uri, at in [*cases.items(), *late.items()]:
+        event = _events({uri: at}).get(uri)
+        expected = event[2] if event and event[0] == "knowledge.move" else None
+        got = asyncio.run(deletions.moved_to("acme", "team", uri, at, ch=LocalCH(*_ROWS)))
+        assert (uri, got) == (uri, expected)
+    assert (
+        asyncio.run(deletions.moved_to("acme", "team", "m.md", _T + minute, ch=LocalCH(*_ROWS)))
+        == "col-q3"
+    )

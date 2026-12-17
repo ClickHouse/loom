@@ -116,7 +116,10 @@ or **Platform admin**. Every page has a shareable URL.
 Open **Namespaces in your org**
 (`/spaces`, the namespaces you manage and the org's public namespaces to join, with each one's
 [guide](namespaces-and-sharing.md#a-namespaces-guide) summary, and the guide itself for
-a namespace you belong to) from the namespace picker. Open **Graph** (`/graph`) from
+a namespace you belong to) from the namespace picker. A row's **Join** asks which role to
+join at: viewer, picked when you hold no role there, is granted at once where the
+namespace's rule resolves to `open`; a writer or admin request, and any request where the
+rule is `approval`, waits for an admin. Open **Graph** (`/graph`) from
 an entity to see its connections; the Inspector's Identity section shows which stored
 names are that entity, and `/graph?seed=<name>&panel=identity` opens it. See
 [entity graph](entity-graph.md) and [correcting identity](entity-graph.md#correcting-identity).
@@ -1338,9 +1341,10 @@ evidence has no section.
 
 Under it, **Decision** holds the review of a draft:
 
-- **Publish** serves the revision to every reader of the namespace. It sends the content
-  hash of the answer the page drew, so a draft that changed after the page was read is not
-  published. Above the button stands who can read the namespace: the grants in force on
+- **Publish** serves the revision to every reader of the namespace. A publish is not
+  undone, so it asks first ("Publish revision 3 of deploy-notes?"), with the focus on
+  **Cancel**. It sends the content hash of the answer the page drew, so a draft that changed
+  after the page was read is not published. Above the button stands who can read the namespace: the grants in force on
   it, each subject with its role.
 - **Send back** rejects the draft that waits, with a note that says why. The revision
   stays, and what readers are served does not change. A send back that fails while the
@@ -2789,7 +2793,11 @@ The Review queue's tabs, in tab-bar order:
   clusters as previewed, with no model call, and a cluster whose memories changed since
   the preview is skipped until it is previewed again. The preview of one agent's
   near-duplicates takes a **User**; left empty, it reads the agent's memories that belong
-  to no user.
+  to no user. A duplicate memory's key opens its text beside the text of the memory it
+  duplicates, each read by its id (`memory.get_by_id`) when it opens. A sensitive memory
+  shows "Sensitive: read it by key in Memories" in place of its text, a memory the read
+  does not find in the namespace shows "Its text cannot be read here.", and a failed read
+  says why with **Retry**.
 - **Definitions**: the namespace's definitions. For every role, it lists the names whose
   definitions differ, those that need review before those marked as alternatives or
   allowed. Each name shows its definitions side by side, each with the team, product or
@@ -2918,8 +2926,8 @@ and the revision it is about,
 whether that item changed or went away since, the reporter's words, the
 [search that found nothing usable](../architecture/knowledge-reports.md#the-search-a-report-names)
 as its caller reported it when the report names one, the evidence, the
-related reports and what a maintainer decided. `/admin/review_queue?tab=reports&report=<id>`
-opens one report, and `/admin/review_queue?tab=reports&key=<target key>`, the key
+related reports, each named by its kind and item, and what a maintainer decided.
+`/admin/review_queue?tab=reports&report=<id>` opens one report, and `/admin/review_queue?tab=reports&key=<target key>`, the key
 percent-encoded, lists the reports about one memory or document. A report that does not
 exist, or that is not the caller's to read, shows one notice and no dialog.
 
@@ -2987,16 +2995,21 @@ Its dialog, **Add a suite case**, takes the **Suite**, and **Open suite** opens
 is saved until the suite's changes are published, and nothing is written to the report. A
 namespace with no suite says so and links to Regression suites. The report's dialog also
 lists the report's corrections under **Corrections**, each a link to the correction on
-the Corrections tab, with "Showing the newest 20" and **List all** when the report has
-more than those, links the run of its evidence to the Runs page, and holds **Runs of
+the Corrections tab named by where it stands ("Correction · Open", with its attempt after
+the first and the head of its id when two would read the same), with "Showing the newest
+20" and **List all** when the report has more than those, links the run of its evidence
+to the Runs page, and holds **Runs of
 this revision** ([Served revisions](#served-revisions)).
 
 The Corrections tab lists the namespace's [corrections](../architecture/corrections.md),
 each the record of one investigation of doubtful shared knowledge, the latest change
 first: every correction for an admin, and for anyone else the corrections they opened.
-The server decides which, and the tab names no opener. A row shows the correction's id,
-when it last changed, its state (**Open**, **Closed** or **Cancelled**, with
-**Interrupted** on an open one that has had no write for longer than its idle limit), its
+The server decides which, and the tab names no opener. A row names the correction by the
+report it was opened on, its kind and item as on the Reports tab ("and 1 more" when it
+was opened on more than one), or as "Correction" and the first 12 characters of its id
+when no report opened it, with its attempt after the first. It shows when it last
+changed, its state (**Open**, **Closed** or **Cancelled**, with **Interrupted** on an
+open one that has had no write for longer than its idle limit), its
 result, the state of its change plan, who opened it and what it cost in US dollars. A plan
 that published changes says how many ("Rejected, 1 of 3 published"). Three presets
 narrow the list: **Awaiting review** to the corrections whose plan awaits review or is
@@ -3005,16 +3018,19 @@ ones that are no longer open. The tab reads 50 rows, and
 **Load more** reads the next 50; when a later page fails, the rows on hand stay, with the
 failure and **Retry** under them. The tab does not poll: it reads when it opens, when the
 filter changes, after a cancel and after a decision on a plan. Below `writer` the tab
-names the role it takes and reads nothing. The tab reads `knowledge.corrections.list` and,
-for an opened correction, `knowledge.corrections.get`; **Cancel correction…** and
-**Reject plan…** call `knowledge.corrections.cancel`, and **Accept and publish** calls
+names the role it takes and reads nothing. The tab reads `knowledge.corrections.list`;
+the newest 200 reports of `knowledge.reports.list` for their names, when it opens and
+again after a cancel and after a decision on a plan (an older report is named "Report"
+and the first 12 characters of its id); and, for an opened correction,
+`knowledge.corrections.get`. **Cancel correction…** and **Reject plan…** call
+`knowledge.corrections.cancel`, and **Accept and publish** calls
 `knowledge.corrections.apply`.
 
 A row opens the correction in place of the list, and **Back to corrections** returns to
 it. `/admin/review_queue?tab=corrections&correction=<id>` opens one correction, and so does
 an address that carries `correction` and no `tab`. `for_report=<report id>` lists the
-corrections of one report, under a chip that reads "Report" and the first 12 characters
-of the id and removes the filter. The page shows:
+corrections of one report, under a chip that names the report and removes the filter.
+The page shows:
 
 - the id, the state, the result, the opener, the attempt, when it was opened and last
   changed, **Reason**, **Cancelled by** and **Run** where the correction has them, and on
@@ -3035,7 +3051,8 @@ of the id and removes the filter. The page shows:
 
 Everything the server sends is drawn as plain text, with one exception: a reference that
 names a run or a report, and the correction's own run, is a link to that run or report
-on its page. No reason, label, address, value or passage is drawn as markup, and none of
+on its page, a report named by its kind and item. No reason, label, address, value or
+passage is drawn as markup, and none of
 them is a link. A correction
 that does not exist, one that is not the caller's to read and an
 address whose `correction` is not a correction's id all read "This correction is not
@@ -3085,8 +3102,8 @@ the reader on each read. The page prints no memory version from a number: a publ
 row is named by the first 12 characters of its content hash, and a resolved report's line
 carries its revision as the server writes it in text.
 
-**Accept and publish** is shown while the plan awaits review or is published in part. It
-sends the hash of the plan on the page, so a plan that changed since the page read it is
+**Accept and publish** is shown while the plan awaits review or is published in part. An
+accept is not undone, so it asks first. It sends the hash of the plan on the page, so a plan that changed since the page read it is
 refused and nothing is published; the page then reads the plan again and says "The plan
 changed since you opened it. Read it again before accepting." The server decides who may
 accept. Where it does not offer the call the button stays in view, unavailable, with the
@@ -3280,9 +3297,9 @@ and says how many hold it. While rows are selected the toolbar holds **Reject…
   its rejection sends, the one the list served, cut to 12 digits: the whole hash is its
   tooltip on hover and on keyboard focus, and **Copy** beside it copies the whole hash. A
   row the list served no hash for, or whose hash another listed proposal of its key lists,
-  shows none and is left out, with the reason. The plan, like the review's reason field,
-  says that the tab cannot undo a rejection and that an API call puts a rejected fact back
-  in the queue (`memory.proposal_decide` with `decision` `reopen`, see
+  shows none and is left out, with the reason. The toast after a rejection, here or from a
+  proposal's review, offers **Undo**, which puts each rejected fact back in the queue under
+  the hash it was rejected with (`memory.proposal_decide` with `decision` `reopen`, see
   [proposals](memory/writing.md#proposals)).
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
   and bidirectional control characters drawn as code points (`U+202E`), marks a proposal

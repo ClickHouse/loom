@@ -16,6 +16,7 @@ import {
   type SkillOperation,
   type WhoAmI,
 } from "../../api";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
@@ -180,6 +181,14 @@ export function ReviewBar({
 
   const publish = async () => {
     if (busy || publishReason) return;
+    // A publish serves the revision to every session at once and is not undone, so a
+    // stray click asks first.
+    const yes = await confirmAction({
+      title: `Publish revision ${revision} of ${name}?`,
+      message: "Sessions are served this revision from now on. A publish is not undone: a later revision replaces it.",
+      confirmLabel: "Publish",
+    });
+    if (!yes || !mounted.current) return;
     setBusy(true);
     try {
       // The hash of the answer drawn: never one read at the press, or taken from a refusal.

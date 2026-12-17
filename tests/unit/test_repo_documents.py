@@ -1062,8 +1062,8 @@ async def test_a_former_document_a_released_hold_still_owes_an_erasure_gives_no_
     free = world.set_on(_uri("README.md"), "auto_anchors")
     asked: list[list[str]] = []
 
-    async def waiting(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
-        assert (org, ns) == (ORG, NS)
+    async def waiting(org: str, nss: Sequence[str], uris: Sequence[str]) -> dict[str, str]:
+        assert (org, list(nss)) == (ORG, [NS])
         asked.append(list(uris))
         if unread:
             raise ConnectionError("the read was cut off")

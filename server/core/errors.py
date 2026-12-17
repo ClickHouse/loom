@@ -1071,9 +1071,9 @@ class LegalHoldError(LoomServerError):
 
 class HoldsUnreadableError(LoomServerError):
     """503 — the namespace's legal holds could not be read, so every document of it is held:
-    nothing was changed, unless a move met it under one document's claims: that document
-    stays, and every other document the call moved stays moved (`moved` names them).
-    Retry after `retry_after_s`."""
+    nothing was changed, unless a move met it for one document, under its claims or when
+    the erasures waiting on it could not be read: that document stays, and every other
+    document the call moved stays moved (`moved` names them). Retry after `retry_after_s`."""
 
     code = "HOLDS_UNREADABLE"
     status_code = 503

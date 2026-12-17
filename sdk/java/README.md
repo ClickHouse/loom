@@ -39,6 +39,10 @@ loom.delete("seat_pref");
 For a team server, pass `.token(...)` and your org and namespace, or build with
 `LoomClient.fromEnv(org, namespace, agent)` to read `LOOM_BASE_URL` and `LOOM_API_KEY`.
 
+Writes carry the client's agent. A read whose `agent` defaults to every agent's rows, such
+as `search(...)` and `call("procedure.list", ...)`, sends `"*"` unless the call names an
+`agent`; `conversationThreads(windowDays, limit, offset)` lists this agent's threads.
+
 The server's address is an http(s) URL with a host: an IP address, or a name of ASCII
 letters, digits, hyphens and dots; a name with an underscore or a non-ASCII letter is not
 read as a host. Any other address is refused: `build()` throws `IllegalArgumentException`,

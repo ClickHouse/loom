@@ -1722,7 +1722,8 @@ a writer of the namespace reads:
 Every character that displays as nothing (zero-width, bidirectional and tag characters,
 variation selectors and fillers) in the draft, its diff and its change note is shown as
 `⟨U+XXXX⟩`, and a draft that adds any says how many above **Publish**. **Publish** takes
-an optional note and **Reject** a required one; an outdated draft offers only **Reject**,
+an optional note and asks first, since a publish is not undone; **Reject** takes a required
+note; an outdated draft offers only **Reject**,
 and a decided one shows its decision. A publish a required regression suite holds names
 the suite and leaves the draft open.
 

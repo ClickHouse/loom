@@ -28,6 +28,21 @@ public sealed class LoomClient : IDisposable
     // The longest op name a refusal repeats: a line of a log holds it whole.
     private const int MaxOpNameShown = 64;
 
+    // The reads whose `agent` defaults to every agent's rows (`OpFacts.every_agent` on the server): sent with
+    // "*" there unless the call names an agent.
+    private static readonly HashSet<string> EveryAgentOps = new(StringComparer.Ordinal)
+    {
+        "conversation.threads",
+        "decision.precedents",
+        "memory.ask",
+        "memory.demonstrate",
+        "memory.extraction_status",
+        "memory.search",
+        "memory.search_trace",
+        "procedure.list",
+        "procedure.match",
+    };
+
     // Each op whose answer carries the coverage block, with the request fields that ask it for another time.
     // The block is `coverage`, and `history_coverage` on knowledge.get, whose `coverage` says how much of
     // the text was returned.
@@ -209,7 +224,7 @@ public sealed class LoomClient : IDisposable
     {
         ArgumentNullException.ThrowIfNull(memoryKey);
         ArgumentNullException.ThrowIfNull(value);
-        var body = Body(extra);
+        var body = Body("memory.set", extra);
         body["memory_key"] = memoryKey;
         body["value"] = Argument(value, nameof(value));
         return SetResult.From(await PostAsync("memory.set", body, cancellationToken).ConfigureAwait(false));
@@ -222,7 +237,7 @@ public sealed class LoomClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(memoryKey);
-        var body = Body(extra);
+        var body = Body("memory.get", extra);
         body["memory_key"] = memoryKey;
         return GetResult.From(await PostAsync("memory.get", body, cancellationToken).ConfigureAwait(false));
     }
@@ -285,7 +300,7 @@ public sealed class LoomClient : IDisposable
             var shown = op.Length is >= 1 and <= MaxOpNameShown && PrintableAscii(op);
             throw new ArgumentException($"{(shown ? op : "the op name given")}: not an op name a request can carry", nameof(op));
         }
-        return PostAsync(op, Body(input), cancellationToken);
+        return PostAsync(op, Body(op, input), cancellationToken);
     }
 
     // An op name: two or more parts joined by a dot, each an ASCII letter followed by ASCII letters, digits and
@@ -297,7 +312,10 @@ public sealed class LoomClient : IDisposable
             part.Length > 0 && char.IsAsciiLetter(part[0]) && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'));
     }
 
-    /// <summary>Semantic search over the namespace's memories; at most <paramref name="topK"/> hits.</summary>
+    /// <summary>
+    /// Semantic search over every agent's memories in the namespace, or one agent's when <paramref name="extra"/>
+    /// names an <c>agent</c>; at most <paramref name="topK"/> hits.
+    /// </summary>
     public async Task<SearchResult> SearchAsync(
         string query,
         int topK,
@@ -305,7 +323,7 @@ public sealed class LoomClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
-        var body = Body(extra);
+        var body = Body("memory.search", extra);
         body["query"] = query;
         body["top_k"] = topK;
         return SearchResult.From(await PostAsync("memory.search", body, cancellationToken).ConfigureAwait(false));
@@ -318,7 +336,7 @@ public sealed class LoomClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(memoryKey);
-        var body = Body(extra);
+        var body = Body("memory.delete", extra);
         body["memory_key"] = memoryKey;
         return DeleteResult.From(await PostAsync("memory.delete", body, cancellationToken).ConfigureAwait(false));
     }
@@ -332,9 +350,12 @@ public sealed class LoomClient : IDisposable
         }
     }
 
-    private JsonObject Body(IReadOnlyDictionary<string, object?>? extra)
+    // The bound identity and `extra`. A read of EveryAgentOps sends "*" as its agent, the op's own default: the
+    // bound agent would narrow it to that agent's rows.
+    private JsonObject Body(string op, IReadOnlyDictionary<string, object?>? extra)
     {
-        var body = new JsonObject { ["org"] = _org, ["namespace"] = _namespace, ["agent"] = _agent };
+        var agent = EveryAgentOps.Contains(op) ? "*" : _agent;
+        var body = new JsonObject { ["org"] = _org, ["namespace"] = _namespace, ["agent"] = agent };
         foreach (var (name, value) in extra ?? new Dictionary<string, object?>())
         {
             body[name] = Argument(value, name);
