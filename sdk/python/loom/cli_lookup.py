@@ -19,22 +19,23 @@ prints each as `path:line  kind  name(parameters)`.
 `--namespace` names the repository's code namespace; without it the server reads its
 default one, and refuses the request when it has none. `--json` prints the server's
 answer in place of the lines. Without it, what the server did not apply or could not read
-is printed on standard error, after the lines, and so is what `code.callers` says of
-its walk.
+is printed on standard error, after the lines.
 
 Exit 0 for an answer. Exit 3 for an ambiguous name. `def` prints each definition and
-exits 3 when the server marks them ambiguous: they differ in name or parameters.
-`callers` exits 3 when definitions of more than one qualified name hold the name: it
-prints the call sites of all of them, each followed by the definition it calls, or, for
-a name too many hold to walk, only the qualified names to choose from on standard error.
-A `path:line` is never ambiguous: for a line inside a nested function the walk starts
-from that function and the one around it, and each line names the one it calls. Exit 4
-when the index holds nothing to print, whatever the name: no definition of it, no
-recorded caller, or none of those declarations in the file. For a name no definition
-holds, `callers` prints the server's refusal on standard error, with `--json` too.
-Recorded callers are a floor: a call bound at run time is in no index. Exit 1 when the
-server refuses the request, an unknown branch included, and 2 for a usage error and for
-no stored session and no `--org`.
+exits 3 when the server marks them ambiguous (they differ in name or parameters) and
+they hold more than one qualified name. `callers` exits 3 when definitions of more than
+one qualified name hold the name: it prints the call sites of all of them, each followed
+by the definition it calls, or, for a name too many hold to walk, only the qualified
+names to choose from on standard error. A class and its own constructor
+(`DB::Widget::Widget`) count as one name. A `path:line` is never ambiguous: for a line
+inside a nested function the walk starts from that function and the one around it, and
+each line names the one it calls. Exit 4 when the index holds nothing to print, whatever
+the name: no definition of it, no recorded caller, or none of those declarations in the
+file. For a name no definition holds, `callers` prints the server's refusal on standard
+error, with `--json` too, and `def` names the namespaces the repository depends on that
+define it. Recorded callers are a floor: a call bound at run time is in no index. Exit 1
+when the server refuses the request, an unknown branch included, and 2 for a usage error
+and for no stored session and no `--org`.
 """
 
 from __future__ import annotations
@@ -53,8 +54,16 @@ from loom.cli_repo_groups import _agent, _mappings
 from loom.errors import NotFound
 
 AMBIGUOUS, NOTHING = 3, 4
-# A `path:line` target, as the server reads one: the path ends in a file extension.
-_AT_LINE = re.compile(r"[\w./+@()\[\]-]+\.[A-Za-z0-9]+:\d+")
+# A `path:line` target, as the server reads one (`resolve._FILE_LINE`; a test holds the
+# two equal): the path ends in a file extension.
+AT_LINE = re.compile(r"[\w./+@()\[\]-]+\.[A-Za-z0-9]+:\d+")
+_NAME_HELP = "a bare or qualified name, or the path:line of a line inside the definition"
+# Why an outline lists nothing, by the operation's verdict.
+_NO_OUTLINE = {
+    "no_indexed_paths": "the index lists none of those declarations in that file",
+    "not_covered": "the index does not hold that file",
+    "no_match": "the index could not read that file's declarations",
+}
 # `def` prints places: the source, the examples, the history, the linked memories and
 # the lead block are not asked for.
 _PLACES_ONLY = {
@@ -83,7 +92,8 @@ def add_parser(sub: Any) -> None:
         ("outline", "PATH", "print the declarations of the file at PATH"),
     ):
         k = kinds.add_parser(name, help=text, description=text)
-        k.add_argument("target", metavar=target)
+        what = "the file's path in the repository" if target == "PATH" else _NAME_HELP
+        k.add_argument("target", metavar=target, help=what)
         k.add_argument(
             "--namespace", default="", metavar="NS", help="the repository's code namespace"
         )
@@ -91,21 +101,52 @@ def add_parser(sub: Any) -> None:
         _session_options(k)
 
 
-def _named(name: object, signature: object) -> str:
-    """`name(parameters)`; a signature that is not parameter text (a SQL object's
-    `table db.events`) follows the name after a space."""
-    text = " ".join(str(signature or "").split())
-    return f"{name or '-'}{'' if text[:1] in ('', '(', '[', '<') else ' '}{text}"
+def _named(kind: object, name: object, signature: object) -> str:
+    """`name(parameters)`. A signature that is not parameter text follows the name after
+    a space, and one that only restates the kind and the name (a SQL object's
+    `table db.events`) is left out."""
+    name, text = str(name or "-"), " ".join(str(signature or "").split())
+    restated, _, tail = text.partition(" ")
+    if kind and restated == kind and tail and name.endswith(tail):
+        return name
+    return f"{name}{'' if text[:1] in ('', '(', '[', '<') else ' '}{text}"
 
 
-def _definitions(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[str], int]:
+def _distinct(names: list[str]) -> list[str]:
+    """`names`, each once, without a constructor whose class is among them
+    (`DB::Widget::Widget` beside `DB::Widget`): the two are one thing to look up."""
+    held = dict.fromkeys(names)
+    return [n for n in held if n.rpartition("::")[0] not in held or not _constructor(n)]
+
+
+def _constructor(name: str) -> bool:
+    parts = name.split("::")
+    return len(parts) >= 2 and parts[-1] == parts[-2]
+
+
+def _definitions(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[str], int]:
+    found = _mappings(answer.get("definitions"))
     lines = [
-        f"{d.get('path')}:{d.get('start_line') or 1}  {_named(d.get('symbol'), d.get('signature'))}"
-        for d in _mappings(answer.get("definitions"))
+        f"{d.get('path')}:{d.get('start_line') or 1}  "
+        f"{_named('', d.get('symbol'), d.get('signature'))}"
+        for d in found
     ]
-    if not lines:
-        return [], ["no definition of that name in the index"], NOTHING
-    return lines, [], AMBIGUOUS if answer.get("ambiguous") else 0
+    if lines:
+        several = len(_distinct([str(d.get("symbol")) for d in found])) > 1
+        return lines, [], AMBIGUOUS if answer.get("ambiguous") and several else 0
+    where = "at that line" if _at_line(target) else "of that name"
+    notes = [f"no definition {where} in the index"]
+    summary = answer.get("summary")
+    present = summary.get("present") if isinstance(summary, Mapping) else None
+    if isinstance(present, list) and present:
+        notes.append(f"defined in: {', '.join(str(ns) for ns in present)}")
+    return [], notes, NOTHING
+
+
+def _at_line(target: str) -> bool:
+    """Whether the server reads `target` as a `path:line`, which it does after it trims
+    the target and turns each backslash into a slash."""
+    return bool(AT_LINE.fullmatch(target.strip().replace("\\", "/")))
 
 
 def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[str], int]:
@@ -116,16 +157,15 @@ def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[st
     seeds = list(dict.fromkeys(str(s) for s in answer.get("seed_symbols") or []))
     # A name bound through a registration seeds the methods of the one class behind it,
     # and a `path:line` seeds the innermost definition and the one around it.
-    one = answer.get("resolved_by") == "registration" or _AT_LINE.fullmatch(target)
-    several = len(seeds) > 1 and not one
+    one = answer.get("resolved_by") == "registration" or _at_line(target)
+    several = len(_distinct(seeds)) > 1 and not one
     lines = [
         f"{e.get('path')}:{e.get('line')}  {e.get('from_symbol') or '-'}"
         + (f"  -> {e.get('to_symbol') or '-'}" if seeds != [e.get("to_symbol")] else "")
         for e in _mappings(answer.get("edges"))
     ]
-    notes = [str(answer["note"])] if answer.get("note") else []
-    if answer.get("truncated"):
-        notes.append("the list was cut short: more callers are recorded")
+    # The walk's own note names wire fields; the `-> definition` of a line says the same.
+    notes = ["the list was cut short: more callers are recorded"] if answer.get("truncated") else []
     if several:
         notes += ["ambiguous: the callers of", *(f"  {s}" for s in seeds)]
     if not lines:
@@ -136,13 +176,13 @@ def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[st
 def _outline(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[str], int]:
     lines = [
         f"{answer.get('path')}:{e.get('start_line') or 1}  {e.get('kind') or '-'}  "
-        f"{_named(e.get('qualified_name'), e.get('signature'))}"
+        f"{_named(e.get('kind'), e.get('qualified_name'), e.get('signature'))}"
         for e in _mappings(answer.get("entries"))
     ]
     if lines:
         return lines, [], 0
-    why = f": {answer['verdict']}" if answer.get("verdict") else ""
-    return [], [f"none of those declarations of that file in the index{why}"], NOTHING
+    verdict = str(answer.get("verdict") or "")
+    return [], [_NO_OUTLINE.get(verdict) or f"the outline is empty {verdict}".rstrip()], NOTHING
 
 
 _Render = Callable[[Mapping[str, Any], str], tuple[list[str], list[str], int]]
@@ -183,5 +223,6 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom lookup`; any other refusal of the server raises and exits 1."""
+    """Run `loom lookup`; a request the server refuses raises, as every command's does,
+    and exits 1, but for the `code.callers` refusal of a name no definition holds."""
     return asyncio.run(_run(args, base_url))
