@@ -33,8 +33,10 @@ requests never ages a row out of the live window. The leader deletes both tables
 hour past their last beat, but the newest instance row of each schema version. Under the
 ClickHouse authority no cell can run and no process writes a cell row. A workers child,
 which writes no instance row, runs only that cell heartbeat, pooled, in its own loop
-(`start_cell_heartbeat`, with `LOOM_CELL` set): the commands pick heartbeats by instance
-row, so none reads the child's yet.
+(`start_cell_heartbeat`), under the Postgres authority whatever `LOOM_CELL` says: the
+commands judge heartbeats by instance row, and read a child's row only for the provider
+participant id it carries (`read_carried_participants`), which counts the child as writing
+from this Postgres.
 """
 
 from __future__ import annotations
@@ -100,6 +102,11 @@ _SWEEP_CELL_ROWS = (
 _CELL_ROWS = (
     f"SELECT instance_id, cell, tenancy_mode, fingerprint FROM {CELL_TABLE} "
     "WHERE instance_id = ANY($1::text[])"
+)
+# `$2` is a time read on Postgres's clock, or null for now.
+_RECENT_FINGERPRINTS = (
+    f"SELECT fingerprint FROM {CELL_TABLE} "
+    "WHERE heartbeat_at + make_interval(secs => $1) > coalesce($2::timestamptz, clock_timestamp())"
 )
 
 # (pid, instance id, start time) of this process.
@@ -289,10 +296,14 @@ async def _cell_loop() -> None:
         await _logged_cell_beat()
 
 
-async def start_cell_heartbeat() -> asyncio.Task[None]:
+async def start_cell_heartbeat(*, required: bool) -> asyncio.Task[None]:
     """Write the workers child's first cell heartbeat, then refresh it every interval
-    in the returned task; a failed first write raises, so the child does not boot."""
-    await cell_beat()
+    in the returned task. With `required` (`LOOM_CELL` set) a failed first write raises, so
+    the child does not boot; without, it is logged as a later one is."""
+    if required:
+        await cell_beat()
+    else:
+        await _logged_cell_beat()
     return asyncio.create_task(_cell_loop(), name="loom-worker-cell-heartbeat")
 
 
@@ -301,6 +312,23 @@ async def read_cell_rows(ids: list[str], conn: Any = None) -> dict[str, dict[str
     `fingerprint`), on `conn` or else the pool."""
     rows = await (pg.fetch if conn is None else conn.fetch)(_CELL_ROWS, ids)
     return {str(r["instance_id"]): dict(r) for r in rows}
+
+
+async def read_carried_participants(
+    conn: Any, *, window_s: float, since: datetime | None = None
+) -> set[str]:
+    """The participant ids carried by the cell rows whose last beat plus `window_s`
+    reaches past `since` (a time read on Postgres's clock), or past now without one, on
+    `conn` or else the pool. A row whose process stopped beating before that, such as one a
+    restored Postgres holds from before its recovery point, carries none."""
+    rows = await (pg.fetch if conn is None else conn.fetch)(_RECENT_FINGERPRINTS, window_s, since)
+    out = set()
+    for r in rows:
+        try:
+            out.add(str(uuid.UUID(json.loads(r["fingerprint"])["participant_id"])))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue  # a row that names no participant carries none
+    return out
 
 
 async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
@@ -617,6 +645,7 @@ __all__ = [
     "live_rows",
     "live_window_s",
     "publish_config",
+    "read_carried_participants",
     "read_cell_rows",
     "read_live",
     "read_recent",

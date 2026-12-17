@@ -46,6 +46,15 @@ ONE_SQL = (
 )
 OWN_VERSION_SQL = f"SELECT max(version) AS v FROM {TABLE} WHERE participant_id = {{id:UUID}}"
 SEQUENTIAL = {"select_sequential_consistency": 1}
+# The participants not retired whose last beat plus `window` reaches past `since` (a
+# DateTime64(3) text on the server's clock) or past now, judged on the server's clock.
+_RECENT_SQL = (
+    "SELECT participant_id, host_proof, toString(heartbeat_at) AS last_beat, "
+    "heartbeat_at > now64(3) - toIntervalMillisecond({live:UInt32}) AS live "
+    f"FROM {TABLE} FINAL WHERE state != 'retired' "
+    "AND heartbeat_at + toIntervalMillisecond({window:UInt32}) "
+    "> if({since:String} = '', now64(3), toDateTime64({since:String}, 3))"
+)
 
 # Queries still running for one participant, on every node of `ch_cluster`.
 _RUNNING = (
@@ -123,6 +132,20 @@ async def participants(
         for r in rows
         if r["state"] != "retired" or not has_certificate(str(r.get("host_proof") or ""))
     ]
+
+
+async def recent(
+    ch: _CHClient, *, window_s: float, live_s: float, since: str = ""
+) -> list[dict[str, Any]]:
+    """Each participant not retired whose last beat plus `window_s` reaches past `since`
+    (a `DateTime64(3)` text on the server's clock), or past now without one: its id, its
+    `host_proof`, its last beat as text and whether that beat is younger than `live_s`."""
+    with sequential_reads():
+        rows = await ch.query_all(
+            _RECENT_SQL,
+            {"window": int(window_s * 1000), "live": int(live_s * 1000), "since": since},
+        )
+    return [dict(r) for r in rows]
 
 
 async def record_participant(

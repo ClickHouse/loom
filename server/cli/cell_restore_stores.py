@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
+from server.cli import cell_participants
 from server.cli import cell_restore_pg as local
 from server.core import cell, cell_probe, instances, leases, object_store, pg, pg_profile
 from server.settings import settings
@@ -54,6 +55,12 @@ async def stopped_and_schema(ch: Any) -> None:
         raise ValueError(
             "a cell process reports live; stop every process before restore "
             "(restored beats may be stale)"
+        )
+    # Whatever Postgres it beats into: one on another endpoint is invisible above.
+    if found := await cell_participants.writing(ch, window_s=instances.live_window_s()):
+        raise ValueError(
+            f"a process writes this ClickHouse ({cell_participants.names(found)}): stop every "
+            "process before restore"
         )
     recent = await ch.query_one(
         "SELECT count() AS n FROM loom.worker_status "

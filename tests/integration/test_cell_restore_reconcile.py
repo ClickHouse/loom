@@ -72,9 +72,11 @@ async def ch(stores, monkeypatch):
     real = ch_module.get_client()
     await real.connect()
     tag = uuid.uuid4().hex
+    # Restore refuses while a participant is live, and the integration server's processes
+    # beat into the shared table: the test reads an empty table of its own.
     aliases = {
         f"loom.{name}": f"loom.restore_reconcile_{tag}_{name}"
-        for name in ("storage_authority", "erasure_requests", "audit_log")
+        for name in ("storage_authority", "erasure_requests", "audit_log", "_provider_participants")
     }
     stack = contextlib.AsyncExitStack()
     stack.push_async_callback(real.disconnect)
