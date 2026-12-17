@@ -29,6 +29,10 @@ For a team server, set `Token` and your org and namespace, or call
 `LoomClient.FromEnvironment(org, ns, agent)` to read `LOOM_BASE_URL` and `LOOM_API_KEY`. A
 `BaseUrl` or `Token` left unset falls back to its variable.
 
+Writes carry the client's agent. A read whose `agent` defaults to every agent's rows, such
+as `SearchAsync(...)` and `CallAsync("procedure.list", ...)`, sends `"*"` unless the call
+names an `agent`.
+
 The token is trimmed with `Trim()`. A token that then holds a character outside printable
 ASCII, such as a line break inside it, is refused: the constructor throws `ArgumentException`,
 whose message names the option and holds no part of the token.

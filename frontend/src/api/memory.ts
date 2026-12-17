@@ -418,8 +418,8 @@ export async function getProvenance(id: Identity, memoryKey: string): Promise<Me
 }
 
 // Self-service copy of a memory into another namespace (memory.copy_to).
-// Non-destructive: the source stays put; the target row is re-embedded under
-// the target namespace's own embedder. Needs WRITER on the target namespace.
+// Non-destructive: the source stays put; the copy is embedded in the call, so a
+// search finds it once the call answers. Needs WRITER on the target namespace.
 export async function copyMemoryTo(
   source: Identity,
   memoryKey: string,

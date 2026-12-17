@@ -3882,16 +3882,20 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      lists the live ones. For a request that names its agent and sends `""`, those ops on
      N do not address a row under an empty user. Under `agent: "*"`, the default
      `from_agent` of `memory.copy_to`, the ops that look a key up across the namespace
-     (`memory.get`, `memory.bulk_get`, `memory.touch`, `memory.unpin` and
-     `memory.copy_to`) reach such a row on both builds: N reads the key under any user and
-     session, and N-1 does too except in `memory.bulk_get` and a `memory.touch` of several
-     keys, which read it under the empty user as sent. `procedure.fork` reads its source
+     (`memory.get`, `memory.bulk_get` and `memory.copy_to`) reach such a row on both
+     builds: N reads the key under any user and session, and N-1 does too except in
+     `memory.bulk_get`, which reads it under the empty user as sent. `memory.unpin`,
+     `memory.lock`, `memory.unlock` and `memory.touch` under `*` keep to the caller's user
+     on N, as `memory.delete` does, and do not reach it there. N-1 reaches it: it reads
+     the key under any user, and a `memory.touch` of several keys reads it under the empty
+     user as sent. Until the rollout ends an unpin, lock, unlock or touch that N-1 answers
+     under `*` still takes the newest row of any user. `procedure.fork` reads its source
      under `agent: "*"` whatever its request names, and `procedure.locate` does under
      `agent: "*"`, its default over HTTP (MCP fills the client's agent into a call that
      names none, outside the assistant toolset), so both reach such a row on both builds.
      Under an empty session alone `memory.get`, `memory.delete` and `memory.unpin` still
      reach the row, since they look the key up under any agent and session of the same
-     user, and so do `procedure.locate`, `procedure.record_run`, `procedure.evolve` and
+     user, as `memory.lock`, `memory.unlock` and `memory.touch` do under `*`, and so do `procedure.locate`, `procedure.record_run`, `procedure.evolve` and
      `procedure.revise`, which read their procedure through `memory.get`; an evolve or a
      revision writes the row it read, which stays under the empty session, and the other
      ops do not reach it. An observation stored under an empty user or session is not
@@ -5518,12 +5522,18 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      which N-1 serves as above.
 
 283. **Token subjects and role maps that N refuses** (no migration): N answers 401
-     `AUTH_INVALID` to a token whose `sub` is empty or blank or starts or ends with
-     whitespace, and to one whose `ns_roles` is present, is not null and holds no entry
-     (an empty object, or an empty, zero or false value of another type); N-1 admits
-     both. No product path mints such a token unless an operator types such a subject,
-     which `loom mint-token --subject` signs as typed on N-1, so no gate holds the
-     rollout. The refusal holds once no N-1 replica serves, and a rollback lifts it.
+     `AUTH_INVALID` to a token whose `sub` is empty or blank, starts or ends with
+     whitespace or is `-`, and to one whose `ns_roles` is present, is not null and holds
+     no entry (an empty object, or an empty, zero or false value of another type); N-1
+     admits each. N answers 403 `AUTH_INSUFFICIENT` to a trusted caller whose
+     `X-Loom-On-Behalf-Of` is `-`; N-1 acts for it. No product path mints such a token
+     unless an operator types such a subject, which `loom mint-token --subject` signs as
+     typed on N-1, so no gate holds the rollout. With auth off and no bearer, N answers 422
+     `VALIDATION_FAILED` to a `POST /v1/me/service_accounts.create` whose `subject` is
+     blank, starts or ends with whitespace, is `-`, holds a NUL or is spelled like a grant
+     principal; N-1 mints a token owned by it, which N lists and revokes for a request
+     with no bearer that names the same `subject` and `org`. Each refusal holds once no
+     N-1 replica serves, and a rollback lifts it.
 
 284. **A Slack source** (`237_slack_source_gate.sql`, no statement). N-1 knows no
      `slack` kind: its `knowledge.source.add` refuses the kind (`BAD_KIND`), and a
@@ -7894,7 +7904,13 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      sent as `'<org>/<namespace>'`, between single quotes with each quote mark,
      backslash, control character, separator and character that renders as nothing
      written as an escape, and as `(name not shown)` when the pair cannot be listed or
-     its quoted form is past the same bound; N-1 names it bare and always. N words the
+     its quoted form is past the same bound; N-1 names it bare and always. N's role gate
+     and collection gate, and N's MCP refusal of a collection to a token its own claim
+     caps, write the token's subject by the same rule; N-1 writes it as Python's `repr`
+     does, so a subject that holds a quote mark, a variation selector, a combining
+     grapheme joiner or a Hangul filler (they render as nothing and `repr` writes them as
+     themselves), or one that cannot be listed or whose quoted form is past the bound,
+     reads differently on the two builds. N words the
      refusal of a claim capped at its subject's grant `the reach of this token on …`.
      The role refusals of the operations the
      [error reference](../reference/errors.md#the-error-envelope-over-http) names
@@ -8338,14 +8354,18 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
        `moved`, which its refusal texts do not name; a reload loads N's bundle.
      - A client built from a closed enum of reasons reads `moved` once regenerated; an
        older Rust client fails to parse the restore answer that carries it.
-     - N-1 writes a move's own row once per call, when all its documents have moved; N
-       counts that row for a document only up to a minute after the document's
-       tombstone. A document moved more than a minute before its N-1 call ended reads on
-       N as deleted with no reason: a restore at the source brings it back beside its
-       copy, as on N-1. The other way round, an N-1 call tombstones a document early, and
-       the document is moved back and deleted while the call still runs: when the call's
-       row lands within a minute of that delete's tombstone, N reads the delete as
-       `moved`, and a restore at the source restores nothing. A row N-1 wrote before the
+     - N-1 writes a move's own row once per call, when all its documents have moved and
+       it has given up every claim; N counts that row for a document only up to a minute
+       after the document's tombstone. A document moved more than a minute before its
+       N-1 call ended reads on N as deleted with no reason: a restore at the source
+       brings it back beside its copy, as on N-1. So does an N restore that runs before
+       an N-1 call's row lands: reading the row again under the source's claim does not
+       close that race, since N-1 writes the row after the claim is given up. The other
+       way round, an N-1 call tombstones a document early, and the document is written
+       again at the source (moved back, or any write) and deleted while the call still
+       runs: when the call's row lands within a minute of that delete's tombstone, N
+       reads the delete as `moved`, and a restore at the source restores nothing; after
+       a move back, neither place restores the delete. A row N-1 wrote before the
        upgrade reads either way on N for good, not only while both builds serve.
 
      A rollback leaves nothing behind. `tests/unit/test_knowledge_restore.py` and
@@ -8544,14 +8564,34 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `frontend/e2e/library-all.spec.ts` check N's side; the mixed-version gate does not
      check this rule.
 
-435. **A Go module the tier moved past without building** (no migration): N's
+435. **Coverage watches live in Postgres under the Postgres authority**
+     (`loom.code_coverage_watches`, Postgres migration `091_code_coverage_watches.sql`):
+     N's `code.coverage.watch` upserts the watch's row by its key, `code.coverage.unwatch`
+     deletes it and a delivery marks it once; the `code_coverage_notify` pass reads the
+     undelivered watches by key from the key its last pass reached, and first deletes the
+     watches delivered 3 days ago and those undelivered 30 days after they were last
+     watched. A namespace's erasure deletes its watches in the Postgres step
+     `pg_cell_jobs.delete`. N's first boot runs the step
+     `queue_carried:code_coverage_watches`, which copies the live undelivered ClickHouse
+     watches made in the last 30 days and then deletes every row of the ClickHouse table.
+     N-1 watches and delivers in ClickHouse alone, where N neither reads nor writes: N is
+     the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N. Under the ClickHouse authority N watches and delivers in ClickHouse with the
+     statements N-1 runs and keeps every watch. A rollback is the full stop's restore; N-1
+     ignores the Postgres table, so a watch made on N is not delivered by N-1.
+     `tests/unit/test_code_coverage_watch.py`,
+     `tests/unit/test_coverage_watches_pg.py` and
+     `tests/integration/test_code_coverage_watches_pg.py` check the paths; the
+     mixed-version gate does not check this rule.
+
+436. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 436), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 437), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -8560,7 +8600,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 436)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 437)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -8626,7 +8666,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      deleted-since key, and `tests/unit/test_run_typescript_delta_umbrella.py` the
      TypeScript harness's deletions; the mixed-version gate does not check this rule.
 
-436. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+437. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -8641,7 +8681,7 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     435). N's fast tier stamps every live file row, and inserts it, inside the namespace's
+     436). N's fast tier stamps every live file row, and inserts it, inside the namespace's
      file-rows fence (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no
      migration), and each N move but a JVM one, which reads no row, takes and gives up that
      fence after it chose its stamp and before it reads the rows. N-1's fast tier takes no

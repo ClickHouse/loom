@@ -751,7 +751,7 @@ test("a character in the path of a refused token's file that is not printable is
     ["\u2028", "\\u2028"],
     ["\u200b", "\\u200b"],
     ["\u202e", "\\u202e"],
-    ["\u{e0001}", "\\u{e0001}"],
+    ["\u{e0001}", "\\udb40\\udc01"],
   ]) {
     const named = path.join(dir, `to${character}ken`);
     fs.writeFileSync(named, "sk-madeéup-key\n");

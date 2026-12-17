@@ -186,7 +186,10 @@ Commands fall into three kinds:
     no `--profile`, `LOOM_API_KEY`, else a bot's `LOOM_CLIENT_ID`, else the stored
     session, else `~/.loom/token`. Refused, it names the `loom login` to run for a
     session; a key or bot is to be replaced or unset, and `~/.loom/token` replaced,
-    deleted or outranked by a `loom login`. Both take `--profile` alone;
+    deleted or outranked by a `loom login`. While the default profile holds a session
+    for another server, it names no `loom login` of that profile, which would end the
+    session: it names the `loom whoami --profile` that asks it and the `loom login` that
+    signs in beside it under another profile. Both take `--profile` alone;
     `loom instructions sync` and `loom git-hook` work on local files and take neither.
   - `loom token create|list|revoke` makes, lists and revokes your own tokens for CI and
     agents, and `loom call` reaches any operation or route with the session

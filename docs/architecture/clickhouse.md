@@ -2576,7 +2576,8 @@ versions.
   the table again (`loom.knowledge_uploads`, step `queue_carried:knowledge_uploads`;
   `loom.memory_extraction_queue`, step `queue_carried:memory_extraction_queue`;
   `loom.memory_webhook_outbox` and `loom.memory_webhook_attempts`, step
-  `queue_carried:memory_webhook_outbox`). The step
+  `queue_carried:memory_webhook_outbox`; `loom.code_coverage_watches`, step
+  `queue_carried:code_coverage_watches`). The step
   `queue_carried:memory_projection_failures` submits its delete of
   `loom.memory_projection_failures` the same way, sparing the namespaces and users of an
   unfinished erasure, whose own step deletes their rows.

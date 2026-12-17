@@ -611,7 +611,7 @@ async def _check_authorized_claims(
             )
         # A namespace with no org: there is no pair to name.
         where = quoted_name(namespace)
-        raise PermissionError(f"principal {auth.subject!r} cannot access {where}")
+        raise PermissionError(f"principal {quoted_name(auth.subject)} cannot access {where}")
 
     # A caller that already read the principal's
     # grants this request (a listing over many namespaces) hands the answer
@@ -643,7 +643,7 @@ async def _check_authorized_claims(
 
 def _denied_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
     """The generic refusal's words, which say nothing of why."""
-    return f"principal {auth.subject!r} cannot access {quoted_scope(org, namespace)}"
+    return f"principal {quoted_name(auth.subject)} cannot access {quoted_scope(org, namespace)}"
 
 
 def _uncovered_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
@@ -722,7 +722,7 @@ def _claims_refusal(
         # raising the grant admits the call, where a token minted naming the namespace is
         # capped at the subject's own grant there.
         return _refusal(
-            f"principal {auth.subject!r} has {grant_role.name} on "
+            f"principal {quoted_name(auth.subject)} has {grant_role.name} on "
             f"{quoted_scope(org, namespace)} through a grant, which does not allow "
             f"{required_role.name}. {_RAISE_GRANT}",
             noted,
@@ -1536,9 +1536,9 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
 
 # Where a grant below the role is the refusal, raising it is the remedy.
 _RAISE_GRANT = "An admin of the namespace can raise the grant."
-# Each join names its role: namespace.join asks for writer unless told, which a repository
-# refuses. The dashboard offers neither beside a waiting request; namespace.join still takes
-# the join then.
+# Each join names its role, so the remedy reads the same whatever namespace.join's default.
+# The dashboard offers neither beside a waiting request; namespace.join still takes the join
+# then.
 _JOIN_READER = (
     "join it with namespace.join and role viewer, or from the dashboard's Repositories page "
     "while no request waits on it"

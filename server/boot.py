@@ -579,6 +579,12 @@ def _memory_webhook_outbox(ch: Any, unfinished: Unfinished) -> Step:
     return webhook_boot.mode_step(ch, unfinished)
 
 
+def _code_coverage_watches(ch: Any, unfinished: Unfinished) -> Step:
+    from server.code.app import watches_boot
+
+    return watches_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -621,6 +627,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:memory_projection_failures": _memory_projection_failures,
     # The undelivered events of the last 3 days, then both ClickHouse tables emptied.
     "queue_carried:memory_webhook_outbox": _memory_webhook_outbox,
+    # The undelivered watches of the last 30 days, then the ClickHouse table emptied.
+    "queue_carried:code_coverage_watches": _code_coverage_watches,
 }
 
 
