@@ -8290,6 +8290,14 @@ those tables in ClickHouse as before.
      alone and shows rows. Nothing is written, so a rollback leaves nothing behind.
      `tests/unit/test_conflict_pair_count_sql.py` checks N's count; the mixed-version gate
      does not check this rule.
+425. **`/v1/health` says the deployment's policy mode** (`GET /v1/health`; no migration):
+     N answers `policy_mode` (`off`, `shadow` or `enforce`, from `LOOM_POLICY_MODE`), and
+     N's dashboard lists its Policies page only while the mode is `shadow` or `enforce`.
+     N-1 answers no such key, and N's dashboard reads a missing key as `off`: while both
+     builds serve, a dashboard whose health read reaches N-1 leaves Policies out of the
+     admin drawer, and its address still opens it. Nothing is stored, so a rollback
+     needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

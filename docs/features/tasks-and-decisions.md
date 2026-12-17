@@ -1848,7 +1848,7 @@ that widens what agents may do also writes a `policy.widened` audit row.
 | `policy.check`     | viewer | Dry-run a call against the stored rules or against `rules` you pass.   |
 | `policy.decisions` | viewer | Read the decision ledger, filtered by `allow` / `deny`.                |
 
-The dashboard's **Policies** page (admin drawer) manages rules, dry-runs a call and reads the ledger. Settings:
+The dashboard's **Policies** page (admin drawer, listed while `LOOM_POLICY_MODE`, which `GET /v1/health` reports as `policy_mode`, is `shadow` or `enforce`) manages rules, dry-runs a call and reads the ledger. Settings:
 `LOOM_POLICY_MODE`, `LOOM_POLICY_MAX_WINDOW_SECONDS` (default 86,400), `LOOM_POLICY_CACHE_TTL_SECONDS` (default 30;
 other replicas see a rule change within it) and `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` (default 300; the age at which a
 process recounts a namespace's live rows), in [configuration: auth](../reference/configuration.md#auth).

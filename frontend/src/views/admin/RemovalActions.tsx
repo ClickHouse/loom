@@ -186,7 +186,7 @@ export function RemovalActions({
       requester: email,
       reportId: report.report_id,
     });
-    useStore.getState().navigate("admin:activity", { query: { tab: "erasures" }, namespace });
+    useStore.getState().navigate("admin:legal_holds", { query: { tab: "erasures" }, namespace });
   };
 
   // The Library's Exclude from its source…: the document rule's dry run, then the dialog with
