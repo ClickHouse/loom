@@ -431,9 +431,7 @@ def resolution_action_text(
     return json.dumps(action, sort_keys=True)
 
 
-# A declined removal request's action once a user erasure clears the decliner's reason,
-# which it holds as `reason` does: its kind alone. Both erasure steps of the reports write
-# it.
+# What a user erasure leaves of a declined removal request's action: its kind, no reason.
 DECLINED_SCRUBBED = resolution_action_text("declined", "", "")
 
 

@@ -453,4 +453,5 @@ async def test_the_census_and_the_failover_guard_count_what_the_step_changes(
     assert await steps_pg.delete_pg_reports_by_user(org, spellings) == 8
     residue = await steps_pg.pg_residue(org, "user_id", "u-1", spellings=spellings)
     assert residue["pg:loom.knowledge_reports"] == 0
-    assert await steps_pg.pg_holds_namespace(org, "b")
+    # 'a' keeps only the reports the step cleared: 'b' also holds one naming nobody.
+    assert await steps_pg.pg_holds_namespace(org, "a")

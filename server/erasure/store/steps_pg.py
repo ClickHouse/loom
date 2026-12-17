@@ -1159,8 +1159,7 @@ class _Clears(NamedTuple):
 
 # The user's name and words cleared on the reports they maintained, as the ClickHouse step's
 # `_REPORT_SCRUB` clears them, with the keys of what is left; the version stays. The words
-# hold json.dumps of their text, so '' is '""'. A declined removal request's action keeps
-# its kind, without the decliner's reason ($10, `reports.DECLINED_SCRUBBED`).
+# hold json.dumps of their text, so '' is '""'. $10 is `reports.DECLINED_SCRUBBED`.
 _CLEAR_USER_REPORTS = f"""
 UPDATE {_REPORTS} t SET
     assignee = CASE WHEN k.taken THEN '' ELSE t.assignee END,
