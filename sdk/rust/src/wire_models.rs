@@ -47762,6 +47762,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub retention_unreadable: bool,
     #[serde(default = "default_knowledge_source_inspect_output_recording_links")]
     pub recording_links: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_optout_reaction")]
+    pub optout_reaction: String,
     #[serde(default = "default_knowledge_source_inspect_output_participants")]
     pub participants: KnowledgeSourceInspectOutputParticipants,
     #[serde(default = "default_knowledge_source_inspect_output_missing_scope")]
@@ -47914,6 +47916,8 @@ pub struct KnowledgeSourceEntry {
     pub retention_unreadable: bool,
     #[serde(default = "default_knowledge_source_entry_recording_links")]
     pub recording_links: bool,
+    #[serde(default = "default_knowledge_source_entry_optout_reaction")]
+    pub optout_reaction: String,
     #[serde(default = "default_knowledge_source_entry_participants")]
     pub participants: KnowledgeSourceEntryParticipants,
     #[serde(default = "default_knowledge_source_entry_missing_scope")]
@@ -49049,6 +49053,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub channels: Vec<KnowledgeSourceChannel>,
     #[serde(default = "default_knowledge_source_update_output_notice")]
     pub notice: String,
+    #[serde(default = "default_knowledge_source_update_output_optout_reaction")]
+    pub optout_reaction: Option<String>,
     #[serde(default = "default_knowledge_source_update_output_recording_links")]
     pub recording_links: bool,
 }
@@ -49140,6 +49146,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub optout_reaction: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub recording_links: Option<Option<bool>>,
     #[serde(
         default,
@@ -49165,6 +49177,7 @@ impl KnowledgeSourceUpdateInput {
             repo: None,
             members_notified: None,
             read_again: None,
+            optout_reaction: None,
             recording_links: None,
             confirm: None,
         }
@@ -49249,6 +49262,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn read_again(mut self, read_again: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.read_again = Some(read_again.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn optout_reaction(mut self, optout_reaction: impl Into<String>) -> Self {
+        self.optout_reaction = Some(Some(optout_reaction.into()));
+        self
+    }
+    pub fn optout_reaction_null(mut self) -> Self {
+        self.optout_reaction = Some(None);
         self
     }
     pub fn recording_links(mut self, recording_links: bool) -> Self {
@@ -108053,6 +108074,9 @@ fn default_knowledge_source_inspect_output_retention_unreadable() -> bool {
 fn default_knowledge_source_inspect_output_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_optout_reaction() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_participants() -> KnowledgeSourceInspectOutputParticipants
 {
     serde_json::from_str("\"\"").expect("schema default")
@@ -108219,6 +108243,9 @@ fn default_knowledge_source_entry_retention_unreadable() -> bool {
 }
 fn default_knowledge_source_entry_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_optout_reaction() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_participants() -> KnowledgeSourceEntryParticipants {
     serde_json::from_str("\"\"").expect("schema default")
@@ -108465,6 +108492,9 @@ fn default_knowledge_source_update_output_channels() -> Vec<KnowledgeSourceChann
 }
 fn default_knowledge_source_update_output_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_optout_reaction() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")

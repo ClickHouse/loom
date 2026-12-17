@@ -5547,7 +5547,17 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      does not know: it names them in `ignored_args`, and the SDKs (`APPLIED_FIELDS`),
      the server CLI and the dashboard report them as not applied. The answer fields
      `channels`, `notice`, `backfill_days`, `participants` and `missing_scope` are
-     additive; an older dashboard ignores them.
+     additive; an older dashboard ignores them. Slack retention, exclusion rules and
+     `optout_reaction` (no migration) are written only once every live process runs both
+     this gate and `SOURCE_CONTROLS_MIGRATION`. A build that applies none of them to
+     Slack reads such a source's controls or rules as unreadable, so while it leads the
+     sync its turns of that source end `blocked` and fetch, write, mine and remove nothing.
+     A build that does not know `optout_reaction` serves an update without it: alone the
+     update is refused as naming nothing to change, beside another change the answer
+     names it in `ignored_args`, which the SDKs (`APPLIED_FIELDS`), the SDK CLI's
+     `loom sources optout-reaction` and the dashboard report as not applied. No build
+     applies a reaction an agent sent: MCP refuses the field, and an older build
+     ignores it.
 
 285. **A document's protection and a namespace's protected prefixes**
      (`loom.documents.protected_by`, `protected_at` and `protected_channel`;
@@ -7603,7 +7613,19 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_mcp_claimed_run.py` check N's answers. The mixed-version gate
      does not check this rule.
 
-392. **The mentor's code facts are the calling token's** (no migration, no stored form):
+392. **The rationale of `code.review_brief` reads no row for a narrowed request** (no
+     migration, no stored form): on N `code.review_brief` reads no decision or constraint
+     row for a request narrowed to one user or session and answers
+     `rationale.verdict: unknown` with the cause `read_scope_narrowed` where the read is
+     reached (a repository and a stored changed path); the brief's `verdict` is then never
+     `covered_no_gaps` or `nothing_to_check`, and is `unsettled` with `rationale:unknown`
+     where it would be one of the two. A process answers by its own build, so this holds
+     for every such brief once every process runs N.
+     `tests/unit/test_review_brief_rationale.py` and
+     `tests/unit/test_review_brief_runs.py` check N's side, and the mixed-version gate
+     does not check this rule.
+
+393. **The mentor's code facts are the calling token's** (no migration, no stored form):
      for a call's hint, the `mentor` section of `context.pack`, the mentor line of the
      MCP handshake and `mentor.brief`, N's mentor counts the repositories `code.repos`
      lists as readable to the calling token and the `code.*` calls made in those code

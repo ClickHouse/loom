@@ -32,16 +32,21 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     slack_sources,
+    source_controls,
     source_exclusions,
+    source_gate,
     source_probes,
     source_sync,
     source_sync_slack,
+    suppression,
 )
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.legal_holds import HeldSet, held_set_of
+from server.knowledge.domain.source_controls import Controls, decode_controls, defaults
 from server.knowledge.domain.source_links import parse_links, slack_link_addresses
+from server.knowledge.domain.source_rules import RuleSet
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
 from tests.unit.slack_fake import OTHER_TOKEN, SCOPES, TEAM, TOKEN, FakeSlack, refused
@@ -64,10 +69,39 @@ class _World(SimpleNamespace):
     titles: list[str]
     # What the sync turn reads as now: a day after the add, moved by a test.
     now: list[datetime]
+    # The source controls rows by source name, as `knowledge_source_controls` holds them.
+    controls: dict[str, dict[str, Any]]
+    # What the gate `_sync_turn` opens hands the turn: the held set and the rules.
+    held: HeldSet
+    rules: RuleSet | None
+    # The namespace's speaker suppression the gate holds; None: no entry.
+    suppressor: suppression.Suppressor | None
+    # The gate each turn ran under, in order.
+    gates: list[source_gate.Gate]
 
     def advance(self, seconds: float) -> None:
         self.now[0] += timedelta(seconds=seconds)
         self.slack.now += seconds
+
+    def set_controls(
+        self, src: KnowledgeSource, *, retention_days: int = 0, optout_reaction: str = ""
+    ) -> None:
+        self.controls[src.name] = {
+            "source_name": src.name,
+            "source_id": src.source_id,
+            "retention_days": retention_days,
+            "retention_scope": "",
+            "follow_store": 0,
+            "recording_links": 0,
+            "optout_reaction": optout_reaction,
+            "version": 1,
+        }
+
+    def controls_of(self, src: KnowledgeSource) -> Controls:
+        row = self.controls.get(src.name)
+        if row is None:
+            return defaults(src.kind, src.source_id)
+        return decode_controls(row, kind=src.kind, source_id=src.source_id).controls
 
 
 @pytest.fixture
@@ -106,15 +140,67 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
 
     fake.every_copy = _no_copies  # type: ignore[attr-defined]
 
-    async def _no_holds(org: str, namespace: str) -> HeldSet:
-        return held_set_of([])
-
     async def _no_exclusions(src: KnowledgeSource) -> tuple[()]:
         return ()
 
-    monkeypatch.setattr(source_sync_slack.legal_holds, "held_set", _no_holds)
     monkeypatch.setattr(source_exclusions, "held", _no_exclusions)
-    return _World(slack=api, store=fake, fleet=fleet, titles=titles, now=now)
+    w = _World(
+        slack=api,
+        store=fake,
+        fleet=fleet,
+        titles=titles,
+        now=now,
+        controls={},
+        held=held_set_of([]),
+        rules=None,
+        suppressor=None,
+        gates=[],
+    )
+    _governance_rows(w, monkeypatch)
+    return w
+
+
+def _governance_rows(w: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The controls rows of `w.controls` and nothing else of governance: no change,
+    governance state or rule rows, no namespace retention, the caller an admin."""
+    from server.knowledge.store import source_controls as controls_store
+    from server.knowledge.store import source_governance as gov_store
+    from server.knowledge.store import source_rules as rules_store
+
+    versions = iter(range(10, 10_000))
+
+    async def read_controls(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
+        return {n: dict(w.controls[n]) for n in names if n in w.controls}
+
+    async def nothing(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def no_states(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    async def next_version(*_: Any, **__: Any) -> int:
+        return next(versions)
+
+    async def insert_controls(rows: Any, **_: Any) -> None:
+        w.controls.update((r["source_name"], dict(r)) for r in rows)
+
+    async def no_retention(org: str, ns: str) -> tuple[int, str]:
+        return 0, ""
+
+    async def admin(org: str, ns: str) -> bool:
+        return True
+
+    for target, name, fn in [
+        (controls_store, "read_controls", read_controls),
+        (controls_store, "read_changes", nothing),
+        (controls_store, "controls_next_version", next_version),
+        (controls_store, "insert_controls", insert_controls),
+        (gov_store, "read_states", no_states),
+        (rules_store, "read_active", nothing),
+        (source_controls, "namespace_retention", no_retention),
+        (source_controls, "is_admin", admin),
+    ]:
+        monkeypatch.setattr(target, name, fn)
 
 
 def _add(**kw: Any) -> KnowledgeSourceAddInput:
@@ -718,17 +804,21 @@ def test_an_update_naming_nothing_is_refused(world: _World) -> None:
 
 
 @pytest.mark.parametrize("paused", [None, True])
-def test_members_notified_on_another_kind_is_refused_before_anything_else(
-    fake: _Store, paused: bool | None
+@pytest.mark.parametrize(
+    "option", [{"members_notified": False}, {"optout_reaction": ""}, {"optout_reaction": "x"}]
+)
+def test_a_slack_option_on_another_kind_is_refused_before_anything_else(
+    fake: _Store, paused: bool | None, option: dict[str, Any]
 ) -> None:
     fake.rows[(ORG, NS, "decks")] = KnowledgeSource(
         org=ORG, namespace=NS, name="decks", kind="gdrive", source_id="s1"
     )
-    body = KnowledgeSourceUpdateInput(
-        org=ORG, namespace=NS, name="decks", members_notified=False, paused=paused
-    )
+    body = KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="decks", paused=paused, **option)
     detail = _refusal(app.handle_knowledge_source_update(body))
-    assert detail["message"] == "members_notified and read_again: options of a slack source"
+    assert detail["code"] == "BAD_CONFIG"
+    assert detail["message"] == (
+        "members_notified, read_again and optout_reaction: options of a slack source"
+    )
 
 
 def test_a_switch_alone_probes_nothing_and_writes_the_row(world: _World) -> None:
@@ -842,7 +932,22 @@ def _turn(
     world.slack.requests.clear()
     start = time.monotonic()
     run = source_sync.Pass(budget=PassBudget(start, start + 450.0), left=left)
-    result = asyncio.run(source_sync_slack.turn(src, state, run))
+    # The gate `_sync_turn` opens for a served source: its controls, held set and rules.
+    gate = source_gate.Gate(
+        src=src,
+        controls=world.controls_of(src),
+        held=world.held,
+        now=world.now[0],
+        kept_before={},
+        known={},
+        rules=world.rules,
+        suppressor=world.suppressor
+        if world.suppressor is not None
+        else suppression.Suppressor.of(src.org, []),
+    )
+    world.gates.append(gate)
+    with source_gate.bound(gate):
+        result = asyncio.run(source_sync_slack.turn(src, state, run))
     # The turn's state as `_record_turn` keeps it: its own keys and the file waits.
     detail = json.loads(state.get("detail") or "{}") | result.kind_state
     detail["file_waits"] = result.waits
