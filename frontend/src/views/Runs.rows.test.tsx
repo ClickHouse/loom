@@ -209,6 +209,24 @@ describe("Runs rows", () => {
     expect(await wrote("unknown")).toHaveTextContent(/^3$/);
   });
 
+  // Fails when an open run reads as having relied on nothing, or its lists count in its
+  // session's sums: its close names what it relied on and counts what it wrote.
+  it("draws no figure for an open run and leaves it out of its session's sums", async () => {
+    listRunsPage.mockResolvedValue({
+      runs: [
+        run("r-1", "open", "s-1", { status: "active", memories_used: ["x"], memories_written: ["y"] }),
+        run("r-2", "closed", "s-1", { memories_used: ["a", "b"], memories_written: ["w"] }),
+      ],
+      total: 2,
+      paged: true,
+    });
+    render(<Runs />);
+    const row = (await screen.findByRole("button", { name: "open" })).closest("tr") as HTMLElement;
+    expect(within(row).getAllByRole("cell")[4]).toHaveTextContent(/—$/);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Group by session" }));
+    expect(await screen.findByText(/^2 runs · 2 relied on · 1 written/)).toBeInTheDocument();
+  });
+
   it("put each session under its own heading when grouped", async () => {
     listRunsPage.mockResolvedValue({
       runs: [run("r-1", "first", "s-1"), run("r-2", "second", "s-2"), run("r-3", "third", "s-1")],

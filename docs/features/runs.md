@@ -2141,7 +2141,9 @@ again, and a close sent twice credits nothing the second time.
 A run the server closed, which `metadata.closed_by` names (the
 [idle sweep](#a-run-its-client-never-completes), an [MCP session's](#mcp-sessions) end
 or idle close), judged nothing, so its client's close replaces it and says how the run
-ended. Two closes that race can each credit a memory neither found reported.
+ended. Two closes that both read the run active (two client closes, or a client's close
+and the server's) both apply as the first: each credits what it reports, and the row that
+lands last keeps its status, `confidence` and `memories_used`.
 
 ## A run its client never completes
 

@@ -202,8 +202,7 @@ function StatusBadge({ run }: { run: Pick<RunRow, "status" | "metadata" | "grade
 }
 
 /** Who closed the run when Loom did (`metadata.closed_by`: `idle`, `mcp_idle`,
- *  `mcp_session_end`); "" for a close its client sent, which the Python SDK's ambient run
- *  marks `sdk_close`. */
+ *  `mcp_session_end`); "" for a close its client sent, whatever else it stores. */
 function closedBy(m: Record<string, unknown> | undefined): string {
   const by = m?.closed_by;
   return typeof by === "string" && Object.hasOwn(CLOSED_BY, by) ? by : "";
@@ -354,8 +353,11 @@ function bySession(rows: RunRow[]): SessionGroup[] {
       map.set(key, g);
     }
     g.runs.push(r);
-    g.used += (r.memories_used ?? []).length;
-    g.written += (r.memories_written ?? []).length;
+    // An open run's lists are written at its close: the sums count closed runs.
+    if (r.status !== "active") {
+      g.used += (r.memories_used ?? []).length;
+      g.written += (r.memories_written ?? []).length;
+    }
     if (r.started_at > g.latest) g.latest = r.started_at;
   }
   // In the page's own order (the server's sort): the session of its first run leads.
@@ -506,7 +508,18 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
       { label: <StatusBadge run={r} /> },
       { label: <GradeBadge run={r} /> },
       { label: displayAgent(r.agent) },
-      { label: <span className={NUMERIC}>{(r.memories_used ?? []).length}</span> },
+      {
+        label: (
+          <span className={NUMERIC}>
+            {/* The run's close names what it relied on: an open run's list would read 0. */}
+            {r.status === "active" ? (
+              <TipTarget tip="Named when the run closes">—</TipTarget>
+            ) : (
+              (r.memories_used ?? []).length
+            )}
+          </span>
+        ),
+      },
       { label: <WroteCell run={r} className={NUMERIC} /> },
       { label: <span className={NUMERIC}>{fmtDuration(r.duration_ms)}</span> },
       { label: <ListTime time={r.started_at} quiet className="text-text-muted" /> },
@@ -1621,34 +1634,28 @@ export function Runs() {
         <div className="space-y-3">
           {/* Whether the run wrote anything is run.get's live read, where the list row holds
               what its close counted. */}
-          {liveRow &&
-            liveRow.status !== "active" &&
-            hasNoMemoryActivity(liveRow) &&
-            metaBool(liveRow.metadata, "implicit") && (
-              <Alert
-                state="neutral"
-                size="small"
-                text={`This run was inferred from a connection: the agent named nothing it relied on and wrote nothing under it, and ${
-                  INFERRED_CLOSE[closedBy(liveRow.metadata)]
-                } rather than the agent completing it.${
-                  closedBy(liveRow.metadata) ? " Its status is not a reported outcome." : ""
-                }`}
-              />
-            )}
-          {liveRow &&
-            liveRow.status !== "active" &&
-            reportedNoMemory(liveRow) &&
-            !metaBool(liveRow.metadata, "implicit") && (
-              <Alert
-                state="neutral"
-                size="small"
-                text={`This run reported no memory activity: the agent started it and ${
-                  closedBy(liveRow.metadata)
-                    ? "never completed it"
-                    : `completed it${liveRow.duration_ms > 0 ? ` ${fmtDuration(liveRow.duration_ms)} later` : ""}`
-                }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
-              />
-            )}
+          {liveRow && hasNoMemoryActivity(liveRow) && metaBool(liveRow.metadata, "implicit") && (
+            <Alert
+              state="neutral"
+              size="small"
+              text={`This run was inferred from a connection: the agent named nothing it relied on and wrote nothing under it, and ${
+                INFERRED_CLOSE[closedBy(liveRow.metadata)]
+              } rather than the agent completing it.${
+                closedBy(liveRow.metadata) ? " Its status is not a reported outcome." : ""
+              }`}
+            />
+          )}
+          {liveRow && reportedNoMemory(liveRow) && !metaBool(liveRow.metadata, "implicit") && (
+            <Alert
+              state="neutral"
+              size="small"
+              text={`This run reported no memory activity: the agent started it and ${
+                closedBy(liveRow.metadata)
+                  ? "never completed it"
+                  : `completed it${liveRow.duration_ms > 0 ? ` ${fmtDuration(liveRow.duration_ms)} later` : ""}`
+              }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
+            />
+          )}
           {open && detailLoading && <Loading layout="inline" label={DETAILS_LOADING} />}
           {/* The run's story comes first: what it was asked, how it ended and whether that held
               up, the memory it relied on and wrote, and what it cost. What it did on the way

@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal, get_args
 
 from server.core import org_registry
 from server.core.ch import get_client, sequential_reads
@@ -104,8 +104,10 @@ RETAIN = "retain"
 # `mcp_session_end`). Only the server writes it: its client's close replaces a run closed
 # with it, and a later close adds to a run closed without it (`_complete`).
 CLOSED_BY = "closed_by"
+# Why the server closes an MCP session's run; that close's `closed_by` is `mcp_<reason>`.
+SessionCloseReason = Literal["idle", "session_end"]
 # The `closed_by` values the server writes. Any other stored value marks a client's close.
-SERVER_CLOSES = frozenset({"idle", "mcp_idle", "mcp_session_end"})
+SERVER_CLOSES = frozenset({"idle", *(f"mcp_{r}" for r in get_args(SessionCloseReason))})
 
 # One idle-sweep pass: how many runs each of its two legs closes at most, how many at
 # once, and how long the pass starts new closes for (the worker's deadline is twice this).
@@ -447,7 +449,7 @@ async def run_sessions(org: str, run_id: str) -> list[runs_store.RunSession]:
     return await runs_store.run_sessions(get_client(), org, run_id)
 
 
-async def close_session_run(org: str, run_id: str, *, reason: str) -> bool:
+async def close_session_run(org: str, run_id: str, *, reason: SessionCloseReason) -> bool:
     """Complete every active row of an implicit session run; False when none is."""
     closed = False
     for row in await active_session_runs(org, run_id):
@@ -569,10 +571,12 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
 
 
 async def _complete_session_run(
-    row: RunLedgerRow, *, reason: str, idle_seconds: int | None = None
+    row: RunLedgerRow, *, reason: SessionCloseReason, idle_seconds: int | None = None
 ) -> bool:
     """Complete one row of a session run while it is active (and, for the sweep,
-    still idle), judging nothing, so racing closes only repeat the completion."""
+    still idle), judging nothing, so two such closes only repeat the completion. A
+    client's close that also read the run active applies too, and whichever row lands
+    last keeps its status, confidence and memories_used."""
     ch = get_client()
     org, namespace, run_id = str(row["org"]), str(row["namespace"]), str(row["run_id"])
     with sequential_reads():

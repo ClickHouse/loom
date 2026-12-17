@@ -1781,6 +1781,26 @@ def test_a_later_close_tags_its_reflection_with_the_status_the_run_keeps(env, mo
     assert "status:completed" in tagged[0] and "status:failed" not in tagged[0]
 
 
+def test_a_later_close_keeps_each_version_with_its_key() -> None:
+    """Fails when a close that adds a key with a version to a run whose stored keys have
+    none moves that version onto a stored key, or when either side's versions are lost."""
+    from server.tasks.app import run as h
+
+    def credit(keys: list[str], versions: list[int]) -> Any:
+        return h._UsageCredit(used_keys=keys, id_rows=[], used_versions=versions)
+
+    held = ["a", "b"]
+    assert h._with_held({"used_versions": []}, held, credit(["c"], [9])) == (
+        ["a", "b", "c"],
+        [0, 0, 9],
+    )
+    assert h._with_held({"used_versions": [7, 8]}, held, credit(["c"], [])) == (
+        ["a", "b", "c"],
+        [7, 8, 0],
+    )
+    assert h._with_held({"used_versions": []}, held, credit(["c"], [])) == (["a", "b", "c"], [])
+
+
 def test_a_later_close_applies_no_retain_the_first_applied(env, monkeypatch) -> None:
     """Fails when a close after the client's applies the mode the first close applied
     again, which compounds a demotion, or the deployment's default when it names none; a
@@ -1869,8 +1889,8 @@ def test_a_clients_close_after_the_servers_applies_the_default_retain(env, monke
 
 
 def test_a_closed_by_the_server_never_writes_is_a_clients_close(env) -> None:
-    """Fails when a `closed_by` a client stored (an SDK once sent `sdk_close`) makes its
-    run take another close as its first: the stored close stands."""
+    """Fails when a `closed_by` a client stored, such as `sdk_close`, makes its run take
+    another close as its first: the stored close stands."""
     fake, events, h = env
     fake.one.append(
         _run_row(
