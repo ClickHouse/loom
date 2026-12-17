@@ -578,7 +578,9 @@ replica from Postgres too, and waits for its confirm only past that cap or when 
 score it
 ([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). Each
 waits up to `LOOM_PG_PROJECTION_WAIT_MS` (default 2000 ms) and answers 503
-`PROJECTION_BEHIND` past it. Only the reads record `loom.pg.search_wait_ms`: a write's wait
+`PROJECTION_BEHIND` past it; a `memory.set` or `memory.bulk_set` that must measure another
+writer's unpublished revision within its reach waits up to `LOOM_PG_ADMISSION_DEADLINE_MS`
+instead. Only the reads record `loom.pg.search_wait_ms`: a write's wait
 that runs out shows only in `loom.request.errors`.
 
 | Objective                                   | Target                                                                                                            | Signal                                                                                                                               |

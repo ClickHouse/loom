@@ -45,6 +45,7 @@ from server.memory.app.auto_resolution import (
     retired_entry,
 )
 from server.memory.app.conflicts import _writer_scope
+from server.memory.domain import fact_scope
 from server.memory.domain.conflicts import values_differ
 from server.memory.domain.memory_types import judged_alone
 
@@ -320,10 +321,11 @@ async def link_value_updates(
         behind = await row_standing.behind(org, namespace, planned, ch=ch, known=rows)
 
         def _refused(row: Any) -> bool:
-            # Revised since it was judged: the peer read can trail the head, and a revision
-            # can commit before the write reads it again.
+            # Revised or rescoped since it was judged: the peer read can trail the head, and
+            # a revision can commit before the write reads it again.
             moved = memory_repo.stored_value_text(row) != by_older[str(row.memory_id)].older_value
-            return moved or refuses_cross_key_retirement(row)
+            scoped = fact_scope.scope_key(row.tags, row.session_id) != fact_scope.EVERYWHERE_KEY
+            return moved or scoped or refuses_cross_key_retirement(row)
 
         tracker = RetirementTracker(_refused, behind=behind)
         try:

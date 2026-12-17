@@ -682,7 +682,8 @@ does not answer the inserts, or no lane runs. Searches, and revisions (`memory.u
 `memory.update_by_id`) of searchable rows, in namespaces that owe rows answer 503
 `PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`, and so do `memory.set` and
 `memory.bulk_set` to a namespace that owes more than `LOOM_PG_ADMISSION_GAP_ROWS`
-revisions; other writes keep committing.
+revisions, or past `LOOM_PG_ADMISSION_DEADLINE_MS` when another writer's unpublished
+revision is within a write's reach; other writes keep committing.
 
 First step: ClickHouse's health and its errors for `loom.memory` inserts, then `GET
 /v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse

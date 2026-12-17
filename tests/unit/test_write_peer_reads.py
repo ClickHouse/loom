@@ -120,6 +120,7 @@ _PORTO = '"User moved to Porto"'
         (_EARLIER, _PORTO, _PORTO, False),  # revised before the peer read
         (_PORTO, _EARLIER, _EARLIER, True),  # judged on the head, not ClickHouse's copy
         (_PORTO, _EARLIER, _PORTO, False),  # revised between the read and the write
+        (_PORTO, _EARLIER, "scoped", False),  # rescoped between the read and the write
     ],
 )
 async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_it(
@@ -144,9 +145,9 @@ async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_i
             memory_id=ids[0],
             namespace="ns",
             memory_type="semantic",
-            value=json.loads(stored_at_write),
+            value=json.loads(_EARLIER if stored_at_write == "scoped" else stored_at_write),
             pinned=0,
-            tags=[],
+            tags=["scope:session"] if stored_at_write == "scoped" else [],
             status="active",
             superseded_by="",
         )

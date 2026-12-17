@@ -147,7 +147,13 @@ async def test_link_value_updates_writes_supersession_on_the_older_row(
         from types import SimpleNamespace
 
         row = SimpleNamespace(
-            memory_id=ids[0], value_text=OLD, conflict_with=[], status="active", pinned=False
+            memory_id=ids[0],
+            value_text=OLD,
+            tags=[],
+            session_id="-",
+            conflict_with=[],
+            status="active",
+            pinned=False,
         )
         assert not _kw["skip"](row)
         writes.append((ids, update(row)))
@@ -290,6 +296,7 @@ async def test_a_value_update_leaves_an_older_row_rewritten_as_a_definition(monk
     reread = SimpleNamespace(
         memory_id="p1",
         value_text=old,
+        tags=[],
         status="active",
         pinned=False,
         lock_mode="",
