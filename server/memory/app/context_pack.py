@@ -259,7 +259,12 @@ async def _advisory_mentor(
     if not wanted("mentor") or request_narrowed():
         return
     profile = await _mentor_svc.mentor_profile(input.org, input.namespace, input.agent or "-")
-    body, shown = _mentor_svc.pack_section(profile)
+    # The section's budget, as `_PackState.put` reads it: a hint the budget has no room
+    # for is left out whole, so `shown` names the hints the pack's section holds.
+    budget = _section_budget(
+        input, "mentor", _DEFAULT_SECTION_TOKENS[input.mode].get("mentor", 300)
+    )
+    body, shown = _mentor_svc.pack_section(profile, cap=min(_mentor_svc.PACK_CHARS, budget))
     if body and profile is not None:
         put(
             "mentor",

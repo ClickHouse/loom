@@ -626,13 +626,6 @@ def pack_section(
     return body[:cap], [h.code for h in hints[: len(items)]]
 
 
-def render_pack_section(
-    profile: MentorProfile | None, *, cap: int = PACK_CHARS, max_hints: int = PACK_MAX_HINTS
-) -> str:
-    """The body of `pack_section`."""
-    return pack_section(profile, cap=cap, max_hints=max_hints)[0]
-
-
 def top_hint_line(org: str, namespace: str, agent: str) -> str:
     """One line for the MCP handshake when the profile is already cached
     (never a read on `initialize`); "" otherwise."""
@@ -762,7 +755,6 @@ __all__ = [
     "named_for_caller",
     "named_keys",
     "pack_section",
-    "render_pack_section",
     "reset_cache",
     "session_key_for",
     "top_hint_line",

@@ -110,7 +110,7 @@ def _call_hint() -> tuple[str, str] | None:
 
 def _pack_and_line() -> tuple[str, str]:
     p = m.cached_profile("o", "ns", "a")
-    return m.render_pack_section(p), m.top_hint_line("o", "ns", "a")
+    return m.pack_section(p)[0], m.top_hint_line("o", "ns", "a")
 
 
 def test_a_hint_shown_in_five_sessions_and_followed_in_none_is_muted_where_it_is_delivered(
@@ -259,4 +259,36 @@ def test_the_pack_does_not_report_a_hint_the_character_cap_cut() -> None:
     whole, _ = m.pack_section(profile)
     body, shown = m.pack_section(profile, cap=len(whole) - 1)
     assert shown == ["b", "c"] and "d: text of d" not in body
-    assert m.render_pack_section(profile, cap=len(whole) - 1) == body
+
+
+def test_the_pack_reports_as_shown_the_hints_the_callers_mentor_budget_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller's mentor budget below the renderer's cap: a hint the budget has no room
+    for leaves the section whole, and the meta names the hints the final section holds."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app import context_pack
+
+    texts = {"a": "x" * 150, "b": "y" * 150, "c": "z" * 50}
+    profile = dataclasses.replace(
+        _four_hints(muted=()),
+        hints=tuple(
+            mentor_rules.Hint(code=c, severity="info", text=t, ops=()) for c, t in texts.items()
+        ),
+    )
+
+    async def _read(*_identity: str, **_k: Any) -> mentor_rules.MentorProfile:
+        return profile
+
+    monkeypatch.setattr(m, "mentor_profile", _read)
+    asked = ContextPackInput(
+        org="o", namespace="ns", agent="a", section_token_budgets={"mentor": 80}
+    )
+    st = context_pack._PackState(asked, {})
+    asyncio.run(context_pack._advisory_mentor(asked, lambda _name: True, st.put))
+    section, meta = st.sections["mentor"], st.section_meta["mentor"]
+    # The three hints need more than the 320 characters the budget gives the section.
+    assert len(m.pack_section(profile)[0]) > meta["tokens_budget"] * 4 == 320
+    assert [c for c in texts if f"{c}: {texts[c]}" in section] == ["a"]
+    assert meta["shown"] == ["a"] and meta["codes"] == ["a", "b", "c"]
+    assert not meta["truncated"] and section.endswith("mentor.brief has the evidence")
