@@ -56,7 +56,9 @@ run_complete = Operation(
     input_model=RunCompleteInput,
     output_model=RunCompleteOutput,
     handler=handle_run_complete,
-    # Re-completing appends usage events again; callers complete once.
+    # A close after the client's credits only the memories no close reported, but two
+    # closes that both read the run active both apply, and the last row to land keeps
+    # its status, confidence and memories_used.
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,

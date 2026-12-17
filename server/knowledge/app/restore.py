@@ -156,6 +156,7 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
             return _answer(doc, restored=False, reason="revision_mismatch")
         if doc.superseded_at < naive_utc_now() - RESTORE_WINDOW:
             return _answer(doc, restored=False, reason="expired")
+        # Read again under the claim; here it spares a moved document the rules and the claim.
         if (moved_to := await _moved_to(doc)) is not None:
             return _answer(doc, restored=False, reason="moved", moved_to=moved_to)
         # An agent's restore of a protected document (a tombstone keeps its protection);
@@ -257,6 +258,10 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
             raise PreconditionFailedError(
                 "the document changed while it was restored; call knowledge.restore again"
             )
+        # A move writes its row under this claim, right after its tombstone: a restore that
+        # read the tombstone before that row lands finds it here.
+        if (moved_to := await _moved_to(doc)) is not None:
+            return _answer(doc, restored=False, reason="moved", moved_to=moved_to)
         # A delete's retirement of the chunks still to land would retire them again after
         # this restore brought them back.
         if await documents_repo.publication_may_land(org, ns, uri):
