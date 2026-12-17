@@ -67,7 +67,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
-import { formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
+import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { ApiError } from "../../lib/errors";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
@@ -219,7 +219,7 @@ function MeetingsTrigger({ probe }: { probe: MeetingsProbe | null }) {
       <span className="inline-flex items-center gap-1.5">
         <Icon name="chat" size="sm" aria-hidden="true" />
         {QUEUE_TABS.meetings_chat}
-        {count > 0 && <span className="tabular-nums">{count}</span>}
+        {count > 0 && <span className="tabular-nums">{fmtInt(count)}</span>}
       </span>
     </Tabs.Trigger>
   );
@@ -227,10 +227,12 @@ function MeetingsTrigger({ probe }: { probe: MeetingsProbe | null }) {
   return probe && count > 0 ? <Tip content={queueTip(probe)}>{trigger}</Tip> : trigger;
 }
 
-/** A tab's waiting count, as the sidebar's badge read it on the same load; none when it is
- *  unknown or 0. */
-function Waiting({ n }: { n: number | null | undefined }) {
-  return n ? <span className="tabular-nums">{n.toLocaleString()}</span> : null;
+/** A tab's waiting count, from the sidebar badge's latest answer; none when it is unknown or
+ *  0. Proposals has none: for a writer, and in the caller's own namespace, its tab opens on
+ *  the proposals that wait for the caller's review, fewer than the badge counts. */
+function Waiting({ of }: { of: "conflicts" | "skillDrafts" | "documentDrafts" }) {
+  const n = useStore((s) => s.adminBadges?.[of]);
+  return n ? <span className="tabular-nums">{fmtInt(n)}</span> : null;
 }
 
 function isQueueTab(v: string | null): v is QueueTab {
@@ -295,9 +297,6 @@ export function ReviewQueue() {
   // showing the one it had meanwhile.
   const [meetingsReviews, setMeetingsReviews] = useState(0);
   const showUpstream = (probedUpstream?.scope === scopeKey && probedUpstream.shown) || upstreamAsked;
-  // The counts the sidebar's badge sums, shown on their tabs; the sidebar clears them on a
-  // namespace switch and counts again after a decision.
-  const badges = useStore((s) => s.adminBadges);
   // The duplicate lists are ADMIN; the tab is there whether or not a pair waits, since its
   // repairs run over the whole namespace. Shown to every role: one below admin sees what it
   // needs there, and nothing is read for it, so the page is always tabbed.
@@ -597,7 +596,7 @@ export function ReviewQueue() {
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
           <TabTrigger value="conflicts" icon="warning">
             {QUEUE_TABS.conflicts}
-            <Waiting n={badges?.conflicts} />
+            <Waiting of="conflicts" />
           </TabTrigger>
           <MeetingsTrigger probe={meetings} />
           {hasLearnings && (
@@ -617,15 +616,14 @@ export function ReviewQueue() {
           )}
           <TabTrigger value="proposals" icon="question">
             {QUEUE_TABS.proposals}
-            <Waiting n={badges?.proposals} />
           </TabTrigger>
           <TabTrigger value="skills" icon="puzzle-piece">
             {QUEUE_TABS.skills}
-            <Waiting n={badges?.skillDrafts} />
+            <Waiting of="skillDrafts" />
           </TabTrigger>
           <TabTrigger value="document_drafts" icon="document">
             {QUEUE_TABS.document_drafts}
-            <Waiting n={badges?.documentDrafts} />
+            <Waiting of="documentDrafts" />
           </TabTrigger>
           <TabTrigger value="duplicates" icon="copy">
             {QUEUE_TABS.duplicates}

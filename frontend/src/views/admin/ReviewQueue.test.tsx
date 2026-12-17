@@ -806,8 +806,9 @@ describe("ReviewQueue", () => {
     ).toBeInTheDocument();
   });
 
-  // Fails when a tab where items wait does not say how many, or a count of 0 or one not
-  // known shows a number.
+  // Fails when a tab where items wait does not say how many, a count of 0 or one not known
+  // shows a number, or Proposals shows the badge's count of every proposal: for a writer, and
+  // in the caller's own namespace, its tab opens on fewer.
   it("shows the counts the sidebar's badge read on their tabs", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     seed("ns-a", "admin");
@@ -820,7 +821,7 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     const text = (name: RegExp) => screen.getByRole("tab", { name }).textContent;
     await waitFor(() => expect(text(/Conflicts/)).toBe("Conflicts1,234"), WAIT);
-    expect(text(/Proposals/)).toBe("Proposals3");
+    expect(text(/Proposals/)).toBe("Proposals");
     expect(text(/Skills/)).toBe("Skills");
     expect(text(/Document drafts/)).toBe("Document drafts2");
     act(() => useStore.setState({ adminBadges: null }));
