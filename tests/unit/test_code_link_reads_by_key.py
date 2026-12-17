@@ -221,6 +221,40 @@ async def test_the_heads_read_stays_inside_the_read_scope() -> None:
     assert ["scope_sid" in p for _, p in recorded.reads] == [False, False, True]
 
 
+async def test_the_heads_read_by_key_stays_inside_the_read_scope() -> None:
+    """Three served heads under one (namespace, key), of one user in two sessions and of
+    a second user: under `own_user` the read by key answers the first user's two, under
+    `own_session` that session's one, and over the whole namespace all three. The user
+    and the session a scope binds join the sort-key columns the read narrows by."""
+    rows = (
+        _memory("k", ID["a"], 1, user="u1", session="s1"),
+        _memory("k", ID["b"], 1, user="u1", session="s2"),
+        _memory("k", ID["c"], 1, user="u2", session="s1"),
+    )
+    ch = _memory_ch(*rows)
+    own_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+
+    async def held(scope: ReadFilters) -> list[tuple[str, str]]:
+        heads = await code_links.served_heads("o", [("n", "k")], scope=scope, ch=ch)
+        assert all(h["value"] == '"text of k"' for h in heads)
+        return sorted((h["user_id"], h["session_id"]) for h in heads)
+
+    assert await held(WHOLE_NAMESPACE) == [("u1", "s1"), ("u1", "s2"), ("u2", "s1")]
+    assert await held(own_user) == [("u1", "s1"), ("u1", "s2")]
+    assert await held(own_session) == [("u1", "s1")]
+
+    recorded = _Statements()
+    for scope in (WHOLE_NAMESPACE, own_user, own_session):
+        await code_links.served_heads("o", [("n", "k")], scope=scope, ch=recorded)
+    setup = [clickhouse_local.ddl("memory"), rows[0]]
+    assert [_primary_keys(setup, sql, params) for sql, params in recorded.reads] == [
+        ["org", "namespace", "memory_key"],
+        ["org", "namespace", "user_id", "memory_key"],
+        ["org", "namespace", "user_id", "session_id", "memory_key"],
+    ]
+
+
 async def test_no_memory_named_reads_nothing() -> None:
     class _CH:
         async def query_all(self, sql: str, params: object = None) -> list:

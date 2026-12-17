@@ -112,6 +112,22 @@ the workers leader or a keyring command (never a replica's first boot, which wou
 mistyped secret); a process whose root does not match it reports
 `keyring_root_mismatch`, and the keyring commands and `loom mint-token` refuse there.
 
+**Outbound requests.** A server-side sender that Loom's own code builds sends its credential
+and its body only to the address it was given. Of the senders that hold either, only the shared
+provider and source clients (`server/clients/_http.py`) follow a redirect, and only one
+whose target has the scheme, host and port of the request it answers. Such a redirect is
+followed with the request's headers: a 307 or a 308 keeps the method and the body, and a
+POST answered a 301, a 302 or a 303 is sent again as a GET without the body. One read asks
+the address a redirect names: a transcript's download link that
+answers a redirect to another of the store's hosts is read there once, without the token.
+Any other address that answers a redirect to another scheme, host or port fails as any
+status that is no success does; where it is a setting or a repository entry's remote,
+configure the address it redirects to. The rule does not
+cover the download of pinned model files, which holds no credential and checks each file by
+hash, or the senders inside libraries, such as the database driver, the cloud credential
+refresh and the object store. `tests/unit/test_server_senders_follow_no_redirect.py` reads
+the server, the extractor and the source worker for a sender that asks otherwise.
+
 **Model calls behind the gateway.** While the gateway is required
 (`LOOM_INFERENCE_GATEWAY_REQUIRED`, a token exchange, or the workload token sent as the
 bearer), model calls and the memory
@@ -123,9 +139,10 @@ token endpoint or a rerank endpoint elsewhere, or the Gemini embedder (`gateway_
 and with a `builtin:cohere` code-search or knowledge-search default
 (`_check_rerank_defaults_behind_the_gateway`).
 Model calls go through their own client, `server/clients/_http.py::get_model_client`,
-whose request hook (`_on_request`) refuses every other host on every hop, redirects
-included; GitHub and an issuer's discovery document use the other client, which has no
-such hook. The rerank and classify senders, on their own clients, check each URL. Every
+whose request hook (`_on_request`) checks every request the client sends and refuses
+every other host, and a redirect to another host is never followed; GitHub and an issuer's
+discovery document use the other client, which has no such hook. The rerank and classify
+senders, on their own clients, check each URL. Every
 check reads the host as httpx sends it (`url_host`: httpx's parser, an IDN as punycode),
 so a URL with several `@` or a backslash cannot pass the check for one host and be sent to
 another. `namespace.register` refuses a `classify_endpoint` that is not https at the

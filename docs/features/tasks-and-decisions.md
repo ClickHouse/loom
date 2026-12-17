@@ -765,8 +765,9 @@ A meeting or Slack decision that no person confirmed at its current content is a
 check, not a decision to follow. Every text an agent reads prints it with a label before
 its text: each `context.pack` section that lists memories (decisions, memories, the
 startup recall, the memory stack and other namespaces' pins) and its evidence,
-`loom_search`'s hit lines, `loom search` on the command line, `memory.for_file`'s lines
-(what the coding plugins' pre-edit recall prints) and the passages `memory.ask` reads.
+`loom_search`'s hit lines, `loom memory-search` on the command line, `memory.for_file`'s
+lines (what the coding plugins' pre-edit recall prints) and the passages `memory.ask`
+reads.
 
 ```text
 - [eng/store by=worker:knowledge-source-sync date=2026-11-03 speaker=Ana%20Ruiz at=14:20Z offset=2/0:05 link=https://zoom.us/rec/share/x] (unconfirmed meeting) pick a store → decided: ClickHouse

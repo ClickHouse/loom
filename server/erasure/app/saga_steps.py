@@ -257,24 +257,41 @@ async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
     or a repository's documents options record them as a setter; the anchor reconcile
     then parses the documents still live again, so another writer's anchors and marks
     come back from the text, and observes the pages built from the user's documents,
-    which find them gone. The rows deleted, not those rewritten."""
+    which find them gone. The pages whose rests_on edges go are queued to settle their
+    decision marks (a decision whose only writer was the user holds no row now) before
+    the deletes, since a retried step finds no link row naming them, and again after:
+    an item served while the deletes run reads an edge they then delete. The rows
+    deleted, not those rewritten."""
     from server.knowledge.app import anchor_reconcile
 
-    deleted, documents = await living_steps.delete_by_user(
-        org, await folded_spellings(org, user_id)
+    spellings = await folded_spellings(org, user_id)
+    resting = await living_steps.resting_pages_by_user(org, spellings)
+    await anchor_reconcile.focus(org, documents=sorted(resting), live_only=True, settle=True)
+    deleted, documents = await living_steps.delete_by_user(org, spellings)
+    await anchor_reconcile.focus(
+        org, documents=sorted(documents | resting), live_only=True, settle=True
     )
-    await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
     return deleted
 
 
 async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
-    """The namespace's parse records, anchors, marks, anchor rules and links, and the
-    links naming its documents; the anchor reconcile then observes the pages of other
-    namespaces built from them, which find them gone."""
+    """The namespace's parse records, anchors, marks, anchor rules and links, the links
+    naming its documents or resting on its decisions, and its decisions' addresses in
+    other namespaces' decision marks; the anchor reconcile then observes the pages of
+    other namespaces built from them, which find them gone. The pages resting on its
+    decisions are queued first to settle their decision marks, then scrubbed, before
+    the deletes: once the scrub and the deletes land, no row names them, and a retried
+    step would find none. They are queued again after, with the pages whose edges were
+    scrubbed: an item served while the writes run reads an edge they then change."""
     from server.knowledge.app import anchor_reconcile
 
+    resting = await living_steps.resting_pages_by_namespace(org, namespace)
+    await anchor_reconcile.focus(org, documents=sorted(resting), live_only=True, settle=True)
+    await living_steps.scrub_namespace_addresses(org, resting, namespace)
     deleted, scrubbed = await living_steps.delete_by_namespace(org, namespace)
-    await anchor_reconcile.focus(org, documents=sorted(scrubbed), live_only=True)
+    await anchor_reconcile.focus(
+        org, documents=sorted(scrubbed | resting), live_only=True, settle=True
+    )
     return deleted
 
 
@@ -1227,10 +1244,13 @@ async def _step_drop_transfers_of_session(org: str, namespace: str, session_id: 
 
 # The steps of a session erasure over (org, namespace, session id), in saga order. The
 # names are those the namespace and user scopes use for the same tables, so a census row
-# has one owner name in every scope. A session's raw turns are only in ClickHouse, under
-# either authority; the Postgres authority's own step deletes its thread head, first, and
-# waits out the head's publications, so `conversations.tombstone` finds every row they land.
+# has one owner name in every scope. A session's raw turns are ClickHouse's under either
+# authority, but for its deferred extraction requests, which under the Postgres authority
+# are jobs. That authority's own steps come first: the jobs' fences them, so no run of the
+# session's requests writes after it, and the thread head's waits out the head's
+# publications, so `conversations.tombstone` finds every row they land.
 SESSION_STEPS: tuple[SessionStep, ...] = (
+    ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_session),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_session),
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),

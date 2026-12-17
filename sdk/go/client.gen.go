@@ -3491,6 +3491,12 @@ type MemorySearchTraceLogOutput = wire.MemorySearchTraceLogOutput
 // MemorySearchTraceOutput is the response from memory.search_trace.
 type MemorySearchTraceOutput = wire.MemorySearchTraceOutput
 
+// MemorySetAsideInput is the request to memory.set_aside.
+type MemorySetAsideInput = wire.MemorySetAsideInput
+
+// MemorySetAsideOutput is the response from memory.set_aside.
+type MemorySetAsideOutput = wire.MemorySetAsideOutput
+
 // MemorySetFromMessagesInput is the request to memory.set_from_messages.
 type MemorySetFromMessagesInput = wire.MemorySetFromMessagesInput
 
@@ -4913,6 +4919,9 @@ type SessionTurn = wire.SessionTurn
 // SetAside is a model used by Loom operations.
 type SetAside = wire.SetAside
 
+// SetAsideRow is a model used by Loom operations.
+type SetAsideRow = wire.SetAsideRow
+
 // SettledNote is a model used by Loom operations.
 type SettledNote = wire.SettledNote
 
@@ -5128,6 +5137,9 @@ type StewardshipReviewRow = wire.StewardshipReviewRow
 
 // StillHeld is a model used by Loom operations.
 type StillHeld = wire.StillHeld
+
+// StoreCheck is a model used by Loom operations.
+type StoreCheck = wire.StoreCheck
 
 // StoredFindingCode is a model used by Loom operations.
 type StoredFindingCode = wire.StoredFindingCode
@@ -10904,6 +10916,23 @@ func (s MemoryService) Set(ctx context.Context, in MemorySetInput) (*MemorySetOu
 	return callOperation[MemorySetOutput](s.client, ctx, "memory.set", in)
 }
 
+// SetAside calls memory.set_aside.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) SetAside(ctx context.Context, memoryKey string, opts ...Option[MemorySetAsideInput]) (*MemorySetAsideOutput, error) {
+	in := applyOptions(opts)
+	in.MemoryKey = memoryKey
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemorySetAsideOutput](s.client, ctx, "memory.set_aside", in)
+}
+
 // SetFromMessages calls memory.set_from_messages.
 func (s MemoryService) SetFromMessages(ctx context.Context, in MemorySetFromMessagesInput) (*MemorySetFromMessagesOutput, error) {
 	if in.Agent == "" {
@@ -13787,6 +13816,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.search_trace":                    {idempotent: true, readOnly: true},
 	"memory.search_trace_log":                {idempotent: true, readOnly: true},
 	"memory.set":                             {idempotent: true, readOnly: false},
+	"memory.set_aside":                       {idempotent: true, readOnly: false},
 	"memory.set_from_messages":               {idempotent: false, readOnly: false},
 	"memory.stack":                           {idempotent: true, readOnly: true},
 	"memory.statuses":                        {idempotent: true, readOnly: true},

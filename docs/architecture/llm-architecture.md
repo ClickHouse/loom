@@ -629,7 +629,8 @@ gateway.
   someone else's, and a job leaves that work for 30 seconds, no attempt spent.
 - **Only to the gateway.** The identity headers go only to a host
   `LOOM_INFERENCE_GATEWAY_HOSTS` lists, so setting them requires it. The model client's request
-  hook (`server/clients/_http.py`) drops them from any other request, a redirect hop included:
+  hook (`server/clients/_http.py`) drops them from any other request, a redirect within the
+  same origin included:
   an operator's reranker, a namespace's classifier, Cohere or a provider elsewhere never learns
   whom a call is for. The reranker and classifier post through the model client too.
 - **One identity refused.** An answer from a gateway host that
@@ -646,7 +647,8 @@ gateway.
   `MODEL_CALL_REFUSED` with the gateway's `gateway_status` and `gateway_code`, and
   `ModelCallDeferred` for one under `wait`, answered 503 `MODEL_CALL_DEFERRED` with the
   gateway's `Retry-After`. A request's call asked to wait two seconds or less waits it out once
-  and the shared model client sends it again before it is deferred, including after a redirect.
+  and the shared model client sends it again before it is deferred, including after a redirect
+  within the same origin.
   Neither answer is retried further or handed to the fallback model, `/v1/health` reads
   nothing from either, and the org's switch is untouched. Both are `customer.HOLDS`, so a job
   preserves the work without spending an attempt. A `code.search` whose listwise pick is

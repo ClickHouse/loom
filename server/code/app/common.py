@@ -334,6 +334,13 @@ async def seeding_each(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
     return held
 
 
+# The details a build's own publication writes on the `git_head` row: the finish's
+# `seeded`/`bootstrap` (`bootstrap.finish_first_index`), and the empty detail a head
+# written before details were recorded carries. A head under an open phase with any
+# other detail was moved by a writer that reconciled nothing — it is no publication.
+_BUILD_HEAD_DETAILS = frozenset({"seeded", "bootstrap", ""})
+
+
 async def _publication(
     pairs: list[tuple[str, str]],
 ) -> tuple[list[tuple[str, str]], dict[tuple[str, str], tuple[str, int]]]:
@@ -365,9 +372,21 @@ async def _publication(
     if open_ or store_pairs:
         read = list(dict.fromkeys([*open_, *store_pairs]))
         states = await CodeRepo().state_versions(read, ["git_head"])
+    # A head row under an open phase is a publication only when a build published it:
+    # the allowlist below names every detail a build's own publication writes (plus the
+    # legacy empty detail). Every other writer moves the watermark without reconciling
+    # the copied rows — `code.reindex (was …)` (admin), `watermark reset` (ingest_pass's
+    # non-ancestor reset), `base <sha>` (pass_stream's advance), `backfill`
+    # (code_backfill) — and none of them may make the branch readable mid-seed. Only a
+    # namespace that holds a head needs its detail read.
+    with_head = [pair for pair in open_ if states.get(pair, {}).get("git_head", ("", 0))[0]]
+    details: dict[tuple[str, str], dict[str, str]] = {}
+    if with_head:
+        details = await CodeRepo().state_details(with_head, ["git_head"])
     held: set[tuple[str, str]] = set()
     for pair in open_:
-        if not states.get(pair, {}).get("git_head", ("", 0))[0]:
+        head = states.get(pair, {}).get("git_head", ("", 0))[0]
+        if not head or details.get(pair, {}).get("git_head", "") not in _BUILD_HEAD_DETAILS:
             held.add(pair)
     for pair in store_pairs:
         if not states.get(pair, {}).get("git_head", ("", 0))[0]:

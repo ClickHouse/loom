@@ -1227,6 +1227,134 @@ async def test_pg_revive_past_the_write_deadline_is_refused_before_its_update(
     assert all(not sql.startswith("UPDATE") for sql in sent), "no revive UPDATE after the deadline"
 
 
+async def test_pg_control_state_dispatches_no_write_a_pool_checkout_ran_past(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline is checked again at dispatch, after the pool checkout: a revive, a
+    compare-and-set and a delete that started their call with the deadline live, and whose
+    checkout overran it, send no UPDATE. The existing tests expire the clock before the
+    checkout starts (the entry check refuses); this one expires it DURING the checkout of
+    the UPDATE, which only a dispatch-time check sees. A normal checkout sends each
+    statement once: the dispatch check is a clock read, never a round trip."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.core import pg, write_deadline
+    from server.core.errors import RequestDeadlineError
+    from server.core.pg_control_state import PgControlState
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(write_deadline, "DEADLINE_S", 600.0)
+    sent: list[str] = []
+    slow = {"at": 0, "ms": 50.0}
+    checkouts = {"n": 0}
+
+    class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            sent.append(sql)
+            if sql.startswith("SELECT"):
+                return [
+                    {
+                        "key": "f:k",
+                        "rev": 4,
+                        "gen": "old-gen",
+                        "by": "x",
+                        "body": dict(cs.TOMBSTONE_BODY),
+                    }
+                ]  # the read-back finds a tombstone: the revive is next
+            return []  # the INSERT lands nowhere; an UPDATE answers no row
+
+    @asynccontextmanager
+    async def connection() -> Any:
+        checkouts["n"] += 1
+        if checkouts["n"] == slow["at"]:
+            clock.advance(slow["ms"] / 1000)  # the checkout itself overruns the deadline
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "connection", connection)
+    state = PgControlState()
+
+    def fresh_deadline() -> None:
+        write_deadline._deadline.set(None)
+        write_deadline.start()
+        clock.advance(600.0 - 0.001)  # 1 ms left; the slow checkout spends 50 ms of it
+
+    # The revive: the create's INSERT and the tombstone read check out in time, the
+    # revive's own checkout overruns — the UPDATE must never dispatch.
+    fresh_deadline()
+    checkouts["n"] = 0
+    slow["at"] = 3
+    with pytest.raises(RequestDeadlineError):
+        await state.create("f:k", {"n": 1})
+    assert [s.split()[0] for s in sent] == ["INSERT", "SELECT"], "the revive UPDATE was sent"
+
+    # The compare-and-set and the delete are single UPDATEs: their one checkout overruns.
+    for call in (
+        lambda: state.cas("f:k", 1, "g1", {"n": 1}),
+        lambda: state.delete_if("f:k", 1, "g1"),
+    ):
+        fresh_deadline()
+        checkouts["n"] = 0
+        slow["at"] = 1
+        sent.clear()
+        with pytest.raises(RequestDeadlineError):
+            await call()
+        assert sent == [], "the UPDATE was sent past a checkout that overran the deadline"
+
+    # The normal path: no overrun, one round trip per statement (the check is a clock read).
+    fresh_deadline()
+    slow["at"] = 0
+    sent.clear()
+    assert await state.cas("f:k", 1, "g1", {"n": 1}) is False
+    assert sum(s.startswith("UPDATE") for s in sent) == 1, "the dispatch check cost a round trip"
+
+
+async def test_a_mutate_lease_fence_that_moves_during_checkout_refuses_at_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`mutate`'s `before_write` fence also runs at dispatch, composed with the backend's
+    deadline fence: a lease that moved during the write's pool checkout (after the entry
+    check passed) still refuses the write — the fence is not only the caller's pre-call check."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.core.pg_control_state import PgControlState
+
+    sent: list[str] = []
+    checkouts = {"n": 0}
+    lost = {"moved": False}
+
+    class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            sent.append(sql)
+            if sql.startswith("UPDATE") or sql.startswith("INSERT"):
+                pytest.fail("the write dispatched after the lease moved")
+            return []  # the read: no row
+
+    @asynccontextmanager
+    async def connection() -> Any:
+        checkouts["n"] += 1
+        if checkouts["n"] > 1:
+            # the entry moved while this call waited for a connection, after its entry check
+            lost["moved"] = True
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "connection", connection)
+
+    def fence() -> None:
+        if lost["moved"]:
+            raise RuntimeError("the entry lease moved")
+
+    async def decide(cur: Any) -> cs.Change[None]:
+        return cs.write({"n": 1}, None)
+
+    with pytest.raises(RuntimeError, match="lease moved"):
+        await cs.mutate(PgControlState(), "f:k", decide, before_write=fence)
+    assert all(s.startswith("SELECT") for s in sent), "only the read reached the driver"
+
+
 async def test_pg_control_state_cas_and_delete_are_refused_past_the_write_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -121,7 +121,7 @@ async def _closing_pg(work: Awaitable[int]) -> int:
 
 async def _precopy(ch: Any, args: argparse.Namespace) -> int:
     from server.cli import authority_mover as mover
-    from server.core import authority_copy
+    from server.core import authority_copy, control_state
 
     mover.check_settings()
     ch_authority = await mover.ch_record(ch)
@@ -132,6 +132,9 @@ async def _precopy(ch: Any, args: argparse.Namespace) -> int:
     )
     await mover.check_live_builds(ch)
     estimate = await mover.check_capacity(ch, args.pg_capacity_gb)
+    # The only move surface in this build is this pass: it refuses while a seed build is
+    # mid-copy, so no pre-copy takes rows whose document the switch would start without.
+    await mover.check_pending_seeds(control_state.control_state(ch))
     try:
         await mover.check_ingestions_drained(ch)
     except mover.Refused as e:

@@ -36,6 +36,15 @@ class _Repo:
         self.reads.append("all_state_many")
         return {(o, n): self._of(n) for o, n in pairs}
 
+    async def state_details(
+        self, pairs: list[tuple[str, str]], keys: list[str]
+    ) -> dict[Any, dict[str, str]]:
+        self.reads.append("state_details")
+        return {
+            (o, n): {k: str(self._of(n)[k].get("detail", "")) for k in keys if k in self._of(n)}
+            for o, n in pairs
+        }
+
     async def state_versions(
         self, pairs: list[tuple[str, str]], keys: list[str]
     ) -> dict[Any, dict[str, tuple[str, int]]]:
@@ -115,6 +124,41 @@ async def test_a_namespace_with_no_rows_to_hold_back_is_not_seeding(
     assert not await common.seeding("o", "code-feat")
 
 
+@pytest.mark.parametrize(
+    ("detail", "held_back"),
+    [
+        ("", False),
+        ("code.reindex (was aaaaaaaaaaaa)", True),
+        ("seeded", False),
+        ("bootstrap", False),
+        ("watermark reset", True),
+        ("base abc123def456", True),
+        ("backfill", True),
+    ],
+    ids=[
+        "earlier_head",
+        "manual_watermark",
+        "published",
+        "bootstrap",
+        "non_ancestor_reset",
+        "pass_stream_base",
+        "backfill",
+    ],
+)
+async def test_a_manual_watermark_under_an_open_phase_is_no_publication(
+    monkeypatch: pytest.MonkeyPatch, detail: str, held_back: bool
+) -> None:
+    """The review round's manual watermark: `code.reindex` wrote the watermark mid-HEAL and the phase
+    stayed HEAL, yet the head row made `seeding` answer false — the manual watermark
+    published unreconciled rows. A head under an open phase is a publication only when
+    a build wrote it; the operator's `code.reindex` detail keeps the branch seeding."""
+    _world(
+        monkeypatch,
+        {"seed_doc": {"value": "heal"}, "git_head": {"value": "a" * 40, "detail": detail}},
+    )
+    assert await common.seeding("o", "code-feat") is held_back
+
+
 async def test_a_read_of_a_seeding_namespace_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     with pytest.raises(BackendUnavailableError):
@@ -130,6 +174,40 @@ async def test_every_namespace_of_a_fan_out_is_checked(monkeypatch: pytest.Monke
     with pytest.raises(BackendUnavailableError, match="code-feat"):
         await gates.refuse_unpublished(_op("code.search"), inp)
     assert repo.reads == ["state_versions"]  # one statement for the whole fan-out
+
+
+@pytest.mark.parametrize(
+    "detail", ["watermark reset", "base abc123def456", "backfill", "code.reindex (was b)"]
+)
+async def test_a_head_moved_by_a_non_build_writer_is_refused_by_the_gate(
+    monkeypatch: pytest.MonkeyPatch, detail: str
+) -> None:
+    """The gate and `seeding` answer with one predicate: a head a non-build writer moved
+    under an open phase — the ingest pass's non-ancestor reset, the pass stream's base
+    advance, a backfill, the operator's reindex — is no publication, so the read op is
+    refused while the seed holds copied rows."""
+    _world(
+        monkeypatch,
+        {"seed_doc": {"value": "heal"}, "git_head": {"value": "a" * 40, "detail": detail}},
+    )
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
+        await gates.refuse_unpublished(_op(), _input())
+
+
+async def test_a_real_finish_over_a_manual_head_publishes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The allowlist's other side: the manual move holds the branch back while the seed
+    is open, and the finish that reconciles the copied rows publishes over it — the
+    document leaves the open phases and the same head reads as published."""
+    _world(
+        monkeypatch,
+        {
+            "seed_doc": {"value": "done"},
+            "git_head": {"value": "a" * 40, "detail": "code.reindex (was bbbbbbbbbbbb)"},
+        },
+    )
+    assert not await common.seeding("o", "code-feat"), (
+        "a done document is no open phase: the head stands, whatever detail wrote it"
+    )
 
 
 async def test_the_status_ops_and_writes_still_answer(monkeypatch: pytest.MonkeyPatch) -> None:

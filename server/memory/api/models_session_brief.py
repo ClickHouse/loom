@@ -35,7 +35,7 @@ from server.operations.base import MCP_HIDDEN
 
 MAX_EVENTS = 4000
 # Each prefix is one primary-key range of the list's read.
-KEY_PREFIXES_MAX = 4
+KEY_PREFIXES_MAX = 4  # not a setting: the wire contract
 _KEY_OR_EMPTY = r"^$|" + STORED_KEY_PATTERN
 
 Trigger = Literal["precompact", "session_end", "stop", "manual", "model"]

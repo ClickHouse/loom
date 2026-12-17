@@ -57,8 +57,10 @@ that extracts more facts than the room left is refused after the model call and 
 attempt, as any failed replay does.
 
 A write that retires the heads it replaces counts them against the ones it adds: a
-consolidation of k memories into one and a move without a redirect add none, and are admitted
-whatever the org holds, so an org over its limit can always get back under it.
+consolidation of k memories into one, a move without a redirect and a
+[repository file's document](../features/code-index/repositories.md#markdown-files-as-documents)
+that replaces the one under its repository's former id add none, and are admitted whatever
+the org holds, so an org over its limit can always get back under it.
 
 ## Usage
 
@@ -114,8 +116,14 @@ org, as its commits do: an org not counted is admitted and its hint dropped.
 Commits of one org in flight together each see the committed sum, so the org can pass its
 limit by the new heads of those commits, each at most its batch. Before its first count an
 org is not checked at all. A write that retires heads after it (a consolidation, a move
-without a redirect) is admitted at the limit; one cut off before its retirement leaves the
-org one head higher until it is resent.
+without a redirect, a repository file's document that replaces the one under its
+repository's former id) is admitted at the limit; one cut off before its retirement leaves
+the org one head higher until it is resent, or for a repository file until the ingest pass
+compares again. A repository file whose former document that retirement kept (a legal hold
+placed since the pass read the holds, holds that could not be read, a document at another
+revision) leaves the org one document higher until a pass can retire the document: the
+same pass tries once more after its writes, and after it the first pass that compares
+again, which for a held document is the first after its hold is released.
 
 ## Self-service sign-up
 

@@ -207,6 +207,31 @@ class CodeRepoBase:
         )
         return {str(r["state_key"]): str(r["state_value"] or "") for r in rows}
 
+    async def state_details(
+        self, pairs: list[tuple[str, str]], keys: list[str]
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        """For each (org, namespace) of `pairs`, the `keys` rows' details, one statement;
+        a key with no row is left out. The detail names who wrote the row — a build's
+        publication (`seeded`/`bootstrap`) or an operator's `code.reindex` — so a reader
+        can tell a published head from a manual watermark moved mid-seed."""
+        if not pairs:
+            return {}
+        rows = await self._ch.query_all(
+            """
+            SELECT org, namespace, state_key, detail
+            FROM loom.code_index_state FINAL
+            WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
+              AND state_key IN {keys:Array(String)}
+            """,
+            {"pairs": [(str(o), str(n)) for o, n in pairs], "keys": keys},
+        )
+        out: dict[tuple[str, str], dict[str, str]] = {(str(o), str(n)): {} for o, n in pairs}
+        for r in rows:
+            out.setdefault((str(r["org"]), str(r["namespace"])), {})[str(r["state_key"])] = str(
+                r["detail"] or ""
+            )
+        return out
+
     async def state_versions(
         self, pairs: list[tuple[str, str]], keys: list[str]
     ) -> dict[tuple[str, str], dict[str, tuple[str, int]]]:

@@ -1060,19 +1060,21 @@ async def _probe_vector_state(client: CHClient) -> None:
 
 
 def condition_cache_unsafe(oldest_version: str) -> bool:
-    """Before 26.8 (ClickHouse #112086) a vector-search read with a WHERE clause
-    could record granules as non-matching, and a later SELECT with the same
-    condition silently returned fewer rows. True when the oldest replica is
-    older than that, so Loom's sessions turn the cache off whatever any
-    profile says."""
+    """The query condition cache can record granules as non-matching, so a later
+    SELECT with the same condition silently returns fewer rows:
+    - before 26.8, after a vector-search read with a WHERE clause (ClickHouse #112086);
+    - before 26.12, after a statement with a JOIN, or with a filter above LIMIT or
+      LIMIT BY on a join side (ClickHouse #121946).
+    True when the oldest replica is older than 26.12, so every Loom connection
+    turns the cache off whatever any profile says."""
     from server.core.schema.preflight import version_key
 
-    return version_key(oldest_version)[:2] < (26, 8)
+    return version_key(oldest_version)[:2] < (26, 12)
 
 
 async def _turn_off_unsafe_condition_cache(client: AsyncClient) -> None:
-    """Run every Loom session with the query condition cache off when any
-    replica predates its vector-read fix (`condition_cache_unsafe`), or when the
+    """Run every Loom connection with the query condition cache off when any
+    replica predates the fixes `condition_cache_unsafe` names, or when the
     replicas cannot be asked. Each new connection asks, so a reconnect keeps
     the setting."""
     from server.core.schema.preflight import CLUSTER_DOESNT_EXIST, replica_versions_sql, version_key
@@ -1096,7 +1098,7 @@ async def _turn_off_unsafe_condition_cache(client: AsyncClient) -> None:
         return
     if condition_cache_unsafe(oldest):
         client.set_client_setting("use_query_condition_cache", 0)
-        log.info("ClickHouse %s: sessions run with use_query_condition_cache = 0", oldest)
+        log.info("ClickHouse %s: connections run with use_query_condition_cache = 0", oldest)
 
 
 _STORED_KINDS = "('MATERIALIZED', 'ALIAS', 'EPHEMERAL')"  # as rmt_carry reads the lists

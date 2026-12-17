@@ -4271,6 +4271,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::RequirementRecordOutput>, crate::CallFailure> {
         self.call("requirement.record", &request, options)
     }
+    /// Call `memory.set_aside`.
+    pub fn memory_set_aside(
+        &self,
+        request: crate::MemorySetAsideInput,
+    ) -> Result<crate::MemorySetAsideOutput, crate::Error> {
+        self.memory_set_aside_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.set_aside` with per-request options and metadata.
+    pub fn memory_set_aside_with_options(
+        &self,
+        request: crate::MemorySetAsideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemorySetAsideOutput>, crate::CallFailure> {
+        self.call("memory.set_aside", &request, options)
+    }
     /// Call `memory.demonstrate`.
     pub fn memory_demonstrate(
         &self,

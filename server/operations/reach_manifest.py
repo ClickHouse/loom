@@ -1254,6 +1254,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "memory.set_aside": ("sdk_method",),
     "memory.set_from_messages": (
         "sdk_method",
         "sdk_example",

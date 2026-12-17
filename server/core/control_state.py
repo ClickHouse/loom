@@ -53,13 +53,13 @@ answer and any other error is raised.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import random
 import secrets
 import time
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -438,10 +438,12 @@ class KeeperControlState:
         return await self.read(key) is None
 
 
-@contextlib.contextmanager
+@contextmanager
 def _send_fence(check: Callable[[], None] | None) -> Iterator[None]:
-    """Re-check `check` at the Postgres backend's dispatch, after its pool checkout and
-    before the statement is sent; the ClickHouse client checks its own attempts."""
+    """`check` (a mutate `before_write`, None for a caller with no fence) also runs at
+    dispatch, once the connection is out of the pool: a lease that moved during a pool
+    checkout or a tombstone read still refuses the write. `pg.send_check` composes it
+    with any check already armed (the backend's own deadline fence): both decide."""
     if check is None:
         yield
         return
@@ -516,14 +518,13 @@ async def mutate[T](
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
             before_write()
-        if cur is None:
-            with _send_fence(before_write):
+        with _send_fence(before_write):
+            if cur is None:
                 written = await state.create(key, body)
-            if written is not False:
-                return Done(change.result, written)
-            landed, rev = False, 0
-        else:
-            with _send_fence(before_write):
+                if written is not False:
+                    return Done(change.result, written)
+                landed, rev = False, 0
+            else:
                 landed, rev = await state.cas(key, cur.rev, cur.gen, body), cur.rev + 1
         if landed:
             return Done(change.result, rev)

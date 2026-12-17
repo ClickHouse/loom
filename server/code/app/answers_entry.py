@@ -198,7 +198,7 @@ _SCOPE_ARGS = ("path_prefix", "path_globs", "exclude_globs", "langs", "pattern",
 # that resolved no calibration row must not be served an entry a calibrated
 # row wrote. Cosines live in [0, 1], so the negative sentinel cannot collide.
 _THRESHOLD_ARGS = ("abstain_threshold", "noise_floor", "confident_similarity")
-_UNRESOLVED_THRESHOLD = -1.0
+_UNRESOLVED_THRESHOLD = -1.0  # not a setting: a sentinel stored in cache keys, never a threshold
 
 
 def _threshold_arg(search_kwargs: dict[str, Any], name: str) -> float:

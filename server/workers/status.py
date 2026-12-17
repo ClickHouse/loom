@@ -135,8 +135,23 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "decision_cascade": frozenset(
         {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
     ),
+    "doc_decision_links": frozenset(
+        {
+            "links_checked",
+            "marks_opened",
+            "marks_updated",
+            "parts_closed",
+            "namespaces",
+            "namespaces_skipped_quiet",
+            "namespaces_behind",
+            "oldest_unchecked_s",
+            "targets_failing",
+            "low_water_age_s",
+        }
+    ),
     "knowledge_document_purge": frozenset({"purged", "deferred", "left", "records_cleared"}),
     "discussion_turn_backfill": frozenset({"turn", "marker", "section", "pending"}),
+    "knowledge_store_check": frozenset({"checked", "missing", "failed"}),
     "knowledge_source_governance": frozenset(
         {
             "released",

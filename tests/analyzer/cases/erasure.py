@@ -407,6 +407,7 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
             functools.partial(memory.delete_ingestions_by_user, ORG, "alice"),
             functools.partial(memory.delete_documents_by_user, ORG, "alice"),
             functools.partial(living.scrub_document_people, ORG, ["alice"]),
+            functools.partial(living.resting_pages_by_user, ORG, ["alice"]),
             functools.partial(living.delete_by_user, ORG, ["alice"]),
             functools.partial(living.delete_drafts_by_user, ORG, ["alice"]),
             functools.partial(turns.delete_by_user, ORG, ["alice"]),
@@ -420,6 +421,7 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
             functools.partial(memory.delete_blob_uploads_by_namespace, ORG, scope),
             functools.partial(memory.delete_ingestions_by_namespace, ORG, scope),
             functools.partial(memory.delete_documents_by_namespace, ORG, scope),
+            functools.partial(living.resting_pages_by_namespace, ORG, scope),
             functools.partial(living.delete_by_namespace, ORG, scope),
             functools.partial(living.delete_drafts_by_namespace, ORG, scope),
             functools.partial(turns.delete_by_namespace, ORG, scope),
@@ -427,6 +429,65 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
     for step in steps:
         with contextlib.suppress(Exception):
             await step(ch=ch)
+
+
+_ERASED_ADDRESS = "n/decision:0123456789abcdef"
+
+
+def _decision_scrub_rows():
+    """A resting page whose decision row names an erased address, so the scrub's
+    rewrite renders; each rewrite's count finds the row, then none left."""
+    from server.knowledge.domain import marks
+
+    change = marks.PartChange(
+        key=_ERASED_ADDRESS,
+        kind="decision",
+        channel="frontmatter",
+        declared="",
+        state="revised",
+        change_kind="",
+        commit="",
+        author="",
+        place=None,
+        was=None,
+    )
+    row = {
+        "namespace": "n3",
+        "source_uri": "doc://r",
+        "mark_id": _ID,
+        "parts": marks.encode_parts([marks._new_part(change, datetime(2026, 1, 1))]),
+    }
+    counts: dict[str, int] = {}
+
+    def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "AS mark_id, parts FROM loom.document_" in sql:
+            return [row]
+        if "SELECT DISTINCT namespace, source_uri FROM" in sql:
+            return [{"namespace": "n3", "source_uri": "doc://r"}]
+        if "count()" in sql:
+            counts[sql] = counts.get(sql, 0) + 1
+            return [{"n": counts[sql] % 2}]
+        return []
+
+    return rows
+
+
+async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A namespace erasure's decision scrub (the pages resting on its decisions, the
+    pages its decisions' addresses name, the decision rows of those pages and their
+    rewrites) and its unfiltered deletes and link target scrub, a repair's resting pages
+    and its scrub of named addresses, and a user erasure's resting pages before its
+    census."""
+    from server.erasure.store import steps_living_documents as living
+
+    pages = await living.resting_pages_by_namespace(ORG, ["n", "n2"], ch=ch)
+    with contextlib.suppress(Exception):
+        await living.scrub_namespace_addresses(ORG, pages, ["n", "n2"], ch=ch)
+        await living.delete_by_namespace(ORG, ["n", "n2"], ch=ch)
+    cut = datetime(2026, 1, 1)
+    await living.resting_pages_by_namespace(ORG, ["n", "n2"], before=cut, ch=ch)
+    await living.scrub_decision_addresses(ORG, [("n3", "doc://r")], [_ERASED_ADDRESS], ch=ch)
+    await living.resting_pages_by_user(ORG, ["alice"], before=cut, ch=ch)
 
 
 async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -601,6 +662,13 @@ def cases() -> list[Case]:
                 "mode": ("exclude", "outside", "include"),
             },
             rows=_held_rows,
+        ),
+        Case(
+            "erasure.decision_scrub",
+            "server.erasure.store.steps_living_documents",
+            _decision_scrub,
+            {},
+            rows=_decision_scrub_rows(),
         ),
         Case(
             "erasure.hold_waits",

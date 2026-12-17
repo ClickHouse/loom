@@ -120,6 +120,92 @@ class _Repo:
         return {k: held[k] for k in keys if k in held}
 
 
+async def test_a_calibration_whose_generation_moved_during_the_probes_persists_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The review round's moved generation: the probes sampled the copied rows during HEAL and the build
+    finished during `_probe`. The published check passed (the namespace is published
+    NOW), the handler stored the thresholds and set calibration_source, and the
+    transport then dropped the answer on the moved generation — the worker persisted
+    what the request could not keep. The persist pins the generation the probes were
+    sampled at, in the worker too."""
+    from types import SimpleNamespace
+
+    from server.code.app.admin import calibrate_namespace
+    from server.code.app.index import seed_state
+    from server.code.domain.calibration_probes import Probes
+    from server.core.errors import BackendUnavailableError
+    from server.memory.app import embedder_calibration as ec_mod
+
+    docs: list[Any] = [
+        SimpleNamespace(body={"phase": "heal", "epoch": "e1"}, rev=3),  # sampled at
+        SimpleNamespace(body={"phase": "done", "epoch": "e1"}, rev=4),  # finished during
+    ]
+    reads: list[int] = []
+    persisted: list[Any] = []
+    sources: list[tuple[str, str, str]] = []
+
+    async def reading_read(org: str, ns: str) -> Any:
+        doc = docs[min(len(reads), len(docs) - 1)]
+        reads.append(1)
+        return doc
+
+    async def probes(org: str, ns: str) -> Any:
+        out = Probes()
+        out.positives = [("q", "p")] * 6
+        out.distractors = [("q", "d")] * 21  # over MIN_NAMESPACE_PROBES: the fixed corpus waits
+        return out
+
+    async def probe(_probes: Any) -> Any:
+        return SimpleNamespace(
+            noise_floor=0.1,
+            abstain_threshold=0.2,
+            rerank_skip_above=0.3,
+            distractor_p90=0.05,
+            question_fact_p75=0.5,
+            embedder_model="m",
+        )
+
+    async def persisting(org: str, ns: str, c: Any) -> None:
+        persisted.append(c)
+
+    class _Repo:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return "stamp"
+
+        async def set_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            sources.append((org, ns, value))
+
+    async def published(org: str, namespaces: Any) -> None:
+        return None
+
+    import server.code.app.admin as admin_mod
+    import server.code.app.common as common_mod
+
+    monkeypatch.setattr(seed_state, "read", reading_read)
+    monkeypatch.setattr(admin_mod, "_namespace_probes", probes)
+    monkeypatch.setattr(admin_mod, "_probe", probe)
+    monkeypatch.setattr(admin_mod, "CodeRepo", lambda: _Repo())
+    monkeypatch.setattr(common_mod, "require_published", published)
+    monkeypatch.setattr(ec_mod, "persist_namespace_calibration", persisting)
+
+    with pytest.raises(BackendUnavailableError, match="code-a"):
+        await calibrate_namespace("o", "code-a")
+    assert persisted == [] and sources == [], (
+        "thresholds sampled off rows a finished build replaced are not persisted, "
+        "and the calibration source is not recorded either"
+    )
+
+    # the same call on a generation that never moved persists as before
+    reads.clear()
+    docs[:] = [SimpleNamespace(body={"phase": "done", "epoch": "e1"}, rev=4)]
+    out = await calibrate_namespace("o", "code-a")
+    assert len(persisted) == 1, "a calibration over a stable generation persists"
+    assert out.probe_source == "namespace" and sources == [("o", "code-a", "namespace")]
+
+
 class _Embedder:
     model_name = SERVED
 

@@ -3320,6 +3320,14 @@ class MemoryOps:
         """`memory.set`."""
         return cast("_ops.MemorySetOutput", await self._agent.call("memory.set", body, **options))
 
+    async def set_aside(
+        self, body: _ops.MemorySetAsideBody | None = None, /, **options: Any
+    ) -> _ops.MemorySetAsideOutput:
+        """`memory.set_aside`."""
+        return cast(
+            "_ops.MemorySetAsideOutput", await self._agent.call("memory.set_aside", body, **options)
+        )
+
     async def set_from_messages(
         self, body: _ops.MemorySetFromMessagesBody | None = None, /, **options: Any
     ) -> _ops.MemorySetFromMessagesOutput:

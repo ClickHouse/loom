@@ -21,6 +21,7 @@ from server.code.store.index import CodeRepo
 from server.core.error_summary import error_summary
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.identity.app.policy_gate import gate_row
+from server.identity.app.request_scope import request_narrowed
 from server.knowledge.app import code_drafts, document_rules
 from server.knowledge.app import drafts as drafts_app
 from server.knowledge.app.code_drafts import CodeDraftState
@@ -37,6 +38,13 @@ async def handle_code_draft_targets(input: CodeDraftTargetsInput) -> CodeDraftTa
         raise NotFoundError(f"No repository {written_ref(input.repo)} here, or you can't read it.")
     await gate_row("code.draft_targets")
     trunk, label = rr.repository.code_namespace, rr.repository.name
+    # The transport gate checked the namespaces the INPUT names; this op names none —
+    # it resolves the trunk here. The counts below read the trunk's rows: a build from
+    # a base holds copied rows under it until it publishes, whatever the default points
+    # at, so the resolved trunk is checked before the first read of its rows.
+    from server.code.app.common import require_published
+
+    await require_published(org, [trunk])
     try:
         path = dd.normalize_path(input.path)
     except ValueError as e:
@@ -79,7 +87,8 @@ async def handle_code_draft_targets(input: CodeDraftTargetsInput) -> CodeDraftTa
     return CodeDraftTargetsOutput(
         repo=label,
         namespace=trunk,
-        may_draft=reach,
+        # `code.draft_doc` refuses a token narrowed below the namespace.
+        may_draft=reach and not request_narrowed(),
         targets=[
             _target(trunk, label, s, kind, n, uri, states)
             for (s, kind, n), uri in zip(kept, uris, strict=True)
