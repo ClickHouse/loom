@@ -170,7 +170,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed(
         ANY,
         [
-            *_seq("identity.app.retention_stamp._read", "namespaces", "org_retention"),
+            *_seq("identity.app.retention_stamp._read", "namespaces"),
             "final:namespaces",
             "final:sso_links",
         ],

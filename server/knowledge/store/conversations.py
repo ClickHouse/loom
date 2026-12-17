@@ -7,7 +7,6 @@ or page through recent threads.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator, Collection
@@ -744,22 +743,15 @@ async def session_reach_rows(
     """The directory facts session reach reads for each of `namespaces` that has a row: its
     owner, its Record conversations switch and its retention days, with the org's retention
     days beside them. Primary-key lookups on (org, namespace). Under the Postgres authority
-    the registry's head answers the rows, and ClickHouse, side by side, the org's retention
-    days."""
-    ch = ch or _default_client()
+    one Postgres statement reads the registry's head and the org's retention days."""
     if pg.enabled():
-        rows, org_days = await asyncio.gather(
-            pg_registry.select(
-                _REACH_COLUMNS, "org = $1 AND namespace = ANY($2::text[])", org, list(namespaces)
-            ),
-            ch.query_one(
-                "SELECT any(retention_days) AS days FROM loom.org_retention FINAL "
-                "WHERE org = {org:String}",
-                params={"org": org},
-            ),
+        return await pg_registry.select(
+            (*_REACH_COLUMNS, pg_registry.ORG_DAYS),
+            "org = $1 AND namespace = ANY($2::text[])",
+            org,
+            list(namespaces),
         )
-        days = org_days["days"] if org_days else 0
-        return [{**row, "org_retention_days": days} for row in rows]
+    ch = ch or _default_client()
     return await ch.query_all(
         """
         SELECT namespace, owner_email, conversation_logging_enabled, retention_days,

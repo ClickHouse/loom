@@ -580,36 +580,36 @@ rewrites rather than about 180. An expired row stays up to a day.
 A `multiIf` with a branch per namespace grows with the namespaces that set a window, and
 past about 2,600 of them the `MODIFY TTL` passes `max_query_size`. So every row of the
 tables under namespace retention (all of them but `audit_log`) carries its retention as
-columns: `retention_days` and `warm_days` from its namespace, `org_retention_days` from
-its org's default in `loom.org_retention`. `ch.insert` stamps each batch through the seam
-in `server/core/retention_stamps.py`, which `server/wiring.py` fills with
-`server/identity/app/retention_stamp.py`: one keyed read of `loom.namespaces` and one of
-`loom.org_retention` per batch on a miss, cached per process for
-`namespace_retention_cache_ttl_s`, an entry aging from the start of its read. A read
-that fails fails the insert: a row stamped 0 would follow the table default. An insert
-outside `ch.insert` sets the stamps of its target or copies within one
-`(org, namespace)`, and `tests/unit/test_retention_stamp_census.py` lists each one;
-`memory_versions_mv` copies them from `memory`.
+columns: `retention_days` and `warm_days` from its namespace, `org_retention_days` from its
+org's default in `loom.org_retention`, a Postgres table under the Postgres memory authority.
+`ch.insert` stamps each batch through the seam in `server/core/retention_stamps.py`, which
+`server/wiring.py` fills with `server/identity/app/retention_stamp.py`: one keyed read of
+`loom.namespaces` and one of `loom.org_retention` per batch on a miss, from Postgres under
+that authority, cached per process for `namespace_retention_cache_ttl_s`, an entry aging
+from the start of its read. A read that fails fails the insert: a row stamped 0 would follow
+the table default. An insert outside `ch.insert` sets the stamps of its target or copies
+within one `(org, namespace)`, and `tests/unit/test_retention_stamp_census.py` lists each
+one; `memory_versions_mv` copies them from `memory`.
 
 A ClickHouse-only deployment keeps the clauses that dispatch on `(org, namespace)`, so a
 change reaches existing rows at the next pass. Under the Postgres memory authority
 (`retention_state.stamped_clauses`), where a namespace's retention reaches only
 `agent_events`, `agent_events_private` and `conversations`, a table's clause reads the
-stamps once the `retention_backfill` worker has set every row's stamps from the
-directory: per (table, stamp) it walks `loom.namespaces` and `loom.org_retention` in key
+stamps once the `retention_backfill` worker has set every row's stamps from the directory:
+per (table, stamp) it walks the Postgres `loom.namespaces` and `loom.org_retention` in key
 ranges, one `ALTER … UPDATE` per range that matches only rows whose stamp differs, and
-records the range in flight and its progress in `loom.retention_backfills`. It starts
-once no older build is live, and an older build that joins later sends every table back
-to the clause that names each namespace and the walk back to its start: a walk counts
-only if it started after that build's last heartbeat. Until the walk finishes again,
-that clause names each org default after the namespaces, so the rows of an org's
-namespaces keep the org's days. The clause that reads the stamps is then the same size
-for any number of namespaces: the row's own days, else its org's, else the table's,
-`greatest` with a hold list of `cityHash64` entries carrying a lengthened namespace's
-or org's new days until its restamp (at most 2,000 of each, about 116 KB with the whole
-statement). Admission answers 503 past them, checked and written under one
-deployment-wide claim; a list that grew past them during the backfill keeps the table on
-the clause that names each namespace until its restamps empty it.
+records the range in flight and its progress in `loom.retention_backfills`. It starts once
+no older build is live, and an older build that joins later sends every table back to the
+clause that names each namespace and the walk back to its start: a walk counts only if it
+started after that build's last heartbeat. Until the walk finishes again, that clause names
+each org default after the namespaces, so the rows of an org's namespaces keep the org's
+days. The clause that reads the stamps is then the same size for any number of namespaces:
+the row's own days, else its org's, else the table's, `greatest` with a hold list of
+`cityHash64` entries carrying a lengthened namespace's or org's new days until its restamp
+(at most 2,000 of each, about 116 KB with the whole statement). Admission answers 503 past
+them, checked and written under one deployment-wide claim; a list that grew past them during
+the backfill keeps the table on the clause that names each namespace until its restamps
+empty it.
 
 The `retention_restamp` worker writes each change onto the rows written before it, from
 the ledger in `loom.retention_restamps`: a namespace or org default is pending on a table

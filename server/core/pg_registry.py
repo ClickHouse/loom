@@ -109,6 +109,13 @@ RANGES = {
     "evidence_threshold": (0, 4294967295),
     "conversation_logging_set_at": (0, 2**63 - 1),
 }
+# Not a head column: the org's default retention days (0 when never set), which `row` and
+# `select` read beside a namespace's own in the same statement.
+ORG_DAYS = "org_retention_days"
+_ORG_DAYS_SQL = (
+    "coalesce((SELECT o.retention_days FROM loom.org_retention AS o "
+    "WHERE o.org = namespaces.org), 0) AS org_retention_days"
+)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _WALK_PAGE = 5000  # not a setting: rows a page of a cell-wide read of the head
 # The columns that name a person: one Postgres cannot store is copied as '' (the row is
@@ -363,6 +370,8 @@ def folded(expr: str) -> str:
 
 
 def _column(name: str) -> str:
+    if name == ORG_DAYS:
+        return _ORG_DAYS_SQL
     if name not in TYPES:
         raise ValueError(f"loom.namespaces has no column {name!r}")
     return name

@@ -590,6 +590,20 @@ def _copy_types(ch: Any, unfinished: Unfinished) -> Step:
     return namespace_types.copy_step(ch, org_deletions.retired_orgs)
 
 
+# The orgs' default retentions into their Postgres table (`server.core.pg_org_retention`);
+# the ClickHouse table stays as it was.
+COPY_ORG_RETENTION = "table_copied:org_retention"
+
+
+def _copy_org_retention(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: no erasure saga reaches the table, which holds no memory content.
+    The orgs deleting or deleted are, their names never used again."""
+    from server.erasure.store import org_deletions
+    from server.identity.store import retention
+
+    return retention.copy_step(ch, org_deletions.retired_orgs)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -609,6 +623,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     COPY_PROVIDERS: _copy_providers,
     COPY_MODEL_CALLS: _copy_model_calls,
     COPY_TYPES: _copy_types,
+    COPY_ORG_RETENTION: _copy_org_retention,
 }
 
 

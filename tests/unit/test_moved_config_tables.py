@@ -88,6 +88,35 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
+    "org_retention": {
+        "server/identity/store/retention.py:org_days": "pg:server.core.pg_org_retention.days",
+        "server/identity/store/retention.py:org_row": "pg:server.core.pg_org_retention.row",
+        "server/identity/store/retention.py:insert_org_row": (
+            "pg:server.core.pg_org_retention.write"
+        ),
+        "server/identity/store/retention.py:copy_step": "copy",
+        "server/storage/retention_overrides.py:fetch_org_defaults": (
+            "pg:server.core.pg_org_retention.defaults"
+        ),
+        "server/erasure/store/retention_backfill.py:_org_items": (
+            "pg:server.core.pg_org_retention.page"
+        ),
+        # The three cell-wide passes bind the head's rows in place of the table.
+        "server/erasure/store/retention_restamp.py:pending": (
+            "pg:server.core.pg_org_retention.source"
+        ),
+        "server/erasure/store/retention_recalc.py:due": "pg:server.core.pg_org_retention.source",
+        "server/storage/retention_state.py:holds": "pg:server.core.pg_org_retention.source",
+        # Beside the head's row, in its statement (`pg_registry.ORG_DAYS`).
+        "server/identity/app/namespace.py:_registry_row": "pg:server.core.pg_registry.row",
+        "server/knowledge/store/conversations.py:session_reach_rows": (
+            "pg:server.core.pg_registry.select"
+        ),
+        # Past-time's directory leg, which the Postgres mode does not read.
+        "server/memory/store/past_time.py:<module>": "ch_only",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
 }
 
 _SQL = re.compile(r"\b(SELECT|INSERT|FROM|INTO|ALTER|TABLE|JOIN|UPDATE|DELETE|OPTIMIZE)\b")
