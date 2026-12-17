@@ -7556,7 +7556,22 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_decision_extract.py` check N's side; the mixed-version gate does
      not check this rule.
 
-389. **The names an org-wide listing leaves out are bound in as many parameters as they
+389. **A namespace's release and the bots registered on it** (no migration): N's
+     release of a namespace removes it from every bot registered on it, a disabled one
+     included, and leaves each bot's state and `updated_by` as they were. A release is
+     run by the build that runs it, the replica `POST /v1/admin/claim_release` reaches
+     or the install that runs `loom claim-release`, so this holds for every release
+     once each of them runs N. N rewrites no bot row at the upgrade: a bot that names
+     a namespace released before it keeps the namespace until that namespace's release
+     is run again on N, or until the bot is replaced. Run again on a namespace still
+     released, the release removes it from each bot that still names it and ends no
+     token; it also rewrites the directory row's description and revokes every grant
+     made on the name since, so on a name adopted since, replace the bot
+     (`loom bot create --replace`). The rows N writes are ordinary bot rows, which N-1
+     reads as it reads any other, and a rollback needs no step.
+     `tests/unit/test_namespace_release_bot_registry.py` checks N's side; the
+
+390. **The names an org-wide listing leaves out are bound in as many parameters as they
      need** (no migration): N's `namespace.list`, `namespace.browse` with `query`,
      `admin.users`, `erasure.list`, `erasure.export`, the `sources_without_reader` of
      `erasure.status`, the rollups scoped to every namespace of an org and the
