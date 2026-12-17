@@ -149,14 +149,14 @@ class MemoryStore:
 
     def status_before(self, p: dict[str, Any]) -> dict[str, Any] | None:
         """`history.status_before`'s read of memory_versions: the newest version of the
-        key and memory id below `version` whose status is not the one skipped."""
+        key and memory id below `version` whose status is not one of those skipped."""
         key = (p["org"], p["ns"], p["a"], p["u"], p["s"], p["k"])
         rows = [
             r
             for r in self.history(str(p["id"]))
             if sort_key(r) == key
             and int(r["version"]) < int(p["version"])
-            and r["status"] != p["skipping"]
+            and r["status"] not in p["skipping"]
         ]
         return {"version": rows[-1]["version"], "was": rows[-1]["status"]} if rows else None
 
@@ -445,7 +445,7 @@ def stub_status_before(monkeypatch: pytest.MonkeyPatch, status: str = "") -> lis
     answered `status`."""
     asked: list[mr.MemoryRow] = []
 
-    async def before(row: mr.MemoryRow, *, skipping: str, ch: Any = None) -> str:
+    async def before(row: mr.MemoryRow, *, skipping: tuple[str, ...], ch: Any = None) -> str:
         asked.append(row)
         return status
 

@@ -8616,7 +8616,9 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      from the newest version below that is not `tombstoned` (`history.status_before`,
      from the journal under the Postgres authority). A duplicate whose canonical is no
      longer served, and a `conflicted` row that no peer still in conflict lists back,
-     come back `active`. A restore is written by the build of the replica it reaches, so
+     come back `active`. A retired row comes back retired, keeping its `duplicate_of`,
+     and N's Undo of a retirement reads past a `tombstoned` version as it reads past a
+     `superseded` one. A restore is written by the build of the replica it reaches, so
      while both builds serve:
      - N-1 restores a by-id tombstone as `tombstoned` with no `tombstoned_at`:
        `memory.list` lists it, `memory.get` answers it `tombstoned`, search and every

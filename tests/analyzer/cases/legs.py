@@ -627,7 +627,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.fetch_version_rows(ORG, NS, [("k1", 1)], ch=ch)
     await M.status_before(
         memory_head(org=ORG, namespace=NS, agent=AGENT, memory_key="k1", version=7),
-        skipping="superseded",
+        skipping=("superseded", "tombstoned"),
         ch=ch,
     )
     await M.rollback_change_rows(

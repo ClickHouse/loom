@@ -210,6 +210,43 @@ async def test_a_swept_row_is_restored_at_the_status_it_held(
     _unchanged(head, before)
 
 
+async def test_an_undo_after_a_sweep_and_a_restore_brings_back_the_status_before_the_retirement(
+    store: MemoryStore,
+) -> None:
+    """A retired duplicate swept, restored retired, then undone: the Undo reads the status
+    below the retirement past the sweep's `tombstoned` version, so the row is a duplicate
+    of its canonical again, not served beside it."""
+    mid = str(uuid.uuid4())
+    _seed(
+        store,
+        mid,
+        "writer-3",
+        "Invoices are due within thirty days.",
+        status="duplicate",
+        duplicate_of=CANON,
+    )
+    before = _head(store, "writer-3")
+    retired = {**before, "status": "superseded", "superseded_by": CANON}
+    retired["version"] = mr.version_over(store._hydrate(before))
+    store.insert("loom.memory", [retired])
+    await mr.tombstone_cascade_by_ids(ORG, [mid], when=naive_utc_now(), namespace=NS)
+    assert (await _restore(store, "writer-3"))["status"] == "superseded"
+
+    out = await restore_mod.handle_memory_restore(
+        MemoryRestoreInput(
+            org=ORG, namespace=NS, agent="writer-3", memory_key=KEY, if_superseded_by=CANON
+        )
+    )
+
+    assert out.restored and out.from_status == "superseded"
+    head = _head(store, "writer-3")
+    assert (head["status"], head["duplicate_of"], head["superseded_by"]) == (
+        "duplicate",
+        CANON,
+        "",
+    )
+
+
 async def test_a_duplicate_a_status_keeping_tombstone_removed_comes_back_active_behind_no_canonical(
     store: MemoryStore,
 ) -> None:

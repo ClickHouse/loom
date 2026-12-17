@@ -501,7 +501,8 @@ async def _status_before_retirement(row: MemoryRow, *, ch: Any) -> str:
     original is still served; `active` otherwise."""
     import server.memory.store as memory_repo
 
-    was = await memory_repo.status_before(row, skipping="superseded", ch=ch)
+    # A swept retirement restored retired holds the sweep's `tombstoned` below it.
+    was = await memory_repo.status_before(row, skipping=("superseded", "tombstoned"), ch=ch)
     status = await _standing(row, was, ch=ch)
     return status if status in ("duplicate", "conflicted") else "active"
 
@@ -515,7 +516,7 @@ async def _status_before_delete(row: MemoryRow, *, ch: Any) -> str:
 
     was = str(row.status or "active")
     if was == "tombstoned":
-        was = await memory_repo.status_before(row, skipping="tombstoned", ch=ch) or "active"
+        was = await memory_repo.status_before(row, skipping=("tombstoned",), ch=ch) or "active"
     return await _standing(row, was, ch=ch)
 
 
@@ -771,8 +772,14 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
             invalid_at=_invalid_at_after_restore(existing, status),
             expires_at=None,
             # A move's tombstone names the row it moved to; the restored row stays at its
-            # key. A restored duplicate keeps naming its original.
-            duplicate_of=existing.duplicate_of if status == "duplicate" else "",
+            # key. A restored duplicate keeps naming its original, and so does a retired
+            # row a by-id tombstone removed, which keeps the row's own for an Undo.
+            duplicate_of=(
+                existing.duplicate_of
+                if status == "duplicate"
+                or (status == "superseded" and existing.status == "tombstoned")
+                else ""
+            ),
         )
         # Its search document mirrors the delete's logic, for every memory type.
         mirror = functools.partial(

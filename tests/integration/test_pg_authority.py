@@ -3692,7 +3692,7 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
     )
     key = (org, ns, "a", "u", "s", "k")
     above = newest + 1
-    retirement = functools.partial(pg_memory.status_before, skipping="superseded")
+    retirement = functools.partial(pg_memory.status_before, skipping=("superseded",))
     try:
         # Each skip passes over its own status alone.
         assert await retirement(key, mid, above) == (int(stamped["version"]), "tombstoned", True)
@@ -3703,9 +3703,15 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
         assert await retirement(key, mid, int(reviewed["version"])) is None
         elsewhere_key = (org, elsewhere, *key[2:])
         assert (await retirement(elsewhere_key, mid, above) or ())[1] == "duplicate"
-        assert await pg_memory.status_before(key, mid, above, skipping="tombstoned") == (
+        assert await pg_memory.status_before(key, mid, above, skipping=("tombstoned",)) == (
             int(retired["version"]),
             "superseded",
+            True,
+        )
+        both = ("superseded", "tombstoned")
+        assert await pg_memory.status_before(key, mid, above, skipping=both) == (
+            int(active["version"]),
+            "active",
             True,
         )
     finally:
