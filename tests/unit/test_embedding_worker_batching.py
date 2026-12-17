@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import ProviderUnavailableError
-from server.embedding.outage import PROBE_TEXT, Outage
+from server.embedding.outage import PROBE_TEXT, UNPROBED_TEXTS, Outage
 from server.llm import customer
 from server.memory.workers import embedding as w
 from server.memory.workers.embedding import EmbeddingWorkerConfig
@@ -511,7 +511,7 @@ async def test_a_text_the_provider_does_not_answer_alone_waits_and_its_neighbour
 
 @pytest.mark.asyncio
 async def test_texts_never_answered_in_a_row_do_not_stand_for_the_provider() -> None:
-    """However many of them lead the call, the provider answered the probe after the batch:
+    """Four of them lead the call, and the provider answered the probe after the batch:
     they wait, with no probe of their own, and the texts behind them embed. A probe after
     each would make a provider that answers the probe but no real text draw two calls per
     text."""
@@ -542,6 +542,49 @@ async def test_a_call_whose_probe_goes_unanswered_says_the_provider_is_down(
         await w._embed_batch(e, texts, out, outage := Outage())
     assert e.calls == [texts, [PROBE_TEXT]]
     assert out == [] and outage.down
+
+
+@pytest.mark.asyncio
+async def test_texts_not_answered_after_an_answered_probe_are_probed_again_every_few() -> None:
+    """A run of texts the provider never answers sends a probe after every
+    `UNPROBED_TEXTS` of them, so a provider that went down after the last probe is found
+    within a few texts."""
+    bad = [f"x{i}" for i in range(7)]
+    e = _FailsOn(*bad)
+    out = await _embed_batch(e, bad)
+    assert [err for _, err in out] == [w.HELD] * 7
+    probe = [PROBE_TEXT]
+    assert UNPROBED_TEXTS == 4
+    assert e.calls == [bad, probe, *([x] for x in bad[:5]), probe, ["x5"], ["x6"]]
+
+
+@pytest.mark.asyncio
+async def test_a_provider_that_goes_down_after_a_probe_is_found_within_a_few_texts() -> None:
+    class _AnswersOneProbe(_Down):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            vectors = await super().embed_many(texts)
+            self.answers = ()
+            return vectors
+
+    texts = [f"t{i}" for i in range(12)]
+    e, out = _AnswersOneProbe(answers=((PROBE_TEXT,),)), []
+    with pytest.raises(ProviderUnavailableError):
+        await w._embed_batch(e, texts, out, outage := Outage())
+    assert out == [(None, w.HELD)] * 4 and outage.down  # t4's error propagates
+    probe = [PROBE_TEXT]
+    assert e.calls == [texts, probe, *([t] for t in texts[:5]), probe]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_text_says_the_provider_answers() -> None:
+    """Another call found the provider down, then it refuses this call's text with a 400:
+    that is an answer, so the next text it leaves unanswered sends a probe, and waits."""
+    outage = Outage()
+    outage.probes_unanswered = 1
+    e = _Down(answers=((PROBE_TEXT,),), refused=("b",))
+    out = await _embed_batch(e, ["b", "x"], outage)
+    assert out == [(None, "RuntimeError: 400 this text is refused"), (None, w.HELD)]
+    assert e.calls == [["b", "x"], ["b"], ["x"], [PROBE_TEXT]] and not outage.down
 
 
 @pytest.mark.asyncio
@@ -620,10 +663,11 @@ def stub_store(
     worker_env: dict[str, Any],  # noqa: F811
 ) -> tuple[dict[str, Any], ManualClock, Any]:
     """`worker_env` with `find_embedding_stubs` choosing as its statement does (no
-    `embed_failed_at`, attempts left, `embed_retry_at` passed) and returning the columns
-    it selects, over stubs that each pass's rows replace, and every clock the pass reads
-    on one `ManualClock`. Returns the env, the clock, and a function that runs one pass
-    and lands its rows."""
+    `embed_failed_at`, attempts left, `embed_retry_at` passed; of the newest `batch_size`
+    x 4 by version, the oldest `batch_size` by `created_at`) and returning the columns it
+    selects, over stubs that each pass's rows replace, and every clock the pass reads on
+    one `ManualClock`. Returns the env, the clock, and a function that runs one pass and
+    lands its rows."""
     from server.memory import store as memory_repo
     from server.workers import holds
 
@@ -635,13 +679,16 @@ def stub_store(
         return epoch + timedelta(seconds=clock.t)
 
     async def find_stubs(**kw: Any) -> list[dict[str, Any]]:
-        return [
-            {c: s[c] for c in _STUB_COLUMNS if c in s}
+        due = [
+            s
             for s in stubs
             if s.get("embed_failed_at") is None
             and int(s.get("embed_attempts") or 0) < kw["max_attempts"]
             and (s.get("embed_retry_at") is None or s["embed_retry_at"] <= now())
         ]
+        window = sorted(due, key=lambda s: -int(s["version"]))[: kw["batch_size"] * 4]
+        window.sort(key=lambda s: (s["created_at"] or datetime.min).replace(tzinfo=None))
+        return [{c: s[c] for c in _STUB_COLUMNS if c in s} for s in window[: kw["batch_size"]]]
 
     async def one_pass() -> w.EmbeddingWorkerResult:
         worker_env["inserted"].clear()
@@ -747,6 +794,59 @@ async def test_texts_never_answered_at_the_front_of_a_call_hold_back_no_row(
     assert [(s["memory_key"], s["embed_attempts"], s["embed_failed_at"]) for s in env["stubs"]] == [
         (f"k{x}", 0, None) for x in bad
     ]
+
+
+class _DownFor:
+    """Answers every call but those for `org`, as a gateway that answers one org's
+    identity with a retryable status does."""
+
+    model_name, dim = "fake-test", 3
+
+    def __init__(self, org: str) -> None:
+        self.org = org
+        self.calls: list[str] = []
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(customer.current())
+        if customer.current() == self.org:
+            raise _unavailable()
+        return [[1.0, 2.0, 3.0] for _ in texts]
+
+
+@pytest.mark.asyncio
+async def test_an_orgs_own_outage_holds_back_older_rows_while_its_rows_fill_the_selection(
+    stub_store: tuple[dict[str, Any], ManualClock, Any],
+) -> None:
+    """One org's calls go unanswered and its 50 stubs are newer than another org's one.
+    The statement takes the oldest 10 of the newest 40, so the first pass calls for 10 of
+    the org's rows and holds the org; the next selections still take its other rows, which
+    are held without a call, 10 a pass, until its rows no longer fill the window. The other
+    org's row embeds at the third pass, within the first hold, and no row is charged. A
+    writer with more newer stubs than the passes of one hold take keeps that row waiting
+    until its outage ends."""
+    env, clock, one_pass = stub_store
+    at = datetime(2030, 1, 1)
+    env["stubs"][:] = [
+        _stub(org="globex", memory_key="kg", embedding_dim=0, version=1, created_at=at)
+    ] + [
+        _stub(
+            org="acme",
+            memory_key=f"k{i}",
+            content_excerpt=f"a{i}",
+            embedding_dim=0,
+            version=100 + i,
+            created_at=at + timedelta(seconds=i + 1),
+        )
+        for i in range(50)
+    ]
+    env["embedder"] = emb = _DownFor("acme")
+    embedded: list[list[str]] = []
+    for _ in range(4):
+        embedded.append([r["memory_key"] for r in (await one_pass()).embedded])
+        clock.advance(5)
+    assert embedded == [[], [], ["kg"], []]
+    assert emb.calls == ["acme", "acme", "globex"]  # the call and its probe, then globex's
+    assert {s["embed_attempts"] for s in env["stubs"]} == {0}
 
 
 @pytest.mark.asyncio

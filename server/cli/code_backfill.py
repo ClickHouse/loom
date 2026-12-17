@@ -1449,8 +1449,8 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     # pending rows nor chunks, so a `recording` cell records nothing, and the pass's
     # status row, keyed by namespace, needs no org.
     rows = await _pending()
-    # The stubs the provider did not answer while it answered the probe after them: left as
-    # they are, they would lead every later page, each page sending its batch per text.
+    # The stubs the provider did not answer after a probe it answered: left as they are,
+    # they would lead every later page, each page sending its batch per text.
     unanswered: set[tuple[str, str]] = set()
     declared = bool(rows) or await repo.published_chunks_behind(org, ns)
     if declared:

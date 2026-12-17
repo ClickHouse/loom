@@ -21,14 +21,9 @@ no connection, a timeout, a 429 or a 5xx). A probe follows it (`Outage.probe`):
 when the provider answers the probe, the call's texts were the cause, so its batch is
 isolated like any failed batch and a text it does not answer alone waits 30 s on its
 own, no attempt spent. When it does not, the provider is down: the call's rows not
-answered wait 30 s, and the pass starts no other call.
-
-One unanswered probe ends the pass's calls even when the outage is the org's own (a
-gateway's retryable status for its identity alone). That costs the other writers this
-pass only: the hold puts a retry time on the rows and leaves their writers out of the
-next selections (`_HELD_WHO`), so the next passes take the other writers' rows first.
-Code embedding recovery has no such retry time, since it reads its stubs in version
-order, so it sets an org aside and calls the others instead.
+answered wait 30 s, and the pass starts no other call. How that compares with code
+embedding recovery: docs/architecture/code-index-architecture.md ("Embeddings and vector
+tables").
 """
 
 from __future__ import annotations
@@ -49,7 +44,7 @@ from server.core.errors import ProviderUnavailableError
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
 from server.embedding import get_embedder
-from server.embedding.outage import Outage
+from server.embedding.outage import UNPROBED_TEXTS, Outage
 from server.llm import customer, identity
 from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import embedding_texts
@@ -405,8 +400,8 @@ async def _embed_part(
                 got[:] = [(None, customer.NO_CUSTOMER)] * len(positions)
                 return False
             await _embed_group(embedder, group, [fills[i] for i in positions], got, outage)
-        # The texts the provider did not answer alone, while it answered the probe after
-        # each: each waits on its own, and the writer's other rows go on.
+        # The texts the provider did not answer alone after a probe it answered: each waits
+        # on its own, and the writer's other rows go on.
         _retry_at([r for r, (_, err) in zip(group, got, strict=True) if err == HELD], UNREAD_HOLD_S)
     except customer.ModelCallsDisabled:
         return False  # the next selection passes over a switched-off org
@@ -482,12 +477,11 @@ async def _embed_batch(
     A call the provider did not answer after the client's retries is followed by a probe
     (`Outage.probe`), since one text can draw a 5xx or a timeout every time. When the
     provider answers it, a batch is isolated the same way and a text sent alone gets HELD,
-    its attempts unspent. A text sent alone after an answered probe, with no text answered
-    since, gets HELD with no probe of its own: nothing says the provider went down since,
-    and a provider that answers the probe but no real text would otherwise draw two calls
-    per text. When the probe goes unanswered, the provider is down (`outage`), and
-    `ProviderUnavailableError` propagates, as it does with no probe from any call the
-    provider leaves unanswered after that.
+    its attempts unspent. After an answered probe, with no text answered since,
+    `UNPROBED_TEXTS` texts sent alone that get HELD send no probe of their own. When the
+    probe goes unanswered, the provider is down (`outage`), and `ProviderUnavailableError`
+    propagates, as it does with no probe from any call the provider leaves unanswered after
+    that.
 
     A length mismatch from `embed_many` is treated as a hard failure rather than
     zipped: pairing vectors to the wrong rows would attach one memory's embedding
@@ -495,9 +489,7 @@ async def _embed_batch(
     """
     if not texts:
         return
-    # A probe was answered, and none of these texts since: the next one not answered needs
-    # no probe of its own.
-    probed = False
+    unprobed = 0
     if len(texts) > 1:
         try:
             vecs = await embedder.embed_many(texts)
@@ -516,9 +508,10 @@ async def _embed_batch(
         except ProviderUnavailableError as e:
             if outage.down or not await outage.probe(embedder):
                 raise  # every part would wait out the same retries
-            probed = True
+            unprobed = UNPROBED_TEXTS
             log.info("embedding worker: batch of %d not answered (%s); isolating it", len(texts), e)
         except Exception as e:  # noqa: BLE001 — a failed batch is split down to its rows
+            outage.answered()
             if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
             log.info(
@@ -532,23 +525,38 @@ async def _embed_batch(
             await _embed_batch(embedder, texts[:half], out, outage)
             await _embed_batch(embedder, texts[half:], out, outage)
             return
+    await _embed_alone(embedder, texts, out, outage, unprobed)
 
+
+async def _embed_alone(
+    embedder: Any, texts: list[str], out: list[_Embedded], outage: Outage, unprobed: int
+) -> None:
+    """`_embed_batch`'s calls of one text each. `unprobed` is the number of texts not
+    answered that may still go without a probe: none until a probe is answered, and none
+    again once a text is."""
     for t in texts:
         try:
             one = await embedder.embed_many([t])
             outage.answered()
-            probed = False
+            unprobed = 0
             if len(one) != 1:
                 raise RuntimeError(f"embed_many returned {len(one)} vectors for 1 input")
             out.append((one[0], ""))
         except customer.HOLDS:
             raise
         except ProviderUnavailableError:
-            if outage.down or (not probed and not await outage.probe(embedder)):
+            if outage.down:
                 raise
-            probed = True
+            if unprobed:
+                unprobed -= 1
+            elif await outage.probe(embedder):
+                unprobed = UNPROBED_TEXTS
+            else:
+                raise
             out.append((None, HELD))  # this text alone: it waits, its attempts unspent
         except Exception as e:  # noqa: BLE001 — per-row isolation is the point
+            outage.answered()
+            unprobed = 0
             if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
             # A 403 as its status and code: the provider's message can quote the key.

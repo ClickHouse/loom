@@ -601,33 +601,45 @@ timeout, a 429 or a 5xx) charges no row either. One text can draw a 5xx or a tim
 time, so the pass then sends a probe, the one word `loom`, under the same org. When the
 provider answers the probe, the call's texts were the cause: a batch is sent per text like
 any failed batch, and a text it does not answer alone is left as it is while its
-neighbours embed. Until one of those texts is answered, the next one not answered is left
-with no probe of its own. When the provider does not answer the probe, the org is set
-aside: the pass records a failed leg and sends none of the org's other calls. When the
-probe of a second org goes unanswered too, with no answer between, the provider is down and
-the pass sends no other call, unless that org was set aside on the last pass too: an outage
-of its own may be why, and its stubs, oldest first in every page, would otherwise end every
-pass before the other orgs' calls. After a pass that found the provider down, the next one
-makes that exception only for the orgs it set aside that the pass before had not, so a
-provider that is down still costs each pass a few calls. A table the pass then skips, or
-skips because every org was set aside, is scanned from version 0 at the next pass when this
-pass scanned from version 0.
+neighbours embed. After an answered probe, with no text answered since, four such texts
+send no probe of their own and the fifth does, so a provider that answers the probe but no
+real text costs few extra calls, and one that goes down after the probe is found within
+five texts. Any answer counts, a refusal such as a 400 included.
 
-The memory plane's `embedding_worker` ends its pass at the first unanswered probe instead:
-it holds the writers of the rows it leaves, so its next selections take other writers
-first, where this worker's scan reads the same stubs first at every pass.
+When the provider does not answer the probe, the org is set aside: the pass records a
+failed leg and sends none of the org's other calls. The worker keeps the orgs set aside
+until the provider answers one of their calls, with the pass that last set each aside. An
+outage of their own may be why (a gateway that answers their identities with a retryable
+status), so each pass calls them after the other orgs, the longest set aside first. A
+second unanswered probe with no answer between, from an org no earlier pass set aside,
+says the provider is down: the pass sends no other call. An org an earlier pass set aside
+whose probe goes unanswered again ends only the calls of the orgs set aside no earlier
+than it, and the pass goes on with the others. However many orgs have an outage of their
+own, the pass reaches the orgs the provider answers once it has set each of them aside,
+two a pass, and then costs at most one of those orgs' calls and probe. With the provider
+down, a pass costs two orgs' calls, or one org's once every org has been set aside. A table
+the pass then skips, or skips because no org is left to call, is scanned from version 0 at
+the next pass when this pass scanned from version 0.
+
+The memory plane's `embedding_worker` ends its pass at the first unanswered probe instead.
+It holds the writer of the rows it leaves: those rows get a retry time, and the writer's
+other rows that the next selections take are held without a call, so an org with its own
+outage and a large backlog of newer stubs can keep the other writers' older rows waiting
+until its outage ends ([memory architecture](memory-architecture.md)). This worker's scan
+reads the oldest stub versions first at every pass, so it calls the orgs set aside last
+instead.
 
 The scan's watermark would pass over the stubs an outage left, leaving them to the next
 scan from version 0. When a page leaves stubs and the provider answered no call since a
-probe went unanswered, the pass reads one more page without the orgs set aside, so their
-stubs do not hold back the other orgs' stubs after them, and an answer there says the
-outage was those orgs' own: their stubs wait for the scan from version 0. When nothing
-answers there either, and the provider is down, no org is left to read or the backlog
-ended, the table's watermark goes back to the floor of the scan that read the first page,
-so the next pass reads those stubs again. A text left while the provider answered the
-probe after it waits for the scan from version 0. `loom code backfill --phase embed` stops
-and exits 1 once its org is set aside; a text the provider does not answer while it
-answers the probe is not sent again on the command's later pages.
+probe went unanswered, the pass reads one more page without the orgs it may no longer
+call, so their stubs do not hold back the other orgs' stubs after them, and an answer
+there says the outage was those orgs' own: their stubs wait for the scan from version 0.
+When nothing answers there either, and the provider is down, no org is left to read or the
+backlog ended, the table's watermark goes back to the floor of the scan that read the
+first page, so the next pass reads those stubs again. A text left after a probe the
+provider answered waits for the scan from version 0. `loom code backfill --phase embed`
+stops and exits 1 once its org is set aside; a text the provider does not answer after a
+probe it answered is not sent again on the command's later pages.
 
 Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
 `code.search` answers from its lexical legs and says so.

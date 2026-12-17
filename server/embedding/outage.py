@@ -19,10 +19,18 @@ from server.llm import customer
 # embedding dimension sends.
 PROBE_TEXT = "loom"
 
+# After a probe the provider answered, this many of a call's texts sent alone that it does
+# not answer send no probe of their own, and the next one does: a probe after each would
+# cost a provider that answers the probe but no real text two calls a text, and none would
+# leave every text after a provider that went down to wait out the client's retries.
+# not a setting: only trades calls between those two cases, nothing a deployment sizes
+UNPROBED_TEXTS = 4
+
 
 class Outage:
     """The probes a pass sent that the provider did not answer after the client's own
-    retries, since it last answered a call."""
+    retries, since it last answered a call. Any answer counts, a vector or a refusal such
+    as a 400: the provider is up."""
 
     def __init__(self) -> None:
         self.probes_unanswered = 0

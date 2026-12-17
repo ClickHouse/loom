@@ -7,16 +7,9 @@ invisible until this loop fills them. Per-text fallback on batch failure so
 one poison text can't fail its neighbours; rows that exhaust
 `code_embed_max_attempts` are poisoned (`embed_failed_at` set) and left to
 the lexical leg. A call the provider did not answer after the client's own
-retries fails no row. A probe follows it (`Outage.probe`): when the provider
-answers the probe, a text it did not answer alone is left as it is while its
-neighbours embed; when it does not, the org is set aside and sends no other call
-that pass. A second unanswered probe with no answer between means the provider is
-down and ends the pass's calls, unless it is the probe of an org the last pass set
-aside (`_last_set_aside`): an outage of its own may be why, and its stubs, oldest
-first in every page, would otherwise end every pass before the other orgs' calls.
-The memory plane's embedding worker ends its pass at the first unanswered probe
-instead: it holds the writers of the rows it leaves, so its next selections take
-other writers first, where this worker's scan reads the same stubs first each pass.
+retries fails no row; how the pass tells a text it never answers, an org's own
+outage and the provider's apart: docs/architecture/code-index-architecture.md
+("Embeddings and vector tables").
 
 The pass polls the work, not the tables. One key scan per
 table per pass covers every configured repo, keyed above a version
@@ -49,7 +42,7 @@ from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ProviderUnavailableError, caller_text
-from server.embedding.outage import Outage
+from server.embedding.outage import UNPROBED_TEXTS, Outage
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
@@ -85,12 +78,15 @@ _unpublished: set[tuple[str, str]] = set()
 # their stubs, which stay where the version-ordered scan reads first, do not fill the
 # page of every pass meanwhile.
 _key_refused_since: dict[str, float] = {}
-# The orgs the last pass set aside because their probe went unanswered: an outage of their
-# own may be why, so their probe alone does not say the provider is down. After a pass that
-# found the provider down, only those the pass before had not set aside: a provider that is
-# down sets aside every org it is asked for, and the set would grow by an org a pass, each
-# one called at every pass.
-_last_set_aside: set[str] = set()
+# The orgs whose probe went unanswered and whose calls the provider has not answered since,
+# with the number of the pass that last set each aside (`_passes`). An outage of their own
+# may be why, so their probe does not say the provider is down. A pass calls them after the
+# other orgs, the longest set aside first, and the first of them left unanswered again ends
+# the calls of every org set aside no earlier than it: however many orgs have an outage of
+# their own, they cost a pass about one org's calls and never hold back the orgs the
+# provider answers.
+_set_aside: dict[str, int] = {}
+_passes = 0
 
 
 def _key_refused_wait_s() -> int:
@@ -147,10 +143,15 @@ class CodeEmbedRecoveryResult:
     # The orgs whose probe went unanswered this pass: none of their other calls is sent in
     # it.
     set_aside: set[str] = field(default_factory=set)
-    # A second org's probe went unanswered with no answer since the first's, and that org
-    # was not set aside on the last pass: the provider is down, and the pass sends no other
-    # call.
+    # A second probe went unanswered with no answer since the first, that of an org no
+    # earlier pass set aside (`_set_aside`): the provider is down, and the pass sends no
+    # other call.
     provider_down: bool = False
+    # The pass that set aside the earliest of the orgs `_set_aside` holds whose probe went
+    # unanswered again in this one: no org set aside at or after that pass is called in it.
+    aside_stop: int | None = None
+    # The orgs the provider answered this pass: they leave `_set_aside`.
+    answered: set[str] = field(default_factory=set)
     # The orgs whose calls the provider refused this pass, with the refusal's status and
     # error code: not asked again in it, and left out of the next scans (`_key_refused_since`).
     key_refused: dict[str, str] = field(default_factory=dict)
@@ -170,6 +171,15 @@ class CodeEmbedRecoveryResult:
         read keys and wrote nothing (stale versions of replaced rows) is not
         idle: there may be more behind them, and the busy cadence stays."""
         return self.keys_seen == 0
+
+
+def _may_call(org: str, result: CodeEmbedRecoveryResult) -> bool:
+    """Whether the pass may still call `org`: the provider is not down, the pass did not
+    set `org` aside, and no org set aside no later than `org` went unanswered again."""
+    if result.provider_down or org in result.set_aside:
+        return False
+    since = _set_aside.get(org)
+    return since is None or result.aside_stop is None or since < result.aside_stop
 
 
 async def run_pass() -> CodeEmbedRecoveryResult:
@@ -200,6 +210,7 @@ async def run_pass() -> CodeEmbedRecoveryResult:
 
 
 async def _run(result: CodeEmbedRecoveryResult) -> None:
+    global _passes
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
     from server.embedding.embedder import get_embedder
@@ -227,10 +238,11 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         and org_registry.takes_work(cfg.org, refused)
         and not await erasing.being_erased(cfg.org, cfg.namespace)
     ]
+    _passes += 1
     for table, text_of in _TABLES:
-        # An org set aside on the last table sends no call on this one.
-        scanned = [(org, ns) for org, ns in repos if org not in result.set_aside]
-        if result.provider_down or (repos and not scanned):  # no call for it this pass
+        # An org the last table may no longer call sends no call on this one.
+        scanned = [(org, ns) for org, ns in repos if _may_call(org, result)]
+        if repos and not scanned:  # no call for it this pass
             if result.full_scan:
                 _watermark[table] = 0  # the scan from version 0 it owed comes next pass
             continue
@@ -250,9 +262,9 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         else:
             result.summaries_embedded += embedded
     _key_refused_since.update(dict.fromkeys(result.key_refused, time.monotonic()))
-    remembered = result.set_aside - _last_set_aside if result.provider_down else result.set_aside
-    _last_set_aside.clear()
-    _last_set_aside.update(remembered)
+    for org in result.answered:
+        _set_aside.pop(org, None)
+    _set_aside.update(dict.fromkeys(result.set_aside, _passes))
     if result.full_scan:
         await _note_behind(repo, set(repos) - _unpublished, result)
     await _republish(repo, set(repos), embedder, max_attempts, result, refused)
@@ -346,13 +358,13 @@ async def _recover_table(
 
     A page that left stubs because the provider answered neither their call nor the
     probe after it (`Outage.down`), with no answer since, cannot tell its orgs' outage
-    from the provider's. The table reads one more page without the orgs set aside, so
-    their stubs do not keep the other orgs' behind them, and an answer there says the
-    outage was theirs: their stubs wait for the next full scan. When there is no answer
-    there either, and the provider is down, no org is left to read or the backlog ended,
-    the watermark goes back to the floor of the scan that read the first page, so the
-    next pass reads those stubs again instead of the next full scan; a chain of
-    superseded stub versions read before it is not read again."""
+    from the provider's. The table reads one more page without the orgs the pass may no
+    longer call (`_may_call`), so their stubs do not keep the other orgs' behind them, and
+    an answer there says the outage was theirs: their stubs wait for the next full scan.
+    When there is no answer there either, and the provider is down, no org is left to
+    read or the backlog ended, the watermark goes back to the floor of the scan that
+    read the first page, so the next pass reads those stubs again instead of the next
+    full scan; a chain of superseded stub versions read before it is not read again."""
     floor = 0 if from_zero else int(_watermark.get(table, 0))
     first: int | None = None
     embedded = 0
@@ -379,7 +391,7 @@ async def _recover_table(
         # The table left stubs the provider did not answer, and it answered no call since
         # a probe went unanswered: the outage of the orgs set aside, at least.
         held = (held or bool(call.unanswered)) and result.outage.down
-        repos = [(org, ns) for org, ns in repos if org not in result.set_aside]
+        repos = [(org, ns) for org, ns in repos if _may_call(org, result)]
         # No other page can answer for the held stubs.
         put_back = held and (result.provider_down or ended or not repos)
         if put_back or not held:
@@ -477,18 +489,17 @@ async def _vectors_for(
     Nor is a call the provider did not answer after its retries
     (`ProviderUnavailableError`). A probe follows it (`Outage.probe`): when the
     provider answers the probe, a batch is sent per text like any failed batch, and a
-    text sent alone is in neither map, its stub left as it is. A text sent alone after an
-    answered probe, with no text answered since, is left with no probe of its own: nothing
-    says the provider went down since, and a provider that answers the probe but no real
-    text would otherwise draw two calls per text. When the probe goes unanswered, the
-    provider is down for the org (`outage`): no other text is sent, and the texts not
-    answered are in neither map."""
+    text sent alone is in neither map, its stub left as it is. After an answered probe,
+    with no text answered since, `UNPROBED_TEXTS` texts not answered send no probe of
+    their own. When the probe goes unanswered, the provider is down for the org
+    (`outage`): no other text is sent, and the texts not answered are in neither map."""
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
     todo = [i for i in range(len(texts)) if i not in failures]
     if not todo:
         return {}, failures
-    # A probe was answered, and no text since: the next text not answered needs no probe.
-    probed = False
+    # The texts not answered that may still go without a probe: none until a probe is
+    # answered, and none again once a text is.
+    unprobed = 0
     embed_many = getattr(embedder, "embed_many", None)
     if embed_many is not None:
         try:
@@ -501,9 +512,10 @@ async def _vectors_for(
         except ProviderUnavailableError as e:
             if not await outage.probe(embedder) or len(todo) == 1:
                 return {}, failures  # the provider is down, or the one text is the cause
-            probed = True
+            unprobed = UNPROBED_TEXTS
             logger.warning("code_embed_recovery: batch not answered (%s), per-text", e)
         except Exception as e:  # noqa: BLE001 — a text's failure: fall back per-text
+            outage.answered()
             if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
             logger.warning("code_embed_recovery: batch failed (%s), per-text", e)
@@ -514,14 +526,19 @@ async def _vectors_for(
         try:
             vectors[i] = await embed_shrinking(embedder, texts[i])
             outage.answered()
-            probed = False
+            unprobed = 0
         except customer.HOLDS:
             raise
         except ProviderUnavailableError:
-            if not probed and not await outage.probe(embedder):
+            if unprobed:
+                unprobed -= 1
+            elif await outage.probe(embedder):
+                unprobed = UNPROBED_TEXTS
+            else:
                 break  # the provider is down: the texts not sent are left too
-            probed = True
         except Exception as e:  # noqa: BLE001 — one failing chunk must not fail its group
+            outage.answered()
+            unprobed = 0
             if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
             failures[i] = refused_credentials(e) or str(e)[:300]  # a 403: no key text
@@ -563,7 +580,8 @@ async def _embed_rows(
     landed: set[tuple[str, str]] = set()
     for r in rows:
         groups.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
-    for (org, ns), whole in groups.items():
+    # The orgs an earlier pass set aside go last, the longest set aside first.
+    for (org, ns), whole in sorted(groups.items(), key=lambda g: _set_aside.get(g[0][0], 0)):
         if not org_registry.takes_work(org, refused):  # its stubs wait, attempts untouched
             continue
         set_worker_identity("code_embed_recovery", org=org, namespace=ns)
@@ -658,8 +676,8 @@ async def _group_vectors(
 ) -> _Staged:
     """The rows of one embed call to write: vectors copied from `source` first, the rest
     embedded. A stub is left as it is when its org is switched off, the provider refused
-    the org's credentials, the org was set aside or the provider is down (this call or an
-    earlier one of the pass), or the provider did not answer the stub's text alone."""
+    the org's credentials, the pass may no longer call the org (`_may_call`, this call or
+    an earlier one of the pass), or the provider did not answer the stub's text alone."""
     reused = await _reused_vectors(repo, org, source, group) if source else {}
     result.reused += len(reused)
     todo = [i for i in range(len(group)) if i not in reused]
@@ -670,7 +688,7 @@ async def _group_vectors(
     if org in result.key_refused:  # refused earlier this pass
         result.credentials_refused += len(todo)
         return _only_reused(group, reused)
-    if result.provider_down or org in result.set_aside:  # earlier this pass
+    if not _may_call(org, result):  # earlier this pass
         return _only_reused(group, reused, todo)
     try:
         with customer.for_org(org, namespace=ns):
@@ -693,16 +711,28 @@ async def _group_vectors(
         return _only_reused(group, reused)
     left = [i for i in todo if i not in vectors and i not in failures]
     if left and (error := result.outage.error) is not None and result.outage.down:
-        # The org's calls, not its texts: the probe after them went unanswered too. When
-        # another org's did before, with no answer between, the provider is down, unless
-        # this org was set aside on the last pass too (`_last_set_aside`).
+        # The org's calls, not its texts: the probe after them went unanswered too.
         logger.warning(
             "code_embed_recovery: the provider did not answer for %s/%s (%s)", org, ns, error
         )
-        result.set_aside.add(org)
-        result.provider_down = result.outage.probes_unanswered > 1 and org not in _last_set_aside
+        _set_org_aside(org, result)
         pass_context.note_failure(error, f"embed:{org}")
+    else:
+        result.answered.add(org)
     return _rows_at(group, vectors, failures, [i for i in range(len(group)) if i not in left], left)
+
+
+def _set_org_aside(org: str, result: CodeEmbedRecoveryResult) -> None:
+    """Sets `org` aside for the rest of the pass. An org no earlier pass set aside says the
+    provider is down when another probe went unanswered since the provider last answered;
+    one an earlier pass did may have an outage of its own, so it ends only the calls of the
+    orgs set aside no earlier than it."""
+    result.set_aside.add(org)
+    since = _set_aside.get(org)
+    if since is None:
+        result.provider_down |= result.outage.probes_unanswered > 1
+    elif result.aside_stop is None or since < result.aside_stop:
+        result.aside_stop = since
 
 
 def _only_reused(
