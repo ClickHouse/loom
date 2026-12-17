@@ -175,7 +175,9 @@ func TestSearchHitCarriesADecisionsOriginConfirmationAndCheckFlags(t *testing.T)
 		{"memory_key":"d1","memory_type":"decision","content_excerpt":"Ship on Tuesday.","similarity":0.8,"version":1,
 		 "origin":"meeting","confirmation":{"state":"unconfirmed","by":[]},
 		 "check_flags":[{"category":"number","text":"Tuesday","field":"outcome","char_start":8,"char_end":15}]},
-		{"memory_key":"f1","memory_type":"semantic","content_excerpt":"Deploys run Tue.","similarity":0.6}
+		{"memory_key":"f1","memory_type":"semantic","content_excerpt":"Deploys run Tue.","similarity":0.6},
+		{"memory_key":"d2","memory_type":"decision","content_excerpt":"Use Postgres.","similarity":0.5,"version":1,
+		 "origin":"recorded","confirmation":{"state":"confirmed","by":[]},"check_flags":[]}
 	]}`, nil)
 
 	out, err := newClient(srv).Search(context.Background(), "when do we ship?", nil)
@@ -196,6 +198,10 @@ func TestSearchHitCarriesADecisionsOriginConfirmationAndCheckFlags(t *testing.T)
 	f := out.Results[1]
 	if f.Origin != "" || f.Confirmation != nil || f.CheckFlags != nil {
 		t.Errorf("a row that is no decision carries no trust fields: %+v", f)
+	}
+	r := out.Results[2]
+	if r.CheckFlags == nil || len(*r.CheckFlags) != 0 {
+		t.Errorf("a decision not from a meeting has an empty list of check flags: %+v", r.CheckFlags)
 	}
 }
 
