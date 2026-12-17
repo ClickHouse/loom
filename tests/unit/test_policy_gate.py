@@ -274,8 +274,9 @@ _FIELDS = {"agent": "agent", "user": "user_id", "session": "session_id"}
 async def test_a_dry_run_reads_the_agent_user_and_session_the_gate_reads(
     monkeypatch, rules, key, sent
 ):
-    """`policy.check` binds a leaf to the label it is sent as the gate binds it for a call
-    recorded under that label: an empty one as it is, and `-` for one that is absent."""
+    """`policy.check` binds a leaf over the event trace to the label it is sent as the gate
+    binds it for a call recorded under that label: an empty one as it is, and `-` for one
+    that is absent."""
     from types import SimpleNamespace
 
     from server.core import ch as ch_core
@@ -316,6 +317,66 @@ async def test_a_dry_run_reads_the_agent_user_and_session_the_gate_reads(
     assert [b[_PINS[key]] for b in judged.bound] == [expected]
     assert [b[_PINS[key]] for b in dry.bound] == [expected]
     assert dry.bound == judged.bound
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", list(_PINS))
+async def test_a_dry_run_binds_a_breadth_leaf_to_the_label_the_transports_gate_binds(
+    monkeypatch, rules, key
+):
+    """A `breadth_within` leaf keyed by agent, user or session counts the exposure rows,
+    which hold an empty user or session as `-`: `policy.check` sent an empty label binds
+    the leaf to `-`, as the transports' gate does for a search that sends it empty."""
+    from types import SimpleNamespace
+
+    from server.core import ch as ch_core
+    from server.identity.api.models_policy import PolicyCheckInput
+    from server.identity.app.history_policy_ops import handle_policy_check
+    from server.observability import events
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    leaf = {"op": "breadth_within", "within": "1h", "cmp": "gte", "value": 1, "key": key}
+
+    async def keyed(org: str, ns: str, *, include_disabled: bool = True, ch: Any = None):
+        return [
+            {
+                "policy_id": "few-keys-shown",
+                "effect": "forbid",
+                "actions": ["memory.search"],
+                "condition": json.dumps(leaf),
+                "description": "",
+                "enabled": True,
+            }
+        ]
+
+    async def flush_now() -> None:
+        return None
+
+    monkeypatch.setattr(policy_repo, "list_rules", keyed)
+    _mode(monkeypatch, "shadow")
+    trace = _Trace()
+    monkeypatch.setattr(ch_core, "get_client", lambda: trace)
+    monkeypatch.setattr(events, "get_emitter", lambda: SimpleNamespace(flush_now=flush_now))
+    search = OPERATIONS_BY_NAME["memory.search"]
+    labels = {_FIELDS[key]: ""}
+    target = gates.Target(
+        org="acme", namespace="team", named_namespace="team", register_namespace="team"
+    )
+    await gates.policy(
+        search,
+        target,
+        search.input_model.model_construct(**labels),
+        {"org": "acme", "namespace": "team", **labels},
+        request_id="r",
+    )
+    await _drain()
+    await handle_policy_check(
+        PolicyCheckInput(org="acme", namespace="team", operation="memory.search", **labels)
+    )
+    judged, dry = trace.bound
+    assert judged == {_PINS[key]: "-"}
+    assert dry == judged
 
 
 def test_write_shaped_is_role_based():

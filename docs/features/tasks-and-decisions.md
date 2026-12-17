@@ -1763,7 +1763,8 @@ or not the op takes the field, `-` for one it did not send, and the user a token
 the same three. A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
 user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
 call's input, and for a call judged in its handler to the ones the call is recorded under. `policy.check` binds its
-leaves to the `agent`, `user_id` and `session_id` it is sent, an empty one as it is, and to `-` for one it is not sent.
+leaves over the event trace to the `agent`, `user_id` and `session_id` it is sent, an empty one as it is, and to `-` for
+one it is not sent; it binds a `breadth_within` leaf to the same three, with `-` for an empty one.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
 caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,

@@ -171,8 +171,11 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
         rules = await _policy.rules_for(input.org, input.namespace)
 
     auth = current_auth()
-    # The three as they are sent, an empty one included: the gate binds a call recorded
-    # under an empty label to that label. An absent one is the model's `-`.
+    # The three as they are sent, an empty one included: the gate binds the leaves over
+    # the event trace of a call recorded under an empty label to that label. An absent
+    # one is the model's `-`. A `breadth_within` leaf takes `-` for an empty one, as the
+    # transports' gate hands it (`gates.policy`): an exposure row holds an empty user or
+    # session as `-`.
     ctx = policy_rules.CallContext(
         org=input.org,
         namespace=input.namespace,
@@ -183,6 +186,7 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
         args=project_args(input.args),
         now=input.at,
         actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
+        exposed_as=(input.agent or "-", input.user_id or "-", input.session_id or "-"),
     )
     from server.observability.events import get_emitter
 
