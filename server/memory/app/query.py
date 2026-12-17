@@ -21,7 +21,7 @@ from server.core.past_time import Instants
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import scope_where, session_where, user_where
+from server.identity.domain.read_scope import ReadFilters, scope_where, session_where, user_where
 from server.memory.api.models_bulk import MemoryBulkGetInput, MemoryBulkGetOutput
 from server.memory.api.models_crud import (
     MemoryGetOutput,
@@ -202,10 +202,11 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
         log.warning("exposure-ledger schedule failed (non-fatal): %s", e)
 
 
-# A listing's (total, today) counts, keyed by its filters and the namespace version they
-# were read at: a write moves the version, so an entry is never stale and only the bound
-# drops it. The filters are one digest in the key, so a key's size does not follow the
-# text a request sent.
+# A listing's (total, today) counts, keyed by its read scope, its filters and the namespace
+# version they were read at: a write moves the version, so an entry is never stale and only
+# the bound drops it. The read scope and the filters are one digest in the key, so a key
+# does not follow the filters and arguments a request sent; the org and the namespace
+# stay as text.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
     math.inf, name="memory.list_counts", maxsize=2048
 )
@@ -527,7 +528,7 @@ async def _list_counts(
     identity: Any,
     tag_filter: Any,
     _served: ServedFlags,
-    scope: Any,
+    scope: ReadFilters,
     namespace_version: str,
     ids: MemoryIdFilter,
 ) -> tuple[int, int]:
@@ -542,6 +543,7 @@ async def _list_counts(
 
     _today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
     filters = (
+        scope,  # a frozen dataclass: its repr is its scope, user and session
         input.agent,
         input.user_id,
         input.session_id,
@@ -559,10 +561,9 @@ async def _list_counts(
         ids["applies"],
     )
     count_key = (
-        scope,
         input.org,
         input.namespace,
-        hashlib.blake2b(repr(filters).encode("utf-8", "surrogatepass"), digest_size=16).hexdigest(),
+        hashlib.blake2b(repr(filters).encode(), digest_size=16).hexdigest(),
         namespace_version,
         _today_start.date().isoformat(),
     )

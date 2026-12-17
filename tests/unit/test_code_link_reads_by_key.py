@@ -233,17 +233,19 @@ _SERVED_HEAD = {
 
 async def test_the_head_read_answers_only_the_identities_it_is_given() -> None:
     """Three served heads under one (namespace, key), of one user in two sessions and of
-    a second user, and a deleted head: asked for one identity the read answers that head
-    and no other, a deleted head is not answered, and under the `own_session` scope of
-    the user's other session and the `own_user` scope of the other user it answers none."""
+    a second user, a deleted head and a superseded one: asked for one identity the read
+    answers that head and no other, a deleted or superseded head is not answered, and
+    under the `own_session` scope of the user's other session and the `own_user` scope of
+    the other user it answers none."""
     rows = (
         _memory("k", ID["a"], 1, user="u1", session="s1"),
         _memory("k", ID["b"], 1, user="u1", session="s2"),
         _memory("k", ID["c"], 1, user="u2", session="s1"),
         _memory("gone", ID["d"], 1, user="u1", session="s1", gone=True),
+        _memory("old", ID["e"], 1, user="u1", session="s1", status="superseded"),
     )
     ch = _memory_ch(*rows)
-    asked = [("n", "a", "u1", "s1", "k"), ("n", "a", "u1", "s1", "gone")]
+    asked = [("n", "a", "u1", "s1", key) for key in ("k", "gone", "old")]
 
     async def held(scope: ReadFilters) -> list[tuple[str, str, str]]:
         heads = await code_links.served_heads("o", asked, scope=scope, ch=ch)

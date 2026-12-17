@@ -1,19 +1,26 @@
 """The keys of three answer caches: the counts of `memory.list`, the walks of
 `facts.traverse` and the triples of a search query. A key holds the org as text (the count
-and walk keys the namespace too) and a digest of the other members, so its size does not
-follow the text a request sent, and two requests that differ in any member keep separate
-entries."""
+and walk keys the namespace too) and one digest of the filters and arguments a request
+sent, the read scope of a listing among them. Outside the digest the count key also holds
+the namespace version and the UTC day its counts were read at. So a key's size does not
+follow those filters and arguments, and two requests that differ in any member keep
+separate entries. A walk whose seed is no entity is not remembered."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
 
 from server.core.tag_sql import list_tag_filter
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import (
+    WHOLE_NAMESPACE,
+    ReadFilters,
+    read_filters_bound,
+    resolve_read_filters,
+)
 from server.llm import client as llm_client
 from server.llm.client import LLMResult
 from server.memory import store as memory_repo
@@ -22,6 +29,7 @@ from server.memory.api.models_facts import FactsTraverseInput, FactsTraverseOutp
 from server.memory.app import facts, query, search_llm
 from server.memory.app.graph_write_marks import LastWrite
 from server.memory.app.served_superseded import served_flags
+from server.memory.domain.graph_quality import MAX_ENTITY_CHARS
 from server.observability import genai
 
 LONG, SHORT = 100_000, 10
@@ -103,8 +111,11 @@ def _walk(**kw: Any) -> FactsTraverseInput:
     return FactsTraverseInput(**({"org": "acme", "namespace": "team", "seed_entity": "alice"} | kw))
 
 
-async def _counted(input: MemoryListInput, **ids: Any) -> tuple[int, int]:
-    """The counts of `input` as the listing asks for them, with these id filters."""
+async def _counted(
+    input: MemoryListInput, scope: ReadFilters = WHOLE_NAMESPACE, **ids: Any
+) -> tuple[int, int]:
+    """The counts of `input` as the listing asks for them under the read scope `scope`,
+    with these id filters."""
     identity = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
@@ -124,20 +135,31 @@ async def _counted(input: MemoryListInput, **ids: Any) -> tuple[int, int]:
         identity,
         list_tag_filter(input.tags, every=input.tags_every),
         served_flags(input),
-        WHOLE_NAMESPACE,
+        scope,
         "4200",
         id_filter,
     )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["prefix", "source_trace", "tags"])
+@pytest.mark.parametrize(
+    "fields", [("prefix",), ("source_trace",), ("tags",), ("user_id", "session_id")]
+)
 async def test_a_list_count_key_is_as_long_for_a_long_text_as_for_a_short_one(
-    counts: list[dict[str, Any]], field: str
+    counts: list[dict[str, Any]], fields: tuple[str, ...]
 ) -> None:
+    """Each listing runs under the read scope the gate binds for it, which holds the user
+    and the session of the body."""
     for size in (LONG, SHORT):
         text = "x" * size
-        await query._handle_memory_list(_list(**{field: [text] if field == "tags" else text}))
+        listing = _list(**{f: [text] if f == "tags" else text for f in fields})
+        bound = resolve_read_filters(
+            requested=None, user_id=listing.user_id, session_id=listing.session_id, auth=None
+        )
+        if "user_id" in fields:
+            assert bound == ReadFilters("namespace", text, text)
+        with read_filters_bound(None, bound):
+            await query._handle_memory_list(listing)
     long, short = (len(repr(key)) for key in query._list_counts_cache._items)
     assert long == short
 
@@ -195,6 +217,24 @@ async def test_two_listings_that_differ_in_one_member_keep_separate_counts(
     assert len(counts) == 2 * (1 + len(_LIST_CHANGES))
 
 
+@pytest.mark.asyncio
+async def test_one_listing_under_three_read_scopes_keeps_three_counts(
+    counts: list[dict[str, Any]],
+) -> None:
+    """The read scope is a member of the digest: one listing over the whole namespace,
+    under `own_user` of one user and under `own_user` of another keeps three entries,
+    each from its own pair of count reads."""
+    scopes = (
+        WHOLE_NAMESPACE,
+        ReadFilters("own_user", "u1", None),
+        ReadFilters("own_user", "u2", None),
+    )
+    for scope in scopes * 2:
+        await _counted(_list(**_LIST_BASE), scope)
+    assert len(query._list_counts_cache) == 3
+    assert [kw["scope"] for kw in counts] == [scope for scope in scopes for _ in range(2)]
+
+
 _WALK_CHANGES: list[dict[str, Any]] = [
     {"seed_entity": "bob"},
     {"max_hops": 3},
@@ -225,6 +265,19 @@ async def test_two_walks_that_differ_in_one_member_keep_separate_entries(
 
 
 @pytest.mark.asyncio
+async def test_a_walk_from_a_seed_that_is_no_entity_is_not_remembered(walks: list[str]) -> None:
+    """A seed longer than an entity name is walked at each request and never kept; a
+    seed that is an entity is walked once and remembered."""
+    no_entity = "a" * (MAX_ENTITY_CHARS + 1)
+    for _ in range(2):
+        assert (await facts._remembered_walk(_walk(seed_entity=no_entity))).seed == no_entity
+    assert len(facts._walks) == 0 and walks == [no_entity] * 2
+    for _ in range(2):
+        assert (await facts._remembered_walk(_walk())).seed == "alice"
+    assert len(facts._walks) == 1 and walks == [no_entity] * 2 + ["alice"]
+
+
+@pytest.mark.asyncio
 async def test_two_queries_that_differ_keep_separate_triples(completions: list[str]) -> None:
     first = await search_llm.extract_query_triples_llm("where did alice visit")
     again = await search_llm.extract_query_triples_llm("  Where did Alice visit ")
@@ -240,7 +293,10 @@ async def test_a_key_names_its_org_and_namespace_as_text(
 ) -> None:
     await _counted(_list(**_LIST_BASE))
     (count_key,) = query._list_counts_cache._items
-    assert "acme" in count_key and "team" in count_key
+    # beside the digest: the org, the namespace, the namespace version and the UTC day
+    org, namespace, digest, version, day = count_key
+    assert (org, namespace, version) == ("acme", "team", "4200")
+    assert len(digest) == 32 and date.fromisoformat(day)
     walk_key = facts._traverse_key(_walk())
     assert walk_key[:2] == ("acme", "team")
     # the triples are kept per org: the org leads the key
