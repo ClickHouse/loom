@@ -903,6 +903,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    upgrade procedure does on a rolling upgrade: the old build would serve on a partly
    migrated schema. Stop the new build as rollback step 2 does, then start it again once the
    cause is fixed, or roll back (below).
+
+   The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
+   `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
+   the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) and
+   `loom signing-key record-root` refuse until the first boot, or `loom migrate`, has copied
+   the signing keys, so a publish run before that fails. Publish a root change with a later
+   upgrade, once the new build serves
+   ([the root secret](./deployment.md#identity-and-authentication)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
@@ -922,6 +930,7 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
      free it starts only the new colour, then the proxy pointed at it. Run
      `./redeploy.sh --rollback` only after the restore of a rollback (below): it starts the
      old colour.
+
 7. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending`, resume what
    step 2 paused, and run the steps after step 4 of the upgrade procedure that apply. A step
    that waits for the newer build to serve alone runs now. On each cell step 6 staged, run
