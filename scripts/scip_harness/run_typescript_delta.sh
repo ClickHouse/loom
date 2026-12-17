@@ -450,8 +450,15 @@ JSONEOF
     # can give the merge (`rebuilt_by`), and whose document the merged index lacks, is
     # compiled by no build now, and the delta retires its rows, after a config change
     # any such file, else one the window changed. A file a member that did not run owns
-    # keeps them.
-    for t in "${targets[@]}"; do
+    # keeps them. A rebuild of every member counts the ones it skipped as rebuilt too:
+    # each compiles nothing, so a file one of them owns by its directory is retired by
+    # the delta itself, for an upload, whose apply reads no live paths, as in the
+    # worker's full pass. A failed member's files stay skipped (`--failed-project`).
+    local rebuilt=("${targets[@]}")
+    if [[ "$EVERY_MEMBER_REBUILT" == "1" ]]; then
+      rebuilt=("${ALL_PROJECTS[@]}")
+    fi
+    for t in "${rebuilt[@]}"; do
       merge_args+=(--rebuilt-project "$t")
     done
     merge_args+=(--rebuilt-paths "$WORK/rebuilt.txt")

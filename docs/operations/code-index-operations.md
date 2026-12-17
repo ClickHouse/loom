@@ -898,10 +898,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   rows, except in a rebuild of every member, which the worker applies as a full pass, as
   it does a rebuild of the whole tree with no member list: like a first run, it retires
   each live document the new index lacks but a failed member's files, which stay marked
-  stale, so a member the pass skipped because its config is gone loses its files' rows
-  there, where an upload of the same delta keeps them. A rebuild of every member that
-  skipped each one, as when the last member's config is gone, lists each tracked file as
-  deleted itself, so an upload retires their rows too. A window with no such change that
+  stale. Such a rebuild counts a member it skipped because its config is gone as one that
+  ran and compiled nothing, so the delta lists that member's files as deleted itself, and
+  an upload retires their rows too. A window with no such change that
   runs the indexer indexes those projects whole too, and lists so each file it changed
   that the index lacks: a `.ts` file added beside a
   `.tsx` one of its name takes that one out of an `include`, and the old rows of an edited
