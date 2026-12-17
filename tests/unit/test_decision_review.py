@@ -33,6 +33,18 @@ SHA = _sha(VALUE)
 T0 = datetime(2026, 11, 3, 12, 0, 0, tzinfo=UTC)
 
 
+def test_a_review_warning_can_repeat_at_utc_midnight(monkeypatch: pytest.MonkeyPatch) -> None:
+    midnight = T0.replace(hour=0)
+    now = midnight - timedelta(seconds=1)
+    monkeypatch.setattr(dr, "_now", lambda: now)
+    monkeypatch.setattr(dr, "_logged", dr.LogOnce())
+
+    assert dr._once_a_day("pending", MID)
+    assert not dr._once_a_day("pending", MID)
+    now = midnight
+    assert dr._once_a_day("pending", MID)
+
+
 def _decision(**over: Any) -> MemoryRow:
     base: dict[str, Any] = {
         "memory_id": MID,
