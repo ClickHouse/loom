@@ -111,12 +111,12 @@ class Operation:
     # the op's handler decides: either the op reads facts about the DEPLOYMENT or the
     # org (its build, its op registry, its incidents, an org-wide read its handler
     # authorizes), or only its handler can authorize the namespaces it names (a copy's
-    # two ends, a repository group's members, a namespace registered, restored into,
-    # joined or left). A scoped token, which the gate would otherwise refuse with
-    # IDENTITY_INCOMPLETE for want of a namespace, passes the gate on its best
-    # per-namespace role, in its own org only, and the handler acts for it only on a
-    # namespace its map reaches (docs/architecture/security.md, "Operations whose
-    # handler checks the namespaces").
+    # two ends, a repository group's members, a collection created, a namespace
+    # registered, restored into, joined or left). A scoped token, which the gate would
+    # otherwise refuse with IDENTITY_INCOMPLETE for want of a namespace, passes the gate
+    # on its best per-namespace role, in its own org only, and the handler acts for it
+    # only on a namespace its map reaches (docs/architecture/security.md, "Operations
+    # whose handler checks the namespaces").
     deployment_scoped: bool = False
     # The op is addressed only by an org-wide id (memory_id, erasure_id,
     # pattern_id) and its handler authorizes the row's scope, before the read

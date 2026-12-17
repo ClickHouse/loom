@@ -5,15 +5,14 @@ on a namespace its map reaches, at the role the op needs.
 - `memory.copy_to`: viewer on the source, writer on the target.
 - `memory.cross_promote`: admin on both ends.
 - `namespace.register`: admin on a registered namespace, writer (by the gate's check, which
-  reads the write claim) to complete one a first write registered, a new name only one the
-  map names. `namespace.restore` likewise: admin on a registered target, a new one only one
-  the map names.
+  reads the write claim) to complete one a first write registered, and writer on a new name.
+  `namespace.restore` likewise: admin on a registered target, writer on a new one.
 - `namespace.join`, `leave`, `cancel_request` and `mark_seen`: a namespace the map names.
 
 The gate has no namespace to check for them, so it admits such a token on its best role in
 its own org. A namespace the map does not reach is refused as it is for any caller without
-the role there, 403 `AUTH_INSUFFICIENT`, with nothing written; a token of another org is
-refused too. Every call goes through the HTTP route, so the gate is the one the server
+the role there, 403 `AUTH_INSUFFICIENT`, with nothing written, in words that do not tell a
+restricted namespace from a standard or a free one; a token of another org is refused too. Every call goes through the HTTP route, so the gate is the one the server
 runs."""
 
 from __future__ import annotations
@@ -51,9 +50,15 @@ MAP = {"a": "writer", "b": "admin", "c": "admin"}
 _MID = "11111111-1111-1111-1111-111111111111"
 
 
-def _token(ns_roles: dict[str, str], org: str = ORG, *, writes: list[str] | None = None) -> str:
-    """A person's token with the role map `ns_roles`, and the write claim `writes` (ns_write)
-    when given."""
+def _token(
+    ns_roles: dict[str, str],
+    org: str = ORG,
+    *,
+    writes: list[str] | None = None,
+    creator: str | None = None,
+) -> str:
+    """A person's token with the role map `ns_roles`, the write claim `writes` (ns_write)
+    when given, and delegated by `creator` when given."""
     return mint_token(
         subject=SUBJECT,
         org=org,
@@ -63,6 +68,7 @@ def _token(ns_roles: dict[str, str], org: str = ORG, *, writes: list[str] | None
         write_namespaces=writes,
         ttl_seconds=300,
         is_service_account=False,
+        creator=creator,
     )
 
 
@@ -242,12 +248,15 @@ def _registered(namespace: str, **over: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
-    """`a` and `b` are registered by someone else; `z` was registered by a first write of
-    the token's subject, who holds no grant there and whom nobody else joined."""
+    """`a`, `b`, `other` and the restricted `secret` are registered by someone else; `z`
+    was registered by a first write of the token's subject, who holds no grant there and
+    whom nobody else joined."""
     world = _Directory(
         {
             "a": _registered("a"),
             "b": _registered("b"),
+            "other": _registered("other"),
+            "secret": _registered("secret", classification="restricted"),
             "z": _registered("z", owner_email=SUBJECT, tags=[AUTO_REGISTER_TAG]),
         }
     )
@@ -301,7 +310,7 @@ def test_a_namespace_the_map_administers_and_a_new_name_it_names_are_registered(
     assert r.status_code == 200, r.text
     assert directory.names() == [("loom.namespaces", "b")]
     directory.written.clear()
-    r = _post(http, "namespace.register", _register("fresh"), _token({**MAP, "fresh": "viewer"}))
+    r = _post(http, "namespace.register", _register("fresh"), _token({**MAP, "fresh": "writer"}))
     assert r.status_code == 200, r.text
     assert directory.names() == [
         ("loom.namespaces", "fresh"),
@@ -311,17 +320,50 @@ def test_a_namespace_the_map_administers_and_a_new_name_it_names_are_registered(
     assert (grant["subject"], grant["role"]) == (SUBJECT, "admin")
 
 
+def _refusal_words(r: Any, namespace: str) -> tuple[int, str]:
+    return r.status_code, r.json()["detail"]["message"].replace(f"{ORG}/{namespace}", "<ns>")
+
+
+# `a` is registered and the map holds writer there; `other` is registered and `secret`
+# registered as restricted, neither named; `fresh` is no name at all.
+_UNADMINISTERED = ("a", "other", "secret", "fresh")
+
+
 def test_an_update_and_a_new_name_outside_the_map_are_refused_alike(
     http: TestClient, directory: _Directory
 ) -> None:
-    """`a` is registered and the map holds writer there; `fresh` is no name at all. Both
-    are refused with the same words, so the refusal does not tell which exists."""
-    words = []
-    for namespace in ("a", "fresh"):
+    """Every name is refused in the same words, so the refusal does not tell which exists,
+    nor which is restricted."""
+    words = set()
+    for namespace in _UNADMINISTERED:
         r = _post(http, "namespace.register", _register(namespace))
         assert _refused(r), r.text
-        words.append(r.json()["detail"]["message"].replace(f"{ORG}/{namespace}", "<ns>"))
-    assert words[0] == words[1]
+        words.add(_refusal_words(r, namespace))
+    assert len(words) == 1, words
+    assert directory.written == []
+
+
+def test_a_new_name_takes_writer_by_the_gate_s_check(
+    http: TestClient, directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not viewer, not writer outside the write claim, and not for a delegated token, whose
+    creator holds no grant on a name nobody registered."""
+
+    async def _no_grant(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "_creator_grant", _no_grant)
+    for token in (
+        _token({**MAP, "fresh": "viewer"}),
+        _token({**MAP, "fresh": "writer"}, writes=["a"]),
+        _token({**MAP, "fresh": "writer"}, creator="boss@example.com"),
+    ):
+        for op, body in (
+            ("namespace.register", _register("fresh")),
+            ("namespace.restore", _restore("fresh")),
+        ):
+            r = _post(http, op, body, token)
+            assert _refused(r), r.text
     assert directory.written == []
 
 
@@ -369,7 +411,7 @@ def test_a_restore_into_a_new_target_the_map_names_runs(
     http: TestClient, directory: _Directory
 ) -> None:
     """Fails when the gate answers the scoped token 400 IDENTITY_INCOMPLETE."""
-    r = _post(http, "namespace.restore", _restore("fresh"), _token({**MAP, "fresh": "viewer"}))
+    r = _post(http, "namespace.restore", _restore("fresh"), _token({**MAP, "fresh": "writer"}))
     assert r.status_code == 200, r.text
     assert directory.names() == [
         ("loom.namespaces", "fresh"),
@@ -382,10 +424,14 @@ def test_a_restore_into_a_target_outside_the_map_is_refused(
     http: TestClient, directory: _Directory
 ) -> None:
     """A new target the map does not name, and a registered one the map does not
-    administer, are refused before anything is written."""
-    for target in ("fresh", "a"):
+    administer, restricted or not, are refused in the same words before anything is
+    written."""
+    words = set()
+    for target in _UNADMINISTERED:
         r = _post(http, "namespace.restore", _restore(target))
         assert _refused(r), r.text
+        words.add(_refusal_words(r, target))
+    assert len(words) == 1, words
     assert directory.written == []
 
 
@@ -477,8 +523,8 @@ def test_a_membership_op_on_a_namespace_the_map_does_not_name_is_refused(
 def test_a_join_leaves_the_token_its_own_ceiling(
     http: TestClient, members: JoinCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """After a join, and with its subject holding admin on every namespace, the token still
-    reads nothing its map does not name."""
+    """After a join of `z`, where its map holds viewer, and with its subject holding admin
+    there, the token still does not write `z`."""
 
     async def _admin_everywhere(org: str, namespace: str, subject: str) -> Role:
         return Role.ADMIN
@@ -487,7 +533,8 @@ def test_a_join_leaves_the_token_its_own_ceiling(
     token = _token({**MAP, "z": "viewer"})
     joined = _post(http, "namespace.join", _membership("z", role="viewer"), token)
     assert joined.status_code == 200, joined.text
-    r = _post(http, "memory.get", _membership("y", agent="x", memory_key="k"), token)
+    write = _membership("z", agent="x", memory_key="k", value="v")
+    r = _post(http, "memory.set", write, token)
     assert _refused(r), r.text
 
 

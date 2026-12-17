@@ -243,8 +243,11 @@ there, and refuses any other with 403 `AUTH_INSUFFICIENT`:
 - `memory.copy_to`: viewer on the source, writer on the target.
 - `memory.cross_promote`: admin on both.
 - `namespace.register`: admin on a registered namespace, writer to complete one a first
-  write registered, and a new name only one the map names. `namespace.restore` likewise:
-  admin on a registered target, a new one only one the map names.
+  write registered, and writer on a new name, which the map must name.
+  `namespace.restore` likewise: admin on a registered target, writer on a new one. A
+  delegated token's creator must also hold the role, so a delegated scoped token
+  registers no new name and restores into no new target.
+- `collection.create`: writer on the new collection's name, and on the parent it names.
 - `namespace.join`, `namespace.leave`, `namespace.cancel_request` and
   `namespace.mark_seen`: a namespace the map names. A join writes a grant for the token's
   subject and does not widen the token.

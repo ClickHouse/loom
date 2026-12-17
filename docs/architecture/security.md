@@ -669,8 +669,8 @@ so it is not a read-only op, and the group is what brings it into the walk.
 
 ### Operations whose handler checks the namespaces
 
-Some ops name a namespace the gate cannot check: a copy names two, and the membership
-and registration ops name one the caller may not hold yet. They declare
+Some ops name a namespace the gate cannot check: a copy names two, and the membership,
+registration and collection ops name one the caller may not hold yet. They declare
 `skip_namespace_authz=True` and `deployment_scoped=True`. A flat token passes the gate on
 its own role, and a namespace-scoped token on its best namespace role in its own org.
 The handler then decides. A token with a role map (`ns_roles`) is its own ceiling: the
@@ -681,22 +681,30 @@ widens none of it.
 | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory.copy_to`                                                                       | viewer on the source and writer on the target                                                                                                                    |
 | `memory.cross_promote`                                                                 | admin on the source and on the target                                                                                                                            |
-| `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered; viewer on a new name, which the map must therefore name |
-| `namespace.restore`                                                                    | admin on a registered target; viewer on a new one                                                                                                                |
+| `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered; writer on a new name, which the map must therefore name |
+| `namespace.restore`                                                                    | admin on a registered target; writer on a new one                                                                                                                |
+| `collection.create`                                                                    | writer on the new collection's name, by its map and write claim; writer on the parent it names                                                                   |
 | `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                   |
 
-Every role above but the membership ops' is the gate's own check (`authz.row_in_scope`):
-the map entry, the token's write claim (`ns_write`) for writer and above, and the cap
-its subject's grant row there puts on the claim. The membership ops read the map alone.
-They change the subject's own grant rows on the namespace, and a pending request caps a
-claim there at no access while the token must still be able to withdraw it.
+The copy and registration roles are the gate's own check (`authz.row_in_scope`): the map
+entry, the token's write claim (`ns_write`) for writer and above, the cap its subject's
+grant row there puts on the claim, and for a delegated token its creator's live grant,
+which no one holds on a new name. `collection.create` reads the map and the write claim
+for the new name: a collection is reached only through its grants, so the gate's check
+refuses every name nobody holds a grant on yet. The membership ops read the map alone.
+They change the subject's own membership there, its grant rows or, for `mark_seen`, its
+`loom.namespace_visits` row, and a pending request caps a claim there at no access while
+the token must still be able to withdraw it.
 
 A refusal is 403 `AUTH_INSUFFICIENT`, the answer a caller without the role gets, and
 none of them tells whether the namespace exists. The copies refuse before they read a
-memory, and the membership ops before they read the namespace's directory row. A new name
-or a new restore target the map does not reach is refused with the answer to a name
-already in use, so the two cannot be told apart. A join writes a grant for the token's
-subject and leaves the token as it was: its map stays its ceiling.
+memory, the membership ops before they read the namespace's directory row, and
+`collection.create` before it reads the name's rows. A registered namespace the map names
+no role on is refused before its classification is read, so a restricted one answers as
+a standard one does. A new name or a new restore target the map does not reach is refused
+with the answer to a name already in use, so none of the three can be told apart. A join
+writes a grant for the token's subject and leaves the token as it was: its map stays its
+ceiling.
 
 ### Presence across namespaces
 

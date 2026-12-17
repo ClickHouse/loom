@@ -45,9 +45,10 @@ def _refuse_outside_role_map(op: str, org: str, namespace: str) -> None:
     """Refuse a token with a role map (`ns_roles`) that names no role on (org, namespace):
     it is its own ceiling, and acts on its subject's membership only where its map names
     the namespace. The map is the bound, not the gate's capped check: these ops change the
-    subject's grant rows there, and a pending request caps the claim at no access while
-    the token must still withdraw it. Raised before anything is read, so the answer is the
-    same for a namespace that exists and one that does not."""
+    subject's grant rows there (`mark_seen` its `loom.namespace_visits` row), and a pending
+    request caps the claim at no access while the token must still withdraw it. Raised
+    before anything is read, so the answer is the same for a namespace that exists and one
+    that does not."""
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
     from server.core.listed_names import quoted_scope

@@ -1524,12 +1524,12 @@ _ASK_MAINTAINERS = (
 def _access_hint(auth: AuthorizationClaims, org: str, namespace: str, *, reader: bool) -> str:
     """A repository's join as a refusal's remedy: a reader's, or where only a maintainer's
     grant admits the call, a request for it. A delegated token is admitted through its
-    creator's grant, so its creator joins. A scoped token cannot call namespace.join, which
-    names no namespace for its per-namespace roles (`_check_scoped_without_target`), and its
-    subject is most often a bot's or an agent's, which holds no other token: a maintainer's
-    grant to the subject admits it, on a closed repository too. grants.create takes any
-    subject's spelling. A closed repository takes no join, and `namespace.join` and
-    `code.repos` answer it as a name that does not exist to a caller with no grant or
+    creator's grant, so its creator joins. A scoped token's join would widen nothing, its
+    map being its ceiling (`namespace.join` acts for it only on a namespace the map names),
+    and its subject is most often a bot's or an agent's, which holds no other token: a
+    maintainer's grant to the subject admits it, on a closed repository too. grants.create
+    takes any subject's spelling. A closed repository takes no join, and `namespace.join`
+    and `code.repos` answer it as a name that does not exist to a caller with no grant or
     request there: it gets no join hint, and the grant's only where the token's claim
     names it (`_closed_repository`)."""
     closed = _closed_repository(org, namespace)
