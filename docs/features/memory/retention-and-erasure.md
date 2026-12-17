@@ -261,7 +261,9 @@ with the source's name and waits one hour, during which a namespace admin cancel
 document under a legal hold is deferred until the hold is released. Under the Postgres
 authority, where document TTLs are refused, it is how a source's documents are bounded
 ([source governance](../../architecture/source-governance.md),
-[document sources](../knowledge.md#retention-of-a-source)).
+[document sources](../knowledge.md#retention-of-a-source)). A recording source that
+follows the store also loses, the same way, the transcripts Zoom deleted
+([following Zoom's deletions](../knowledge.md#following-zooms-deletions)).
 
 Namespace `retention_days` never expires `audit_log` rows. Only
 `LOOM_RETENTION_AUDIT_LOG_DAYS` sets their deletion window; its default of 0 keeps them

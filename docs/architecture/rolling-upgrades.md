@@ -7772,7 +7772,65 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      it. Erasure covers the rows and versions (the memory step), and the op writes no
      edge and no record. The mixed-version gate does not check this rule.
 
-400. **The namespace a stored answer records** (migrations
+400. **Decision marks are written by N's decision-link pass, and erasures settle them**
+     (no migration): the `doc_decision_links` worker writes `decision` marks only while
+     `decision_gate.links_open` reads `fleet_at(ch, DECISION_LINKS_MIGRATION)` true;
+     before, its pass returns at once. Every build at or above rule 336 reads those
+     marks. Its cursor is a JSON shape of its own in its worker's status row, which no
+     other worker reads. N's erasure and decision-purge focus items carry `settle: true`
+     beside `docs`; a build below N serves such an item as a plain documents item and
+     deletes it, so a part it leaves open closes at the document's next write (a part
+     whose key the text no longer links, an `erased:<i>` key included, closes, rule 361),
+     and the namespace step that wrote the item, run by N, has already scrubbed the
+     erased namespace's addresses. An erasure step run by a replica at or above rule 336
+     and below N deletes the `rests_on` link rows but neither scrubs the mark rows nor
+     writes a `settle` item: the resting pages' open-marks rows and `decision` episodes
+     keep the erased namespace's addresses, and an open part stays open until the
+     document's next write closes it, a close that writes the address into versions newer
+     than the census. `loom erasure-re-verify` on N counts and `--resume` repairs that
+     residue for a namespace saga by one rule: a `decision` mark row of another namespace
+     is residue when its newest version (`FINAL`) names an address in the erased
+     namespaces whose decision holds no row (`key_states` `exists` False), whenever that
+     version was written (`resting_documents.erased_residue`). The count adds those rows
+     to the living documents count; `--resume` deletes up to the census as before, then
+     rewrites exactly those addresses to `erased:<i>` in the pages' mark rows, newest
+     version with no time cut (`steps_living_documents.scrub_decision_addresses`), and
+     queues the pages as `settle` items. So an address carried past the census is counted
+     and scrubbed, and a reference to a decision recorded since in a namespace of the same
+     name (a re-added repository's trunk) is not. A user saga such a replica ran leaves
+     its pages unsettled: their parts close at the next write, and an address whose
+     decision holds no row stays in their mark rows. **Rollback** as rule 336. The
+     mixed-version gate does not check this rule.
+
+401. **A recording source follows Zoom's deletions** (no migration: rule 334's
+     `follow_store` column and a `loom.code_index_state` row per checked source under
+     `knowledge_source_store_check:`): N takes `follow_store` and `start_store_check` on
+     `knowledge.source.set_retention` and `retention.follow_store` on
+     `knowledge.source.add`, serves `follow_store` and an admin's `store_check` on list
+     and inspect, runs the `knowledge_store_check` worker, and its governance pass removes
+     the `store_deleted` candidates. Every write waits on rule 334's gate. A replica that
+     predates this rule names the two `set_retention` fields in `ignored_args` and changes
+     nothing; it drops `retention.follow_store` of an add without naming it, so the
+     dashboard and `loom knowledge source add --follow-store` read the source back and
+     say that the server can't apply it yet. Such a replica reads and writes the
+     `follow_store` column as it is, so it never turns the switch off, and while it holds
+     the workers lease no check advances. While it leads, its governance applies a
+     confirmed `store_check` change, which turns `follow_store` on, and when it settles
+     that change it cancels the check's candidates instead of removing their transcripts;
+     it leaves the follow candidates and the `("recording", "store_deleted")` deferrals
+     waiting. Once N leads, its follow sweeps find the transcripts of those cancelled
+     candidates again within a week, and governance removes them. A source such a
+     replica removes keeps its store check row and its open candidates, since that
+     replica's removal knows neither: N's `knowledge_store_check` worker finds the row,
+     which no active source holds, cancels the candidates of its follow id, its check
+     and the check that one replaced, and empties it, and a check N starts on a source
+     added again under the name cancels them before it writes its own row. **Rollback**:
+     the state rows and the open candidates stay and are ignored; no transcript Zoom
+     deleted is removed until N runs again. `tests/unit/test_store_check.py` and
+     `tests/unit/test_source_set_retention.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+402. **The namespace a stored answer records** (migrations
      `263_idempotency_row_namespace.sql` and, under the Postgres authority,
      `079_idempotency_row_namespace.sql`: one `row_namespace` column on
      `loom.idempotency` in each store, `''` or null for none): N stores, with the answer

@@ -2265,6 +2265,10 @@ settings:
   # crash-repair probe still runs every 10 minutes while it rests. [restart]
   # code_doc_anchors_reconcile_cycle_seconds: 21600
 
+  # Seconds between decision-link passes, which mark documents resting on a decision
+  # that changed (enabled with code_doc_anchors_enabled). [restart]
+  # code_doc_decision_links_interval_seconds: 20
+
   # --- dependents, closure repair and call guards ---
 
   # After a commit, re-extract edges only on untouched files whose call sites or edges
@@ -3809,6 +3813,11 @@ settings:
   # at once (what a released legal hold let go beyond one pass's share); a pass with
   # nothing left waits the worker's 900 s interval. [restart]
   # knowledge_source_governance_behind_interval_seconds: 30
+
+  # Seconds the store check waits after a pass that left checking to do (a check or a
+  # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
+  # interval. [restart]
+  # knowledge_store_check_behind_interval_seconds: 15
 
   # Documents one pass fetches, writes, retires or mines for decisions across the
   # namespace sources; the rest wait for the next pass. Also the documents the turns a

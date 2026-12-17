@@ -26,6 +26,7 @@ import {
   RECORDING_LINKS_LABEL,
   retentionNotReady,
   sharedOnlyKind,
+  STORE_WORDS,
   toggleInclude,
   type PlaceNoun,
   type SourceForm,
@@ -207,7 +208,7 @@ function SourceRetention({ form, set }: { form: SourceForm; set: SetField }) {
         />
         {!on && (
           <p id="ksrc-retention-help" className="mt-1 text-xs text-text-muted">
-            {notReady || keptWithoutRetention(form.kind)}
+            {notReady || keptWithoutRetention(form.kind, form.followStore)}
           </p>
         )}
       </div>
@@ -219,6 +220,20 @@ function SourceRetention({ form, set }: { form: SourceForm; set: SetField }) {
           onDays={(v) => set("retentionDays", v)}
           onScope={(v) => set("retentionScope", v)}
         />
+      )}
+      {/* A new source holds nothing to check: deleting what Zoom deleted is on from its first sync. */}
+      {form.kind === "recording" && (
+        <div>
+          <Switch
+            label={STORE_WORDS.label}
+            checked={form.followStore}
+            onCheckedChange={(v) => set("followStore", v === true)}
+            aria-describedby="ksrc-follow-help"
+          />
+          <p id="ksrc-follow-help" className="mt-1 text-xs text-text-muted">
+            {STORE_WORDS.help}
+          </p>
+        </div>
       )}
     </div>
   );

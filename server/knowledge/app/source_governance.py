@@ -13,15 +13,20 @@ Every removal is decided on the document's head (`_still_due`) and runs through
 `document_removals.privacy_remove`, which records first, defers a held document, and
 tombstones the rest; the purge worker and the decision cascade finish.
 
-Also the release leg's `("*", "retention")` and `("*", "rule")` evaluators (registered at
-import) and the legal hold answer's `conflicts` count.
+A recording source's store deletions are removed too: the candidates of an applied
+`store_check` change (what a done store check found Zoom deleted, confirmed by an admin),
+and while it follows the store those its follow-mode sweeps found (`_store_leg`).
+
+Also the release leg's `("*", "retention")`, `("*", "rule")` and
+`("recording", "store_deleted")` evaluators (registered at import) and the legal hold
+answer's `conflicts` count.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -44,7 +49,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
-from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.removals import Removal, record_doc_id
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
     CHANGES_WINDOW,
@@ -76,6 +81,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     turn_lease_name,
 )
+from server.knowledge.domain.store_check import follow_change_id
 from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_rules as store_rules
@@ -417,6 +423,9 @@ async def govern_source(
             retention_after = after_value(after, stored.version)
     # 4. Exclusion rules: sweep each new rule, delete stale copies.
     swept = await _rule_leg(src, read, changes, rows, held, run, result)
+    # 5. Store deletions.
+    if not await _store_deletions(src, read, changes, stored, held, run, result):
+        leg_done = False
     # 6. Counts and settle.
     counts = await source_controls.recount(src, controls, held)
     settled = await _settle(src, read, own, leg_done and not result.more, now, result, swept)
@@ -595,6 +604,134 @@ async def _retention_leg(
             )
         if len(page) < limit:
             return after, True, False
+
+
+async def _store_deletions(
+    src: KnowledgeSource,
+    read: _Read,
+    changes: Sequence[Change],
+    stored: StoredControls,
+    held: HeldSet,
+    run: source_sync.Pass,
+    result: GovernResult,
+) -> bool:
+    """What Zoom deleted, while the source follows the store: the candidates of its applied
+    `store_check` changes and its own follow candidates. Off, nothing: an applied
+    `store_check` change turned it on, so off means it was turned off since, and the
+    settle step cancels them. A follow id in `unsettled` is a turn-off governance has not
+    settled yet: the settle step cancels it, again if the op's own cancel finished, before
+    this leg reads it again. Answers whether every id was drained."""
+    if not stored.controls.follow_store:
+        return True
+    state = read.states.get(src.name)
+    unsettled = (
+        set(unsettled_of(state.detail))
+        if state is not None and state.source_id == src.source_id
+        else set()
+    )
+    ids = _store_check_ids(changes, unsettled, result.applied)
+    if (follow := follow_change_id(src.source_id)) not in unsettled:
+        ids.append(follow)
+    return not ids or await _store_leg(src, stored, held, run, ids, result)
+
+
+def _store_check_ids(
+    changes: Sequence[Change], unsettled: Collection[str], applied_now: Sequence[str]
+) -> list[str]:
+    """The check ids of the applied `store_check` changes still in `unsettled`, and of
+    those this pass applied."""
+    out: list[str] = []
+    for change in changes:
+        live = change.state == "applied" and change.change_id in unsettled
+        if change.cause != "store_check" or not (live or change.change_id in applied_now):
+            continue
+        check_id = change.next.get("check_id")
+        if isinstance(check_id, str) and check_id and check_id not in out:
+            out.append(check_id)
+    return out
+
+
+async def _store_leg(
+    src: KnowledgeSource,
+    stored: StoredControls,
+    held: HeldSet,
+    run: source_sync.Pass,
+    change_ids: Sequence[str],
+    result: GovernResult,
+) -> bool:
+    """The `store_deleted` candidates of each change id, a batch at a time: a document
+    whose head is gone already, or that is still the source's copy (tagged with it, and
+    the same document the record names), is removed; any other is cancelled (written
+    again since, which the sync does only when Zoom listed the transcript). Answers
+    whether every id was drained; the controls moving stops the leg."""
+    tag = domain.source_tag(src.name)
+    pass_id = new_pass_id()
+    for change_id in change_ids:
+        after = ("", "")
+        while True:
+            if run.left <= 0 or run.budget.exhausted():
+                result.more = True
+                return False
+            limit = min(REMOVAL_BATCH, run.left)
+            page = await document_removals.removals_where(
+                src.org,
+                src.namespace,
+                state="candidate",
+                cause="store_deleted",
+                change_id=change_id,
+                source_name=src.name,
+                after=after,
+                limit=limit,
+            )
+            if not page:
+                break
+            after = (page[-1].address_sha256, page[-1].removal_id)
+            run.left -= len(page)
+            with sequential_reads():
+                version = await store_controls.controls_version(src.org, src.namespace, src.name)
+            if version != stored.version:
+                result.more = True  # the controls moved: the next pass uses them
+                return False
+            heads = await document_state.head_facts(
+                src.org, src.namespace, [r.source_uri for r in page]
+            )
+            remove: list[str] = []
+            cancel: list[Removal] = []
+            for r in page:
+                head = heads.get(r.source_uri)
+                if (
+                    head is None
+                    or head.deleted
+                    or (tag in head.tags and r.doc_id in ("", record_doc_id(head.doc_id)))
+                ):
+                    remove.append(r.source_uri)
+                else:
+                    cancel.append(r)
+            if cancel:
+                await document_removals.set_state(src.org, src.namespace, cancel, "cancelled")
+            if remove:
+                out = await document_removals.privacy_remove(
+                    src.org,
+                    src.namespace,
+                    remove,
+                    cause="store_deleted",
+                    source=src,
+                    pass_id=pass_id,
+                    actor=SYNC_WORKER_ACTOR,
+                    held=held,
+                    change_id=change_id,
+                )
+                result.removed += len(out.removed)
+                result.deferred += len(out.deferred)
+                metrics.record_governance_removals(
+                    kind=src.kind,
+                    cause="store_deleted",
+                    removed=len(out.removed),
+                    deferred=len(out.deferred),
+                )
+            if len(page) < limit:
+                break
+    return True
 
 
 async def _still_due(
@@ -964,6 +1101,48 @@ async def retention_verdicts(
     return out
 
 
+async def store_deleted_verdicts(
+    src: KnowledgeSource | None, removals: Sequence[Removal]
+) -> dict[str, hold_release.Verdict]:
+    """A released deferral of cause `store_deleted` of a recording source: remove when the
+    head is gone already, while the source follows the store, or when the record is one
+    of a check an applied `store_check` change confirmed; cancel otherwise, and once the
+    source is gone; keep while the controls or the changes cannot be read. The store is
+    not asked again."""
+    if src is None or not src.active or not domain.served(src):
+        return {r.removal_id: "cancel" for r in removals}
+    try:
+        controls = await source_controls.controls_of(src)
+        with sequential_reads():
+            rows = await store_controls.read_changes(
+                src.org, src.namespace, [src.name], states=("applied",)
+            )
+        confirmed = {
+            check_id
+            for c in decode_acting(rows, src.source_id)
+            if c.cause == "store_check" and isinstance(check_id := c.next.get("check_id"), str)
+        }
+        heads = await document_state.head_facts(
+            src.org, src.namespace, [r.source_uri for r in removals]
+        )
+    except Exception as e:  # noqa: BLE001 — an unread state is no verdict: the records wait for the next pass
+        log.warning(
+            "%s: %s: state not read, %d deferred records kept: %s",
+            WORKER,
+            src.name,
+            len(removals),
+            e,
+        )
+        return {r.removal_id: "keep" for r in removals}
+    out: dict[str, hold_release.Verdict] = {}
+    for r in removals:
+        head = heads.get(r.source_uri)
+        gone = head is None or head.deleted
+        due = gone or controls.follow_store or (bool(r.change_id) and r.change_id in confirmed)
+        out[r.removal_id] = "remove" if due else "cancel"
+    return out
+
+
 async def hold_conflicts(
     org: str, targets: Mapping[tuple[str, str], Sequence[tuple[str, str]]]
 ) -> dict[tuple[str, str], HoldConflicts]:
@@ -1155,3 +1334,4 @@ async def _matched_by_applied_rules(
 
 hold_release.register("*", "retention", retention_verdicts)
 hold_release.register("*", "rule", rule_verdicts)
+hold_release.register("recording", "store_deleted", store_deleted_verdicts)

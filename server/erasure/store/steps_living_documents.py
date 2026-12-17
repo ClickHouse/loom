@@ -18,6 +18,12 @@ its edges until the release scrubs them; a namespace erasure scrubs the edges ot
 namespaces' pages declare into it whatever holds those pages, since a hold reaches no
 further than its own namespace (docs/architecture/legal-holds.md).
 
+The pages resting on a decision in the scope (`resting_pages_by_namespace`,
+`resting_pages_by_user`) are found before the step's writes, for the caller to queue the
+settle of their decision parts first: once their rests_on link rows go, and a namespace's
+addresses leave their decision mark rows, open or closed (each rewritten `erased:<i>`,
+`scrub_namespace_addresses`), no row names them for a retried step.
+
 A namespace's rows go with it. A user's rows go by whole key: every version of a row
 shares its key, so deleting only the versions the user wrote would let FINAL serve an
 older version again, and a mark another writer closed would read open. So does an edge
@@ -43,7 +49,7 @@ from typing import Any
 
 from server.code.domain.index import repo_documents
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import ERASED
@@ -66,7 +72,11 @@ from server.erasure.store.predicates import (
     names_user,
 )
 from server.erasure.store.steps_principals import NEW_VERSION, rewrite_live_rows
+from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_check import CURSOR_NS, LINKS_CURSOR
+from server.knowledge.domain.decision_links import split_address
+from server.knowledge.domain.decision_marks import addresses_in, namespace_needles
+from server.knowledge.domain.marks import Part
 
 PARSES, ANCHORS = "loom.document_parses", "loom.document_anchors"
 OPEN_MARKS, MARKS, MARK_EVENTS = (
@@ -212,6 +222,202 @@ async def delete_by_namespace(
     else:
         await scrub_anchor_cursors(org, set(namespaces), set(), ch=ch)
     return n, scrubbed
+
+
+async def resting_pages_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """The pages of other namespaces resting on a decision of the namespace (or
+    namespaces): those with a rests_on link row into it (with `before`, a version written
+    before that time, which a repair deletes) and, without `before`, those whose decision
+    mark rows name one of its addresses. No page under a release runner's or an erasable
+    page's filter: the erasure's own run found them."""
+    f = current_doc_filter()
+    if f is not None and f.mode == "include":
+        return set()
+    ch = ch or _default_client()
+    namespaces = [namespace] if isinstance(namespace, str) else list(namespace)
+    pages = await _resting_pages(ch, org, namespaces, before=before)
+    if before is None:
+        # A repair judges an address by its state (`scrub_decision_addresses`): a
+        # namespace of the same name may hold decisions again.
+        pages |= await _marked_pages(ch, org, namespaces)
+    return pages
+
+
+async def scrub_namespace_addresses(
+    org: str,
+    pages: Collection[tuple[str, str]],
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Rewrite every address in the namespace (or namespaces) to `erased:<i>` in the
+    `decision` mark rows of `pages`, open or closed, newest version whatever its time:
+    the saga step, where the memory and records steps before it left every such address
+    with no row. The rows rewritten."""
+    namespaces = [namespace] if isinstance(namespace, str) else list(namespace)
+    return await _scrub_decision_parts(
+        ch or _default_client(),
+        org,
+        pages,
+        namespace_needles(namespaces),
+        lambda parts: addresses_in(parts, namespaces),
+    )
+
+
+async def resting_pages_by_user(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """The pages whose rests_on edges `delete_by_user` deletes: those with a rests_on link
+    row the user (`spellings`, lower-cased) wrote or naming a decision of the user, any
+    version (with `before`, written before that time), a held page left out as it is
+    there."""
+    kept, kept_params = doc_filter_sql(PARSES)
+    params: dict[str, Any] = {"org": org, "uids": list(spellings), **kept_params}
+    cut = _written_before(before, params)
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"SELECT DISTINCT namespace, source_uri FROM {LINKS}"
+            " WHERE org = {org:String} AND kind = 'rests_on'"
+            f" AND ({_USER_IN} OR {_TARGET_USER}){cut}{kept}",
+            params,
+            "uids",
+        )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
+
+
+async def _resting_pages(
+    ch: _CHClient, org: str, namespaces: Sequence[str], *, before: datetime | None
+) -> set[tuple[str, str]]:
+    """The pages of other namespaces with a rests_on edge into `namespaces` (with
+    `before`, a version written before it)."""
+    params: dict[str, Any] = {"org": org, "ns": list(namespaces)}
+    cut = _written_before(before, params)
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT namespace, source_uri FROM {LINK_TARGETS}"
+            f" WHERE org = {{org:String}} AND {_TARGET_NS_IN} AND kind = 'rests_on'"
+            f" AND NOT ({NS_IN}){cut}",
+            params,
+        )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
+
+
+# The pages of other namespaces whose `decision` rows of one mark table name an erased
+# address, every version, no FINAL and no tombstone filter: a link row is purged days
+# after its edge ends, while a closed episode keeps the address for good. `org` and
+# `cause` are sort-key columns of both tables.
+_MARKED_PAGES = """
+SELECT DISTINCT namespace, source_uri FROM {table}
+PREWHERE org = {{org:String}} AND cause = 'decision'
+WHERE NOT (namespace IN {{ns:Array(String)}})
+  AND arrayExists(n -> position(parts, n) > 0, {{needles:Array(String)}})"""
+
+
+async def _marked_pages(ch: _CHClient, org: str, namespaces: Sequence[str]) -> set[tuple[str, str]]:
+    params = {"org": org, "ns": list(namespaces), "needles": namespace_needles(namespaces)}
+    found: set[tuple[str, str]] = set()
+    with sequential_reads():
+        for table in (OPEN_MARKS, MARKS):
+            rows = await ch.query_all(_MARKED_PAGES.format(table=table), params)
+            found |= {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
+    return found
+
+
+# A document's `decision` rows of one mark table, open or closed, whose parts hold a needle.
+_DECISION_ROWS = (
+    "org = {org:String} AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
+    " AND cause = 'decision' AND arrayExists(n -> position(parts, n) > 0,"
+    " {needles:Array(String)})"
+)
+# the scrubbed parts of each row rewritten, by mark id; every other column carried
+_SCRUBBED_PARTS = (
+    "transform(toString(mark_id), {ids:Array(String)}, {vals:Array(String)}, parts) AS parts,"
+    f" 'process:erasure' AS actor, {NEW_VERSION} AS version"
+)
+
+
+async def _scrub_decision_parts(
+    ch: _CHClient,
+    org: str,
+    pages: Collection[tuple[str, str]],
+    needles: Sequence[str],
+    gone_of: Callable[[Sequence[Part]], Collection[str]],
+) -> int:
+    """Take the addresses `gone_of(parts)` names out of the pages' decision mark rows
+    (`marks.scrub_parts`: a key becomes `erased:<i>`, a successor ''), in the open-marks
+    rows, a tombstoned one included (its tombstoned_at carried), then the episodes,
+    rewriting the newest version of each row whatever its time. The rows rewritten."""
+    docs = sorted(set(pages))
+    if not docs or not needles:
+        return 0
+    base: dict[str, Any] = {"org": org, "needles": list(needles)}
+    n = 0
+    for table in (OPEN_MARKS, MARKS):
+        with sequential_reads():
+            rows = await query_all_sliced(
+                ch,
+                "SELECT namespace, source_uri, toString(mark_id) AS mark_id, parts"
+                f" FROM {table} FINAL WHERE {_DECISION_ROWS}",
+                base | {"docs": docs},
+                "docs",
+            )
+        changed: dict[tuple[str, str, str], str] = {}
+        for r in rows:
+            parts = marks.decode_parts(str(r["parts"]))
+            kept = marks.scrub_parts(parts, gone_of(parts))
+            if kept != parts:
+                key = (str(r["namespace"]), str(r["source_uri"]), str(r["mark_id"]))
+                changed[key] = marks.encode_parts(kept)
+        for part in chunks_multi(sorted(changed.items()), widths=_scrub_widths):
+            params = base | {
+                "docs": sorted({(k[0], k[1]) for k, _ in part}),
+                "ids": [k[2] for k, _ in part],
+                "vals": [v for _, v in part],
+            }
+            where = f"{_DECISION_ROWS} AND toString(mark_id) IN {{ids:Array(String)}}"
+            n += await rewrite_live_rows(table, where, _SCRUBBED_PARTS, params, ch)
+    return n
+
+
+def _scrub_widths(item: tuple[tuple[str, str, str], str]) -> tuple[int, int, int]:
+    """What one row adds to the rewrite's document, id and parts parameters."""
+    (ns, uri, mark_id), parts = item
+    return rendered_width((ns, uri)), rendered_width(mark_id), rendered_width(parts)
+
+
+async def scrub_decision_addresses(
+    org: str,
+    pages: Collection[tuple[str, str]],
+    addresses: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Rewrite each of `addresses` (`<ns>/decision:<hex>`, each holding no row) to
+    `erased:<i>` in the `decision` mark rows of `pages`, open or closed, newest version
+    whatever its time: exact quoted needles, so an address of the same namespace that
+    holds a row again is left as it is. The rows rewritten."""
+    wanted = set(addresses)
+    if not wanted:
+        return 0
+    namespaces = {split_address(a)[0] for a in wanted}
+    return await _scrub_decision_parts(
+        ch or _default_client(),
+        org,
+        pages,
+        [json.dumps(a) for a in sorted(wanted)],
+        lambda parts: addresses_in(parts, namespaces) & wanted,
+    )
 
 
 def _keys_where(table: str) -> str:
