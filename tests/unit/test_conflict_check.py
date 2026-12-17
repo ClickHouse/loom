@@ -297,11 +297,18 @@ def test_a_word_in_another_case_is_the_same_word(old: str, new: str) -> None:
     [
         ("Serve the dashboard over http", "Serve the dashboard over https"),
         ("The new feed loads first", "The news feed loads first"),
-        # a final "e" after a short syllable is part of the word
+        # a word and the same word plus "e" stay apart unless a cut tail left the shorter
         ("The worker flushes its state every minute", "The worker flushes its stats every minute"),
         ("The control plane runs on one node", "The control plans run on one node"),
         ("The dashboard keeps the theme", "The dashboard keeps them"),
         ("The crawler keeps each scrape", "The crawler keeps each scrap"),
+        # a doubled consonant never stands for a word ending in "e"
+        ("The crawler scraped the page", "The crawler scrapped the page"),
+        (
+            "Planning jobs run on the control plane",
+            "Planning jobs run on the control node",
+        ),
+        ("The parser reads the local file", "The parser reads the locale file"),
         # a name that ends in "y", "ie" or "e", and a protocol whose "s" makes another one
         ("The billing on-call is Katie", "The billing on-call is Katy"),
         ("The billing on-call is Kelly", "The billing on-call is Kelli"),

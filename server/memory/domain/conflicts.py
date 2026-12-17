@@ -263,7 +263,7 @@ _DOUBLED = frozenset("bdgmnprt")
 
 def _r1(word: str) -> int:
     """Where the Porter stemmer's R1 region of `word` starts: after the first consonant
-    that follows a vowel. R2 is the R1 of R1."""
+    that follows a vowel."""
     for i in range(1, len(word)):
         if word[i] not in _VOWELS and word[i - 1] in _VOWELS:
             return i + 1
@@ -306,12 +306,14 @@ def _word_stem(word: str) -> tuple[str, bool]:
     `_content_word_sets` lets "create" meet. A final "y" stays ("Katy" / "Katie"); a name
     ending in "s" meets the same name without it ("Jens" / "Jen")."""
     w = _singular(word)
-    if w in _WHOLE or w.endswith("eed"):
-        return (w[:-1] if w.endswith("eed") and len(w) >= 6 else w), False
-    stem = _without_tail(w)
+    if w in _WHOLE:
+        return w, False
+    stem = w if w.endswith("eed") else _without_tail(w)
     if stem.endswith("eed") and len(stem) >= 6:
         stem = stem[:-1]
-    return stem, stem != w or w + "es" == word
+    # a doubled consonant ("planned" to "plan") never stands for a word ending in "e"
+    doubled = len(stem) < len(w) and w[len(stem)] == stem[-1]
+    return stem, (stem != w and not doubled) or w + "es" == word
 
 
 def _content_word_sets(a: str, b: str) -> tuple[set[str], set[str]]:
