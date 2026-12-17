@@ -718,7 +718,7 @@ def test_a_namespaces_readers_see_a_call_by_id(env: _Env) -> None:
             "n",
             "a",
             3600,
-            ops={"sets": (), "gets": (), "searches": (), "packs": ()},
+            ops={"sets": (), "gets": (), "searches": (), "packs": (), "reads": ()},
             limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
             ch=ch,
         )

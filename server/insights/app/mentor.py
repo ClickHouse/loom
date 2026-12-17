@@ -288,7 +288,7 @@ def _profile_reads(org: str, namespace: str, agent: str, window_seconds: int) ->
         namespace,
         agent,
         window_seconds,
-        ops={"sets": SETS, "gets": GETS, "searches": SEARCHES, "packs": PACKS},
+        ops={"sets": SETS, "gets": GETS, "searches": SEARCHES, "packs": PACKS, "reads": READS},
         limits={
             "ttl": max(1, _ttl()),
             "large": LARGE_VALUE_CHARS,
@@ -322,16 +322,15 @@ class _Read:
     # -- the agent's own calls ------------------------------------------------
 
     async def usage_by_op(self) -> None:
-        """The agent's calls by operation, its reads of every agent among them: such a
-        read is filed under `*` or `-`, outside the agent's rows. When that read fails the
-        agent has no usage, as when its own calls are not read, so no rule fires on part
-        of it."""
-        usage = await self.store.op_counts()
-        if self.agent not in UNNAMED_AGENTS:
-            for op, n in (await self.store.every_agent_reads(READS)).items():
-                usage[op] = usage.get(op, 0) + n
-        self.usage = usage
+        self.usage = await self.store.op_counts()
         self.sessions = await self.store.named_sessions()
+
+    async def every_agent_reads(self) -> None:
+        """The agent's reads across agents, filed under `*` or `-` outside its rows: a fact
+        `writes_never_read` alone counts, so `usage` stays the agent's own calls. An agent
+        named `*` or `-` holds them as its own rows and reads none."""
+        named = self.agent not in UNNAMED_AGENTS
+        self.facts["every_agent_reads"] = await self.store.every_agent_reads() if named else 0
 
     async def shown_hints(self) -> None:
         self.facts["shown_codes"] = await self.store.shown_codes()
@@ -434,6 +433,7 @@ async def _compute(org: str, namespace: str, agent: str, window_seconds: int) ->
     rd.in_process_facts()
     for name in (
         "usage_by_op",
+        "every_agent_reads",
         "session_shape",
         "outcomes",
         "reliance",

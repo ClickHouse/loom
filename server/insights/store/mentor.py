@@ -83,7 +83,7 @@ def _in(ops: tuple[str, ...]) -> str:
 class ProfileReads:
     """The statements of one mentor profile read: (org, namespace, agent) over
     the last `window_seconds`. `ops` names the operation classes the rules
-    count (`sets`, `gets`, `searches`, `packs`); `limits` the value-size
+    count (`sets`, `gets`, `searches`, `packs`, `reads`); `limits` the value-size
     thresholds (`large`, `huge`, `advisory`, `clip`, `episodic_chars`) and
     `ttl`, the window of the shown-hints read."""
 
@@ -101,6 +101,7 @@ class ProfileReads:
         self.ch = ch or _default_client()
         self.sets, self.gets = ops["sets"], ops["gets"]
         self.searches, self.packs = ops["searches"], ops["packs"]
+        self.reads = ops["reads"]
         self.params: dict[str, Any] = {
             "org": org,
             "ns": namespace,
@@ -140,25 +141,24 @@ class ProfileReads:
         )
         return {str(r["operation"]): int(r["n"]) for r in rows}
 
-    async def every_agent_reads(self, reads: tuple[str, ...]) -> dict[str, int]:
-        """The `reads` filed under no agent in particular (`*`, `-`) in the namespace by
-        the subjects the agent called under in the window, the first 8 by name, by
-        operation. A read across agents (`agent: "*"`, which the SDKs' `Agent` sends and
-        MCP's cross-agent reads are given) is filed under `*`, or `-` when the call names
-        no agent, so the agent's own rows never hold it. Where the agent called with no
-        subject (authentication off, the server's command line), no subject is one of its
+    async def every_agent_reads(self) -> int:
+        """How many `reads` the subjects the agent called under in the window, the first 8
+        by name, filed under no agent in particular (`*`, `-`) in the namespace. A read
+        across agents (`agent: "*"`, which the SDKs' `Agent` sends and MCP's cross-agent
+        reads are given) is filed under `*`, or `-` when the call names no agent, so the
+        agent's own rows never hold it. Where the agent called with no subject
+        (authentication off, the server's command line), no subject is one of its
         subjects. A plugin hook's reads of its rows are left out, as in `op_counts`. Asked
         only for a named agent: an agent named `*` or `-` holds these rows itself."""
-        rows = await self._rows(
-            f"SELECT operation, count() AS n FROM {MASKED_EVENTS} "
+        r = await self._one(
+            f"SELECT count() AS n FROM {MASKED_EVENTS} "
             f"WHERE {_SCOPE} AND agent IN ('', '-', '*') "
             f"AND subject IN (SELECT DISTINCT subject {_LEDGER_AGENT} ORDER BY subject LIMIT 8) "
             f"AND operation IN {{reads:Array(String)}} AND {_WIN} "
-            f"AND kind != 'worker' AND {_AGENT_CALL} AND {_NOT_HOOK_READ} "
-            "GROUP BY operation ORDER BY n DESC LIMIT 400",
-            reads=list(reads),
+            f"AND kind != 'worker' AND {_AGENT_CALL} AND {_NOT_HOOK_READ}",
+            reads=list(self.reads),
         )
-        return {str(r["operation"]): int(r["n"]) for r in rows}
+        return int(r.get("n") or 0)
 
     async def code_calls(self, namespaces: list[str], *, no_subject: bool) -> dict[str, int]:
         """The `code.*` calls made in these code namespaces by the subjects the agent

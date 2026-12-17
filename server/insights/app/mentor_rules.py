@@ -434,8 +434,9 @@ def _rules_identity(c: _Ctx) -> None:
             "agent_unnamed",
             "info",
             f"{c.sets} writes under the anonymous agent name {_quoted(c.agent or '-')}: name "
-            "the agent (SDK agent=, MCP clientInfo.name) so the mentor, the cost views and "
-            "provenance can tell this caller from every other unnamed one.",
+            "the agent (the request's agent field: SDK agent=, MCP clientInfo.name) so the "
+            "mentor, the cost views and provenance can tell this caller from every other "
+            "unnamed one.",
             ("memory.set",),
             sets=c.sets,
         )
@@ -454,9 +455,12 @@ def _rules_reading(c: _Ctx) -> None:
             gets=gets,
             recalls=recalls,
         )
-    reads = _count(c.usage, READS)
+    # The agent's reads across agents are filed outside its rows (`every_agent_reads`):
+    # where they were not read, the agent's reads are not known and the rule stays quiet.
+    reads = recalls + gets + packs + c.fact("every_agent_reads")
     if (
-        sets >= WRITES_NEVER_READ_MIN_SETS
+        "every_agent_reads" in c.facts
+        and sets >= WRITES_NEVER_READ_MIN_SETS
         and c.sessions >= 2
         and reads < WRITES_NEVER_READ_SHARE * sets
     ):
