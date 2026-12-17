@@ -1006,11 +1006,20 @@ memory the workers process has. The full index of such a tree takes about an hou
   entry's own `exclude` globs are never cut, so a path that must stay out belongs
   there.
 - **A failed apply** leaves its batch `failed` with the error;
-  `loom code scip-retry <batch_id>` resets it to pending. One whose apply or move failed
-  first marks each file its delta names stale at its commit, and a later delta that
-  applies a file ends its mark; a batch the tier's `<watermark>_applying` key still names
-  when it fails, or whose key cannot be read then, stays pending instead, and the next
-  pass applies it again.
+  `loom code scip-retry <batch_id>` resets it to pending, under either authority. One
+  whose apply or move failed first marks each file its delta names stale at its commit, and
+  a later delta that applies a file ends its mark; under the ClickHouse authority a batch
+  the tier's `<watermark>_applying` key still names when it fails, or whose key cannot be
+  read then, stays pending instead, and the next pass applies it again. Under the Postgres
+  authority an apply that Postgres or ClickHouse did not answer runs again after 2
+  minutes times its run's number, ahead of the namespace's later batches, and a third apply
+  a store does not answer fails with the store's answer. A batch whose apply stopped three
+  times before it ended (a lost lease, a store that did not answer, a pass too short for it,
+  a stopped process) fails with that reason; a run whose batch waits for its tier's rows or
+  its fence keeps the job, and runs again after 2 minutes without counting. The retry starts
+  the count again. A batch past
+  `LOOM_CODE_SCIP_MAX_BATCH_BYTES` is refused at its upload: to take a larger delta, raise
+  the setting and give the workers process about 20 times it in memory.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
@@ -2700,7 +2709,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 408). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 411). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -2817,7 +2826,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 408). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 411). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds. A batch that publishes while a native pass builds keeps the watermark, so

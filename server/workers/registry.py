@@ -388,6 +388,16 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
         runs_under="postgres",
     ),
+    # The compiler-tier upload jobs 30 days after their enqueue, whether or not
+    # code_scip_apply runs.
+    _Worker(
+        "code_pg_retention_sweep",
+        "server.code.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
+    ),
     # Always on under the Postgres authority: the memory journal's hourly partitions, 48 h
     # ahead, and the drop of those past its horizon. Every 10 s, which is how soon a
     # partition whose lock was refused is tried again.
@@ -1233,6 +1243,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
     "auth_pg_retention_sweep": "deletes rows past their retention, by age",
+    "code_pg_retention_sweep": "deletes rows past their retention, by age",
     "pg_journal_partitions": (
         "adds and drops the journal's hourly partitions, carrying forward the rows a delivery "
         "or a marker still needs"
@@ -1477,6 +1488,7 @@ NOT_PICKS: dict[str, str] = {
     "server.auth.pg_claims.EXPIRE_SQL": "deletes expired sign-in state keys",
     "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
+    "server.core.jobs._DELETE_QUIET": "deletes the quiet jobs a retention sweep read",
     "server.core.jobs._ERASE_FINISHED_NAMESPACES": "deletes an erased scope's finished jobs",
     "server.core.jobs._ERASE_FINISHED_USER": "deletes an erased scope's finished jobs",
     "server.core.jobs._SWEEP_ENQUEUED": "deletes jobs enqueued before their retention",
@@ -1548,6 +1560,8 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
         "server.memory.app.extraction_queue",
     ),
     "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
+    "server.core.jobs.delete_quiet": ("server.code.store.index.pg_scip_jobs",),
+    "server.code.store.index.pg_scip_jobs.sweep": ("server.code.workers.pg_retention_sweep",),
     "server.memory.store.pg_delete_checks.sweep_finished": _MEMORY_RETENTION,
     "server.memory.store.pg_delete_checks.sweep_expired": _MEMORY_RETENTION,
     # Each publish kind's sweep of its finished jobs.

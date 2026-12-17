@@ -479,8 +479,8 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     """The batch the `applying_key` of the tier `watermark` names, with the commit the key
     holds beside it, and whether its move is owed (`NamedBatch`): pending with every part
     in, as the apply worker takes a batch (`pending_scip_batches`), or expired, pending
-    with a part gone, recorded failed, or with no record left, the ID kept: no pass
-    applies it again."""
+    with a part gone, recorded failed, or with no record left (`_batch_status`), the ID
+    kept: no pass applies it again."""
     from server.code.domain.index.compiler_tiers import applying_key
     from server.core.ch import own_write_reads
 
@@ -492,14 +492,33 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
         since = min(version, uploaded) if uploaded else version
         if not batch_id:
             return NamedBatch("", "", "")
-        batch = await repo.get_scip_batch(org, namespace, batch_id)
-        if batch is None or str(batch.get("status")) == "failed":
+        status, total = await _batch_status(repo, org, namespace, batch_id)
+        if status in ("", "failed"):
             return NamedBatch(batch_id, commit, "expired", since)
-        if str(batch.get("status")) != "pending":
+        if status != "pending":
             return NamedBatch(batch_id, commit, "", since)
         received = await repo.scip_parts_received(org, namespace, batch_id)
-    complete = received and received >= int(batch.get("total_parts") or 0)
+    complete = received and received >= total
     return NamedBatch(batch_id, commit, "pending" if complete else "expired", since)
+
+
+async def _batch_status(repo: CodeRepo, org: str, namespace: str, batch_id: str) -> tuple[str, int]:
+    """The batch's status as `code.scip_status` names it, and its part count: its record
+    under the ClickHouse authority, its job under Postgres's (`pg_scip_jobs`); "" for none,
+    or for a job an erasure cancelled."""
+    from server.code.domain.index.scip_jobs import BATCH_STATUS
+    from server.code.store.index import pg_scip_jobs
+    from server.core import pg
+
+    if pg.enabled():
+        job = await pg_scip_jobs.status(org, namespace, batch_id)
+        if job is None:
+            return "", 0
+        return BATCH_STATUS[job.state], int(job.payload.get("total_parts") or 0)
+    batch = await repo.get_scip_batch(org, namespace, batch_id)
+    if batch is None:
+        return "", 0
+    return str(batch.get("status")), int(batch.get("total_parts") or 0)
 
 
 async def mark_unmoved_rows(

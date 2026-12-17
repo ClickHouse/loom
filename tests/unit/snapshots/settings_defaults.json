@@ -382,6 +382,7 @@
  "code_scip_jvm_delta_timeout_seconds": 7200,
  "code_scip_jvm_heap_mb": 4096,
  "code_scip_lock_dir": "var/cron/locks",
+ "code_scip_max_batch_bytes": 268435456,
  "code_scip_max_part_bytes": 8388608,
  "code_scip_max_parts": 512,
  "code_scip_py_delta_enabled": true,

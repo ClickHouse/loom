@@ -2233,9 +2233,11 @@ retain mode, so two closes racing for it (the sweep on two hosts, a `DELETE`)
 at worst write the same completion twice.
 
 How the run spans web processes. Its id is a hash of the org the caller acts in, the
-token's subject and the `Mcp-Session-Id`, so every process of the server names
-the same run for the session, and a token of another subject, or one that acts in
-another org, names another run by sending the same session id. A process registers
+token's subject, the end user the token is pinned to (`read_user_id`, when it has one)
+and the `Mcp-Session-Id`, so every process of the server names
+the same run for the session, and a token of another subject, one pinned to another end
+user, or one that acts in another org, names another run by sending the same session id.
+A run of a pinned token is filed under its pinned user. A process registers
 the run on the session's first admitted
 run-scoped call and writes the begin row in the background (an awaited insert
 would hold that call for seconds on ClickHouse Cloud); a call the gates refuse

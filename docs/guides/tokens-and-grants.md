@@ -263,6 +263,12 @@ loom mint-token --subject support-bot --org acme --namespaces support --roles wr
   --read-scope own_user --ttl-days 30 --save
 ```
 
+The end user a token is pinned to is part of its caller: its MCP session state, its
+session's run and its stored idempotent answers are shared with the subject's tokens
+pinned to the same end user and kept apart from those of its tokens pinned to another end
+user or to none ([sessions and identity](../reference/mcp.md#sessions-and-identity),
+[idempotency](../reference/http-api.md#idempotency)).
+
 A scoped read without the `user_id` / `session_id` it binds to is 400
 `IDENTITY_INCOMPLETE`, never silently widened. A token scoped below the namespace binds
 every op's reads, not only the ones that take `read_scope` in the body: `user_id="*"` is
@@ -320,7 +326,8 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   With self-signup (`LOOM_IDENTITY_PROVIDER=trust-network`) the first principal to claim a
   name owns it; `loom claim-release --org <org> --namespace <ns>` revokes its grants,
   clears the owner and deactivates it, and removes the namespace from every bot
-  registered on it. The name stays reserved
+  registered on it. A release that answered a 5xx error has not finished: send it again.
+  The name stays reserved
   (its memories are kept, and whoever claimed it next would own them); erasing the
   namespace removes the data but not the reservation.
 - **Restoring into a namespace needs its admin.** `namespace.restore` into an existing

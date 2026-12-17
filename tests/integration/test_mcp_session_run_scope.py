@@ -389,7 +389,7 @@ async def test_a_pinned_tokens_document_read_naming_another_user_is_filed_under_
             c, reader, session, "knowledge.get", namespace=ns, source_uri=URI, user_id="user-other"
         )
     assert document["found"]
-    label = session_run_id(org, subject, session)
+    label = session_run_id(org, subject, session, USER)
 
     async def receipts() -> list[tuple[Any, ...]]:
         return list(

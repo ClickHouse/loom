@@ -7597,7 +7597,8 @@ writes those tables in ClickHouse as before.
      the agent a session's client name gave it, whether the reading rule of
      `loom_search` was sent and the positive check of a run `X-Loom-Run-Id` claims for
      the caller and the session id together. The caller is the token's org claim and
-     subject, and one caller for every request with no verified token. A client that
+     subject and, by the rule on the pinned end user, the end user the token is pinned
+     to, and one caller for every request with no verified token. A client that
      sends one token on every request of a session writes as the same agent on both
      builds. One that sends `initialize` with no token, or under a token of another org
      or subject than its calls, under a session id it chose itself writes on N as the
@@ -7913,14 +7914,75 @@ writes those tables in ClickHouse as before.
      conflicted ones, as before. `tests/unit/test_conflict_resolver.py` checks N's side;
      the mixed-version gate does not check this rule.
 
-407. **A Go module the tier moved past without building** (no migration): N's
+407. **The end user a token is pinned to is part of its caller on N** (`POST /mcp`,
+     `DELETE /mcp`, `Idempotency-Key`; no migration, no stored form): N keeps a session's
+     agent, its reading-rule mark, its claimed-run check and its implicit run, and each
+     stored idempotent answer, for the caller, and the caller holds the end user its
+     token is pinned to (`read_user_id`, or an end-user issuer's token, which is pinned
+     to its user). A token with no pin, and a request with no token, have the same
+     session run id and the same stored-answer key on both builds.
+     A pinned token's session has a run id on N that N-1 does not compute, so a session
+     both builds serve has a run on each, closed by a `DELETE /mcp` that reaches a
+     process of its build or by the idle sweep. A pinned token's retry is answered from
+     a stored answer by a process of the build that stored it, and runs its handler
+     again on a process of the other, as a retry after the answer expired does, until
+     the answers the other build stored have expired (24 hours). A run a pinned token
+     opens with `run.begin` over MCP records the session run id of the build that served
+     the `run.begin`, so `run.reliance` on it leaves out the reads a process of the other
+     build labelled, until a `run.begin` sent again for the run on N records N's id. On N
+     a client that sends `initialize` under one token and its calls under a token pinned
+     to another end user, or under the subject's token with no pin, with a session id it
+     chose itself writes as the default agent unless a call names `agent`. A process
+     keeps its session state itself, and finds a stored answer and a session's run by
+     the key and the run id its own build computes. A rollback leaves the runs N opened
+     for pinned sessions, which the idle sweep closes, and N's stored answers, which
+     expire. `tests/unit/test_mcp_session_state_by_caller.py`,
+     `tests/unit/test_mcp_session_runs.py`,
+     `tests/unit/test_stored_answer_by_user_pin.py` and
+     `tests/unit/test_idempotency_transport.py` check N's side. The mixed-version gate
+     does not check this rule.
+
+408. **Compiler-tier uploads are jobs under the Postgres authority**
+     (`082_job_part_hashes.sql`, `loom.job_part_hashes`). Under the Postgres authority N
+     keeps a `code.scip_ingest` batch as a `loom.jobs` row of kind `code_scip` with a hash
+     row per part, and its `code_scip_apply` claims those jobs; N-1 keeps a batch in
+     `code_scip_batches` and applies it from there. Side by side, a batch whose parts
+     reached both builds would complete on neither, and two applies could run in one
+     namespace, so the full stop the first release after 1.4 needs covers this change: no
+     N-1 process serves beside N. N reads no `code_scip_batches` row under the Postgres
+     authority: a batch an earlier build staged and did not apply is not applied, and
+     `code.scip_status` answers 404 for it, as for a batch past its 30 days; upload it
+     again. Under the ClickHouse authority the tables, the statements and the worker are
+     N-1's. A rollback leaves the jobs, which N-1 does not read: batches uploaded to N are
+     uploaded again.
+
+409. **A namespace's release keeps a bot's claim until its save of that bot has landed
+     or stopped** (no migration, no stored form): N's release holds the claim of each
+     bot it saves, and the namespace's, until that save has answered, also when the
+     release is stopped while the save is in flight (its request cancelled, its process
+     stopping, or the bound of its change running out). A save that is itself cut off,
+     at the claims' end or by a stop that does not wait for it, leaves both claims to
+     expire, at most a minute after each was taken, and so does every other write N
+     runs to its end within its claims, a create, a replace and a disable of a bot
+     among them. A release is run by the build that runs it, the replica
+     `POST /v1/admin/claim_release` reaches or the install that runs
+     `loom claim-release`, so this holds for every release once each of them runs N.
+     Both builds take the same claims, with the same keys, order and TTL, so a release
+     on one build and a create, replace or disable of a bot on the other wait for each
+     other's claims; how long a stopped change keeps its claims is decided by the build
+     that runs it. Nothing new is stored, so a rollback needs no step.
+     `tests/unit/test_namespace_release_bot_registry.py`,
+     `tests/unit/test_grant_claims.py` and `tests/unit/test_bot_save_census.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+410. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 408), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 411), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -7929,7 +7991,7 @@ writes those tables in ClickHouse as before.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 408)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 411)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -7999,7 +8061,7 @@ writes those tables in ClickHouse as before.
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
      deletions; the mixed-version gate does not check this rule.
 
-408. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+411. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -8014,7 +8076,7 @@ writes those tables in ClickHouse as before.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 407). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 410). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM one, which reads no row, takes and gives up that fence after it
@@ -8096,7 +8158,11 @@ writes those tables in ClickHouse as before.
      the key, so the next pass
      indexes in full; an N batch that finds the key so, or naming a batch still
      pending with every part in, marks them before it names itself, and gives the key
-     up once it is recorded applied. A pass that
+     up once it is recorded applied. Under the Postgres authority the batch is a job
+     (rule 408): N reads the named batch from it, gives the key up before the job ends,
+     and keeps a job whose batch waits for the lease or its fence running, its
+     namespace's later batches behind it, until a later pass; no N-1 process serves
+     beside N there. A pass that
      finds its tier current restamps under its claim. While
      N-1 runs beside N, an N-1 apply worker can take a batch N named and record it
      failed with no marks, which N's next claim reads as expired, and an N-1 native

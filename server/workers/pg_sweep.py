@@ -43,7 +43,8 @@ _xmin_seen: tuple[str, float] | None = None
 class Sweep:
     # The pass outcome's key for the rows it deleted, and its key in the cursor.
     name: str
-    # The swept table, the gauges' label.
+    # The gauges' label: the swept table, or `<table>:<kind>` where another worker sweeps
+    # the same table.
     table: str
     # (limit, after) -> (rows deleted, the largest order key deleted, None for none).
     delete: Callable[[int, datetime | None], Awaitable[tuple[int, datetime | None]]]

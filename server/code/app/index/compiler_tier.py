@@ -52,6 +52,7 @@ from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES, watermark_key_for
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
+from server.code.store.index import pg_scip_jobs
 from server.code.store.index.base import FileRowsHeld
 from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
@@ -830,7 +831,7 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     a batch that publishes while the pass builds writes past that, so it keeps the
     watermark and the next pass builds from the batch's (the previous build's batch takes
     the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
-    408). The pass's claim, at its first apply or its first read of the marks, finds that
+    411). The pass's claim, at its first apply or its first read of the marks, finds that
     batch's row, and the pass applies, marks and moves nothing (`entry_lock.built_from`,
     `claim_tier_rows`)."""
     from server.core.ch import own_write_reads
@@ -900,7 +901,7 @@ async def restamp_current(
     when the read starts (`_landed_by`), and leaves the stamp to a later pass until then:
     the previous build's apply worker records its batch applied before it moves the
     watermark, so the batch holds no restamp, and its move takes that version when
-    ClickHouse's clock is not past the row (rolling-upgrades rule 408)."""
+    ClickHouse's clock is not past the row (rolling-upgrades rule 411)."""
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace
@@ -931,8 +932,12 @@ async def restamp_current(
 
 async def _batch_waits(repo: CodeRepo, org: str, ns: str, watermark: str) -> bool:
     """Whether an uploaded batch of the tier `watermark` moves is pending with every part
-    in (`pending_scip_producers`)."""
-    waiting = await repo.pending_scip_producers(org, ns)
+    in (`pending_scip_producers`; under the Postgres authority, a job of it ready or
+    running, `waiting_producers`)."""
+    if pg.enabled():
+        waiting = await pg_scip_jobs.waiting_producers(org, ns)
+    else:
+        waiting = await repo.pending_scip_producers(org, ns)
     return any(watermark_key_for(p) == watermark for p in waiting)
 
 

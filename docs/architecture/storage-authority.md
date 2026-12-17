@@ -1810,27 +1810,32 @@ once done or cancelled and no run of them may send;
 deliveries, ingestion jobs no run has saved for 30 days and uploads 7 days past their
 expiry; `auth_pg_retention_sweep` deletes sign-in and sign-up attempt counts once past the
 longest window their kind counts over, a day for the kinds that count over a day and an hour
-for every other, and sign-in state keys once expired. They run whatever
-`LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not stop retention, on the
-delivery passes' busy and idle intervals, and run only under the Postgres authority. One
-worker per plane, because each plane's sweeps live in its own store.
+for every other, and sign-in state keys once expired; `code_pg_retention_sweep` deletes
+compiler-tier uploads (`code_scip` jobs) 30 days after their enqueue, whatever their state.
+They run whatever `LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not stop
+retention, on the delivery passes' busy and idle intervals, and run only under the Postgres
+authority. One worker per plane, because each plane's sweeps live in its own store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
-(SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), batches of
-`LOOM_PG_DELIVERY_BATCH_ROWS`, round-robin across a worker's sweeps until each comes
-back short or half the pass deadline has gone (`server/workers/pg_sweep.py`). A batch
-starts at the largest time the sweep has deleted, not at the head of its index: the
-entries of deleted rows stay in the index until vacuum removes them, and while the
-transaction horizon is held (a long transaction, a replication slot) vacuum cannot, so a
-walk from the head reads every one of them again and soon outlasts the statement
-timeout. That position is the pass's cursor in `loom.worker_status`, so a restart, a
-deploy or a lease handover resumes it. Two copies of a pass during a handover are
-harmless: each skips the rows the other holds.
+(SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), except
+`code_pg_retention_sweep`'s: it reads its candidates first, with no lock, takes jobs until
+they and their hash rows fill the batch, and deletes those still quiet
+(`server/core/jobs.py`). A worker runs its sweeps round-robin, in batches of
+`LOOM_PG_DELIVERY_BATCH_ROWS`, until each comes back short or half the pass deadline has
+gone (`server/workers/pg_sweep.py`). A batch starts at the largest time the sweep has
+deleted, not at the head of its index: the entries of deleted rows stay in the index until
+vacuum removes them, and while the transaction horizon is held (a long transaction, a
+replication slot) vacuum cannot, so a walk from the head reads every one of them again and
+soon outlasts the statement timeout. That position is the pass's cursor in
+`loom.worker_status`, so a restart, a deploy or a lease handover resumes it. Two copies of a
+pass during a handover are harmless: each skips the rows the other holds.
 
 `loom.jobs` has several sweeps, each with its own cursor: two of the check jobs, the
 finished ones by when they finished and all of them by when they were enqueued, and one per
 publish kind, its done and cancelled jobs by when they finished. Their gauges read as one
-table's: the largest backlog and the oldest rescan among them.
+table's: the largest backlog and the oldest rescan among them. `code_pg_retention_sweep`'s
+sweep of the `code_scip` jobs is the exception: its gauges carry `table="jobs:code_scip"`,
+apart from the memory worker's `jobs`, which would overwrite them.
 
 Rows can arrive below a cursor (one a concurrent sweep skipped, a job imported with an
 older update time, a delivery settled after its lease), so once every
@@ -1869,7 +1874,8 @@ daily partitions.
 
 Under this authority an `Idempotency-Key` is a row of `loom.idempotency`, keyed by
 `(org, sha256(v3, org, subject, op, key))` as on the ClickHouse authority, and it fails
-closed (Postgres down is 503).
+closed (Postgres down is 503). For a token pinned to an end user the hash holds that user
+as a sixth part, so the row and its claim are that end user's.
 
 | The key's row                               | A request with the key gets                                                                                                                                                                                                                                  |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
