@@ -528,8 +528,10 @@ working memory, profile, pins or a guide change.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
   `namespace_guide` only when the namespace has a
-  [guide](./namespaces-and-sharing.md#a-namespaces-guide). `mentor` is never rendered for a request narrowed to
-  one user or session ([the mentor](./namespaces-and-sharing.md#the-mentor)). `other_namespaces` renders only when
+  [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for
+  a request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
+  ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls
+  in the namespace. `other_namespaces` renders only when
   one of the first nine other memory namespaces the caller has taken up has a guide or a pinned row, and never for
   a token narrowed to one user or session.
 
@@ -626,9 +628,9 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
   the up-front read-your-writes check (a namespace marked as just written is read with sequential consistency). It runs
   no re-read of its own, and the home search re-reads only the home namespaces, so a decision written through another
   replica can be missed until replication catches up. Decisions are written rarely; an extra pass on every scoped
-  search would cost more than it saves. Under the Postgres authority the decision search waits at the barrier for the
-  repository namespace's owed deliveries and reads sequentially after one or while an unconfirmed marker of it stands,
-  so its legs find a decision whose writer answered ([storage authority](../architecture/storage-authority.md#search)).
+  search would cost more than it saves. Under the Postgres authority the decision search scores the repository
+  namespace's owed deliveries from Postgres and reads sequentially while an unconfirmed marker of it stands, so its legs
+  find a decision whose writer answered ([storage authority](../architecture/storage-authority.md#search)).
 - **One call per question.** Repeating the same question repeats the ranking; call again only with `page`.
 - **Paging handles expire** (`abstain_code="page_expired"`); search again.
 - **Offloaded blobs expire.** A pointer in an old transcript can outlive its blob (`found: false`).

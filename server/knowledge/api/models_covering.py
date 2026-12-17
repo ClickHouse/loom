@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.code.domain.index.remote import RepoReference
 from server.knowledge.api.models_anchors import CheckStateOut, MarkOut
 from server.knowledge.domain.mark_notes import WriteMode
 from server.knowledge.domain.text_owner import TextOwner
@@ -28,7 +29,7 @@ class KnowledgeCoveringInput(BaseModel):
     symbol: str = Field(default="", max_length=512)
     # The repository: its id (`repo:<10 hex>` or the 10 hex), any of its code namespaces,
     # or its owner/name or remote URL.
-    repo: str = Field(min_length=1, max_length=256)
+    repo: RepoReference = Field(min_length=1, max_length=256)
     # Other readable namespaces or collections to read beside the default scope; each is
     # checked as a read (403 for the first the caller cannot read). `@me` is your own files.
     namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
@@ -91,7 +92,7 @@ class CoveringRow(BaseModel):
 
 
 class KnowledgeCoveringOutput(BaseModel):
-    # The repository's id (10 hex); the request's `repo` as sent when it is unknown.
+    # The repository's id (10 hex); the request's `repo` as read when it is unknown.
     repo: str
     # Its trunk code namespace; '' when unknown or unreadable.
     code_namespace: str

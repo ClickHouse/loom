@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.code.domain.index.remote import OptionalRepoReference
 from server.identity.domain.collection_names import SHAPING
 from server.knowledge.api.models_anchors import ClientChannelIn, DocumentRulesOut
 from server.operations.base import MCP_HIDDEN
@@ -169,7 +170,7 @@ class CollectionDocumentRulesSetInput(BaseModel):
     # The repository this collection's documents describe when they name none themselves:
     # a repository id, `owner/name` or a remote URL the caller reads. '' clears it; None
     # keeps the stored value.
-    document_repo: str | None = Field(default=None, max_length=256)
+    document_repo: OptionalRepoReference = Field(default=None, max_length=256)
     # The client the person set the rules from, for the audit row.
     client_channel: ClientChannelIn = Field(default="http", json_schema_extra=MCP_HIDDEN)
 
