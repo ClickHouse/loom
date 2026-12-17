@@ -879,11 +879,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   own path unless `*` maps it first; for an entry that starts with `#`, each file the
   `imports` of the nearest `package.json` maps it to, then the rest of that lookup), a
   package manifest or a lockfile converts the whole
-  index of the project (of each selected member, under an umbrella root; of every member
-  when the changed config is an extended one, a referenced one of another name or outside
-  the member whose references reach it, one a project is named by or one a link names, or
-  a `package.json` an `extends` entry that is no file path
-  looks for, such as the nearest one to its config, a created or deleted one included),
+  index of the project (of each selected member, under an umbrella root, a member's own
+  config of any name selecting that member alone; of every member when the changed config
+  is an extended one, another referenced one of another name or one outside the member
+  whose references reach it, or one a link names, or a `package.json` an `extends` entry
+  that is no file path looks for, such as the nearest one to its config, a created or
+  deleted one included),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
   not change. Such a rebuild lists as deleted each tracked file it no longer compiles (one
   a tsconfig's `files` or `include` stopped naming), so its compiler rows are retired

@@ -236,8 +236,8 @@ def hubs_at(
     change (`umbrella_configs`). Such a link to anything else counts too: the full set
     rebuilds where a narrower one would do. A file is read only by a name a project's
     config has, a tsconfig, a jsconfig or the own config of one of `projects`
-    (`is_member_config_change`), or by one a `.json` link leads to, one at a time and up
-    to the read limit; one past it counts, unread. A hub of another name that turned into
+    (`_member_stop_config`), or by one a `.json` link leads to, one at a time and up to
+    the read limit; one past it counts, unread. A hub of another name that turned into
     a project is that project's own config at the head, and one no reference reaches
     there left the member list through a change to the config that named it, which keeps
     the full set itself; so a JSON file of a hub's shape, or one past the limit, that no
@@ -254,9 +254,9 @@ def hubs_at(
         if name.endswith(".json") or _resolved(name, links) not in tree.files
     }
     linked = {_resolved(name, links) for name in links if name.endswith(".json")}
-    members = list(projects)
+    stops = {_member_stop_config(project) for project in projects}
     configs = {
-        oid: [n for n in names if is_member_config_change(n, members) or n in linked]
+        oid: [n for n in names if _config_named(n) or n in stops or n in linked]
         for oid, names in tree.asked.items()
     }
     asked = {oid: names for oid, names in configs.items() if names}
@@ -1178,8 +1178,12 @@ def is_shared_change(relpath: str) -> bool:
 def is_project_config_change(relpath: str) -> bool:
     """A package manifest, lockfile, tsconfig or jsconfig that can change resolution."""
     name = Path(posix_path(relpath)).name
-    if name in LOCKFILE_NAMES or name in ROOT_SHARED_NAMES:
-        return True
+    return name in LOCKFILE_NAMES or name in ROOT_SHARED_NAMES or _config_named(relpath)
+
+
+def _config_named(relpath: str) -> bool:
+    """A tsconfig or a jsconfig, by its name."""
+    name = Path(posix_path(relpath)).name
     return name.startswith(("tsconfig", "jsconfig")) and name.endswith(".json")
 
 
@@ -1398,10 +1402,9 @@ def is_member_config_change(relpath: str, projects: list[str]) -> bool:
     """A change that can rebuild a member: `is_project_config_change`, or an explicit
     member's own config whatever it is named (`app/build.json`), deleted cases included:
     a deleted member config is that member's own change, and the member survives
-    discovery as a phantom (a reference to a missing target is still a member), so the
-    pass reindexes it, the indexer fails it, and its rows stay as skipped, as for a
-    deleted `tsconfig.json`. A member *directory* named `x.json` cannot collide: its
-    changes ride under `x.json/`, never as the bare path."""
+    discovery as a phantom (a reference to a missing target is still a member). A member
+    *directory* named `x.json` cannot collide: its changes ride under `x.json/`, never as
+    the bare path."""
     return is_project_config_change(relpath) or posix_path(relpath) in {
         _member_stop_config(project) for project in projects
     }
@@ -1428,9 +1431,9 @@ def select_projects_for_delta(
 ) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes, changes to an
     umbrella config the member list is read from (`hubs`, `umbrella_configs`), and changes
-    to a config a project reads besides its tsconfig or jsconfig: one a reference or a
-    named project reads it through, or one any of them extends, or still names after it
-    was deleted (`extended`, `extended_configs`), keep the full set, as does any change
+    to a config a project reads besides its own, a tsconfig or a jsconfig: one a
+    reference reads it through, or one any of them extends, or still names after it was
+    deleted (`extended`, `extended_configs`), keep the full set, as does any change
     but a TypeScript source when the walk could not follow an entry. A TypeScript path
     that no named project owns keeps the full set when the window also selects a
     project or changes a manifest or lockfile, and selects none when the window holds

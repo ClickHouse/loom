@@ -118,9 +118,9 @@ def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pas
     or a link named as a config or one that does not lead to a regular file there: to a
     directory, a missing path or outside the tree. A regular config, a tsconfig nested too
     deep for the parser, a file that is no JSON object, a hub's shape under another name,
-    a `.json` of a hub's shape or past the limit that is no project's config, a link to
-    a regular file (through another link too), a TypeScript file and a path the base
-    lacks are none."""
+    a `.json` of a hub's shape or past the limit that is no project's config, a manifest
+    past the limit, a link to a regular file (through another link too), a TypeScript
+    file and a path the base lacks are none."""
     hub = '{"files": [], // a hub\n "references": [{"path": "../a"}]}'
     _write(tmp_path, "hubs/tsconfig.json", hub)
     _write(tmp_path, "hubs/one.json", hub)  # the own config of a member the pass names
@@ -129,6 +129,7 @@ def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pas
     big = json.dumps({"include": ["."], "x": "y" * 2**20})
     _write(tmp_path, "big/tsconfig.json", big)  # unread
     _write(tmp_path, "fixtures/big.json", big)  # unread, no project's config
+    _write(tmp_path, "big/package.json", big)  # unread, a manifest is no hub
     _write(tmp_path, "notes.txt", "[1, 2]")
     _write(tmp_path, "hub.cfg", hub)  # a hub's shape, under a name tsc reads no config by
     _write(tmp_path, "deep/one.cfg", hub)  # the same, read through `deep.json`
@@ -154,7 +155,8 @@ def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pas
     _git(tmp_path, "commit", "-qm", "base")
     base = _git(tmp_path, "rev-parse", "HEAD").strip()
     paths = ["hubs/tsconfig.json", "./hubs/one.json", "fixtures/hub.json", "a/tsconfig.json"]
-    paths += ["big/tsconfig.json", "fixtures/big.json", "notes.txt", "hub.cfg", "deep/one.cfg"]
+    paths += ["big/tsconfig.json", "fixtures/big.json", "big/package.json", "notes.txt"]
+    paths += ["hub.cfg", "deep/one.cfg"]
     paths += ["nested/tsconfig.json", "a/x.ts", "linked", "cfg.json", "gone", "chained"]
     paths += ["deep.json", "up", "docs/LICENSE", "docs/hubs", "license-link", "a/y.ts"]
     paths += ["deleted/tsconfig.json"]
@@ -2871,13 +2873,17 @@ def test_has_config_recognises_an_explicit_member_config(tmp_path: Path) -> None
 
 def test_a_json_array_at_base_is_not_a_config(tmp_path: Path) -> None:
     """`hubs_at` rejects a non-object JSON at BASE the way `load_tsconfig` does: a
-    fixture like `[1, 2]` is no config, and handing it to `is_umbrella_tsconfig`
-    would raise instead of selecting."""
+    fixture like `[1, 2]` is no config, under a tsconfig's name or a member's own
+    config's too, and handing it to `is_umbrella_tsconfig` would raise instead of
+    selecting."""
     _write(tmp_path, "fixtures/rows.json", "[1, 2]\n")
+    _write(tmp_path, "fixtures/tsconfig.json", "[1, 2]\n")
+    _write(tmp_path, "app/build.json", "[1, 2]\n")
     _write(tmp_path, "tsconfig.json", json.dumps({"include": ["*.ts"]}))
     base = _commit(tmp_path, "init")
-    paths = ["fixtures/rows.json", "tsconfig.json", "missing.json"]
-    assert _MOD.hubs_at(tmp_path, base, paths) == set()
+    paths = ["fixtures/rows.json", "fixtures/tsconfig.json", "app/build.json"]
+    paths += ["tsconfig.json", "missing.json"]
+    assert _MOD.hubs_at(tmp_path, base, paths, ["app/build.json"]) == set()
 
 
 def test_an_expanded_hub_config_change_selects_every_member(tmp_path: Path) -> None:
@@ -2920,10 +2926,9 @@ def test_an_expanded_hub_config_change_selects_every_member(tmp_path: Path) -> N
 def test_a_deleted_explicit_member_reads_its_base_config_too(tmp_path: Path) -> None:
     """Deleting an explicit member's config is that member's own change:
     HEAD discovery still names the member (the reference resolves to nothing,
-    and a missing target is still a member), so the pass indexes it, the
-    indexer fails it, and the worker keeps its rows as skipped, unless it
-    was an umbrella at BASE, whose deletion retired the members it expanded:
-    only the full set retires their rows."""
+    and a missing target is still a member), so the filter selects it alone,
+    unless it was an umbrella at BASE, whose deletion retired the members it
+    expanded: only the full set retires their rows."""
     projects = ["app/build.json", "other", "libs/core"]
     for name, base_config, selected in (
         ("leaf", _LEAF, ["app/build.json"]),

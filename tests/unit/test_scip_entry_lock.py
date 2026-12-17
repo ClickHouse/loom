@@ -1067,7 +1067,7 @@ class _Restamping(_Applying):
     target newer than it. `pending` answers the reads of the pending batches in turn, its
     last answer again after it. With `upload`, a batch of the tier takes the rows right
     after the first of them, names itself under the `applying_key` before its first row,
-    and is held before its move, so each later read finds it pending."""
+    and is held before its move."""
 
     def __init__(self, *, upload: bool, pending: list[set[str]]) -> None:
         super().__init__("scip_commit_ts_applying", "", "pending", 2, total=2)
@@ -1088,9 +1088,7 @@ class _Restamping(_Applying):
         from server.code.app.index import entry_lock as el
 
         answer = self.pending.pop(0) if len(self.pending) > 1 else self.pending[0]
-        if self.batch:
-            return answer | {"typescript"}
-        if self.upload:
+        if self.upload and not self.batch:
             async with el.batch_held("typescript", "o", "n"):
                 self.batch = "b1"
         return answer

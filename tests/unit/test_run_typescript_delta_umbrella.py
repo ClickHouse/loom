@@ -2500,17 +2500,19 @@ def test_delta_member_config_rebuild_is_not_a_full_pass(tmp_path: Path) -> None:
 def test_delta_json_fixture_change_does_not_break_the_filter(tmp_path: Path) -> None:
     """A window touching a JSON array fixture (`[1, 2]` at BASE) and a
     member's TypeScript must select that member and convert: the filter
-    reads every changed `.json` at BASE, and a fixture is not a config —
-    it must be skipped, not raised on, or the pass dies before selecting
-    anyone and the watermark never advances."""
+    reads a changed config at BASE, and a JSON array is no config, even
+    under a tsconfig's name, so it must be skipped, not raised on, or the
+    pass dies before selecting anyone and the watermark never advances."""
     repo = _repo(tmp_path)
     fixture = repo / "fixtures"
     fixture.mkdir()
     (fixture / "rows.json").write_text("[1, 2]\n")
+    (fixture / "tsconfig.json").write_text("[1, 2]\n")
     _git(repo, "add", "-A")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture")
     base = _git(repo, "rev-parse", "HEAD")
     (fixture / "rows.json").write_text("[1, 2, 3]\n")
+    (fixture / "tsconfig.json").write_text("[1, 2, 3]\n")
     (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
     _git(repo, "add", "-A")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture + ts")
@@ -2521,11 +2523,12 @@ def test_delta_json_fixture_change_does_not_break_the_filter(tmp_path: Path) -> 
 
 
 def test_delta_expanded_hub_config_only_rebuilds_every_member(tmp_path: Path) -> None:
-    """The reviewer's layout end to end: the root references `app`,
-    `app/hub/build.json` and `other`; the window changes only the hub's
-    reference (`../../a` to `../../b`), swapping a member. The hub is no
-    member and no tsconfig, so only the expanded-config set makes the
-    window a config-only rebuild of the full set: `b` runs, `a`'s rows
+    """End to end: the root references `app`, `app/hub/build.json` and
+    `other`; the window changes only the hub's reference (`../../a` to
+    `../../b`), swapping a member. The hub is no member and no tsconfig: as
+    an umbrella config the member list is read from it keeps the full set,
+    and as a config the root references `has-config` counts it, so the
+    window is a config-only rebuild of the full set: `b` runs, `a`'s rows
     retire on the full pass."""
     repo = tmp_path / "repo"
     files = {
