@@ -9,8 +9,8 @@ the live blacklist patterns, the completed erasures and the grant revocations, e
 its time. It holds no memory value, but unsalted SHA-256 digests of deleted and redacted
 values, of the value the head of a redacted version's key, or the live head a move of
 that key leads to, serves when the version's row or the head has no hash, and of the
-evidence, rejection reason and terms that head holds when it may serve the version's
-value, which give away a short or guessable one to enumeration, and in clear the keys,
+evidence, rejection reason, set-aside note and terms that head holds when it may serve
+the version's value, which give away a short or guessable one to enumeration, and in clear the keys,
 the ids of the typed records the store holds of a redacted version's key whose head may
 serve its value, user ids, erasure scopes and the references requests named,
 blacklist patterns, grant subjects, the actors and requesters of the removals and the
@@ -520,7 +520,8 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "file. It holds no memory value, but SHA-256 digests of deleted and redacted values, "
         "of the value the head of a redacted version's key, or the live head a move of that "
         "key leads to, serves when the version's row or the head has no hash, and of the "
-        "evidence, rejection reason and terms that head holds when it may serve the "
+        "evidence, rejection reason, set-aside note and terms that head holds when it may "
+        "serve the "
         "version's value, which give away a short or guessable one to enumeration, and in "
         "clear the keys, the ids of the typed records the store holds of such a key, user "
         "ids, erasure scopes and the references requests named, blacklist patterns, grant "
@@ -2102,17 +2103,17 @@ async def _scrub_beside(
 ) -> str:
     """The copy's head, a version the store redacted while its own head serves the same
     value: the value stays, and of what the redaction cleared beside it, its quotes
-    (evidence and rejection reason) and its terms, which equal values need not share, the
-    part the copy's head holds other than the store's head is cleared, and the typed
-    `records` of the version it deleted are deleted. The cached answers and precedents of
-    the key, which `memory.redact` deleted, are deleted with none of those left: a copy
-    holds those of its backup. The version's `memory.redact` row is written before the
-    head's rows, which a run again reads: a repeated row is harmless, a missing one is not,
-    and a later export carries the head by it (`_KEPT_HEADS`). A run after an apply of the
-    record wrote that row (`applied`), which leaves nothing to clear and finds no cache to
-    delete, issues nothing: a restore of the cache tables alone brings back caches it
-    deletes again. The dry run counts no cache, so it lists such a head as it would issue
-    it."""
+    (evidence, rejection reason and set-aside note) and its terms, which equal values need
+    not share, the part the copy's head holds other than the store's head is cleared, and
+    the typed `records` of the version it deleted are deleted. The cached answers and
+    precedents of the key, which `memory.redact` deleted, are deleted with none of those
+    left: a copy holds those of its backup. The version's `memory.redact` row is written
+    before the head's rows, which a run again reads: a repeated row is harmless, a missing
+    one is not, and a later export carries the head by it (`_KEPT_HEADS`). A run after an
+    apply of the record wrote that row (`applied`), which leaves nothing to clear and
+    finds no cache to delete, issues nothing: a restore of the cache tables alone brings
+    back caches it deletes again. The dry run counts no cache, so it lists such a head as
+    it would issue it."""
     import server.memory.store as memory_repo
     from server.core import namespace_write_marks
     from server.memory.app.curation import record_schemas
@@ -2312,7 +2313,9 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     completed row of a session saga from before the point stands only for its last run
     (`_last_run_in_copy`). Within the clocks' skew of the point, the copy's rows of the
     session may be turns that run deleted or turns written since, and no clock tells
-    which: a copy that holds any is not carried, and no step runs (`_census_near_point`)."""
+    which: a copy that holds any is not carried, and no step runs (`_census_near_point`).
+    One that holds none runs every step, which finds nothing to delete, and writes the
+    apply's receipt, which closes a start of the saga the backup copied."""
     from server.erasure.app.saga import (
         audit_namespace,
         complete_session_carried,
@@ -2339,8 +2342,6 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             "before that run deleted them or which were written since: no step runs; send "
             "`erasure.request` for the session again, which deletes them all"
         )
-    if near and completed:
-        return "skipped: completed in the copy, which holds no row of the session"
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     verified_at = _verified_before_point(run, e, trusted)
     if not run.apply:
@@ -2401,16 +2402,17 @@ def _last_run_in_copy(run: _Apply, e: dict[str, Any]) -> bool:
 
 def _census_near_point(run: _Apply, e: dict[str, Any]) -> bool:
     """Whether the last census of session erasure `e` is within the clocks' skew of the
-    point, before or after it: the backup may have copied the session's turns before or
+    point, before or after it, the point read to the second, which the backup's start may
+    follow by up to a second: the backup may have copied the session's turns before or
     after that run deleted them. A completed row that matches the census proves only that
     it copied the ledger after the run; a turn written since may be in the copy and kept."""
     from server.storage.retention_state import CLOCK_MARGIN_S
 
-    at = _last_census(e)
+    at, point = _last_census(e), run.point.replace(microsecond=0)
     return (
         e["scope_type"] == "session"
         and not _before_point(run, at)
-        and at <= run.point + timedelta(seconds=CLOCK_MARGIN_S)
+        and at < point + timedelta(seconds=CLOCK_MARGIN_S + 1)
     )
 
 

@@ -1026,14 +1026,18 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   saga that the copy holds from before `--point` is trusted only when that census, or with
   no `verified_at` the erasure's time in the file, is as far before `--point`: the
   recovery worker can resume a saga it listed before a run completed it, and that later
-  run deleted the turns written since. Within those 5 seconds of `--point`, before or
-  after it, no clock tells whether the backup copied the session's turns before or after
+  run deleted the turns written since. From those 5 seconds before `--point`'s whole
+  second to 6 seconds after it (the backup's start may follow `--point` by up to a
+  second), no clock tells whether the backup copied the session's turns before or after
   the last run deleted them, and a completed row that names that census shows only that
   the backup copied the ledger after it. When the copy holds a row of the session, a turn
   that run deleted or one written since, the entry is not carried and no step runs, so a
   turn written since stays: the apply exits 3, and an `erasure.request` for the session
-  sent again deletes every row of it the copy holds, that turn too. A copy that holds no
-  row of the session needs no step. The apply
+  sent again deletes every row of it the copy holds, that turn too. When the backup
+  copied that run's start and not its receipt, a later export refuses the session as it
+  refuses one the backup caught mid-run (below). In a copy that holds no row of the
+  session every step runs again and finds nothing to delete, and the apply's receipt
+  closes such a start. The apply
   writes its receipt and completed row in the copy, so the recovery worker resumes no
   checkpoint the backup copied, whose census would count those turns and run the steps
   again. When the receipt or the completed row is not written, the apply fails the entry:

@@ -1550,10 +1550,10 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
     """Equal values need not share their evidence. v4 held a private quote; the store
     wrote another value, then v4's again without the quote, and redacted v4: its head
     serves v4's value, and the redaction left it. The copy's head is v4 with its quote:
-    its quotes (evidence, rejection reason) or its terms have another digest than the
-    store's head's. Its value stays, and the part that differs goes, with the key's cached
-    answers and precedents, which `memory.redact` deleted, and its `memory.redact` row is
-    written before the head's rows. A head that holds what the store's head holds beside
+    its quotes (evidence, rejection reason, set-aside note) or its terms have another
+    digest than the store's head's. Its value stays, and the part that differs goes, with
+    the key's cached answers and precedents, which `memory.redact` deleted, and its
+    `memory.redact` row is written before the head's rows. A head that holds what the store's head holds beside
     it, or nothing, as a second run finds it, keeps all of it, and loses those caches all
     the same: the store's redaction deleted them whatever it cleared, and the copy holds
     its backup's, or those written since an earlier apply."""
@@ -2967,9 +2967,9 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     saga the ledger holds), the erasure's time there stands for it. Within the skew of the
     point, before or after it, the copy's rows of the session may be turns the run deleted
     or turns written since: a copy that holds any is not carried, and no step runs, even
-    when its completed row names the last census; one that holds none needs no step. The
-    apply's own completed row stands for the run, so the record applied again issues
-    nothing."""
+    when its completed row names the last census; in one that holds none every step runs
+    and finds nothing to delete. The apply's own completed row stands for the run, so the
+    record applied again issues nothing."""
     from server.storage.retention_state import CLOCK_MARGIN_S
 
     completed = [_ledger("completed", []) | {"saga_scope": "session"}]
@@ -3019,18 +3019,18 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     assert applied(later | {"verified_at": _iso(last)}, census=earlier, rows=2, rc=3) == []
     completed.clear()
     assert applied(later | {"verified_at": _iso(last)}, rows=2, rc=3) == []
-    # And after the point, within the skew.
-    after = later | {"verified_at": _iso(POINT + timedelta(seconds=CLOCK_MARGIN_S))}
-    assert applied(after, rows=2, rc=3) == []
+    # And after the point, within the skew of its whole second, which the backup's start
+    # may follow by up to a second; past that every step runs.
+    after = POINT + timedelta(seconds=CLOCK_MARGIN_S, milliseconds=500)
+    assert applied(later | {"verified_at": _iso(after)}, rows=2, rc=3) == []
+    past = later | {"verified_at": _iso(POINT + timedelta(seconds=CLOCK_MARGIN_S + 1))}
+    assert applied(past, rows=2) == ["erasure"]
     capsys.readouterr()
-    # A copy that holds no row of the session holds no turn the run deleted: the completed
-    # row stands, and with none the steps run and find nothing to delete.
+    # A copy that holds no row of the session holds no turn the run deleted: the steps
+    # run, find nothing to delete, and the apply's receipt closes a start the copy holds.
     assert applied(later | {"verified_at": _iso(last)}) == ["erasure"]
     completed.append(_ledger("completed", []) | {"saga_scope": "session"})
-    assert applied(later | {"verified_at": _iso(last)}, census=exact) == []
-    assert ": skipped: completed in the copy, which holds no row of the session\n" in (
-        capsys.readouterr().out
-    )
+    assert applied(later | {"verified_at": _iso(last)}, census=exact) == ["erasure"]
     older = later | {"verified_at": ""}
     assert applied(older, rows=2) == ["erasure"]
     assert applied(older | {"at": _iso(early)}, rows=2) == []
