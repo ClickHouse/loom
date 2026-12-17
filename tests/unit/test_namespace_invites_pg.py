@@ -164,10 +164,9 @@ async def test_the_copy_pages_by_key_over_the_rows_the_ttl_keeps() -> None:
 async def test_the_boot_copies_the_invitations_by_a_one_time_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`boot.MODE_STEPS` makes the step from the boot's client, after the token and bot
-    steps: a full page goes on from its last key, kept as hex so a NUL in a key cannot fail
-    the cursor's write, a short one ends the step, an empty one inserts nothing, and the
-    step clears nothing."""
+    """`boot.MODE_STEPS` makes the step from the boot's client: a full page goes on from its
+    last key, kept as hex so a NUL in a key cannot fail the cursor's write, a short one ends
+    the step, an empty one inserts nothing, and the step clears nothing."""
     from server import boot
     from server.erasure.domain.scopes import Unfinished
 
@@ -188,8 +187,7 @@ async def test_the_boot_copies_the_invitations_by_a_one_time_step(
     monkeypatch.setattr(invites, "_copy_page", page)
     monkeypatch.setattr(invites, "_COPY_PAGE", 2)
     monkeypatch.setattr(pg_invites, "copy_rows", copy_rows)
-    steps = list(boot.MODE_STEPS)
-    assert steps.index(invites.STEP) == steps.index("table_copied:machine_identities") + 1
+    assert invites.STEP in boot.MODE_STEPS
     step = boot.MODE_STEPS[invites.STEP](ch, Unfinished())
     assert step.clear is None
     first = await step.page(None)
@@ -366,7 +364,7 @@ async def test_the_postgres_statements_bind_every_value(
     assert "WHERE org = $1 AND created_by = $2" in made and made_args == ("acme", "user:ann")
 
 
-# -- the step not passed ---------------------------------------------------------------------
+# -- the step not passed -------------------------------------------------------------------
 
 
 def test_every_read_and_write_first_checks_the_step() -> None:

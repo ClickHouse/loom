@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 
 # The upgrade's one-time step that fills the table (`invites.copy_step`).
 STEP = "table_copied:namespace_invites"
-# How long a row is kept past its expiry, as the ClickHouse table's TTL keeps it.
+# not a setting: the ClickHouse table's TTL keeps a row this long past its expiry
 KEPT_DAYS = 7
 
 COLUMNS = (
