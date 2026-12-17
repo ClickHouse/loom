@@ -18,6 +18,7 @@ from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.journal import sorted_migrations
 from server.insights.domain import sql_surface as surface
 from tests.unit.ch_fake import RecordingCH, Statement, server_error
+from tests.unit.clock_fake import ManualClock
 from tests.unit.schema_ddl import ddl
 
 NOW = datetime(2026, 1, 2, tzinfo=UTC)
@@ -835,6 +836,34 @@ def test_a_login_that_never_lands_is_unchecked(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(LoginUnchecked, match="could not log in as it"):
         _check(monkeypatch, login)
     assert login.calls == LOGIN_ATTEMPTS
+
+
+def test_a_login_stops_at_its_deadline_and_bounds_each_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal that comes past LOGIN_WITHIN_S is raised with no other try, and each try's
+    requests wait no longer than what is left of it."""
+    import time
+
+    import clickhouse_connect
+
+    from server.insights.store.sql_access import LOGIN_WITHIN_S, log_in
+
+    clock = ManualClock()
+    timeouts: list[tuple[float, float]] = []
+
+    def refused(**kw: Any) -> Any:
+        timeouts.append((kw["connect_timeout"], kw["send_receive_timeout"]))
+        clock.advance(20)  # a slow refusal
+        raise RuntimeError("Code: 516. DB::Exception: Authentication failed")
+
+    monkeypatch.setattr(clickhouse_connect, "get_client", refused)
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(time, "sleep", clock.sleep)
+    with pytest.raises(RuntimeError, match="Authentication failed"):
+        log_in("acme_bi", "pw")
+    # The second refusal comes at 41 s, past the 30 s.
+    assert LOGIN_WITHIN_S == 30 and timeouts == [(10, 30), (9, 9)] and clock.sleeps == [1]
 
 
 def test_a_login_that_reads_system_processes_is_unsafe(monkeypatch: pytest.MonkeyPatch) -> None:

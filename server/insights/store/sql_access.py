@@ -19,9 +19,9 @@ from server.insights.domain import sql_surface as surface
 from server.insights.store import pg_sql_access
 
 UserKind = Literal["", "surface", "other"]
-# Not settings: a few seconds for a replica to see a user just made, not a knob.
-LOGIN_ATTEMPTS = 5
-LOGIN_WITHIN_S = 30.0
+# A replica sees a user just made within a few seconds; a login waits that out.
+LOGIN_ATTEMPTS = 5  # not a setting: covers a user's arrival at a replica, not a load
+LOGIN_WITHIN_S = 30.0  # not a setting: doctor's 60 s bound on its probe sits above it
 # The scope rows `rows_for` makes from what a user holds (`rescope`).
 RowsFor = Callable[[set[tuple[str, str]], datetime | None], list[dict[str, object]]]
 
@@ -166,8 +166,9 @@ async def views_of(users: list[str], *, ch: _CHClient | None = None) -> dict[str
 def log_in(user: str, password: str) -> Any:
     """A ClickHouse client logged in as `user`. Its connection and each of its requests are
     bounded by what is left of LOGIN_WITHIN_S at the login. A replica that has not seen a
-    user just made refuses its login, so a refusal is tried again, a second apart; any other
-    failure, or the last refusal, is raised."""
+    user just made refuses its login, so a refusal is tried again, a second apart, while
+    LOGIN_WITHIN_S leaves time for another try; any other failure, or the last refusal, is
+    raised."""
     import time
 
     import clickhouse_connect
@@ -177,8 +178,7 @@ def log_in(user: str, password: str) -> Any:
     from server.core.schema.preflight import AUTH_FAILED
 
     deadline = time.monotonic() + LOGIN_WITHIN_S
-    attempt = 1
-    while True:
+    for attempt in range(1, LOGIN_ATTEMPTS + 1):
         left = max(1.0, deadline - time.monotonic())
         try:
             return clickhouse_connect.get_client(
@@ -187,10 +187,12 @@ def log_in(user: str, password: str) -> Any:
                 send_receive_timeout=left,
             )
         except Exception as e:  # re-raised past the replicas' grace
-            if error_code(e) not in AUTH_FAILED or attempt == LOGIN_ATTEMPTS or left <= 1:
+            # Another try needs the second's wait and a second of its own.
+            late = deadline - time.monotonic() < 2
+            if error_code(e) not in AUTH_FAILED or attempt == LOGIN_ATTEMPTS or late:
                 raise
-        attempt += 1
         time.sleep(1)
+    raise AssertionError("the last try returns or raises")
 
 
 async def run(statements: list[str], *, ch: _CHClient | None = None) -> None:

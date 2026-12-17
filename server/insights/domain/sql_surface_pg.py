@@ -59,14 +59,14 @@ CLOSED_RESTRICTED = "SELECT '' AS org, '' AS namespace WHERE 0"
 # Not '': ClickHouse turns `= ''` into empty(), which it does not send to Postgres.
 NO_USER = "-"
 # The role's bounds (docs/operations/postgres.md, "Long transactions"): a source read takes
-# milliseconds, so these end only a read stalled on the ClickHouse side. Not settings.
-STATEMENT_TIMEOUT_S = 30
-TRANSACTION_TIMEOUT_S = 60
+# milliseconds, so these end only a read stalled on the ClickHouse side.
+STATEMENT_TIMEOUT_S = 30  # not a setting: ends a stalled read, which no load needs longer
+TRANSACTION_TIMEOUT_S = 60  # not a setting: as STATEMENT_TIMEOUT_S
 # Postgres 17 has transaction_timeout; 16 bounds an idle transaction alone.
-TRANSACTION_TIMEOUT_FROM = 170000
-# How long ClickHouse tries to reach Postgres for one connection, in seconds; not a setting:
-# a source read takes milliseconds, and a boot that finds Postgres away waits this long.
-CONNECT_TIMEOUT_S = 2
+TRANSACTION_TIMEOUT_FROM = 170000  # not a setting: a Postgres version number
+# How long ClickHouse tries to reach Postgres for one connection, in seconds: a boot that
+# finds Postgres away waits this long.
+CONNECT_TIMEOUT_S = 2  # not a setting: a source read's connection takes milliseconds
 ROLE_PREFIX = "loom_sql_surface_"
 # Collection storage every replica of a replicated ClickHouse shares.
 SHARED_STORAGE = frozenset({"keeper", "zookeeper", "keeper_encrypted", "zookeeper_encrypted"})

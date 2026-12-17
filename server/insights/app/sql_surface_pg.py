@@ -53,10 +53,9 @@ NOT_MADE = (
     "points them"
 )
 # A replicated ClickHouse may apply a table's re-creation before the collection's change
-# reaches it, and then logs in with the old password: so many tries, so far apart. Not
-# settings: they cover a change's arrival at a replica, not a load.
-_ATTEMPTS = 3
-_RETRY_S = 5.0
+# reaches it, and then logs in with the old password: so many tries, so far apart.
+_ATTEMPTS = 3  # not a setting: covers a change's arrival at a replica, not a load
+_RETRY_S = 5.0  # not a setting: as _ATTEMPTS
 # ClickHouse's code for a failed connection to Postgres, and what libpq says of a password
 # the role no longer has.
 _PG_CONNECTION_FAILED = 614

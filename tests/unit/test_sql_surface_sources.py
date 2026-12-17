@@ -10,18 +10,22 @@ import re
 import pytest
 
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
-from server.core.schema.journal import migration_number, sorted_migrations
+from server.core.schema.journal import migration_number, sorted_migrations, split_statements
 from server.insights.domain import sql_surface as surface
 from server.insights.domain import sql_surface_pg as surface_pg
 
 _MADE_IN = 261
-_SOURCES = (surface_pg.SCOPE, surface_pg.RESTRICTED, *surface_pg.TABLES)
-# Every form of a view's creation, and the in-place replacement of a body.
+_SOURCE = re.compile(
+    rf"\b(?:{'|'.join((surface_pg.SCOPE, surface_pg.RESTRICTED, *surface_pg.TABLES))})\b"
+)
+# A view's creation, its database's name quoted or not: its name and its body. A later
+# statement that names a sql_v1 view in a form this does not read is refused.
 _VIEW = re.compile(
-    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:loom\.)?`?(\w+)`?(.*?);",
+    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?:`?loom`?\.)?`?(\w+)`?(.*?)(?:;|\Z)",
     re.S | re.I,
 )
-_MODIFY = re.compile(r"\bALTER\s+TABLE\s+(?:loom\.)?`?(\w+)`?[^;]*?\bMODIFY\s+QUERY\b", re.S | re.I)
+_DROP = re.compile(r"DROP\s+VIEW\b", re.I)
 
 
 def _migrations() -> list[tuple[int, str]]:
@@ -29,6 +33,25 @@ def _migrations() -> list[tuple[int, str]]:
         (migration_number(p.name) or 0, p.read_text(encoding="utf-8"))
         for p in sorted_migrations(MIGRATIONS_DIR.glob("*.sql"))
     ]
+
+
+def _unread_changes(text: str) -> list[str]:
+    """The statements of `text` that name a sql_v1 view or a source and are neither a
+    creation `_VIEW` reads of one sql_v1 view, whose body may read the sources, nor a DROP
+    VIEW of sql_v1 views. A source changed would undo the boot's pointing of it at Postgres
+    and reopen the surface to the frozen ClickHouse grants; MODIFY QUERY, EXCHANGE, RENAME,
+    ATTACH, or a name spelt in a way `_VIEW` does not read, would give a view a body the
+    checks below never see."""
+    changes = []
+    for sql in split_statements(text):
+        views = set(re.findall(r"\bsql_v1_\w+", sql))
+        sources = _SOURCE.search(sql) is not None
+        made = _VIEW.match(sql)
+        created = made is not None and views == {made[1]}
+        dropped = _DROP.match(sql) is not None and not sources
+        if (views or sources) and not (created or dropped):
+            changes.append(sql)
+    return changes
 
 
 def _last_views() -> dict[str, tuple[int, str]]:
@@ -40,38 +63,42 @@ def _last_views() -> dict[str, tuple[int, str]]:
     return views
 
 
-def test_no_migration_after_the_one_that_makes_them_touches_the_sources() -> None:
-    """A later file replacing a source view would undo the boot's pointing of it at
-    Postgres, and reopen the surface to the frozen ClickHouse grants."""
-    for number, text in _migrations():
-        if number <= _MADE_IN:
-            continue
-        for name in _SOURCES:
-            assert not re.search(rf"\b{name}\b", text), (number, name)
-
-
-def test_no_migration_after_the_one_that_makes_them_replaces_a_views_body_in_place() -> None:
-    """`MODIFY QUERY` replaces a body with no CREATE, which the checks below read."""
+def test_later_migrations_change_a_view_only_by_creating_it_and_no_source() -> None:
     for number, text in _migrations():
         if number > _MADE_IN:
-            assert not set(_MODIFY.findall(text)) & set(surface.VIEWS), number
+            assert not _unread_changes(text), number
 
 
 @pytest.mark.parametrize(
     "sql",
     [
-        "CREATE VIEW loom.sql_v1_runs AS SELECT 1;",
+        "CREATE VIEW loom.sql_v1_runs AS SELECT 1 FROM loom.sql_surface_scope;",
         "DROP VIEW loom.sql_v1_runs;\ncreate or replace view loom.`sql_v1_runs`\nAS SELECT 1;",
         "CREATE VIEW IF NOT EXISTS sql_v1_runs AS SELECT 1;",
+        "CREATE OR REPLACE VIEW `loom`.`sql_v1_runs` AS SELECT 1;",
     ],
 )
-def test_the_checks_read_every_form_of_a_views_creation(sql: str) -> None:
+def test_the_checks_read_a_view_created_in_these_forms(sql: str) -> None:
     assert [name for name, _ in _VIEW.findall(sql)] == ["sql_v1_runs"]
+    assert not _unread_changes(sql)
 
 
-def test_the_checks_read_a_body_replaced_in_place() -> None:
-    sql = "ALTER TABLE loom.sql_v1_runs\n  MODIFY QUERY SELECT 1;"
-    assert _MODIFY.findall(sql) == ["sql_v1_runs"]
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "ALTER TABLE loom.sql_v1_runs\n  MODIFY QUERY SELECT 1;",
+        "CREATE VIEW loom.sql_v1_runs_next AS SELECT 1;\n"
+        "EXCHANGE TABLES loom.sql_v1_runs_next AND loom.sql_v1_runs;",
+        "RENAME TABLE loom.sql_v1_runs_next TO loom.sql_v1_runs;",
+        "ATTACH VIEW loom.sql_v1_runs AS SELECT 1;",
+        'CREATE VIEW "loom"."sql_v1_runs" AS SELECT 1;',
+        "CREATE VIEW loom . sql_v1_runs AS SELECT 1;",
+        "CREATE OR REPLACE VIEW loom.sql_surface_scope AS SELECT 1;",
+        "DROP VIEW loom.sql_surface_restricted;",
+    ],
+)
+def test_the_checks_refuse_a_change_they_do_not_read(sql: str) -> None:
+    assert len(_unread_changes(sql)) == 1
 
 
 def test_the_migration_makes_the_sources_only_when_absent() -> None:
