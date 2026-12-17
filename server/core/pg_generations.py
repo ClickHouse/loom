@@ -4,7 +4,9 @@ announced on `loom_generation` once it commits; why it waits for the commit:
 docs/architecture/storage-layout.md#cache-generations.
 
 A notice is `kind:generation:org[:namespace]`, the namespace last so a reserved name that
-holds ':' still parses.
+holds ':' still parses. The deployment's `config` kind, on org '', is poll-only: its writer
+bumps it and sends no notice, and each process reads its row (`current`), since the workers
+child and the CLI run no listener.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ from server.core.logging_config import log_value
 log = logging.getLogger(__name__)
 
 CHANNEL = "loom_generation"
+# The runtime overrides' kind, on org '' (`server.core.pg_overrides`).
+CONFIG = "config"
 
 _BUMP = (
     "INSERT INTO loom.cache_generations AS g (org, kind, generation) VALUES ($1, $2, 1) "
@@ -32,6 +36,7 @@ _NOTIFY = (
     "FROM unnest($2::text[]) AS n"
 )
 READ_ALL = "SELECT org, kind, generation FROM loom.cache_generations"
+_READ = "SELECT generation FROM loom.cache_generations WHERE org = $1 AND kind = $2"
 
 
 def notice(kind: str, generation: int, org: str, namespace: str = "") -> str:
@@ -48,6 +53,12 @@ async def bump(conn: Any, org: str, kinds: Iterable[str], namespace: str = "") -
         generation = await conn.fetchval(_BUMP, org, kind)
         notices.append(notice(kind, int(generation), org, namespace))
     return notices
+
+
+async def current(kind: str, org: str = "") -> int:
+    """`org`'s generation of `kind` now, 0 before its first bump: a poll-only kind's reader
+    reads its rows again only when this is not the generation it last read them at."""
+    return int(await pg.fetchval(_READ, org, kind) or 0)
 
 
 async def send(notices: Sequence[str]) -> None:

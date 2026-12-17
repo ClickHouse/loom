@@ -1692,6 +1692,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "committed, which may name a user, cleared when it passes, and no saga runs until "
         "then; no content."
     ),
+    "loom.runtime_overrides": (
+        "operator rate-limit, latency-budget, setting and org-limit overrides: numbers and "
+        "operator-written names and patterns (namespaces, orgs, agents, tool globs), no "
+        "memory content; copied once from the ClickHouse table at the first boot."
+    ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
     ),

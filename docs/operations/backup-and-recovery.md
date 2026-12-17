@@ -4,7 +4,8 @@ A Loom backup is a ClickHouse backup, plus the document bucket while any catalog
 names an object in it, and under the Postgres authority a backup of Postgres too.
 ClickHouse holds the originals' catalog (`loom.document_blobs`, and on the default store
 their bytes), the token signing keys (`loom.signing_keys`) and the admin runtime
-overrides (`loom.runtime_overrides`). These sit outside ClickHouse:
+overrides (`loom.runtime_overrides`), which the Postgres authority keeps in Postgres. These
+sit outside ClickHouse:
 
 - `LOOM_JWT_SECRET`, the root secret. It seals the stored credentials and the signing
   keys, so a backup restored without it opens neither. Keep it with the env config.
