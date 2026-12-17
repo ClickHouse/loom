@@ -31,7 +31,7 @@
   <a href="https://loom.clickhouse.com/docs">Documentation</a>
 </p>
 
-> **This is not an officially supported ClickHouse product.** Loom should be used at your own risk. [Details](#support)
+> **This is not an officially supported ClickHouse product.** [Details](#support)
 
 <p align="center">
   <img src="./docs/assets/screenshots/memory-linked-code.webp" width="88%" alt="A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit">
@@ -422,6 +422,6 @@ For shared agent context, code intelligence and permissioned retrieval, start wi
 
 ## Support
 
-This is not an officially supported ClickHouse product, and ClickHouse support does not cover it. Loom should be used at your own risk. It is provided on an "AS IS" basis under the [Apache License 2.0](./LICENSE); see Sections 7 (Disclaimer of Warranty) and 8 (Limitation of Liability). Bug reports and questions can be filed in [GitHub issues](https://github.com/ClickHouse/loom/issues); responses are not guaranteed. Report security issues as described in [SECURITY.md](./SECURITY.md).
+This is not an officially supported ClickHouse product, and ClickHouse support does not cover it. It is provided on an "AS IS" basis, without warranty, under the [Apache License 2.0](./LICENSE); see Sections 7 (Disclaimer of Warranty) and 8 (Limitation of Liability). Bug reports and questions can be filed in [GitHub issues](https://github.com/ClickHouse/loom/issues); responses are not guaranteed. Report security issues as described in [SECURITY.md](./SECURITY.md).
 
 Apache-2.0 · [License](./LICENSE) · [Notice](./NOTICE)
