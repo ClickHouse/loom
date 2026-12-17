@@ -70,13 +70,14 @@ def _row_lookup(node: ast.AST) -> ast.Constant | None:
 
 
 def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str]]:
-    """(field, line, where) for every `x.<field>` and every string naming a field but the
-    key of a dict whose value there is `settings.<the same field>`: an answer that names
-    a setting by its own name (`/v1/health`), whose read the attribute is checked as, or
-    the name a readiness check is registered under (`readiness.register("<name>", check)`).
+    """(field, line, where) for every `x.<field>` and every string naming a field but two:
+    the key of a dict whose value there is `settings.<the same field>` (an answer that
+    names a setting by its own name, `/v1/health`, whose read the attribute is checked
+    as), and the name a readiness check is registered under
+    (`readiness.register("<name>", check)`), which reads no setting.
     `where` is "call" for a read in a plain function body."""
     out: list[tuple[str, int, str]] = []
-    keys = {
+    not_reads = {
         id(key)
         for node in ast.walk(tree)
         if isinstance(node, ast.Dict)
@@ -124,7 +125,7 @@ def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str
     def note(node: ast.AST, where: str) -> None:
         if isinstance(node, ast.Attribute) and node.attr in fields:
             out.append((node.attr, node.lineno, where))
-        elif isinstance(node, ast.Constant) and node.value in fields and id(node) not in keys:
+        elif isinstance(node, ast.Constant) and node.value in fields and id(node) not in not_reads:
             out.append((str(node.value), node.lineno, "a string"))
 
     visit(tree, "module level")

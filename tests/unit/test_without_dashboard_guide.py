@@ -424,7 +424,8 @@ def worklist_faults(page: Path) -> list[str]:
             "settle_op": kind.settle_op,
             "settle_role": kind.settle_role,
         }
-        for kind, found in zip(KINDS, (heads.get(kind.kind) for kind in KINDS), strict=True)
+        for kind in KINDS
+        for found in [heads.get(kind.kind)]
     ]
     printed = cli_worklist.render({"kinds": answered}, None, ["loom"], WORKLIST_NAMESPACE, [])
     return [
@@ -570,6 +571,13 @@ def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None =
     return f"\n{WORKLIST}\n\n```console\n{WORKLIST_COMMAND}\n{printed}\n```\n"
 
 
+def _idle_kind_misspelled() -> str:
+    """A sample whose last kind waits on nothing and is misspelled on the line that names
+    the kinds with nothing waiting."""
+    idle = f"nothing waiting: {KINDS[-1].kind}s (-v prints each)"
+    return _worklist_sample_of(KINDS[:-1]).replace("\n```\n", f"\n{idle}\n```\n")
+
+
 @pytest.mark.parametrize(
     ("check", "page"),
     [
@@ -591,6 +599,7 @@ def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None =
         (family_faults, _all_families_but_one),
         (worklist_faults, lambda: _worklist_sample_of(KINDS[:-1])),
         (worklist_faults, lambda: _worklist_sample_of(KINDS, {KINDS[0].kind: "It waits."})),
+        (worklist_faults, _idle_kind_misspelled),
         (functools.partial(view_command_faults, commands=("loom suites",)), "`loom suite list`"),
     ],
 )
