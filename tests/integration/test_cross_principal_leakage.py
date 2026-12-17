@@ -3112,6 +3112,50 @@ async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learn
     assert not [v for v in args.values() if "@" in str(v)], args
 
 
+async def test_a_removal_request_answers_another_namespaces_item_as_a_missing_one(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """`knowledge.reports.request_removal` from a viewer of Y about a meeting of X, named by
+    its address, and a decision mined from it in X, named by its memory id: each answers
+    as an address or an id nobody holds, so a request never confirms what X holds."""
+    from server.core.ch import get_client
+    from tests.integration import _lineage as lineage
+
+    await get_client().connect()
+    org = unique_org("leak-removal")
+    ns_x, ns_y = f"x-{uuid.uuid4().hex[:6]}", f"y-{uuid.uuid4().hex[:6]}"
+    uri = await lineage.add_meeting(org, ns_x)
+    (key,) = await lineage.mine(org, ns_x, uri)
+    memory_id = str((await lineage.rows(org, ns_x))[key]["memory_id"])
+    token = mint_test_token(
+        org=org,
+        namespaces=[ns_y],
+        roles=["viewer"],
+        subject="ana@acme.com",
+        is_service_account=False,
+    )
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, timeout=120, headers={"Authorization": f"Bearer {token}"}
+    ) as c:
+
+        async def ask(target: dict[str, str], name: str) -> tuple[int, str]:
+            r = await c.post(
+                "/v1/knowledge.reports.request_removal",
+                json={"org": org, "namespace": ns_y, "target": target, "remove_what": "item"},
+            )
+            message = str((r.json().get("detail") or {}).get("message"))
+            return r.status_code, message.replace(name, "<name>")
+
+        nobody = str(uuid.uuid4())
+        assert await ask({"source_uri": uri}, uri) == await ask(
+            {"source_uri": "zoom://acme/nobody"}, "zoom://acme/nobody"
+        )
+        assert await ask({"memory_id": memory_id}, memory_id) == await ask(
+            {"memory_id": nobody}, nobody
+        )
+        assert (await ask({"memory_id": nobody}, nobody))[0] == 404
+
+
 async def test_the_review_queue_serves_another_namespaces_meeting_only_to_its_readers(
     control_plane_url: str, mint_test_token: Any
 ) -> None:

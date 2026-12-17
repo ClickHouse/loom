@@ -149,6 +149,9 @@ export interface SpeakerErasureChoices {
   /** The request's ticket id; never the person's name or email. */
   reference: string;
   requester: string;
+  /** The removal request the erasure answers: it takes the request, and resolves it when it
+   *  finishes. */
+  reportId?: string;
 }
 
 /** The `erasure.request` body of a speaker erasure, without `org`. */
@@ -158,6 +161,7 @@ export interface ErasureRequestBody {
   requester: string;
   preview_sha256: string;
   reference: string;
+  report_id?: string;
 }
 
 function added(values: string[], more: string[]): string[] {
@@ -220,6 +224,8 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
     requester: choices.requester,
     preview_sha256: answer.preview_sha256 ?? "",
     reference: choices.reference,
+    // Only when one is named, as the Python SDK sends it.
+    ...(choices.reportId ? { report_id: choices.reportId } : {}),
   };
 }
 

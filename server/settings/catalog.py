@@ -7850,6 +7850,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.reports.list": 200,
     "knowledge.reports.update": 300,
     "knowledge.reports.evidence": 300,
+    # server/knowledge/app/removal_requests.py: resolves a link (one head read), reads the
+    # document as knowledge.get does or the decision as memory.get_by_id does, then the
+    # report's claim, a FINAL read and a synchronous insert.
+    "knowledge.reports.request_removal": 1000,
     # server/knowledge/app/corrections.py: an open takes the claim on its inputs (Keeper
     # round trips), reads the newest attempt with FINAL, reads each of up to ten inputs and
     # inserts synchronously; a get is one FINAL point read, and for a reader other than the
