@@ -644,7 +644,9 @@ def _walked_config_change(
 
 def _base_config(checkout: Path, base_rev: str, relpath: str) -> dict | None:
     """The config's parsed content at BASE, or None when BASE holds no
-    readable copy of it (the file is new, or git cannot read the rev)."""
+    readable copy of it (the file is new, git cannot read the rev, or it is
+    not a JSON object — a fixture like `[1, 2]` is no config, as
+    `load_tsconfig` also refuses)."""
     proc = subprocess.run(
         ["git", "-C", str(checkout), "show", f"{base_rev}:{relpath}"],
         capture_output=True,
@@ -653,9 +655,10 @@ def _base_config(checkout: Path, base_rev: str, relpath: str) -> dict | None:
     if proc.returncode != 0:
         return None
     try:
-        return json.loads(_TRAILING_COMMA.sub(r"\1", strip_jsonc(proc.stdout.decode("utf-8"))))
+        data = json.loads(_TRAILING_COMMA.sub(r"\1", strip_jsonc(proc.stdout.decode("utf-8"))))
     except (UnicodeDecodeError, ValueError):
         return None
+    return data if isinstance(data, dict) else None
 
 
 def select_projects_for_delta(
@@ -811,11 +814,18 @@ def main(argv: list[str] | None = None) -> int:
             # member now was an expanded hub the window deleted. Either way
             # only the full set retires the members it expanded at BASE.
             base_configs = {}
+            stop_configs = {_member_stop_config(p) for p in args.projects}
             for path in changed:
-                if Path(posix_path(path)).name.endswith(".json"):
-                    parsed = _base_config(args.checkout, args.base_rev, posix_path(path))
+                path = posix_path(path)
+                name = Path(path).name
+                # only configs: a JSON fixture in the window is not one, and
+                # loading it would hand a list to the umbrella test
+                if (name.startswith("tsconfig") and name.endswith(".json")) or (
+                    name.endswith(".json") and (path in stop_configs or path in expanded)
+                ):
+                    parsed = _base_config(args.checkout, args.base_rev, path)
                     if parsed is not None:
-                        base_configs[posix_path(path)] = parsed
+                        base_configs[path] = parsed
         projects = select_projects_for_delta(list(args.projects), changed, base_configs, expanded)
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads

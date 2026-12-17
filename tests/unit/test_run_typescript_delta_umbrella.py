@@ -1523,6 +1523,29 @@ def test_delta_member_config_rebuild_is_not_a_full_pass(tmp_path: Path) -> None:
     assert "--full" not in _convert_args(log)
 
 
+def test_delta_json_fixture_change_does_not_break_the_filter(tmp_path: Path) -> None:
+    """A window touching a JSON array fixture (`[1, 2]` at BASE) and a
+    member's TypeScript must select that member and convert: the filter
+    reads every changed `.json` at BASE, and a fixture is not a config —
+    it must be skipped, not raised on, or the pass dies before selecting
+    anyone and the watermark never advances."""
+    repo = _repo(tmp_path)
+    fixture = repo / "fixtures"
+    fixture.mkdir()
+    (fixture / "rows.json").write_text("[1, 2]\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture")
+    base = _git(repo, "rev-parse", "HEAD")
+    (fixture / "rows.json").write_text("[1, 2, 3]\n")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture + ts")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app"]
+    assert (tmp_path / "delta.json").is_file()
+
+
 def test_delta_expanded_hub_config_only_rebuilds_every_member(tmp_path: Path) -> None:
     """The reviewer's layout end to end: the root references `app`,
     `app/hub/build.json` and `other`; the window changes only the hub's

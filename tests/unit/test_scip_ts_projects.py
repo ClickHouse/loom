@@ -741,6 +741,31 @@ def test_has_config_recognises_an_explicit_member_config(tmp_path: Path) -> None
     assert run("libs/core") == 0
 
 
+def test_a_json_array_at_base_is_not_a_config(tmp_path: Path) -> None:
+    """`_base_config` must reject a non-object JSON at BASE the way
+    `load_tsconfig` does: a fixture like `[1, 2]` is not a config, and
+    handing it to `is_umbrella_tsconfig` raises instead of selecting."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], check=True, capture_output=True
+        ).stdout.decode()
+
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    fixture = repo / "fixtures"
+    fixture.mkdir()
+    (fixture / "rows.json").write_text("[1, 2]\n")
+    (repo / "tsconfig.json").write_text(json.dumps({"include": ["*.ts"]}))
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = git("rev-parse", "HEAD").strip()
+    assert _MOD._base_config(repo, base, "fixtures/rows.json") is None
+    assert _MOD._base_config(repo, base, "tsconfig.json") == {"include": ["*.ts"]}
+    assert _MOD._base_config(repo, base, "missing.json") is None
+
+
 def test_an_expanded_hub_config_change_selects_every_member(tmp_path: Path) -> None:
     """The root references `app`, `app/hub/build.json` and `other`; the hub
     config is an umbrella (`files: []`, references `../../a`). Discovery
