@@ -183,7 +183,7 @@ async def test_a_bots_revocations_follow_the_org_of_its_registry_row() -> None:
         namespace_roles=["triage=writer"],
         public_key_pem=machines.generate_key()[1].decode(),
     )
-    await machines.save(bot, by="admin:ops")
+    await machines.save(bot, by="admin:ops", active=True)
     subject, agent = machines.subject(name), agents.subject(name, "builder")
     await revocation.cut_off(
         subject, issued_before=revocation.from_now_on(), reason="", revoked_by="admin:ops"
