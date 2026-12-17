@@ -422,16 +422,23 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
 - ClickHouse reaches Postgres at the first host of `LOOM_PG_DSN`, or at
   `LOOM_SQL_SURFACE_PG_HOST`, with the DSN's `sslmode`; `verify-ca` and `verify-full` need
   the CA, from the file the DSN's `sslrootcert` names or from `LOOM_SQL_SURFACE_PG_CA_PEM`.
+  Each `loom migrate` writes all of it into the collection again, the DSN's database
+  included, so a Postgres restored under another database name is read from then on.
 - Last, Loom logs in as the surface's probe user, `loom_sql_surface_probe_<id>` (a name
   `loom sql-access` refuses), which holds the six views and no scope row, and reads each
-  view: an error or a row fails the setup.
+  view: an error or a row fails the setup. When the probe cannot run (`LOOM_CH_USER` lacks
+  access management, or a ClickHouse user that is not a SQL user holds the probe's name),
+  the surface opens unchecked: `loom migrate` says so and `loom doctor` warns.
 
-A setup that fails leaves the scope view admitting no row for any SQL user until a later
-`loom migrate` succeeds; boots do not try again. The boot and `loom migrate` go on,
-`/v1/health` reports `sql_surface_unprovisioned` with the cause, and `loom doctor` checks
-each replica's read of both views (`sql_surface`) and the session it opens to Postgres
-(`sql_surface_link`: it fails unless the DSN asks `sslmode=verify-full`, the session is TLS
-and it carries the role's bounds, and warns for a client address that is globally routable).
+A setup that fails leaves both source views reading no table and admitting no row, so every
+SQL user reads nothing and no query opens a Postgres session, until a later `loom migrate`
+succeeds; boots do not try again. The boot and `loom migrate` go on, `/v1/health` reports
+`sql_surface_unprovisioned` with the cause, and `loom doctor` checks each replica's read of
+both views (`sql_surface`) and the session it opens to Postgres (`sql_surface_link`: it
+fails unless the DSN asks `sslmode=verify-full`, the session is TLS and it carries the
+role's bounds, and warns for a client address that is globally routable). Each serving
+process reads the views' state again on every heartbeat (`LOOM_INSTANCE_HEARTBEAT_SECONDS`),
+so its `/v1/health` follows a `loom migrate` that opened or closed them.
 
 Under ClickHouse-only nothing here runs: the source views read `loom.sql_access`, the
 directory and the code repo registry in ClickHouse.

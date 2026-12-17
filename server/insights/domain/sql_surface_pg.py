@@ -51,8 +51,13 @@ RESTRICTED_TABLE = "sql_surface_restricted_pg"
 LINK_TABLE = "sql_surface_link_pg"
 # The Postgres views the role reads, and nothing else.
 PG_VIEWS = tuple(sorted(view for view, _ in TABLES.values()))
-# What the scope view says when the surface cannot read Postgres: no row for anyone.
+# What the source views say when the surface cannot read Postgres: no row for anyone, and no
+# table read, so a query opens no Postgres session.
 CLOSED_SCOPE = "SELECT '' AS user_name, '' AS org, '' AS namespace WHERE 0"
+CLOSED_RESTRICTED = "SELECT '' AS org, '' AS namespace WHERE 0"
+# What provisioning's first reads filter on: no SQL user's name, which starts with a letter.
+# Not '': ClickHouse turns `= ''` into empty(), which it does not send to Postgres.
+NO_USER = "-"
 # The role's bounds (docs/operations/postgres.md, "Long transactions"): a source read takes
 # milliseconds, so these end only a read stalled on the ClickHouse side. Not settings.
 STATEMENT_TIMEOUT_S = 30
@@ -118,20 +123,28 @@ def transaction_bound(version_num: int) -> tuple[str, int]:
     return "idle_in_transaction_session_timeout", TRANSACTION_TIMEOUT_S
 
 
-def role_spec_sql(role: str, limit: int, version_num: int) -> list[str]:
-    """What the role holds, whatever it held before: its connection limit, its bounds and
-    SELECT on the three views alone. Sent under the advisory lock when Loom owns the role,
-    and printed for an admin when it does not."""
+def role_access_sql(role: str, version_num: int) -> list[str]:
+    """The role's bounds and its SELECT on the three views alone."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
-        f"ALTER ROLE {role} CONNECTION LIMIT {limit}",
         f"ALTER ROLE {role} SET statement_timeout = '{STATEMENT_TIMEOUT_S}s'",
         f"ALTER ROLE {role} SET {bound} = '{bound_s}s'",
         f"REVOKE ALL ON ALL TABLES IN SCHEMA loom FROM {role}",
         f"GRANT USAGE ON SCHEMA loom TO {role}",
         f"GRANT SELECT ON {views} TO {role}",
     ]
+
+
+def role_spec_sql(role: str, limit: int, version_num: int) -> list[str]:
+    """What a role Loom owns holds, whatever it held before: its connection limit and
+    `role_access_sql`. Sent under the advisory lock."""
+    return [f"ALTER ROLE {role} CONNECTION LIMIT {limit}", *role_access_sql(role, version_num)]
+
+
+def admin_role_sql(role: str, limit: int, version_num: int) -> list[str]:
+    """What an admin runs to make the role when Loom's own cannot."""
+    return [create_role_sql(role, "<password>", limit), *role_access_sql(role, version_num)]
 
 
 def create_role_sql(role: str, verifier: str, limit: int) -> str:
@@ -274,9 +287,8 @@ def create_collection_sql(name: str, keys: Sequence[str]) -> str:
 
 
 def alter_collection_sql(name: str, keys: Sequence[str]) -> str:
-    """Every key but the database and the user, which name this deployment's own."""
-    kept = [k for k in keys if not k.startswith(("database =", "user ="))]
-    return f"ALTER NAMED COLLECTION `{name}` SET {', '.join(kept)}"
+    """Every key again: a DSN moved to another database moves the collection with it."""
+    return f"ALTER NAMED COLLECTION `{name}` SET {', '.join(keys)}"
 
 
 def pool_size(limit: int, replicas: int) -> int:
@@ -333,11 +345,14 @@ def scope_sql(db: str) -> str:
     )
 
 
-def closed_sql(db: str) -> str:
-    return (
-        f"CREATE OR REPLACE VIEW {db}.{SCOPE} DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "
-        f"{CLOSED_SCOPE}"
-    )
+def closed_sql(db: str) -> list[str]:
+    """Both views with no row, the scope view first: the other way round, a query between
+    the two would read restricted namespaces through the scope still open."""
+    head = "DEFINER = CURRENT_USER SQL SECURITY DEFINER AS"
+    return [
+        f"CREATE OR REPLACE VIEW {db}.{SCOPE} {head} {CLOSED_SCOPE}",
+        f"CREATE OR REPLACE VIEW {db}.{RESTRICTED} {head} {CLOSED_RESTRICTED}",
+    ]
 
 
 @dataclass(frozen=True)

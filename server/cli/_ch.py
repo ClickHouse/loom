@@ -35,6 +35,7 @@ from server.cli._proc import run_interruptible
 if TYPE_CHECKING:
     from server.boot import Fenced
     from server.core.ch import CHClient, ExternalCHClient
+    from server.insights.app.sql_surface_pg import Verdict
 
 
 class OrgNotHeld(SystemExit):
@@ -551,13 +552,7 @@ def run_postgres_copies() -> int:
             print(f"  ✓ Postgres: {copied} document source sync state(s) copied")
             # Before any copy: the grants' copy refuses while the views read ClickHouse.
             doing = "pointing the SQL surface at Postgres"
-            closed = await sql_surface_pg.point(ch, rotate=True)
-            if closed == sql_surface_pg.UNRECORDED:
-                print(f"  ✓ Postgres: {closed}")
-            elif closed:
-                print(f"  ✗ Postgres: the SQL surface admits no row: {closed}", file=sys.stderr)
-            else:
-                print("  ✓ Postgres: the SQL surface reads its grants from Postgres")
+            _print_sql_surface(await sql_surface_pg.point(ch, rotate=True))
             doing = "the copy of the learnings queue"
             # The step leaves out no erasure's scope (`boot._learnings_copied`).
             step = boot.MODE_STEPS[learnings_boot.STEP](ch, Unfinished())
@@ -571,6 +566,23 @@ def run_postgres_copies() -> int:
         return 0
 
     return run_interruptible(_go())
+
+
+def _print_sql_surface(verdict: Verdict) -> None:
+    """`loom migrate`'s line for the SQL surface: a surface that stays closed or went
+    unprobed is reported, not a failure."""
+    if verdict.closed:
+        print(f"  ✗ Postgres: the SQL surface admits no row: {verdict.closed}", file=sys.stderr)
+    elif verdict.unpointed:
+        print(f"  · Postgres: {verdict.unpointed}")
+    elif verdict.unprobed:
+        print(
+            "  ! Postgres: the SQL surface reads its grants from Postgres, but its probe did "
+            f"not run: {verdict.unprobed}",
+            file=sys.stderr,
+        )
+    else:
+        print("  ✓ Postgres: the SQL surface reads its grants from Postgres")
 
 
 def run_fenced_migrations(

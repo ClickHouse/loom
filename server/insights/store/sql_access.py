@@ -19,6 +19,9 @@ from server.insights.domain import sql_surface as surface
 from server.insights.store import pg_sql_access
 
 UserKind = Literal["", "surface", "other"]
+# Not settings: a few seconds for a replica to see a user just made, not a knob.
+LOGIN_ATTEMPTS = 5
+LOGIN_WITHIN_S = 30.0
 # The scope rows `rows_for` makes from what a user holds (`rescope`).
 RowsFor = Callable[[set[tuple[str, str]], datetime | None], list[dict[str, object]]]
 
@@ -158,6 +161,36 @@ async def views_of(users: list[str], *, ch: _CHClient | None = None) -> dict[str
     )
     held = {(str(r["user_name"]), str(r["table"])) for r in rows}
     return {u: tuple(v for v in surface.VIEWS if (u, v) in held) for u in users}
+
+
+def log_in(user: str, password: str) -> Any:
+    """A ClickHouse client logged in as `user`. Its connection and each of its requests are
+    bounded by what is left of LOGIN_WITHIN_S at the login. A replica that has not seen a
+    user just made refuses its login, so a refusal is tried again, a second apart; any other
+    failure, or the last refusal, is raised."""
+    import time
+
+    import clickhouse_connect
+
+    from server.core.ch_errors import error_code
+    from server.core.ch_target import connection_kwargs
+    from server.core.schema.preflight import AUTH_FAILED
+
+    deadline = time.monotonic() + LOGIN_WITHIN_S
+    attempt = 1
+    while True:
+        left = max(1.0, deadline - time.monotonic())
+        try:
+            return clickhouse_connect.get_client(
+                **{**connection_kwargs(), "username": user, "password": password},
+                connect_timeout=min(10.0, left),
+                send_receive_timeout=left,
+            )
+        except Exception as e:  # re-raised past the replicas' grace
+            if error_code(e) not in AUTH_FAILED or attempt == LOGIN_ATTEMPTS or left <= 1:
+                raise
+        attempt += 1
+        time.sleep(1)
 
 
 async def run(statements: list[str], *, ch: _CHClient | None = None) -> None:

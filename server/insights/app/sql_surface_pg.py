@@ -10,9 +10,10 @@ one-time copy, which refuses while the scope view still reads ClickHouse.
 
 A boot does the work only while the views have never been pointed or their tables are
 missing; `loom migrate` always does it, with a new password when Loom owns the role. Any
-failure gives the scope view a body that admits no row and is reported
-(`sql_surface_unprovisioned`): the boot and `loom migrate` go on, and the surface serves no
-one until a later `loom migrate` opens it. Under ClickHouse-only nothing here runs.
+failure gives both views a body that reads no table and admits no row, and is reported
+(`sql_surface_unprovisioned`, which each serving process re-reads on its heartbeat:
+`refresh`): the boot and `loom migrate` go on, and the surface serves no one until a later
+`loom migrate` opens it. Under ClickHouse-only nothing here runs.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from server.core import pg, pg_profile
 from server.core.ch import query_tag
 from server.core.ch_errors import error_code, error_line
 from server.core.ch_names import database
-from server.core.schema.preflight import ACCESS_DENIED, AUTH_FAILED
+from server.core.schema.preflight import ACCESS_DENIED
 from server.insights.domain import sql_surface as surface
 from server.insights.domain import sql_surface_pg as surface_pg
 from server.insights.store import sql_access as access_store
@@ -44,19 +45,25 @@ CLOSED_EARLIER = (
     "the scope view admits no row since an earlier run could not open it; `loom migrate` "
     "tries again and names why"
 )
-# What `point` answers before the first boot has recorded the deployment, whose id names the
-# role: the views stay as the migration made them, and that boot points them.
+# Why `point` leaves the views as the migration made them: before the first boot has
+# recorded the deployment, whose id names the role, and below the migration that makes them.
 UNRECORDED = "Postgres records no deployment yet: the first boot points the SQL surface"
+NOT_MADE = (
+    "the SQL surface's source views are not made yet: the `loom migrate` that makes them "
+    "points them"
+)
 # A replicated ClickHouse may apply a table's re-creation before the collection's change
 # reaches it, and then logs in with the old password: so many tries, so far apart. Not
 # settings: they cover a change's arrival at a replica, not a load.
 _ATTEMPTS = 3
 _RETRY_S = 5.0
-# A login as the probe user, which a replica may not know yet.
-_LOGIN_ATTEMPTS = 5
+# ClickHouse's code for a failed connection to Postgres, and what libpq says of a password
+# the role no longer has.
+_PG_CONNECTION_FAILED = 614
+_STALE_PASSWORD = "password authentication failed"
 
-# Why this process found the SQL surface closed: '' when it is open, None when this process
-# did not look (ClickHouse-only, or a process that runs no boot).
+# Why this process last found the SQL surface closed: '' when it is open, None when this
+# process did not look (ClickHouse-only, or a process that runs no boot).
 _closed: str | None = None
 
 
@@ -69,23 +76,35 @@ class Unprovisioned(Exception):
         self.reason = reason
 
 
+@dataclass(frozen=True)
+class Verdict:
+    """What `point` left: all '' when the surface reads Postgres and passed its probe, and
+    under ClickHouse-only."""
+
+    # Why the views admit no row.
+    closed: str = ""
+    # Why they still read as the migration made them: UNRECORDED or NOT_MADE.
+    unpointed: str = ""
+    # Why the probe did not run on a surface that opened.
+    unprobed: str = ""
+
+
 def closed() -> str | None:
     return _closed
 
 
-async def point(ch: Any, *, rotate: bool) -> str:
+async def point(ch: Any, *, rotate: bool) -> Verdict:
     """Point the source views at Postgres unless they already read it (with `rotate`,
-    `loom migrate`, always): '' when the surface reads Postgres, `UNRECORDED` before the
-    first boot, else why it is closed. Raises only when the closed body itself cannot be
+    `loom migrate`, always). Raises only when the closed bodies themselves cannot be
     written."""
     global _closed
     if not pg.enabled() or settings.storage == "chdb":
-        return ""
+        return Verdict()
     name = surface_pg.collection(database())
     with query_tag("sql_surface.point"):
         found = await store.read_surface(ch)
         if not found.made:
-            return ""  # a migration target below the file that makes the views
+            return Verdict(unpointed=NOT_MADE)
         verdict = None if rotate else _settled(found, name)
         if verdict is None:
             async with store.locked(wait=True) as conn:
@@ -94,35 +113,57 @@ async def point(ch: Any, *, rotate: bool) -> str:
                 verdict = None if rotate else _settled(again, name)
                 if verdict is None:
                     verdict = await _provision(ch, conn, name)
-    _closed = None if verdict == UNRECORDED else verdict
+    if not verdict.unpointed:
+        _closed = verdict.closed
     return verdict
 
 
-def _settled(found: surface_pg.Surface, name: str) -> str | None:
-    """'' or why the surface is closed when a boot has nothing to do; None when it must
-    provision: the views were never pointed, or a table they read is missing."""
+async def refresh(ch: Any) -> None:
+    """Re-read on a serving process's heartbeat whether the views read Postgres, so that
+    `/v1/health` follows a `loom migrate` run elsewhere that opened or closed them. One
+    catalog read under Postgres, none under ClickHouse-only. Never raises: a failed read
+    keeps the last reading."""
+    global _closed
+    if not pg.enabled() or settings.storage == "chdb":
+        return
+    try:
+        with query_tag("sql_surface.refresh"):
+            found = await store.read_surface(ch)
+    except Exception as e:  # noqa: BLE001 — the health signal keeps its last reading
+        log.warning("the SQL surface's views were not re-read: %s", error_line(e, 200))
+        return
+    if found.pointed(surface_pg.collection(database())):
+        _closed = ""
+    elif found.closed():
+        _closed = _closed or CLOSED_EARLIER
+
+
+def _settled(found: surface_pg.Surface, name: str) -> Verdict | None:
+    """What a boot finds when it has nothing to do; None when it must provision: the views
+    were never pointed, or a table they read is missing."""
     if found.pointed(name):
-        return ""
+        return Verdict()
     if found.closed():
-        return CLOSED_EARLIER
+        return Verdict(closed=CLOSED_EARLIER)
     return None
 
 
-async def _provision(ch: Any, conn: Any, name: str) -> str:
+async def _provision(ch: Any, conn: Any, name: str) -> Verdict:
     deployment = await pg_profile.deployment_id()
     if not deployment:
-        return UNRECORDED
+        return Verdict(unpointed=UNRECORDED)
     try:
-        await _open(ch, conn, name, deployment)
+        unprobed = await _open(ch, conn, name, deployment)
     except Exception as e:  # noqa: BLE001 — any failure closes the surface; the boot serves
         reason = e.reason if isinstance(e, Unprovisioned) else error_line(e, 300)
-        await store.close_scope(ch)
+        await store.close_views(ch)
         log.warning("the SQL surface admits no row: %s", reason)
-        return reason
-    return ""
+        return Verdict(closed=reason)
+    return Verdict(unprobed=unprobed)
 
 
-async def _open(ch: Any, conn: Any, name: str, deployment: str) -> None:
+async def _open(ch: Any, conn: Any, name: str, deployment: str) -> str:
+    """Open the surface; why the probe did not run, '' when it passed."""
     # What can refuse with nothing written comes first: the link, then the replicas.
     link = _link()
     if problem := surface_pg.link_problem(link):
@@ -155,8 +196,8 @@ async def _open(ch: Any, conn: Any, name: str, deployment: str) -> None:
         try:
             await store.read_tables(ch, replicated)
             break
-        except Exception:  # re-raised past the last try or on one server
-            if not replicated or attempt == _ATTEMPTS - 1:
+        except Exception as e:  # re-raised unless a replica may still hold the old password
+            if not (replicated and _stale_password(e)) or attempt == _ATTEMPTS - 1:
                 raise
             await asyncio.sleep(_RETRY_S)
     await store.point_views(ch)
@@ -165,6 +206,12 @@ async def _open(ch: Any, conn: Any, name: str, deployment: str) -> None:
         raise Unprovisioned(f"a SQL user of the surface could not read the views: {result.failed}")
     if result.skipped:
         log.warning("the SQL surface's probe did not run: %s", result.skipped)
+    return result.skipped
+
+
+def _stale_password(e: Exception) -> bool:
+    """Whether a replica's login to Postgres was refused its password."""
+    return error_code(e) == _PG_CONNECTION_FAILED and _STALE_PASSWORD in str(e)
 
 
 async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
@@ -174,7 +221,7 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     if settings.sql_surface_pg_password:
         return settings.sql_surface_pg_password
     if not await store.creates_roles(conn):
-        steps = "; ".join(admin_sql(role, limit, version))
+        steps = "; ".join(surface_pg.admin_role_sql(role, limit, version))
         raise Unprovisioned(
             "Loom's Postgres role cannot create roles and LOOM_SQL_SURFACE_PG_PASSWORD is "
             f"unset: an admin runs {steps}; then set LOOM_SQL_SURFACE_PG_PASSWORD to that "
@@ -190,14 +237,6 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     )
     await store.run_pg(conn, [first, *surface_pg.role_spec_sql(role, limit, version)])
     return password
-
-
-def admin_sql(role: str, limit: int, version: int) -> list[str]:
-    """What an admin runs to make the role when Loom's own cannot."""
-    return [
-        f"CREATE ROLE {role} LOGIN NOINHERIT CONNECTION LIMIT {limit} PASSWORD '<password>'",
-        *surface_pg.role_spec_sql(role, limit, version)[1:],
-    ]
 
 
 def _link() -> surface_pg.Link:
@@ -251,34 +290,20 @@ async def probe(ch: Any, deployment: str) -> Probe:
 
 
 def _read_views(user: str, password: str) -> str:
-    """Why `user` could not read every view, or read a row; '' when it read none."""
-    import time
-
-    import clickhouse_connect
-
-    from server.core.ch_target import connection_kwargs
-
-    for attempt in range(_LOGIN_ATTEMPTS):
-        try:
-            client = clickhouse_connect.get_client(
-                **{**connection_kwargs(), "username": user, "password": password},
-                connect_timeout=10,
-            )
-            break
-        except Exception as e:  # noqa: BLE001 — past the replicas' grace the failure is the answer
-            if error_code(e) not in AUTH_FAILED or attempt == _LOGIN_ATTEMPTS - 1:
-                return f"could not log in: {error_line(e, 200)}"
-            time.sleep(1)
+    """Why `user` could not read every view, or read a row; '' when it read none. Each
+    request times out within the login's LOGIN_WITHIN_S."""
     try:
-        for view in surface.VIEWS:
-            try:
-                n = client.query(f"SELECT count() FROM {access_store.target_database()}.`{view}`")
-            except Exception as e:  # noqa: BLE001 — the refusal is the probe's answer
-                return f"{view}: {error_line(e, 200)}"
-            if n.result_rows[0][0]:
-                return f"{view} answered rows to a user with no scope row"
+        client = access_store.log_in(user, password)
+    except Exception as e:  # noqa: BLE001 — past the replicas' grace the failure is the answer
+        return f"could not log in: {error_line(e, 200)}"
+    try:
+        counts = store.view_counts(client)
+    except Exception as e:  # noqa: BLE001 — the refusal is the probe's answer
+        return f"could not read the views: {error_line(e, 300)}"
     finally:
         client.close()
+    if read := [view for view, n in counts if n]:
+        return f"{read[0]} answered rows to a user with no scope row"
     return ""
 
 
@@ -318,6 +343,7 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
         await store.source_counts(ch, replicated)
     except Exception as e:  # noqa: BLE001 — the failed read is the finding
         problems.append(f"a source view failed: {error_line(e, 300)}")
+    unprobed = ""
     async with store.locked(wait=False) as conn:
         if conn is None:
             problems.append("the probe did not run: a provisioning run holds the lock")
@@ -326,9 +352,13 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
             result = await probe(ch, deployment)
             if result.failed:
                 problems.append(f"a SQL user could not read the views: {result.failed}")
-    checks = [
-        ("sql_surface", "FAIL" if problems else "PASS", "; ".join(problems) or "reads Postgres")
-    ]
+            unprobed = result.skipped
+    if problems:
+        checks = [("sql_surface", "FAIL", "; ".join(problems))]
+    elif unprobed:
+        checks = [("sql_surface", "WARN", f"reads Postgres; the probe did not run: {unprobed}")]
+    else:
+        checks = [("sql_surface", "PASS", "reads Postgres")]
     try:
         rows = await store.link_rows(ch, replicated)
     except Exception as e:  # noqa: BLE001 — the failed read is the finding

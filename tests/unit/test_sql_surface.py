@@ -828,8 +828,8 @@ def test_the_login_check_waits_for_a_replica_to_see_the_user(
 
 
 def test_a_login_that_never_lands_is_unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.cli.sql_access import LOGIN_ATTEMPTS
     from server.insights.app.sql_access import LoginUnchecked
+    from server.insights.store.sql_access import LOGIN_ATTEMPTS
 
     login = _Login(fails=LOGIN_ATTEMPTS, read=None)
     with pytest.raises(LoginUnchecked, match="could not log in as it"):

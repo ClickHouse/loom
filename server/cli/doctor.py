@@ -836,7 +836,8 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
             await disconnect(client)
 
     try:
-        # bounded: a probe's login waits for a replica a few seconds at most
+        # Each request of the probe's login and read, in a thread, times out within
+        # LOGIN_WITHIN_S (30 s), so the thread ends soon after this gives up.
         return asyncio.run(asyncio.wait_for(go(), timeout=60))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("sql_surface", WARN, f"not checked: {type(e).__name__}: {e}")]

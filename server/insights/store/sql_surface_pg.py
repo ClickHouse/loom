@@ -10,6 +10,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch_names import database
+from server.insights.domain import sql_surface as surface
 from server.insights.domain import sql_surface_pg as surface_pg
 from server.insights.store import sql_access
 from server.settings import settings
@@ -90,8 +91,9 @@ async def read_tables(ch: Any, everywhere: bool) -> None:
     """Read each table once, as this process's ClickHouse user, so that each connects,
     checks Postgres's certificate and logs in; with `everywhere`, on every replica."""
     db = _db()
+    no_row = f" WHERE user_name = '{surface_pg.NO_USER}'"
     for table in surface_pg.TABLES:
-        where = "" if table == surface_pg.LINK_TABLE else " WHERE user_name = ''"
+        where = "" if table == surface_pg.LINK_TABLE else no_row
         source = f"{db}.{table}"
         if everywhere:
             source = f"clusterAllReplicas('{settings.ch_cluster}', {source})"
@@ -104,8 +106,18 @@ async def point_views(ch: Any) -> None:
     await run(ch, [surface_pg.restricted_sql(_db()), surface_pg.scope_sql(_db())])
 
 
-async def close_scope(ch: Any) -> None:
-    await run(ch, [surface_pg.closed_sql(_db())])
+async def close_views(ch: Any) -> None:
+    await run(ch, surface_pg.closed_sql(_db()))
+
+
+def view_counts(client: Any) -> list[tuple[str, int]]:
+    """Each sql_v1 view's rows as `client`'s user reads them, in one statement, so the
+    client's one timeout bounds the read."""
+    db = _db()
+    sql = " UNION ALL ".join(
+        f"SELECT '{view}' AS view, count() AS n FROM {db}.`{view}`" for view in surface.VIEWS
+    )
+    return [(str(view), int(n)) for view, n in client.query(sql).result_rows]
 
 
 async def source_counts(ch: Any, everywhere: bool) -> list[dict[str, Any]]:

@@ -1,8 +1,9 @@
 """The SQL surface under the Postgres authority, on the deployment's ClickHouse and Postgres
 (docs/reference/sql-surface.md#under-the-postgres-authority): a grant is a Postgres row and
 no ClickHouse one, the views read it from its commit on and a rescope narrows them at its
-own, a namespace the head restricts leaves them at once, and pointing the views again, with
-a new password, keeps them open. Skips without LOOM_CH_HOST or under ClickHouse-only."""
+own, a namespace the head restricts leaves them at once, pointing the views again, with a new
+password, keeps them open, and closed views answer no row with no read of Postgres. Skips
+without LOOM_CH_HOST or under ClickHouse-only."""
 
 from __future__ import annotations
 
@@ -106,11 +107,40 @@ async def test_pointing_the_views_again_keeps_them_open(ch: Any) -> None:
         )
         reader = ch_client_from_env(username=user, password=granted.password)
         # A boot finds them pointed; `loom migrate` gives the role a new password.
-        assert await sql_surface_pg.point(ch, rotate=False) == ""
-        assert await sql_surface_pg.point(ch, rotate=True) == ""
+        assert await sql_surface_pg.point(ch, rotate=False) == sql_surface_pg.Verdict()
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
         found = await store.read_surface(ch)
         assert found.pointed(surface_pg.collection(database()))
         assert _rows(reader, _MEMORIES) == [("one", "k")]
     finally:
         await sql_access.revoke(user, ch=ch)
         raw.close()
+
+
+async def test_closed_views_answer_no_row_while_the_link_fails(ch: Any) -> None:
+    """A closed surface reads no PostgreSQL table, so a granted user's query answers no row
+    rather than the failed connection; `loom migrate`'s run opens it again."""
+    raw = ch_client_from_env()
+    org, user = unique_org("sqlpgclosed"), f"pg_closed_{uuid.uuid4().hex[:8]}"
+    raw.insert(
+        "loom.memory",
+        [[org, "one", "a", "-", "-", "k", "fact", "v", 1, "active"]],
+        column_names=_MEMORY,
+    )
+    name = surface_pg.collection(database())
+    try:
+        granted = await sql_access.grant(
+            user, Scope(org, ("one",)), login_check=_login_check, ch=ch
+        )
+        reader = ch_client_from_env(username=user, password=granted.password)
+        await store.close_views(ch)
+        # Every table now logs in with a password the role does not have.
+        await store.run(ch, [f"ALTER NAMED COLLECTION `{name}` SET password = 'wrong'"])
+        await store.make_tables(ch, name, replace=True)
+        assert _rows(reader, _MEMORIES) == []
+    finally:
+        reopened = await sql_surface_pg.point(ch, rotate=True)
+        await sql_access.revoke(user, ch=ch)
+        raw.close()
+    assert reopened == sql_surface_pg.Verdict()
+    assert (await store.read_surface(ch)).pointed(name)

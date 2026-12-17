@@ -405,11 +405,14 @@ async def require_session_protection(ch: Any) -> None:
 
 
 async def refresh_instance_state(ch: Any) -> None:
-    """Reassert privacy state on the existing beat before reading the workers lease."""
+    """Reassert privacy state on the existing beat before reading the workers lease, then,
+    under the Postgres authority, re-read whether the SQL surface's views read Postgres."""
+    from server.insights.app import sql_surface_pg
     from server.workers import leader
 
     await require_session_protection(ch)
     await leader.read_holder(ch)
+    await sql_surface_pg.refresh(ch)
 
 
 async def start_postgres(ch: Any) -> None:

@@ -16,7 +16,12 @@ from server.insights.domain import sql_surface_pg as surface_pg
 
 _MADE_IN = 261
 _SOURCES = (surface_pg.SCOPE, surface_pg.RESTRICTED, *surface_pg.TABLES)
-_VIEW = re.compile(r"CREATE (?:OR REPLACE VIEW|VIEW IF NOT EXISTS) loom\.(\w+)(.*?);", re.S)
+# Every form of a view's creation, and the in-place replacement of a body.
+_VIEW = re.compile(
+    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:loom\.)?`?(\w+)`?(.*?);",
+    re.S | re.I,
+)
+_MODIFY = re.compile(r"\bALTER\s+TABLE\s+(?:loom\.)?`?(\w+)`?[^;]*?\bMODIFY\s+QUERY\b", re.S | re.I)
 
 
 def _migrations() -> list[tuple[int, str]]:
@@ -43,6 +48,30 @@ def test_no_migration_after_the_one_that_makes_them_touches_the_sources() -> Non
             continue
         for name in _SOURCES:
             assert not re.search(rf"\b{name}\b", text), (number, name)
+
+
+def test_no_migration_after_the_one_that_makes_them_replaces_a_views_body_in_place() -> None:
+    """`MODIFY QUERY` replaces a body with no CREATE, which the checks below read."""
+    for number, text in _migrations():
+        if number > _MADE_IN:
+            assert not set(_MODIFY.findall(text)) & set(surface.VIEWS), number
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE VIEW loom.sql_v1_runs AS SELECT 1;",
+        "DROP VIEW loom.sql_v1_runs;\ncreate or replace view loom.`sql_v1_runs`\nAS SELECT 1;",
+        "CREATE VIEW IF NOT EXISTS sql_v1_runs AS SELECT 1;",
+    ],
+)
+def test_the_checks_read_every_form_of_a_views_creation(sql: str) -> None:
+    assert [name for name, _ in _VIEW.findall(sql)] == ["sql_v1_runs"]
+
+
+def test_the_checks_read_a_body_replaced_in_place() -> None:
+    sql = "ALTER TABLE loom.sql_v1_runs\n  MODIFY QUERY SELECT 1;"
+    assert _MODIFY.findall(sql) == ["sql_v1_runs"]
 
 
 def test_the_migration_makes_the_sources_only_when_absent() -> None:
@@ -89,8 +118,12 @@ def test_the_postgres_sources_keep_the_code_registry_leg_and_filter_on_the_calle
     ):
         assert f"FROM loom.{table} WHERE user_name = (SELECT currentUser())" in sql
         assert "DEFINER = CURRENT_USER SQL SECURITY DEFINER" in sql
-    closed = surface_pg.closed_sql("loom")
-    assert closed.endswith(f"AS {surface_pg.CLOSED_SCOPE}") and "WHERE 0" in closed
+    # Closed, the scope view first; neither reads a table.
+    scope, restricted = surface_pg.closed_sql("loom")
+    assert scope.startswith(f"CREATE OR REPLACE VIEW loom.{surface_pg.SCOPE} ")
+    assert restricted.startswith(f"CREATE OR REPLACE VIEW loom.{surface_pg.RESTRICTED} ")
+    for sql, body in ((scope, surface_pg.CLOSED_SCOPE), (restricted, surface_pg.CLOSED_RESTRICTED)):
+        assert sql.endswith(f"AS {body}") and body.endswith("WHERE 0") and " FROM " not in body
 
 
 def test_each_postgres_view_has_the_columns_its_table_declares() -> None:
