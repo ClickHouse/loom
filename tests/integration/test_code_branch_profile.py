@@ -113,7 +113,12 @@ async def test_a_branch_is_indexed_by_the_same_tiers_as_the_entry_it_is_added_fr
     """An entry decides how a namespace is indexed as well as which paths: the branch row
     carries the compiler tiers and the files taken in, read back through the registry, so
     a tier an operator switched off stays off for the sibling."""
-    from server.code.app.index.producer_inference import PRODUCERS, worker_owns
+    from server.code.app.index.producer_inference import (
+        PRODUCERS,
+        TREE_KEY,
+        tree_scope,
+        worker_owns,
+    )
 
     repo, org, tag = world
     src = repo_config(
@@ -138,14 +143,11 @@ async def test_a_branch_is_indexed_by_the_same_tiers_as_the_entry_it_is_added_fr
     ):
         assert getattr(target, field) == getattr(src, field), field
 
-    class _Tree:  # a tree with a Python manifest, for an entry that names no producer
-        async def live_paths_present(self, *_a: Any) -> set[str]:
-            return {"pyproject.toml"}
-
-        async def live_paths_named(self, *_a: Any, **_k: Any) -> list[str]:
-            return []
+    def _head(cfg: Any) -> dict[str, str]:  # one head, a Python tree published under cfg's scope
+        head = "a" * 40
+        return {"git_head": head, TREE_KEY: f"{head}:{tree_scope(cfg)}:python"}
 
     for producer in PRODUCERS:  # the scheduler's own ownership test, entry against branch
-        owned = await worker_owns(_Tree(), target, producer)
-        assert owned == await worker_owns(_Tree(), src, producer)
+        owned = await worker_owns(repo, target, producer, at_head=True, rows=_head(target))
+        assert owned == await worker_owns(repo, src, producer, at_head=True, rows=_head(src))
         assert not (owned and tiers.get("scip_producer") == "none")
