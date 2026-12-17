@@ -8609,6 +8609,25 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
+437. **An account's address spells no subject key** (`sso.link`, a sign-in; no migration,
+     no stored form): N refuses at the link, with the 422 of an address that has no `@`,
+     an address that spells a grant principal or an end user's revocation key
+     (`<org>/user:<id>`) or holds a NUL (`principals.subject_refusal`), and counts such
+     an address from an identity provider as not verified, so the sign-in is answered as
+     one with no verified email. N-1 stores it as the account's `contact_email`. N's
+     alias reads leave out a stored row whose address the rule refuses and N's grant read
+     leaves the address out of the spellings the acted-for check holds; N-1's readers
+     tie the address to the account's owner. A call is answered by the build of the
+     replica it reaches, so this holds for every call once every replica runs N. A row
+     N-1 stores during the upgrade ties nothing on N, and no statement rewrites it: the
+     [SSO page](../operations/sso.md#accounts) has the statement that lists such accounts
+     and the command for each. Nothing N writes is new to N-1, so a rollback needs no
+     step. `tests/unit/test_account_admin.py`, `tests/unit/test_oidc_hardening.py`,
+     `tests/unit/test_admin_revoke_subject.py`,
+     `tests/unit/test_connected_account_cleanup.py`, `tests/unit/test_trusted_caller.py`
+     and `tests/unit/test_aliases_verified_email_sql.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

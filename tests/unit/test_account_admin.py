@@ -1402,6 +1402,95 @@ def test_a_link_leaves_an_old_address_another_account_holds_verified(
     assert [g["namespace"] for g in plan["revoked"]] == ([] if status == "none" else ["team"])
 
 
+# An end user's revocation key of org `acme`: a string with an at sign.
+_USER_KEY = "acme/user:u-1@acme.example"
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        _USER_KEY,
+        "Acme/User:u-1@acme.example",
+        "user:u-1@acme.example",
+        "a/group:eng@x.example",
+        "agent:x@y.example",
+        "lee\x00@acme.example",
+    ],
+)
+def test_a_link_refuses_an_address_no_token_subject_may_spell(
+    monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    """`link_plan` refuses an address that spells a grant principal or an end user's
+    revocation key, with the text of an address that has no `@`, before it reads the
+    directory."""
+
+    async def _row(org: str, namespace: str) -> dict[str, Any]:
+        raise AssertionError("the directory is read for an address the link refuses")
+
+    monkeypatch.setattr(account_admin.settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(namespaces, "fetch_row", _row)
+    with pytest.raises(ValueError) as refused:
+        asyncio.run(account_admin.link_plan(address, "acme", "lee"))
+    assert str(refused.value) == f"{address.lower()!r} is not an email address"
+
+
+def _link_over(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> None:
+    """The directory `link_plan` reads: the account `row`, an address no other account
+    names, no link and no grant."""
+    import server.core.ch as ch_mod
+
+    class _CH:
+        async def query_one(self, *_a: Any, **_k: Any) -> None:
+            return None
+
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            return []
+
+    async def _row(org: str, namespace: str) -> dict[str, Any]:
+        return row
+
+    async def _linked(email: str) -> list[tuple[str, str]]:
+        return []
+
+    async def _unheld(org: str, namespace: str, email: str) -> bool:
+        return False
+
+    monkeypatch.setattr(account_admin.settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(namespaces, "fetch_row", _row)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    monkeypatch.setattr(account_admin.sso_links, "linked", _linked)
+    monkeypatch.setattr(account_admin, "_verified_elsewhere", _unheld)
+
+
+@pytest.mark.parametrize(
+    "address", ["lee@acme.example", "first/last@corp.example", "everyone@corp.example"]
+)
+def test_a_link_takes_an_address_that_only_holds_a_principals_word(
+    monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    """A `/` or the word `everyone` inside an address refuses nothing: only a whole
+    spelling of a grant principal or of an end user's key is refused."""
+    row = {"active": True, "password_hash": "h", "contact_email": "lee@home.io"}
+    _link_over(monkeypatch, row | {"owner_email": "lee", "org": "acme", "namespace": "lee"})
+    plan = asyncio.run(account_admin.link_plan(address, "acme", "lee"))
+    assert (plan["was"], plan["revoked"], plan["elsewhere"]) == ("lee@home.io", [], False)
+
+
+def test_a_link_replaces_a_stored_address_that_spells_a_subject_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The link gives a password account that stores such an address its owner's, and
+    does not take an account a sign-in made, which has no password."""
+    row = {"owner_email": "lee", "org": "acme", "namespace": "lee", "active": True}
+    _link_over(monkeypatch, row | {"password_hash": "h", "contact_email": _USER_KEY})
+    plan = asyncio.run(account_admin.link_plan("lee@corp.io", "acme", "lee"))
+    assert (plan["was"], plan["revoked"], plan["elsewhere"]) == (_USER_KEY, [], False)
+
+    _link_over(monkeypatch, row | {"password_hash": "", "contact_email": _USER_KEY})
+    with pytest.raises(ValueError, match="acme/lee is not an active password account"):
+        asyncio.run(account_admin.link_plan("lee@corp.io", "acme", "lee"))
+
+
 _ELSEWHERE = "is another account's verified email: its grants stay theirs"
 
 

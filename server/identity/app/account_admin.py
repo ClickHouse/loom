@@ -23,6 +23,7 @@ from server.auth.grant_claims import (
 from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
+from server.core.principals import subject_refusal
 from server.core.shielded import drain_waits_for, to_its_end
 from server.observability import audit
 from server.settings import settings
@@ -197,7 +198,8 @@ async def link_plan(
             "servers' settings: where they run, or through /v1/admin/sso.link"
         )
     email = email.strip().lower()
-    if "@" not in email:
+    # An account's address is a spelling of its owner, so never one no token subject may spell.
+    if "@" not in email or subject_refusal(email):
         raise ValueError(f"{email!r} is not an email address")
     with own_write_reads():
         row = await namespaces.fetch_row(org, namespace)

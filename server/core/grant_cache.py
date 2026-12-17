@@ -47,7 +47,7 @@ from server.core import readiness
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
-from server.core.principals import has_aliases
+from server.core.principals import has_aliases, subject_refusal
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -618,8 +618,11 @@ async def _read(org: str, subject: str) -> GrantMap:
             params={"org": org, "sub": subject, "human": human},
         )
     row = row or {}
+    first, *pairs = (str(s) for s in row.get("held") or [subject])
     return GrantMap(
         ranks={str(ns): int(rank) for ns, rank in row.get("grants") or []},
         spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
-        held=tuple(str(s) for s in row.get("held") or [subject]),
+        # The subject, then its pairs: a stored address no token subject may spell is
+        # another principal's name, so a revocation of that name is not this subject's.
+        held=(first, *(s for s in pairs if not subject_refusal(s))),
     )

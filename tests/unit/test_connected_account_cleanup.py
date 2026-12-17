@@ -8,6 +8,7 @@ from uuid import UUID
 
 import pytest
 
+from server.auth.reader_identity import ReaderIdentity
 from server.core.errors import OverloadedError, ValidationError
 from server.erasure.app import connected_accounts as erasure_accounts
 from server.erasure.store import census
@@ -512,3 +513,81 @@ async def test_stale_account_row_cannot_stop_a_newer_live_connection(
     assert world.accounts["team", "person", "gdrive"] is account
     assert world.sources["gdrive"].active
     assert world.events == []
+
+
+# The revocation key of the end user `user:u-1@acme.example` of org `acme`.
+_USER_KEY = "acme/user:u-1@acme.example"
+
+
+def _directory(monkeypatch: pytest.MonkeyPatch, address: str, revoked: str) -> None:
+    """The account `team/person` stores `address`, verified, and `revoked` alone is
+    revoked outright: the alias reads are the real ones over that directory row."""
+
+    class _Directory:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert "FROM loom.namespaces FINAL" in sql
+            row = {"owner_email": "person", "contact_email": address}
+            named = params["org"] == "team" and params["sub"].lower() in row.values()
+            return [row] if named else []
+
+    async def owners(*, org: str | None = None) -> list[tuple[str, str]]:
+        return [("team", "person")]
+
+    async def cutoffs(spellings: list[str]) -> dict[str, int | None]:
+        return {s: None for s in spellings if s == revoked}
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Directory())
+    monkeypatch.setattr(connections.store, "owner_identities", owners)
+    monkeypatch.setattr(connections.revocation, "cutoffs", cutoffs)
+
+
+def _owner_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the standing check reads beside the owner's spellings and their cutoffs."""
+
+    async def reader(org: str, subject: str) -> ReaderIdentity:
+        return ReaderIdentity(subject, frozenset(), frozenset())
+
+    async def active(org: str, subjects: list[str]) -> bool:
+        return True
+
+    async def admitted(subject: str, **_kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(type(connections.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(connections, "resolve_reader", reader)
+    monkeypatch.setattr(connections.store, "account_active", active)
+    monkeypatch.setattr(connections.scim, "refuses_subject", admitted)
+
+
+@pytest.mark.asyncio
+async def test_revoking_a_key_an_accounts_stored_address_spells_stops_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The revocation of a key an account's stored address spells stops no connected
+    account of the account's owner and leaves the owner in standing."""
+    world = _World(monkeypatch)
+    _directory(monkeypatch, _USER_KEY, revoked=_USER_KEY)
+    _owner_reads(monkeypatch)
+    await connections.stop_subjects([_USER_KEY], respect_cutoff=True)
+    account = world.accounts["team", "person", "gdrive"]
+    assert account.active and account.credential_enc == "sealed-refresh"
+    assert world.sources["gdrive"].active
+    assert world.events == []
+    await connections._standing("team", "person", 0)  # in good standing: no raise
+
+
+@pytest.mark.asyncio
+async def test_revoking_a_verified_address_stops_its_owners_connected_account(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A verified address that spells no subject key ties its owner: revoking it stops
+    the owner's connected account and ends the owner's standing."""
+    world = _World(monkeypatch)
+    _directory(monkeypatch, "lee@acme.io", revoked="lee@acme.io")
+    _owner_reads(monkeypatch)
+    await connections.stop_subjects(["lee@acme.io"], respect_cutoff=True)
+    account = world.accounts["team", "person", "gdrive"]
+    assert not account.active and not account.credential_enc
+    assert world.events[-1] == ("provider", "gdrive")
+    with pytest.raises(connections.OwnerUnavailable):
+        await connections._standing("team", "person", 0)

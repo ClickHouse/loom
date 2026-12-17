@@ -195,6 +195,69 @@ async def test_the_grant_read_holds_the_subject_first_and_verified_pairs_only(
     assert unheld <= got.spellings and not unheld & set(got.held)
 
 
+# The revocation key of the end user `user:u-1@acme.example` of another org.
+_USER_KEY = "globex/user:u-1@acme.example"
+
+
+@pytest.mark.asyncio
+async def test_a_stored_address_that_spells_a_subject_key_ties_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An SSO account's stored address that spells an end user's revocation key is left
+    out by the alias reads and by the spellings the grant read holds."""
+    client = _CH(*SETUP, _account("u-rae", _USER_KEY, ""), _grant("team-x", _USER_KEY))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.verified_spellings(ORG, "u-rae") == ["u-rae"]
+    assert await aliases.spellings(ORG, "u-rae") == ["u-rae"]
+    assert await aliases.spellings(ORG, _USER_KEY) == [_USER_KEY]
+    assert await aliases.verified_owner(ORG, _USER_KEY) is None
+    got = await grant_cache._read(ORG, "u-rae")
+    assert got.held[0] == "u-rae" and set(got.held) == {"u-rae"}
+    # The ranks and the spellings an invalidation reads are as the statement answers.
+    assert got.ranks == {"team-x": 2} and _USER_KEY in got.spellings
+    # An address that spells no key ties its owner in both reads.
+    assert await aliases.verified_spellings(ORG, "u-carol") == ["u-carol", "carol@corp.example"]
+    assert set((await grant_cache._read(ORG, "u-carol")).held) == {"u-carol", "carol@corp.example"}
+
+
+def test_the_sso_pages_statement_finds_the_addresses_the_rule_refuses() -> None:
+    """The statement the SSO page gives an operator finds exactly the stored addresses
+    the rule the readers apply refuses."""
+    import re
+
+    from server.core.principals import subject_refusal
+    from tests.unit.clickhouse_local import run
+
+    page = (Path(__file__).resolve().parents[2] / "docs/operations/sso.md").read_text()
+    blocks = [b for b in re.findall(r"```sql\n(.*?)```", page, re.S) if "splitByChar('/'" in b]
+    assert len(blocks) == 1, "the page holds one statement that finds these addresses"
+    stored = [
+        "lee@corp.example",
+        "first/last@corp.example",
+        "everyone@corp.example",
+        "users:lee@corp.example",
+        _USER_KEY,
+        "Globex/User:u-1@acme.example",
+        "user:u-1@acme.example",
+        "USER:u-1@acme.example",
+        "a/group:eng@x.example",
+        "Group:eng@x.example",
+        "agent:x@y.example",
+        "a/b/agent:x@y.example",
+        "lee\x00@corp.example",
+    ]
+    accounts = [
+        _account(f"u-{i}", address.replace("\x00", "\\0"), "") for i, address in enumerate(stored)
+    ]
+    rows = run([ddl("namespaces"), *accounts], blocks[0].strip().rstrip(";"))
+    found = {str(r["contact_email"]) for r in rows}
+    assert found == {address for address in stored if subject_refusal(address)}
+    assert len(found) == 9
+    assert {(r["org"], r["owner_email"]) for r in rows} == {
+        (ORG, f"u-{i}") for i, address in enumerate(stored) if address in found
+    }
+
+
 @pytest.mark.asyncio
 async def test_a_link_or_an_unlink_drops_the_cached_ties(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
