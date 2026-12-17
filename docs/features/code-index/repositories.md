@@ -670,12 +670,12 @@ and, after any remote-helper prefix, either `://` or a `:` followed by an `@` wi
 `/`, `\` or `:` between them: the rule cannot tell where a user info in it would end,
 so the value is refused. Write it as a URL that starts with its scheme, or as
 `login@host:path`; a `host:path` whose path starts with a part that holds an `@`
-(`host:name@v2`) is written as a URL (`ssh://host/name@v2`). Nothing else changes: an
-`owner/name`, a `host/owner/name`, a `repo:<id>`, a code namespace and a local path are
-read as written, and `user@host:path` keeps its login, which names an SSH account. In a
-URL whose port is not a number, an `@` after the port ends a user info:
-`https://host:x/owner/name@v2.git` is read as `https://v2.git`, which names no
-repository.
+(`host:name@v2`) is written as a URL (`ssh://host/name@v2`).
+Nothing else changes: an `owner/name`, a
+`host/owner/name`, a `repo:<id>`, a code namespace and a local path are read as written,
+and `user@host:path` keeps its login, which names an SSH account. In a URL whose port is
+not a number, an `@` after the port ends a user info: `https://host:x/owner/name@v2.git`
+is read as `https://v2.git`, which names no repository.
 
 What Loom stores, matches, answers and quotes in a refusal is the value read, and the
 repository id it derives from a remote is the id of that remote without its user info.
@@ -690,12 +690,12 @@ refused is answered as an empty text: `session.brief_get` leaves it out of `repo
 `repo` of `session.brief_list`, a skill's `origin.source.repo` and an instruction
 reference's `repo_name` are `""`.
 
-Three kinds of value are not read by this rule. Registering a remote is stricter:
-`code.repo.add` and `code.repo.remote_branches` refuse an HTTPS URL with a user name,
-and any URL with a password, a query or a fragment, and take the access token in its
-own field. A tracker source's `repos` and
-`loom tracker-feed configure|sync|documents --repo` take an allowlisted `owner/name`,
-and `repo` of `conversation.search` takes a repository id.
+Three kinds of value are not read
+by this rule. Registering a remote is stricter: `code.repo.add` and
+`code.repo.remote_branches` refuse an HTTPS URL with a user name, and any URL with a
+password, a query or a fragment, and take the access token in its own field. A tracker
+source's `repos` and `loom tracker-feed configure|sync|documents --repo` take an
+allowlisted `owner/name`, and `repo` of `conversation.search` takes a repository id.
 
 ## Failure modes
 
