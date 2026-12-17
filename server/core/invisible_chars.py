@@ -115,6 +115,11 @@ def escape_invisible(text: str) -> str:
     return _INVISIBLE.sub(lambda m: f"⟨U+{ord(m.group()):04X}⟩", text)
 
 
+def strip_invisible(text: str) -> str:
+    """`text` without the characters that render as nothing, wherever they stand."""
+    return _INVISIBLE.sub("", text)
+
+
 def json_literal(
     value: object,
     *,
@@ -147,4 +152,11 @@ def export_ranges() -> list[tuple[int, int, str]]:
     return sorted((a, b, name) for name, ranges in classes for a, b in ranges)
 
 
-__all__ = ["FORMAT", "HIDDEN", "escape_invisible", "export_ranges", "json_literal"]
+__all__ = [
+    "FORMAT",
+    "HIDDEN",
+    "escape_invisible",
+    "export_ranges",
+    "json_literal",
+    "strip_invisible",
+]

@@ -24,6 +24,7 @@ from server.code.api.models_common import (
     _trim_namespaces,
 )
 from server.code.domain import pr_reviews
+from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.symbol_history import PR_WINDOW
 from server.tasks.api.models_run import LinkedRun
 
@@ -600,7 +601,7 @@ class CodeWhyInput(_NamedNamespace):
 
     # The repository: owner/name, host/owner/name, a remote URL or a code namespace;
     # '' reads the code `namespace` the identity names.
-    repo: str = Field(
+    repo: RepoReference = Field(
         default="",
         max_length=300,
         description="owner/name, host/owner/name, a remote URL or a code namespace; "
@@ -693,7 +694,7 @@ class CodeCatchUpInput(_NamedNamespace):
 
     # The repository: owner/name, host/owner/name, a remote URL or a code namespace;
     # '' reads the code `namespace` the identity names.
-    repo: str = Field(
+    repo: RepoReference = Field(
         default="",
         max_length=300,
         description="owner/name, host/owner/name, a remote URL or a code namespace; "

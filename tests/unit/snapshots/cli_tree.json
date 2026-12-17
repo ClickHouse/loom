@@ -3740,7 +3740,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "server.code.domain.index.remote:without_user_info",
            "required": false,
            "help": "The repository (owner/name or a remote URL) whose trunk code index resolves the document's code names; --into says where the rows go",
            "metavar": null
@@ -53090,7 +53090,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "the repository: its code namespace, owner/name, host/owner/name, remote URL or id (default: the repository of this checkout's origin)",
            "metavar": null
