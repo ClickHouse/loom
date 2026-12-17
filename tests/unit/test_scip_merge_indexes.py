@@ -182,7 +182,12 @@ def test_merge_drops_unowned_references_when_the_owner_is_absent(tmp_path: Path)
         )
     )
     out = tmp_path / "merged.scip"
-    _MOD.merge_indexes([dependent], out, projects=["packages/app"])
+    _MOD.merge_indexes(
+        [dependent],
+        out,
+        projects=["packages/app"],
+        known_projects=["packages/app", "packages/lib"],
+    )
     scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
