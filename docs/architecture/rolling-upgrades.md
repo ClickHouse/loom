@@ -7883,8 +7883,9 @@ writes those tables in ClickHouse as before.
      written as an escape, and as `(name not shown)` when the pair cannot be listed or
      its quoted form is past the same bound; N-1 names it bare and always. N words the
      refusal of a claim capped at its subject's grant `the reach of this token on …`.
-     The role refusals of the operations the [error reference](../reference/errors.md)
-     names read as the gates' do: N writes the org and namespace of its check, a
+     The role refusals of the operations the
+     [error reference](../reference/errors.md#the-error-envelope-over-http) names
+     read as the gates' do: N writes the org and namespace of its check, a
      namespace alone and the caller quoted or as `(name not shown)`, N-1 bare or as
      `repr` writes them, with the same codes, statuses and fields; N words the refusal
      of a schedule whose owner lost access `the grants of its owner` and

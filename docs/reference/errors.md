@@ -84,14 +84,14 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   namespace alone the same way. The role refusals that `memory.copy_to`,
   `memory.cross_promote`, `procedure.fork`, `memory.copy_rule.set`, `memory.copy_rule.run`,
   `memory.verify`, `namespace.register`, `namespace.restore`, `collection.create`,
-  `collection.move`, `conversation.set_logging`, `grants.share_agent`, `namespace.join`,
-  `skill.usage`, the token mint routes, `code.coverage.watch`, `code.coverage.unwatch`,
-  `code.repo.set_access`, `erasure.speaker_preview`, `erasure.request` for a speaker,
-  `conversation.delete` and the assistant word themselves, after their own check on a
-  namespace the call names, write the org and namespace of that check, a namespace alone
-  and the caller by the same rule; the refusal of a code search over several namespaces
-  lists the refused ones between brackets, each quoted, or gives their count when they
-  cannot be listed together. A name that is not valid UTF-8, that is
+  `collection.move`, `conversation.set_logging`, `grants.share_agent` for a restricted
+  namespace, `namespace.join`, `skill.usage`, the token mint routes, `code.coverage.watch`,
+  `code.coverage.unwatch`, `code.repo.set_access`, `erasure.speaker_preview`,
+  `erasure.request` for a speaker, `conversation.delete` and the assistant word themselves,
+  after their own check on a namespace the call names, write the org and namespace of that
+  check, a namespace alone and the caller by the same rule; the refusal of a code search
+  over several namespaces lists the refused ones between brackets, each quoted, or gives
+  their count when they cannot be listed together. A name that is not valid UTF-8, that is
   more than 2,046 bytes as an answer lists it (the bound of
   [unknown fields](./http-api.md#unknown-and-removed-fields)), or whose quoted form is
   more than 2,046 bytes, is written `(name not shown)` and is never cut.
