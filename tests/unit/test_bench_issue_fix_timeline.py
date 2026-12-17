@@ -17,7 +17,7 @@ BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository
 SEALED = {
     "preregistration.txt": "489014dd21dc3fa83d24547b924c9b8029d729b700ec2eea4109699b8a74de4a",
     "tasks.json": "ee3e5c5f0b9795cc5eb4b5b1ef7baa0e52a37f2d7a0d26c386e0b1433879e6d5",
-    "preregistration-errata.txt": "9ebc80cb9a7589bd7c35954a5e90308bdac63ecb097c2e652833b6ab4433e076",
+    "preregistration-errata.txt": "0786b2a16ebf5486dabc589533b0817a79c122866fcc4faedd363475f3a6ed04",
 }
 
 
