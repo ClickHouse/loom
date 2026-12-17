@@ -9056,6 +9056,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
        refusal.
      - N-1's dashboard and SDK read `decision.chain`, which both builds serve.
 
+     N's callers read no record at a key that holds no live row of type `decision`, where
+     `decision.chain` served the active record: `memory.chain` answers 404 `NOT_FOUND`
+     there, or `seed_decision: null` beside rows of another type. For a record written
+     alone, or one whose writer's row was cleared, rolled back, swept after expiry or
+     rewritten with another `memory_type`, a question's panel on N shows the answer's label
+     alone.
+
      **Rollback**: N-1's callers read `decision.chain` again; nothing is stored.
      `frontend/src/api/decisions.test.ts`, `tests/unit/test_sdk_review_command.py` and
      `tests/unit/test_cli_memory_chain.py` check N's side, and the mixed-version gate

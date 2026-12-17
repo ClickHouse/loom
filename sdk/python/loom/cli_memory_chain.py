@@ -84,7 +84,9 @@ def render(out: Mapping[str, Any]) -> list[str]:
     if not lines and not suggested:
         lines.append("no links you can read" if hidden else "no links")
     if suggested:
-        lines += [*([""] if lines else []), SUGGESTED, *suggested]
+        if lines:
+            lines.append("")
+        lines += [SUGGESTED, *suggested]
     if hidden:
         lines.append(f"{hidden} row{'' if hidden == 1 else 's'} you cannot read")
     if out.get("cut"):

@@ -324,9 +324,10 @@ carries the `decision:proposed` tag, so the pre-edit block and search present it
 reason is stated.
 
 The stage is kept on the row, not the record: `context.pack` lists a proposed decision as `→ proposed: <outcome>`, and
-`decision.precedents` and `memory.chain`'s `seed_decision` answer its `stage`, read from the tag on the row that holds the record (a
-decision whose outcome is recorded reads as decided). A user's profile leaves a proposed decision out until it is
-recorded as decided or its outcome is recorded ([structured profiles](./memory/working-memory-and-profiles.md#structured-profiles)).
+`decision.precedents` and `memory.chain`'s `seed_decision` answer its `stage`, read from the tag on the row that holds
+the record (a decision whose outcome is recorded reads as decided). A user's profile leaves a proposed decision out
+until it is recorded as decided or its outcome is recorded
+([structured profiles](./memory/working-memory-and-profiles.md#structured-profiles)).
 
 `decision.outcome` drops the stage, since an outcome records that the decision was acted on: the statement then reads
 `Decided … Realized: …`. Recording the decision again with `stage: "decided"` drops it too. `decision.record` ignores a
@@ -400,10 +401,14 @@ superseded in the record plane and does not keep the record.
   tombstone rows another way; `memory.move` with `keep_redirect=true`, whose redirect row still counts as the
   writer's live row under the old key; a `memory.set` under the writer's identity that rewrites the key with another
   `memory_type`; the expiry sweep's tombstone of an expired writer row; a supersession of the writer's row, by the
-  conflict resolver or by a `conflicts.resolve` `revise` that keeps another row, after which `decision.chain` keeps
-  serving the record and `decision.outcome` answers not-found for it.
+  conflict resolver or by a `conflicts.resolve` `revise` that keeps another row, after which `decision.outcome` answers
+  not-found for it.
 - **A record with no decision row**: `memory.record.write` on the `decision` schema writes the record alone.
-  `decision.chain` serves it, and `decision.outcome` answers not-found for it; record decisions with `decision.record`.
+  `decision.outcome` answers not-found for it; record decisions with `decision.record`.
+- **`memory.chain`**: serves an active record as `seed_decision` only while a live row of type `decision` stands at its
+  key. With no live row there, as after `memory.clear`, `namespace.rollback` or the expiry sweep, or for a record
+  written alone, it answers 404 `NOT_FOUND`; with only rows of another type, as after a `memory.set` that rewrites the
+  key with another `memory_type`, `seed_decision` is null.
 - **`decision.outcome`**: writes under the record's writer, keeping a pinned row's pin, and answers not-found when
   the writer's row is not live. Its row write is conditional on the row it read: it answers 409 `PRECONDITION_FAILED`
   when the decision changes during the call or another conditional write holds the key, and, under the ClickHouse
@@ -426,9 +431,9 @@ superseded in the record plane and does not keep the record.
 facts it depends on, and `downstream` from a fact reaches what it caused and the decisions that depend on it.
 
 `memory.chain` walks every relation from any row, `why` (what the row rests on and the evidence about it), `impact`
-(what rests on it) or `both`, serves each row with its kind and status, and answers a decision's record as `seed_decision`. A
-question's panel and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it.
-`decision.chain` is removed in the next release: read `memory.chain` instead.
+(what rests on it) or `both`, serves each row with its kind and status, and answers a decision's record as
+`seed_decision`. A question's panel and **Edit and confirm** on the dashboard, `loom review correct` and
+`loom memory chain` read it. `decision.chain` is deprecated and goes in the next release; read `memory.chain` instead.
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -525,7 +530,7 @@ frontmatter takes for a decision in any namespace ([naming the decisions](living
 
 A decision record holds how its answer reached Loom and whom it was for, in three fields the server sets:
 `answered_via`, `addressed_to` and `question_id`. `decision.record` answers the first two, and `decision.precedents`,
-`memory.chain` and `run.get` read all three on each decision.
+`memory.chain`'s `seed_decision` and `run.get` read all three on each decision.
 
 | `answered_via`             | How the answer came                                                                                                                                                                                                     | Stored when                                                                                                                                |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -556,9 +561,10 @@ same schema, on its next `decision.record` or `decision.outcome`.
 Every read that serves a decision row says where the decision came from in `origin`: `memory.get`,
 `memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.related`, `memory.timeline`,
 `memory.stack`, `memory.inspect`, `memory.evidence`, `conflicts.list`, `namespace.worklist`, the `use_guidance`
-entries of `context.pack`, each decision `decision.precedents`, `memory.chain` and `run.get` serve, the decisions of
-the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll serves the stored
-references, without them). A read that serves rows of every type answers these fields on its decision rows only.
+entries of `context.pack`, each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`,
+the decisions of the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll
+serves the stored references, without them). A read that serves rows of every type answers these fields on its
+decision rows only.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |
@@ -583,9 +589,10 @@ names `decision_trust` in `degraded`.
 `check_flags` lists the words of a meeting decision to check against its recording ([check flags](#check-flags)).
 
 `memory.get` and `memory.get_by_id` also answer `quote` and `source_gone` for a decision, and leave both out for a row
-that is no decision. Each decision `decision.precedents`, `memory.chain` and `run.get` serve, and each decision of a
-run `code.why` and `code.review_brief` list, answers `quote`, and names its live row's `memory_id`, `content_sha256` and
-`version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not read).
+that is no decision. Each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`, and each
+decision of a run `code.why` and `code.review_brief` list, answers `quote`, and names its live row's `memory_id`,
+`content_sha256` and `version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not
+read).
 
 - **`quote`**: the decision's outcome quote, the first of its edge's quotes, with the turn it was said in:
   `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a Slack message, and
@@ -617,12 +624,12 @@ recording 2 of 2" since the recording opens at its start, "Open transcript in Dr
 shows "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it
 stays."
 
-A decision is dated by when it was made. The `made_at` that `decision.precedents`, `memory.chain` and `run.get` serve
-on each decision is its `valid_at`, else the time it was recorded. A decision mined from a meeting or a chat has the
-time its outcome was said as its `valid_at` (**Said time** below), so one mined today from last week's meeting reads
-last week. The dashboard shows the date on a run's decisions and on a question's precedents as "Said Nov 3, 2026" for a
-meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC time on hover. `memory.search` and
-`search.query` filter by the same date with `since` and `until`
+A decision is dated by when it was made. The `made_at` that `decision.precedents`, `memory.chain`'s `seed_decision` and
+`run.get` serve on each decision is its `valid_at`, else the time it was recorded. A decision mined from a meeting or a
+chat has the time its outcome was said as its `valid_at` (**Said time** below), so one mined today from last week's
+meeting reads last week. The dashboard shows the date on a run's decisions and on a question's precedents as
+"Said Nov 3, 2026" for a meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC time on hover.
+`memory.search` and `search.query` filter by the same date with `since` and `until`
 ([a date window](./memory/search-and-ask.md#a-date-window)).
 
 An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's

@@ -1,10 +1,10 @@
 // The decision plane's reads a question's panel makes: earlier decisions like it, and the
-// decision an answer recorded. Mirrors DecisionRow and DecisionPrecedentsInput in
-// server/memory/api/models_decision.py and MemoryChainOutput's seed_decision in
-// server/memory/api/models_chain.py; imported by path, so it rides in the Tasks chunk.
+// decision an answer recorded, read as its memory.chain seed. Mirrors DecisionRow and
+// DecisionPrecedentsInput in server/memory/api/models_decision.py; imported by path, so it
+// rides in the Tasks chunk.
 import { post, type DecisionOrigin } from "../api";
 import { ApiError } from "../lib/errors";
-import { isOpAbsent } from "../lib/opAbsent";
+import { readChain } from "./chain";
 import type { Caller } from "./tasks";
 
 export interface DecisionRow {
@@ -52,28 +52,19 @@ export async function listPrecedents(
   return { precedents: out.precedents ?? [], ignoredArgs: out.ignored_args ?? [] };
 }
 
-/** memory.chain's answer for a key with no row the caller can read. */
+/** memory.chain's answer for a key with no live row the caller can read. */
 const missing = (e: unknown) => e instanceof ApiError && e.code === "NOT_FOUND";
+/** A replica a release behind serves no memory.chain: its 404 carries no Loom code. */
+const notServed = (e: unknown) => e instanceof ApiError && e.status === 404 && e.code === "";
 
 /** The decision recorded under `memoryKey`, as it reads now: the seed of its chain one edge
- *  deep. Null when there is none, or the caller may not read it. */
+ *  deep. Null when the key holds no live decision row the caller can read, or no record. */
 export async function readDecision(id: Caller, memoryKey: string): Promise<DecisionRow | null> {
-  const read = () =>
-    post<{ seed_decision?: DecisionRow | null }>("/v1/memory.chain", {
-      org: id.org,
-      namespace: id.namespace,
-      memory_key: memoryKey,
-      direction: "why",
-      depth: 1,
-    });
-  try {
-    // A replica a release behind serves no memory.chain, and its 404 carries no code: sent
-    // again, the call may reach one that does.
-    const out = await read().catch((e: unknown) => (isOpAbsent(e) && !missing(e) ? read() : Promise.reject(e)));
-    return out.seed_decision ?? null;
-  } catch (e) {
-    // A key the caller cannot read answers as a missing one.
-    if (missing(e)) return null;
-    throw e;
-  }
+  const read = () => readChain(id, memoryKey, { direction: "why", depth: 1 });
+  // Sent again, a read an older replica refused may reach one that serves the op. A key the
+  // caller cannot read answers as a missing one.
+  const out = await read()
+    .catch((e: unknown) => (notServed(e) ? read() : Promise.reject(e)))
+    .catch((e: unknown) => (missing(e) ? null : Promise.reject(e)));
+  return out?.seed_decision ?? null;
 }

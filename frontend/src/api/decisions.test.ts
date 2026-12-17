@@ -66,6 +66,13 @@ describe("readDecision", () => {
     expect(sent()).toHaveLength(2);
   });
 
+  // Only the bare 404 an older replica answers is sent again: a coded refusal is the server's.
+  it("a 404 with another code is an error, sent once", async () => {
+    const sent = wire(() => Response.json({ detail: { code: "ORG_NOT_FOUND", message: "no org" } }, { status: 404 }));
+    await expect(readDecision(SCOPE, "decision:redis")).rejects.toBeInstanceOf(ApiError);
+    expect(sent()).toHaveLength(1);
+  });
+
   it("an op no replica serves twice is an error, not a missing decision", async () => {
     const sent = wire(NOT_SERVED, NOT_SERVED);
     await expect(readDecision(SCOPE, "decision:redis")).rejects.toBeInstanceOf(ApiError);
