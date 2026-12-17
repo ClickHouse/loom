@@ -572,15 +572,18 @@ async def test_the_out_of_date_reads_carry_the_scope() -> None:
     assert not any("scope_" in sql or "scope_uid" in p for sql, p in whole.calls)
 
 
-async def test_the_heads_read_by_key_carries_the_scope() -> None:
-    """The served heads stored under a (namespace, key) pair: the read binds the user
+async def test_the_served_heads_read_carries_the_scope() -> None:
+    """The served heads of the identities a hit's links name: the read binds the user
     under `own_user`, the session too under `own_session`, and over the whole namespace
-    its statement ends with the status predicate and takes the org and the keys alone."""
+    its statement ends with the status predicate and takes the org and the identities
+    alone."""
     from server.memory.store import code_links
+
+    ident = ("n", "a", "u1", "s1", "k")
 
     async def read(scope: ReadFilters) -> tuple[str, dict[str, Any]]:
         ch = _CH()
-        await code_links.served_heads("o", [("n", "k")], scope=scope, ch=ch)
+        await code_links.served_heads("o", [ident], scope=scope, ch=ch)
         ((sql, params),) = ch.calls
         return sql, params
 
@@ -595,7 +598,7 @@ async def test_the_heads_read_by_key_carries_the_scope() -> None:
     assert (params["scope_uid"], params["scope_sid"]) == ("u1", "s1")
     sql, params = await read(WHOLE_NAMESPACE)
     assert sql.endswith(served) and "scope_" not in sql
-    assert params == {"org": "o", "keys": [("n", "k")]}
+    assert params == {"org": "o", "idents": [ident]}
 
 
 async def test_policy_decisions_carry_the_scope() -> None:

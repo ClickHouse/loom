@@ -16,16 +16,18 @@ const ROWS = 100;
 // The count is of the elements under `<body>`: `<head>` holds one `<link>` for each chunk
 // the page preloads, which no row costs. The Memories count varies by a node between runs
 // and the Library count by none, so each budget sits close to what this spec measures (its
-// `dom_nodes` annotation: 3,180 or 3,181 for Memories, 3,535 for Library): about one and a
-// half more nodes per row trip the Memories budget, and one more node trips the Library
-// budget. A Library row's More button is always drawn, since its menu shows without a hover.
+// `dom_nodes` annotation: 3,199 for Memories, 3,551 for Library): about one and a third
+// more nodes per row trip the Memories budget, and eleven more nodes trip the Library
+// budget. Both pages draw the rail, whose Flow entry is 16 elements (its link, hint, icon
+// and label). A Library row's More button is always drawn, since its menu shows without a
+// hover.
 // The Library's Dates button, 15 elements, is drawn once, as are its Protected only, Has
 // draft and Recently deleted buttons; the row of 21 Dates opens is not in the count, since it
 // mounts when opened.
 // The Checks toggle, 6 elements, is drawn for a person who may run the document check, as
 // this spec's token may; the check it opens mounts when opened. The Holds hidden text
 // filter, 3 elements, is drawn once whatever the rows hold.
-const NODE_BUDGET = { memories: 3334, library: 3535 };
+const NODE_BUDGET = { memories: 3334, library: 3561 };
 // Long tasks vary with the runner, so their budget is about four times what the pages cost
 // at 4x CPU.
 const LONG_TASK_BUDGET_MS = 2500;
