@@ -113,7 +113,7 @@ async def test_a_proposed_write_says_who_accepts_it(
     assert out.status == "proposed"
     assert out.next == (
         "status=proposed: an admin of namespace 'n' accepts or rejects this row "
-        "(memory.proposal_decide); until then a search returns it only with "
+        "(memory.proposal_decide); until then memory.search returns it only with "
         "include_proposed, and memory.get by key returns it."
     )
     plain = await _set("food", "likes oolong dumplings", memory_type=memory_type)

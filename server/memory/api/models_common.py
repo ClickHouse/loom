@@ -191,7 +191,7 @@ def proposal_next_hint(namespace: str) -> str:
     return it until then."""
     return (
         f"status=proposed: an admin of namespace {namespace!r} accepts or rejects this row "
-        "(memory.proposal_decide); until then a search returns it only with "
+        "(memory.proposal_decide); until then memory.search returns it only with "
         "include_proposed, and memory.get by key returns it."
     )
 
