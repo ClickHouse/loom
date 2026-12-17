@@ -896,14 +896,16 @@ async def idempotency_check(
     """For an idempotent op sent with a key, once the call is admitted: the replay cache
     holds nothing for a read-only op (its retry just reads again) or one with
     `replays=False` (its answer must not outlive what it names), so neither costs a lookup
-    or an in-progress claim. Otherwise the key scoped to the verified caller (an anonymous
-    call to the target's org) and the op, the validated input's hash — `unset` names
-    fields the transport filled for the caller — and what the replay cache holds for them.
+    or an in-progress claim. Otherwise the key scoped to the verified caller, the end user
+    its token is pinned to included (an anonymous call to the target's org), and the op, the
+    validated input's hash — `unset` names fields the transport filled for the caller — and
+    what the replay cache holds for them.
     Under the ClickHouse authority the cache fails open (a failed read is a miss); under
     Postgres, `loom.idempotency` fails closed (503). The claim and the read are a wait the
     op's budget does not price (`request_work.gate_wait`): whether a call sends a key is the
     client's choice."""
     from server.core import idempotency, pg
+    from server.identity.domain.read_scope import pinned_user
 
     idempotency.unbind()
     if not op.idempotent or op.read_only or not op.replays or not client_key:
@@ -914,6 +916,7 @@ async def idempotency_check(
         org=auth.org if auth is not None else (target.org or ""),
         subject=auth.subject if auth is not None else "",
         operation=op.name,
+        pinned_user=pinned_user(auth),
     )
     body_hash = idempotency.request_hash(input_obj, unset=unset)
     with request_work.gate_wait():
