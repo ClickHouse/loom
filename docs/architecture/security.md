@@ -1455,7 +1455,11 @@ and its operator cutoff (`/v1/admin/revoke_subject`) are keyed by the subject, w
 names no org, and refuse the subject's tokens in every org, so only such a caller writes
 them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
-key, `<org>/user:<id>`, names its org, so its revocation is decided in that org alone.
+key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
+alone, with no spelling of the directory. An `sso.adopt` that applies
+without `keep_tokens` writes the same cutoff for each owner it links, so only such a
+caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body,
+before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
 
 An account route that finds its row by a name the body gave, and its org from the row,
 answers a row in an org that refuses the person as it answers a name nobody holds:

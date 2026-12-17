@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 from server import cli
 from server.auth import revocation
 from server.auth.jwt import TokenError, mint_token, verify_token
+from server.core.ch import current_query_tag
 from server.core.errors import GrantBusyError
 from server.identity.app import admin_account_routes
 from server.insights.app import admin_routes
@@ -419,7 +420,8 @@ def test_a_subjects_revocation_is_written_only_for_a_caller_every_org_admits(
     """A subject's own revocation and its cutoff name no org and refuse the subject's
     tokens in every org. Fails when a caller one org refuses writes one, when the refusal
     differs by the subject or by `issued_before` or names an org, when a refused call
-    stores a row, marks a token or audits, or when a caller every org admits is refused."""
+    stores a row, marks a token or audits, or when a caller every org admits is refused or
+    revokes the subject without the spelling the named org's directory pairs with it."""
     _two_orgs(store, monkeypatch, "globex")
     bot = mint_token("sa:globex-ci", "globex", ["ns"], ["writer"])
     lee = mint_token("lee", "globex", ["ns"], ["writer"])
@@ -442,13 +444,23 @@ def test_a_subjects_revocation_is_written_only_for_a_caller_every_org_admits(
     assert verify_token(bot).subject == "sa:globex-ci" and verify_token(lee).subject == "lee"
 
     _refusing(monkeypatch)
+    store.accounts.append(
+        {"org": "acme", "owner_email": "lee", "contact_email": "lee@acme.example"}
+    )
+    by_email = mint_token("lee@acme.example", "globex", ["ns"], ["writer"])
     body = {"org": "acme", "subject": "lee"}
     admitted = client.post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
     assert admitted.status_code == 200, admitted.text
+    assert admitted.json()["subjects"] == ["lee", "lee@acme.example"]
+    assert admitted.json()["outright"] == ["lee", "lee@acme.example"]
     assert (admitted.json()["sessions"], admitted.json()["tokens"]) == (2, 2)
-    assert [(a["org"], a["actor"]) for a in store.audits] == [("acme", "admin:ops")]
-    with pytest.raises(TokenError, match="revoked"):
-        verify_token(lee)
+    assert [(a["org"], a["actor"], a["subject"]["token_id"]) for a in store.audits] == [
+        ("acme", "admin:ops", "lee"),
+        ("acme", "admin:ops", "lee@acme.example"),
+    ]
+    for token in (lee, by_email):
+        with pytest.raises(TokenError, match="revoked"):
+            verify_token(token)
 
 
 @pytest.mark.parametrize("unread", ["one decision", "the orgs"])
@@ -499,37 +511,71 @@ def test_an_end_users_revocation_is_decided_in_the_org_its_key_names(
     assert sorted(store.revoked()) == ["acme/user:u-1", "s-ended"]
 
 
-def test_an_end_users_key_is_revoked_alone(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An end user's key is decided in its org alone, so it reaches no other subject.
-    Fails when a subject the named org's directory pairs with the key, which names no
-    org, is revoked with it."""
+@pytest.mark.parametrize("cutoff", [False, True])
+def test_an_end_users_key_is_revoked_alone(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, cutoff: bool
+) -> None:
+    """An end user's key is decided in its org alone, so no other subject is revoked with
+    it. Fails when a subject the named org's directory pairs with the key, which names no
+    org, gets a row with it, outright or with `issued_before`, or when the key's cutoff
+    is stored under another key than the key's own cutoff key."""
     asked = _two_orgs(store, monkeypatch, "globex")
     key = "acme/user:u-1@acme.example"
     store.accounts.append({"org": "acme", "owner_email": "lee", "contact_email": key})
-    lee = mint_token("lee", "globex", ["ns"], ["writer"])
+    lee = mint_token("lee", "globex", ["ns"], ["writer"], issued_at=int(time.time()) - 3600)
     body = {"org": "acme", "subject": key}
+    if cutoff:
+        body["issued_before"] = _at(int(time.time()) - 600).isoformat()
     answer = _client().post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
     assert answer.status_code == 200, answer.text
     assert asked == [None, "acme"]
-    assert (answer.json()["subjects"], answer.json()["outright"]) == ([key], [key])
+    stored = revocation.CUTOFF_PREFIX + key if cutoff else key
+    assert (answer.json()["subjects"], answer.json()["outright"]) == (
+        [key],
+        [] if cutoff else [key],
+    )
+    assert (answer.json()["issued_before"] is not None) is cutoff
     assert (answer.json()["sessions"], answer.json()["tokens"]) == (0, 0)
-    assert sorted(store.revoked()) == [key, "s-ended"]
+    assert sorted(store.revoked()) == sorted([stored, "s-ended"])
+    assert (store.revoked()[stored]["issued_before"] is not None) is cutoff
     assert [t["name"] for t in store.tokens if t["revoked_at"] is not None] == []
     assert [(a["org"], a["subject"]["token_id"]) for a in store.audits] == [("acme", key)]
     assert verify_token(lee).subject == "lee"
 
 
+@pytest.mark.parametrize("subject", ["user:u-1", "globex/user:u-1"])
 def test_a_body_that_revokes_no_token_is_refused_before_any_other_org_is_asked(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: _Store, monkeypatch: pytest.MonkeyPatch, subject: str
 ) -> None:
-    """Fails when a body that revokes no token is answered anything but its 422, or when
-    an org other than the one the body names is asked its decision first."""
+    """Fails when a body that revokes no token, a grant principal or an end user's key
+    of another org than the one the body names, is answered anything but its 422, or
+    when an org other than the one the body names is asked its decision first."""
     asked = _two_orgs(store, monkeypatch, "globex")
-    body = {"org": "acme", "subject": "user:u-1"}
+    body = {"org": "acme", "subject": subject}
     answer = _client().post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
     assert answer.status_code == 422, answer.text
+    assert answer.json()["detail"]["code"] == "VALIDATION_FAILED"
     assert asked == [None, "acme"]
     _wrote_nothing(store)
+
+
+def test_the_orgs_of_the_directory_are_read_under_the_routes_query_tag(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the route reads the orgs of the namespace directory under no query tag,
+    or under another route's."""
+    _two_orgs(store, monkeypatch)
+    tags: list[str] = []
+
+    async def directory_orgs(**_: Any) -> list[str]:
+        tags.append(current_query_tag())
+        return ["acme", "globex"]
+
+    monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", directory_orgs)
+    body = {"org": "acme", "subject": "lee"}
+    answer = _client().post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
+    assert answer.status_code == 200, answer.text
+    assert tags == ["admin.revoke_subject"]
 
 
 @pytest.mark.parametrize(

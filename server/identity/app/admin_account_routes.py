@@ -102,10 +102,29 @@ async def sso_adopt(input: AdoptInput, info: Admin) -> dict[str, Any]:
     accounts in two of those orgs is skipped. An account in an org that refuses the
     subject is not listed, and a `skip` email only such an org holds matches no account.
     The reason that an address already signs in with SSO is read across the deployment
-    and names no org."""
+    and names no org.
+
+    An `apply` without `keep_tokens` cuts off the tokens of each owner it links, by a
+    cutoff that names no org, so it is applied with auth off, or for a caller every org
+    admits (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the
+    same for every body, before the plan is read, and the orgs or a decision that cannot
+    be read answer 503. The plan, and an `apply` with `keep_tokens`, write no cutoff."""
+    set_query_tag("admin.sso_adopt")  # this route is not under the transports
     await admit_org(info, input.org, "adopt accounts in")
     if input.apply:
         _only_a_person(info, "accounts are adopted", "loom sso adopt")
+        if not input.keep_tokens and not await every_org_admits(info):
+            # The message is one for every body: it tells nothing of where an account is.
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "AUTH_INSUFFICIENT",
+                    "message": "an adopt cuts off the tokens of the accounts' owners in "
+                    "every org, and an org refuses the subject this token acts for: send it "
+                    "with `keep_tokens`, as a caller every org admits, or run "
+                    "`loom sso adopt` on the host",
+                },
+            )
     try:
         plan = await account_admin.adopt_plan(
             input.domain, input.org, input.skip, admit=_admit(info)
@@ -397,6 +416,7 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     decision that cannot be read answer 503. An end user's key names its org, so it is
     decided in that org alone and revoked alone, with no spelling of the directory.
     """
+    set_query_tag("admin.revoke_subject")  # this route is not under the transports
     org, subject = input.org, input.subject.strip()
     if not org.strip() or "*" in org or org != org.strip():
         raise _invalid(ValueError(f"org must name one org, got {org!r}"))

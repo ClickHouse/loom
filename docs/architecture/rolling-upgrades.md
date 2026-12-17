@@ -8362,16 +8362,22 @@ those tables in ClickHouse as before.
      does not check this rule.
 
 429. **A subject's revocation is written for a caller every org admits**
-     (`POST /v1/admin/revoke_subject`; no migration): N writes a subject's own
-     revocation and its operator cutoff, which hold in every org, only for a caller
-     every org admits, and with auth off. Any other token caller answers 403
-     `AUTH_INSUFFICIENT`, the same for every subject, and nothing is written; the
-     orgs or a decision that cannot be read answer 503. An end user's key,
-     `<org>/user:<id>`, is decided in the org it names. A call is answered by the
-     build of the replica it reaches, so this holds for every call once every
-     replica runs N. Both builds write the same rows and nothing else is stored, so
-     a rollback needs no step. `tests/unit/test_admin_revoke_subject.py` checks N's
-     side, and the mixed-version gate does not check this rule.
+     (`POST /v1/admin/revoke_subject` and `POST /v1/admin/sso.adopt`; no migration): N
+     writes a subject's own revocation and its operator cutoff, which hold in every
+     org, only for a caller every org admits, and with auth off. Any other token
+     caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and nothing
+     is written; the orgs or a decision that cannot be read answer 503. An end user's
+     key, `<org>/user:<id>`, is decided in the org it names and, on N, revoked alone;
+     N-1 also revokes the spellings the directory of that org pairs with it. An
+     `sso.adopt` with `apply` and without `keep_tokens` writes that cutoff for each
+     owner it links: N-1 applies it for a caller the orgs of its accounts admit, and N
+     only for a caller every org admits, answering any other the 403 before the plan
+     is read. A call is answered by the build of the replica it reaches, so this
+     holds for every call once every replica runs N. Both builds write rows of one
+     form and nothing else is stored, so a rollback needs no step.
+     `tests/unit/test_admin_revoke_subject.py` and
+     `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 
