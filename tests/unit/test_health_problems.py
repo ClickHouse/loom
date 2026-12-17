@@ -515,6 +515,37 @@ def test_derive_status_ch_down_wins() -> None:
     assert derive_status(True, [Problem("x", "error", "m", "Set X.")]) == "degraded"
 
 
+def test_clickhouse_down_is_the_problem_a_degraded_status_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an outage lists only the warnings it does not cause: `status` is
+    degraded and the list must say why."""
+    s = _settings(monkeypatch, LOOM_EMBEDDING_MODEL="fake-ngram-1024", LOOM_LLM_PROVIDER="fake")
+    down = collect_problems(s, HealthState(ch_ok=False, ch_error="OperationalError", env={}))
+    found = _by_code(down, "clickhouse_unreachable")
+    assert (found.severity, down[0].code) == ("error", "clickhouse_unreachable")
+    assert "OperationalError" in found.message and "LOOM_CH_HOST" in found.fix
+    for state in (HealthState(ch_ok=True, env={}), HealthState(env={})):
+        assert "clickhouse_unreachable" not in _codes(collect_problems(s, state))
+
+
+def test_a_busy_clickhouse_is_not_told_it_is_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a ping refused for a busy pool, a slow statement or a memory shortage
+    reads as an outage of every write, or sends the operator only to the host setting."""
+    s = _settings(monkeypatch)
+    busy = _by_code(
+        collect_problems(s, HealthState(ch_ok=False, ch_error="OVERLOADED", env={})),
+        "clickhouse_unreachable",
+    )
+    assert busy.message.startswith("ClickHouse did not answer this server's ping (OVERLOADED):")
+    assert "every read and write" not in busy.message
+    assert "OVERLOADED or BACKEND_TIMEOUT" in busy.fix
+    assert (
+        "'Requests fail with BACKEND_TIMEOUT or OVERLOADED' in docs/operations/troubleshooting.md"
+        in busy.fix
+    )
+
+
 # --- /v1/health -------------------------------------------------------------
 
 
@@ -568,6 +599,22 @@ def test_health_carries_problems_and_stays_ok_on_the_stock_stack(
         assert key in body, key
     assert body["fake_llm"] is True and body["fake_embedding"] is True
     assert body["version"] == __version__
+
+
+def test_a_clickhouse_outage_answers_503_naming_it_first(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Down:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Down())
+    r = health_client.get("/v1/health")
+    assert r.status_code == 503
+    body = r.json()
+    assert body["status"] == "degraded"
+    assert body["problems"][0]["code"] == "clickhouse_unreachable"
+    assert body["ch_error"] in body["problems"][0]["message"]
 
 
 def test_health_degraded_under_require_real_providers(

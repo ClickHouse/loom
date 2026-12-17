@@ -1,56 +1,91 @@
-"""The audit rows that say how a document left a namespace: the newest delete, bulk delete
-or move of each address, and a source's retirement rows, which name no address. Read by
-the decision cascade's cause inference and by `knowledge.list deleted_only`
-(docs/architecture/decision-lineage.md).
+"""The audit rows that say how a document left a namespace: the move or, without one, the
+newest delete or bulk delete of each address, and a source's retirement rows, which name
+no address. Read by the decision cascade's cause inference, by `knowledge.list
+deleted_only` and by `knowledge.restore` (docs/architecture/decision-lineage.md).
 
 Each read is on `loom.audit_log`'s `(org, namespace, event_type, ts)` prefix from a
 lower time bound; a move's own row, written where the documents went, is found by the
-namespace it names in `from_namespace`."""
+namespace it names in `from_namespace`. An address's rows count only from its tombstone:
+a row from before it is of an earlier deletion a restore undid. A move's own row names
+only the documents that moved and is written after their tombstones, so it outranks any
+delete row, which a later call that found the document already gone also writes."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch_params
+from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.deleted_reasons import RETIREMENT_MATCH
 
 # not a setting: a page spanning more retirement rows of its sources loses the rest
 RETIREMENTS_MAX: Final = 10_000
 
 _REMOVAL_EVENTS: Final = """SELECT src AS source_uri,
-       argMax(event_type, at) AS event_type, argMax(actor, at) AS actor, max(at) AS ts
+       argMax(kind, rank) AS event_type, argMax(actor, rank) AS actor, argMax(at, rank) AS ts,
+       argMax(dest, rank) AS moved_to
 FROM (
-    SELECT ts AS at, actor, event_type,
+    SELECT ts AS at, actor, event_type AS kind, if(namespace = {ns:String}, '', namespace) AS dest,
            arrayJoin(if(JSONHas(subject, 'source_uris'),
                         JSONExtract(subject, 'source_uris', 'Array(String)'),
-                        [JSONExtractString(subject, 'source_uri')])) AS src
+                        [JSONExtractString(subject, 'source_uri')])) AS src,
+           -- ms from the address's tombstone to the row
+           toUnixTimestamp64Milli(ts)
+               - {deleted_ms:Array(Int64)}[indexOf({uris:Array(String)}, src)] AS lag,
+           -- a move first, then the newest
+           (kind = 'knowledge.move', at) AS rank
     FROM loom.audit_log
     WHERE org = {org:String} AND ts >= {since:DateTime64(3)}
-      -- a move's own row is written where the documents went and names where they came
-      -- from: one naming another namespace is a move into this one, not out of it
+      -- a delete's row is written where the document was; a move's own row where the
+      -- documents went, naming where they came from and only the documents that moved
+      -- (the row the transport writes here names every document the call asked for)
       AND ((namespace = {ns:String}
-            AND event_type IN ('knowledge.delete', 'knowledge.bulk_delete', 'knowledge.move')
-            AND JSONExtractString(subject, 'from_namespace') IN ('', {ns:String}))
+            AND event_type IN ('knowledge.delete', 'knowledge.bulk_delete'))
            OR (event_type = 'knowledge.move'
                AND JSONExtractString(subject, 'from_namespace') = {ns:String}))
 )
 WHERE src IN {uris:Array(String)}
+  -- a move's own row from its own tombstone, which the same process wrote first (a second
+  -- for the clocks' rounding); a delete's from RETIREMENT_MATCH before it
+  AND lag >= if(kind = 'knowledge.move', -1000, -{match_ms:Int64})
 GROUP BY src
 LIMIT {lim:UInt32}"""
 
 
 async def removal_events(
-    org: str, namespace: str, uris: Sequence[str], since: datetime, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    deleted_at: Mapping[str, datetime],
+    *,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The newest `knowledge.delete`, `knowledge.bulk_delete` or `knowledge.move` row of
-    each address since `since`, with its actor and time: one row per address that has one."""
+    """The `knowledge.move` row, else the newest `knowledge.delete` or
+    `knowledge.bulk_delete` row, of each address that counts for its tombstone at
+    `deleted_at[address]`, with its actor and time, and for a move the namespace it went
+    to (`moved_to`, '' for a delete): one row per address that has one."""
+    if not deleted_at:
+        return []
+    at = {u: as_aware_utc(t) for u, t in deleted_at.items()}
+    ms = {u: int(t.timestamp() * 1000) for u, t in at.items()}
+    match_ms = int(RETIREMENT_MATCH.total_seconds() * 1000)
     out: list[dict[str, Any]] = []
-    for part in ch_params.chunks(sorted(set(uris))):
+    for part in ch_params.chunks_multi(
+        sorted(ms), widths=lambda u: (ch_params.rendered_width(u), ch_params.rendered_width(ms[u]))
+    ):
         out += await (ch or _default_client()).query_all(
             _REMOVAL_EVENTS,
-            {"org": org, "ns": namespace, "since": since, "uris": part, "lim": len(part)},
+            {
+                "org": org,
+                "ns": namespace,
+                "since": min(at[u] for u in part) - RETIREMENT_MATCH,
+                "uris": part,
+                "deleted_ms": [ms[u] for u in part],
+                "match_ms": match_ms,
+                "lim": len(part),
+            },
         )
     return out
 

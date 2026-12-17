@@ -336,6 +336,7 @@ OpName = Literal[
     "memory.brief",
     "memory.bulk_get",
     "memory.bulk_set",
+    "memory.chain",
     "memory.changes",
     "memory.clear",
     "memory.consolidate",
@@ -884,6 +885,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.brief",
     "memory.bulk_get",
     "memory.bulk_set",
+    "memory.chain",
     "memory.changes",
     "memory.clear",
     "memory.consolidate",
@@ -4623,6 +4625,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+    ),
+    "memory.chain": OpSpec(
+        "memory.chain",
+        "MemoryChainInput",
+        "MemoryChainBody",
+        "MemoryChainOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
     ),
     "memory.changes": OpSpec(
         "memory.changes",
@@ -19518,6 +19532,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     ]
     deleted_source: NotRequired[str]
     deleted_by: NotRequired[str]
+    moved_to: NotRequired[str]
     decisions_retired: NotRequired[int]
     decisions_restorable: NotRequired[int]
     decisions_restorable_until: NotRequired[Optional[str]]
@@ -20220,8 +20235,18 @@ class KnowledgeRestoreBody(TypedDict, total=False):
 class KnowledgeRestoreOutput(TypedDict, total=False):
     restored: Required[bool]
     reason: NotRequired[
-        Literal["", "not_found", "live", "revision_mismatch", "not_restorable", "expired", "purged"]
+        Literal[
+            "",
+            "not_found",
+            "live",
+            "revision_mismatch",
+            "not_restorable",
+            "expired",
+            "purged",
+            "moved",
+        ]
     ]
+    moved_to: NotRequired[str]
     purge_cause: NotRequired[
         Literal["", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"]
     ]
@@ -24193,6 +24218,88 @@ class MemoryBulkSetBody(TypedDict, total=False):
     detect_updates: NotRequired[Optional[bool]]
 
 
+class MemoryChainInput(TypedDict, total=False):
+    "The rows a memory rests on and the evidence about it, or the rows resting on it."
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    direction: NotRequired[Literal["why", "impact", "both"]]
+    depth: NotRequired[int]
+
+
+class MemoryChainBody(TypedDict, total=False):
+    "The rows a memory rests on and the evidence about it, or the rows resting on it."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: Required[str]
+    direction: NotRequired[Literal["why", "impact", "both"]]
+    depth: NotRequired[int]
+
+
+class MemoryChainOutput(TypedDict, total=False):
+    seed: Required[str]
+    seed_decision: NotRequired[Optional["DecisionRow"]]
+    nodes: Required[list["ChainNode"]]
+    edges: Required[list["ChainEdge"]]
+    suggested: NotRequired[list["ChainSuggestion"]]
+    not_shown: NotRequired[int]
+    cut: NotRequired[bool]
+
+
+class ChainNode(TypedDict, total=False):
+    memory_key: Required[str]
+    hop: Required[int]
+    direction: Required[Literal["seed", "why", "impact"]]
+    rows: Required[list["ChainRow"]]
+
+
+class ChainRow(TypedDict, total=False):
+    kind_state: NotRequired[Optional["KindState"]]
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    memory_type: Required[str]
+    label: NotRequired[str]
+    excerpt: NotRequired[str]
+    written_by: NotRequired[str]
+    written_at: NotRequired[Optional[str]]
+    state_by: NotRequired[str]
+    state_at: NotRequired[Optional[str]]
+    assessments: NotRequired[list["KindAssessment"]]
+
+
+class KindAssessment(TypedDict, total=False):
+    source: Required[Literal["experiment", "writer"]]
+    memory_key: NotRequired[str]
+    relation: NotRequired[str]
+    outcome: Required[Literal["supported", "refuted", "open", "none"]]
+    by: NotRequired[str]
+    at: Required[str]  # date-time as ISO-8601 text
+
+
+class ChainEdge(TypedDict, total=False):
+    from_key: Required[str]
+    to_key: Required[str]
+    relation: Required[str]
+    author: NotRequired[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    sentence: Required[str]
+
+
+class ChainSuggestion(TypedDict, total=False):
+    suggestion_id: Required[str]
+    what: Required[Literal["link", "kind"]]
+    from_key: Required[str]
+    to_key: NotRequired[str]
+    relation: NotRequired[str]
+    suggested_kind: NotRequired[str]
+    said_by: Required[str]
+    sentence: Required[str]
+
+
 class MemoryChangesInput(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times, how each"
 
@@ -27740,7 +27847,7 @@ class MemoryRestoreOutput(TypedDict, total=False):
 
 
 class MemorySearchInput(TypedDict, total=False):
-    "Semantic search over the agent's own memory."
+    "Search the namespace's memories."
 
     org: Required[str]
     namespace: Required[str]
@@ -27846,7 +27953,7 @@ class MemorySearchInput(TypedDict, total=False):
 
 
 class MemorySearchBody(TypedDict, total=False):
-    "Semantic search over the agent's own memory."
+    "Search the namespace's memories."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

@@ -95,7 +95,7 @@ A background deletion that meets a held document leaves it live and writes a `de
 record in `loom.document_removals`: the address, the cause, the source, the hold numbers
 that covered it and, for a deletion that needs one, its change id. The record's id is
 `hold:<cause>`, so a second deferral of one address for one cause is the same record.
-The Legal holds page, `loom holds show` and `would_run` count these records by cause.
+The Holds and erasures page, `loom holds show` and `would_run` count these records by cause.
 
 | Path                                                                   | Cause                                                         | After the release                                                                     |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -219,7 +219,7 @@ left out. When the server can't tell which namespaces are restricted, it refuses
 `AUTH_INSUFFICIENT`, `detail.reason` `classification_unavailable`.
 
 MCP lists `place`, `list` and `get`, and hides `update` and `release`: a release lets
-deferred deletions run, and a person decides that on the Legal holds page or with
+deferred deletions run, and a person decides that on the Holds and erasures page or with
 `loom holds`.
 
 ## Changing and releasing

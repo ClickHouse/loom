@@ -876,8 +876,8 @@ policy generations learns of a change from them, and its commit refuses one that
 since ([storage authority](../../architecture/storage-authority.md)). It reads no
 watermark, so a change whose generation bump failed reaches it within the cache TTL.
 
-The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
-section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's
+The **Never save** section of the dashboard's Settings (`<server>/settings?tab=memory`)
+manages patterns. The add form's
 **Match as** adds a pattern as **Contains text** (`substring`, chosen when the form opens
 and after each add) or as **Regular expression** (`regex`), and each listed pattern names
 its type in the same words. The patterns Settings suggests are regular expressions, and

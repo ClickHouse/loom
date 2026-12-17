@@ -44,7 +44,7 @@ UNPROJECTED: dict[str, str] = {
     ),
     "KnowledgeGapsListInput": "a short admin list of at most 200 gaps; the tile reads it whole",
     "KnowledgeLegalHoldListInput": (
-        "an admin list of at most 200 holds a page, which the Legal holds page and"
+        "an admin list of at most 200 holds a page, which the Holds and erasures page and"
         " `loom holds list` read whole"
     ),
     "KnowledgeReportsListInput": "a queue of at most 200 short rows that carry no text",

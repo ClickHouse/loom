@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
-import { Agents } from "./Agents";
+import { ClientsPanel } from "./Clients";
 import { toast } from "../../components/Toast";
 
 const clearAgentMemories = vi.fn(async (_id: unknown, _agent: string, _signal?: AbortSignal) => ({
@@ -55,10 +55,10 @@ afterEach(() => {
   useStore.setState({ identity: null, whoami: null, myNamespaces: null });
 });
 
-describe("Agents: forget an agent's memories", () => {
+describe("Clients: forget an agent's memories", () => {
   it("shows a writer Forget unavailable in the row menu, with the role it needs", async () => {
     signIn("writer");
-    render(<Agents />);
+    render(<ClientsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for claude-code" }));
     const item = await screen.findByRole("menuitem", { name: /Forget its memories in team/ });
     expect(item).toHaveAttribute("aria-disabled", "true");
@@ -69,7 +69,7 @@ describe("Agents: forget an agent's memories", () => {
 
   it("closes an open Forget when the role falls below admin, and forgets nothing", async () => {
     signIn("admin");
-    render(<Agents />);
+    render(<ClientsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for claude-code" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: /Forget its memories in team/ }));
     expect(await screen.findByRole("dialog", { name: "Forget memories" })).toBeInTheDocument();
@@ -80,7 +80,7 @@ describe("Agents: forget an agent's memories", () => {
 
   it("clears the agent's memories once its name is typed", async () => {
     signIn("admin");
-    render(<Agents />);
+    render(<ClientsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for claude-code" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: /Forget its memories in team/ }));
     const dialog = await screen.findByRole("dialog", { name: "Forget memories" });
@@ -101,7 +101,7 @@ describe("Agents: forget an agent's memories", () => {
 
   it("says how many memories rest on the rows it retires", async () => {
     signIn("admin");
-    render(<Agents />);
+    render(<ClientsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for claude-code" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: /Forget its memories in team/ }));
     const dialog = await screen.findByRole("dialog", { name: "Forget memories" });
@@ -112,7 +112,7 @@ describe("Agents: forget an agent's memories", () => {
     signIn("admin");
     let finish: (v: Awaited<ReturnType<typeof clearAgentMemories>>) => void = () => {};
     clearAgentMemories.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
-    render(<Agents />);
+    render(<ClientsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for claude-code" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: /Forget its memories in team/ }));
     const dialog = await screen.findByRole("dialog", { name: "Forget memories" });
@@ -128,7 +128,7 @@ describe("Agents: forget an agent's memories", () => {
   it("keeps the dialog open with the reason when the clear is refused", async () => {
     signIn("admin");
     clearAgentMemories.mockRejectedValueOnce(new Error("not admin"));
-    render(<Agents />);
+    render(<ClientsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for claude-code" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: /Forget its memories in team/ }));
     const dialog = await screen.findByRole("dialog", { name: "Forget memories" });
@@ -140,7 +140,7 @@ describe("Agents: forget an agent's memories", () => {
 
   it("keeps the confirm off for a name typed wrong, and offers no forget for the `-` agent", async () => {
     signIn("admin");
-    render(<Agents />);
+    render(<ClientsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for claude-code" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: /Forget its memories in team/ }));
     const dialog = await screen.findByRole("dialog", { name: "Forget memories" });

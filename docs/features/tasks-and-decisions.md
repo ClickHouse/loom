@@ -160,6 +160,12 @@ readers (`task.history`, `task.updates`, `/v1/task/watch`, webhooks) keep only t
 once in its history and in each cursor's delivery. A create that waits more than 10 s for another with its key
 answers 409 `PRECONDITION_FAILED`, and 503 when the lease store (Keeper) does not answer; retry either.
 
+Under the Postgres authority a task is one Postgres row that carries its lease: a create is one insert, and a key
+another create stored first answers with that task, so no create waits on a lease or leaves its `created` event out.
+Text Postgres cannot store (a NUL character or a lone surrogate) in a field a task stores answers 422 before the
+write, naming the task column that would hold it: the caller's `agent` is stored as `from_agent`, `owner` and
+`last_actor`.
+
 `namespace` is the poster's own; the first argument names the inbox. `create` also takes `priority` (default 3),
 `deadline`, `not_before`, `origin` and `parent_task_id`. A task with `not_before` is `todo` but hidden from `pull`
 until then, which is how a bot keeps its own "retry later" backlog. A team posts a finished task's result to the
@@ -205,6 +211,15 @@ async with Agent(org="acme", namespace="private", agent="private-bot", api_key=P
   cancel was ending goes in the first pass after its 60 s grace. A cancel that lands between a claim's lease
   and its status write is overwritten by the claim, which leaves the task `in_progress`; this race predates
   the reconcile and is not closed by it.
+- **Under the Postgres authority** a claim, a pull, a heartbeat and every other move is one `UPDATE` of the task's row,
+  guarded on what its call read: the fence and owner for an owner's write, the version for the rest. A move whose guard
+  finds the task changed writes nothing and runs again from a new read, so it answers as a call made after the other
+  one; one that finds it changed three times answers 409 `PRECONDITION_FAILED`. `task.pull` names `postgres` as its
+  `backend`. The claim, heartbeat, pull and defer keep the inbox row for `LOOM_TASK_INBOX_CACHE_SECONDS` (5 s): an edit
+  of its lease length, default claimant or defer cap made on another process reaches them within that time. The sweep
+  moves every due task in batches, and there is no lease row to put right. With `LOOM_RETENTION_ENDED_TASKS_DAYS` set
+  (7 or more; 0 keeps every task), the `tasks_pg_retention_sweep` worker deletes the tasks that ended more than that
+  many days ago; their events stay in the history.
 - **Other moves.** `task.defer` (with `resume_at`), `task.block` (`blocked_on`: `sender`, `human`, `external`),
   `task.wont_do`, and `task.progress` (a note, no state change).
 - **Triage.** `task.pull(status="triage")` returns review items unclaimed; decide with `task.accept` or
@@ -1712,8 +1727,9 @@ A question is a task of kind `question`: `task.get`, `task.list`, `task.history`
   note or who answered. The answer's `done` event and the task's `last_actor` name `system:question_answer`: who
   answered is in the decision alone.
 - **For you.** `task.list` with `for_me` leaves out the questions for another person. `task.counts` answers `for_me` on
-  each row, and with `question_namespaces` (up to 20) it also counts the open questions of those namespaces in
-  `questions`, leaving one you cannot read out of `question_namespaces_read`.
+  each row, false on those of the open questions for another person, and with `question_namespaces` (up to 20) it also
+  counts the open questions of those namespaces in `questions`, leaving one you cannot read out of
+  `question_namespaces_read`.
 - **Worklists and runs.** `namespace.worklist` lists the open questions under the kind `question`, with no text of
   them. `run.get` lists a run's questions under `questions`.
 - **Narrowed tokens.** A token narrowed to one user or session reads no question and is refused both ops.
@@ -1848,7 +1864,7 @@ that widens what agents may do also writes a `policy.widened` audit row.
 | `policy.check`     | viewer | Dry-run a call against the stored rules or against `rules` you pass.   |
 | `policy.decisions` | viewer | Read the decision ledger, filtered by `allow` / `deny`.                |
 
-The dashboard's **Policies** page (admin drawer) manages rules, dry-runs a call and reads the ledger. Settings:
+The dashboard's **Policies** page (admin drawer, listed while `LOOM_POLICY_MODE`, which `GET /v1/health` reports as `policy_mode`, is `shadow` or `enforce`) manages rules, dry-runs a call and reads the ledger. Settings:
 `LOOM_POLICY_MODE`, `LOOM_POLICY_MAX_WINDOW_SECONDS` (default 86,400), `LOOM_POLICY_CACHE_TTL_SECONDS` (default 30;
 other replicas see a rule change within it) and `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` (default 300; the age at which a
 process recounts a namespace's live rows), in [configuration: auth](../reference/configuration.md#auth).
