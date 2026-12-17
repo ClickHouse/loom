@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import textwrap
 from collections.abc import Set
 from typing import Any
 
@@ -70,7 +71,8 @@ def _purpose(op: Any) -> str:
     text = str(TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or "").strip()
     text = re.sub(r"^(WHAT:|\*\*[^*]+\*\*\s*[—-]?)\s*", "", text)
     first = re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1)[0]
-    return first[:140]
+    # A sentence past 140 characters ends at its last whole word that fits, marked cut.
+    return textwrap.shorten(first, 140, placeholder="…")
 
 
 def _required(op: Any) -> list[str]:

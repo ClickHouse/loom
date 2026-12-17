@@ -14,7 +14,13 @@ from typing import Any
 
 import pytest
 
-from server.memory.api.models_crud import MemorySetInput, MemoryTouchInput, MemoryUnpinInput
+from server.identity.domain.read_scope import ReadFilters
+from server.memory.api.models_crud import (
+    MemoryDeleteInput,
+    MemorySetInput,
+    MemoryTouchInput,
+    MemoryUnpinInput,
+)
 from server.memory.api.models_lock import MemoryLockInput, MemoryUnlockInput
 from server.memory.app import handlers as mem
 from server.memory.app import lock as lock_mod
@@ -95,3 +101,31 @@ async def test_touch_sets_the_expiry_of_the_callers_row_and_not_a_newer_one_of_a
     assert out.touched
     assert _row(store, MINE)["expires_at"] is not None
     assert _row(store, THEIRS)["expires_at"] is None
+
+
+async def test_a_read_scope_bound_to_another_user_changes_no_row(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when unpin, lock, touch or delete, in a request whose read scope is narrowed
+    to one user, changes the row of another user the body names (here none, `-`): the
+    lookup's scope replaced the request's user instead of narrowing it."""
+    bound = ReadFilters(scope="own_user", user_id=THEIRS["user_id"], session_id=None)
+    monkeypatch.setattr(mem, "request_scope", lambda: bound)
+    ident = {"org": ORG, "namespace": NS, "agent": "*", "memory_key": KEY}
+    unpinned = await mem.handle_memory_unpin(MemoryUnpinInput(**ident))
+    locked = await lock_mod.handle_memory_lock(MemoryLockInput(**ident, reason="r"))
+    touched = await mem.handle_memory_touch(MemoryTouchInput(**ident, ttl_seconds=60))
+    deleted = await mem.handle_memory_delete(MemoryDeleteInput(**ident))
+    assert (unpinned.unpinned, locked.locked, touched.touched, deleted.tombstoned) == (
+        False,
+        False,
+        False,
+        False,
+    )
+    mine = _row(store, MINE)
+    assert (bool(mine["pinned"]), mine["lock_mode"], mine["expires_at"], mine["tombstoned_at"]) == (
+        True,
+        "",
+        None,
+        None,
+    )

@@ -48,7 +48,7 @@ import httpx
 from loom._address import server_shown
 from loom.cli_declaration import WITHHELD_HINT, refusal_hint
 from loom.cli_docs import _escaped, refused_lines
-from loom.credentials import signed_in_server
+from loom.credentials import held_elsewhere, signed_in_server
 from loom.errors import LoomError
 from loom.session_protection import SessionProtectionUnavailable
 
@@ -105,6 +105,19 @@ def login_words(args: argparse.Namespace) -> list[str]:
         if stored := signed_in_server(str(profile) if profile else None):
             return [*option("--server", server_shown(stored)), *server_words(args)]
     return server_words(args)
+
+
+def sign_in(args: argparse.Namespace, *, quoted: bool = True) -> str:
+    """What a run with no credential, or a refused one, is told to do: run the sign-in
+    with `login_words`, the command in backticks when `quoted`. A run given no `--profile`
+    at a server the default profile holds no session for, while it holds one for another,
+    gets the line `loom whoami` prints instead (`credentials.held_elsewhere`): that
+    sign-in would replace the profile's session and end it."""
+    server = getattr(args, "server", None) or os.environ.get("LOOM_BASE_URL")
+    if server and not getattr(args, "profile", None) and (held := held_elsewhere(server)):
+        return held
+    login = printed_command(["loom", "login"], login_words(args))
+    return f"run `{login}`" if quoted else f"run {login}"
 
 
 def shell_command(words: Sequence[str], session: Sequence[str], after: Sequence[str] = ()) -> str:
