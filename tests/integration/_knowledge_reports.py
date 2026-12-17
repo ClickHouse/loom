@@ -1,0 +1,57 @@
+"""The knowledge reports a server-backed test reads or seeds where the server keeps them:
+under the Postgres authority the Postgres heads (`server/knowledge/store/pg_reports.py`),
+which no build writes to ClickHouse there, else the latest ClickHouse versions. The test's
+process runs under the server's authority, as the CI jobs set it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from server.core import pg
+from tests.integration import _in_process
+
+
+async def held(
+    ch_client: Any, org: str, columns: str, namespace: str = ""
+) -> list[tuple[Any, ...]]:
+    """`columns`, a select list, of each report of `org` (of `namespace` when given),
+    sorted."""
+    if pg.enabled():
+        where, args = "org = $1", [org]
+        if namespace:
+            where, args = "org = $1 AND namespace = $2", [org, namespace]
+        sql = f"SELECT {columns} FROM loom.knowledge_reports WHERE {where}"
+        rows = [tuple(r) for r in await pg.fetch(sql, *args)]
+    else:
+        where = "org = {org:String}" + (" AND namespace = {ns:String}" if namespace else "")
+        rows = ch_client.query(
+            f"SELECT {columns} FROM loom.knowledge_reports FINAL WHERE {where}",
+            parameters={"org": org, "ns": namespace},
+        ).result_rows
+    return sorted(tuple(r) for r in rows)
+
+
+def seed(ch_client: Any, row: dict[str, Any]) -> None:
+    """`row`, a report's first version with the columns it names set and every other at its
+    empty value, stored as the server's store holds it."""
+    from server.knowledge.app.reports import blank_version
+    from server.knowledge.store import pg_reports
+
+    if not pg.enabled():
+        columns = list(row)
+        ch_client.insert("loom.knowledge_reports", [list(row.values())], column_names=columns)
+        return
+    full = {
+        **blank_version(row["org"], row["namespace"], row["reporter"]),
+        "actor": "",
+        "source_class": "asserted",
+        "updated_at": row["created_at"],
+        **row,
+    }
+
+    async def insert() -> None:
+        async with pg.transaction() as conn:
+            assert await pg_reports.insert_new(conn, full) is not None
+
+    _in_process.run(insert)

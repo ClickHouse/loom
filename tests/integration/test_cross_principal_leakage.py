@@ -39,7 +39,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration import _in_process
+from tests.integration import _in_process, _knowledge_reports
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
@@ -5303,15 +5303,11 @@ class _ReportedItem:
             "created_at": self.now,
             **columns,
         }
-        self.ch.insert(
-            "loom.knowledge_reports", [[row[c] for c in _REPORT_ROW]], column_names=_REPORT_ROW
+        _knowledge_reports.seed(self.ch, {c: row[c] for c in _REPORT_ROW})
+        held = _in_process.run(
+            lambda: _knowledge_reports.held(self.ch, self.org, "report_id", self.ns)
         )
-        held = self.ch.query(
-            "SELECT count() FROM loom.knowledge_reports FINAL WHERE org = {org:String}"
-            " AND namespace = {ns:String} AND report_id = {id:String}",
-            parameters={"org": self.org, "ns": self.ns, "id": report_id},
-        ).result_rows
-        assert held == [(1,)]
+        assert (report_id,) in held
 
 
 def _no_report_fields(answer: dict[str, Any]) -> None:

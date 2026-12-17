@@ -1103,7 +1103,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_REPORTS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most reports one page or fold of knowledge.reports.list reads from its index before it applies the other filters; past it the answer says truncated. ClickHouse-only reads the namespace whole. |
+| `LOOM_KNOWLEDGE_REPORTS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most reports one page or fold of knowledge.reports.list reads from its index before it applies the other filters; past it the answer says truncated. The reported-targets count reads at most as many open incorrect and outdated reports, the newest: past it curator.status lists no target (too_large) and the curator pass picks the targets to correct among those reports only. ClickHouse-only reads the namespace whole. |
 
 ### Chunking
 

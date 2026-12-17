@@ -8,21 +8,23 @@ tests/integration/test_pg_reports_erasure.py."""
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, get_args
 
 import pytest
 
 from server import boot
-from server.core import authority_copy, mode_steps, pg
+from server.core import authority_copy, ch, mode_steps, pg
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import predicates
 from server.knowledge.app import reports_boot
 from server.knowledge.domain import reports as rules
+from server.knowledge.domain.reports import ReportPage
 from server.knowledge.store import pg_reports, reports
 from server.settings import settings
 
@@ -224,6 +226,72 @@ def test_the_reads_write_each_partial_index_predicate_as_its_literals() -> None:
     assert "assignee <> ''" in pg_reports._list_walk({"assignee": ("", "bob")}, [], False).where
 
 
+# The store's functions the census below skips: the ClickHouse-only writer, and those that
+# reach the frozen ClickHouse rows.
+_FROZEN_ROWS = {
+    "insert_version": "the ClickHouse-only writer: `write_version` calls it only there",
+    "copy_keys": "the first boot's copy reads the frozen table",
+    "copy_rows": "the first boot's copy reads the frozen table",
+    "rewrite_frozen_note": "a copied request's note in its frozen versions",
+}
+# An argument of each name the store's reads take with no default.
+_READ_ARGS: dict[str, Any] = {
+    "org": "o",
+    "namespace": "ns",
+    "namespaces": ["ns"],
+    "report_id": "r1",
+    "report_ids": ["r1"],
+    "pairs": [("ns", "r1")],
+    "states": [],
+    "kinds": [],
+    "target_kind": "memory",
+    "target_key": "k",
+    "assignee": "",
+    "reporter": "",
+    "limit": 5,
+    "day": date(2026, 1, 2),
+    "claims": [("a", "k")],
+    "per_claim": 1,
+    "erasure_id": "e1",
+    "erasure_ids": ["e1"],
+    "addresses": ["doc/a.md"],
+}
+
+
+class _NoClickHouse:
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"a ClickHouse call under the Postgres authority: {name}")
+
+
+def test_every_read_of_the_store_answers_from_postgres_with_no_clickhouse_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every reader of the reports goes through `reports`, so this pins that no
+    Postgres-authority request path sends a ClickHouse statement naming the table. Fails
+    when a read sends one, answers other than its `pg_reports` namesake's rows, or a new
+    function of the store is in neither this census nor `_FROZEN_ROWS`."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(ch, "get_client", _NoClickHouse)
+    reads = [
+        (name, fn)
+        for name, fn in inspect.getmembers(reports, inspect.iscoroutinefunction)
+        if fn.__module__ == reports.__name__ and not name.startswith("_")
+    ]
+    assert {name for name, _ in reads} >= set(_FROZEN_ROWS)
+    for name, read in reads:
+        if name in _FROZEN_ROWS:
+            continue
+        answer = object()
+        monkeypatch.setattr(pg_reports, name, lambda *a, _answer=answer, **kw: _async(_answer))
+        params = inspect.signature(read).parameters.values()
+        args = {p.name: _READ_ARGS[p.name] for p in params if p.default is p.empty}
+        assert asyncio.run(read(**args, ch=_NoClickHouse())) is answer, name
+
+
+async def _async(value: Any) -> Any:
+    return value
+
+
 class _Statements:
     """pg.fetch and pg.fetchval as a walk sends them: `rows` rows a page, the probe
     answering whether the walk's range goes past its cap."""
@@ -243,7 +311,7 @@ class _Statements:
 
 def _walk(
     monkeypatch: pytest.MonkeyPatch, rows: int, past_cap: bool, fold: bool = False, **kw: Any
-) -> tuple[pg_reports.ReportPage, _Statements]:
+) -> tuple[ReportPage, _Statements]:
     s = _Statements(rows, past_cap)
     monkeypatch.setattr(pg, "fetch", s.fetch)
     monkeypatch.setattr(pg, "fetchval", s.fetchval)
@@ -358,7 +426,7 @@ def test_the_reported_targets_count_at_most_the_cap_and_say_when_more_are_open(
 
 def test_a_filter_no_row_can_hold_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     page, s = _walk(monkeypatch, 3, True, reporter="a\x00b")
-    assert page == pg_reports.ReportPage([]) and s.sent == []
+    assert page == ReportPage([]) and s.sent == []
 
 
 STEP = "heads_copied:knowledge_reports"
@@ -404,7 +472,7 @@ def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
     monkeypatch.setattr(reports, "copy_keys", copy_keys)
     monkeypatch.setattr(reports, "copy_rows", copy_rows)
     step = reports_boot.mode_step(None, Unfinished(orgs=frozenset({"o"})))
-    assert step.clear is None
+    assert step.clear is None and step.read_ahead
     with caplog.at_level("WARNING", logger="loom.knowledge.reports_boot"):
         page = asyncio.run(step.page(None))
         assert asked == [("keys", ("", "", "")), ("rows", "r1", "r2")]

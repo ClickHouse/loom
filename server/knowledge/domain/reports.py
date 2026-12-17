@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
 ReportKind = Literal["missing", "incorrect", "outdated", "remove"]
@@ -65,6 +66,17 @@ _ACTION_KINDS: frozenset[str] = frozenset(get_args(ResolutionKind))
 SAGA_COMPLETED = "completed"
 # Every kind but `declined` resolves; `declined` dismisses.
 _RESOLVING_KINDS = _ACTION_KINDS - {"declined"}
+
+
+@dataclass(frozen=True)
+class ReportPage:
+    """The rows of a list or a fold, and whether its walk stopped at the scan cap with more
+    rows in its range (`capped`), so the rows may miss a match. ClickHouse-only reads the
+    namespace whole and answers `capped` False. Not a tuple: a caller that takes it for the
+    rows fails at once."""
+
+    rows: list[dict[str, Any]]
+    capped: bool = False
 
 
 def writer_lease_name(org: str) -> str:

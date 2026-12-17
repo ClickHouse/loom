@@ -34,7 +34,6 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, Literal
 
-from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.erasure.app import hold_waits
@@ -110,50 +109,27 @@ async def handle_knowledge_reports_request_removal(
     existing = await reports_store.latest(input.org, input.namespace, report_id)
     if existing is not None and existing["state"] != "dismissed":
         return KnowledgeReportsRequestRemovalOutput(report_id=report_id, state=existing["state"])
-    if pg.enabled():
-        return await _filed_in_postgres(row, existing, started_s)
-    async with record_writes.claim(
-        reports.claim_name(input.org, input.namespace, report_id)
-    ) as held:
-        if not held:
-            raise reports.busy()
-        existing = await reports_store.latest(input.org, input.namespace, report_id)
-        if existing is not None and existing["state"] != "dismissed":
-            return KnowledgeReportsRequestRemovalOutput(
-                report_id=report_id, state=existing["state"]
-            )
-        version = row if existing is None else _reopened(existing, row)
-        people = {version["reporter"], version["user_id"]}
-        await reports.write_version(version, version["reporter"], started_s, people, read=existing)
-    return KnowledgeReportsRequestRemovalOutput(report_id=report_id, state="open")
 
-
-async def _filed_in_postgres(
-    row: dict[str, Any], existing: dict[str, Any] | None, started_s: int
-) -> KnowledgeReportsRequestRemovalOutput:
-    """A request under the Postgres authority, with no claim: a new one is the insert of
-    its first version, a declined one asked again its next version over the head read.
-    A write that finds the head moved reads it again and decides again, a repeat answering
-    its state, until CLAIM_WAIT_S has passed."""
-    org, namespace, report_id = row["org"], row["namespace"], row["report_id"]
-    deadline = time.monotonic() + record_writes.CLAIM_WAIT_S
-    while True:
-        if existing is not None and existing["state"] != "dismissed":
-            return KnowledgeReportsRequestRemovalOutput(
-                report_id=report_id, state=existing["state"]
-            )
-        version = row if existing is None else _reopened(existing, row)
-        people = {version["reporter"], version["user_id"]}
-        try:
-            await reports.write_version(
-                version, version["reporter"], started_s, people, read=existing
-            )
-        except reports.HeadMoved:
-            if time.monotonic() >= deadline:
-                raise reports.busy() from None
-            existing = await reports_store.latest(org, namespace, report_id)
-            continue
+    async def change() -> KnowledgeReportsRequestRemovalOutput:
+        # Under the Postgres authority a new request meets another filing of it as the
+        # insert's conflict, and a reopen a head changed since its read: both read again.
+        async with reports.turn(input.org, input.namespace, report_id) as held:
+            if not held:
+                raise reports.busy()
+            head = await reports_store.latest(input.org, input.namespace, report_id)
+            if head is not None and head["state"] != "dismissed":
+                return KnowledgeReportsRequestRemovalOutput(
+                    report_id=report_id, state=head["state"]
+                )
+            version = row if head is None else _reopened(head, row)
+            people = {version["reporter"], version["user_id"]}
+            await reports.write_version(version, version["reporter"], started_s, people, read=head)
         return KnowledgeReportsRequestRemovalOutput(report_id=report_id, state="open")
+
+    try:
+        return await reports.rereading(change)
+    except reports.HeadMoved:
+        raise reports.busy() from None
 
 
 def request_audit_subject(
@@ -488,7 +464,7 @@ async def _rewrite_taken_by(
     try:
         return await reports.rereading(change)
     except reports.HeadMoved:
-        log.warning("removal request %s not changed: another change holds it", report_id)
+        log.warning("removal request %s not changed: its head kept moving", report_id)
         return None
 
 
@@ -689,8 +665,9 @@ async def take_for_erasure(report: dict[str, Any], erasure_id: str) -> None:
     async with reports.turn(org, namespace, report_id) as held:
         if not held:
             raise reports.busy()
-        # Under the Postgres authority the write itself checks the version read.
-        row = report if pg.enabled() else await reports_store.latest(org, namespace, report_id)
+        # Read after started_s: a user erasure clears names in place, keeping the version,
+        # so only a head read since then carries its clear forward.
+        row = await reports_store.latest(org, namespace, report_id)
         if row is None or int(row["version"]) != int(report["version"]):
             raise reports.busy()
         next_row = {

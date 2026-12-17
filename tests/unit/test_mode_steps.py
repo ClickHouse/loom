@@ -111,8 +111,13 @@ class _Source:
         self.sequential: list[bool] = []
         self.clears = 0
         self.stop_at: int | None = None  # the read that fails, as a stopped process's
+        self.fail_insert_at: int | None = None  # the insert that fails, as a lost session's
+        self.read_ahead = False
+        # Each read as it starts and each insert as it lands, in order.
+        self.events: list[tuple[str, Any]] = []
 
     async def page(self, after: Any) -> mode_steps.Page:
+        self.events.append(("read", after))
         await asyncio.sleep(0)  # a read yields, as a ClickHouse read does
         if self.stop_at is not None and len(self.reads) == self.stop_at:
             raise ConnectionError("stopped")
@@ -128,6 +133,11 @@ class _Source:
         ]
 
         async def insert(conn: _Conn) -> int:
+            await asyncio.sleep(0)  # an insert yields, as a Postgres statement does
+            inserts = sum(1 for kind, _ in self.events if kind == "insert")
+            if inserts == self.fail_insert_at:
+                raise ConnectionError("lost")
+            self.events.append(("insert", kept))
             conn.copy(kept)
             return len(kept)
 
@@ -138,7 +148,7 @@ class _Source:
         self.rows = []
 
     def step(self) -> mode_steps.Step:
-        return mode_steps.Step(self.page, self.clear)
+        return mode_steps.Step(self.page, self.clear, read_ahead=self.read_ahead)
 
 
 def _rows(n: int, **identity: str) -> list[dict[str, Any]]:
@@ -183,6 +193,57 @@ async def test_a_copy_stopped_after_a_page_resumes_at_the_next(db: _Postgres) ->
     resumed = _Source(_rows(5))
     assert await _run(resumed) == 1
     assert resumed.reads == [4, 5]
+    assert db.copied == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_reads_ahead_reads_each_page_while_the_one_before_commits(
+    db: _Postgres,
+) -> None:
+    """Fails when a step that reads ahead waits for a page's commit before it reads the
+    next, or reads it outside sequential reads; a step that does not read ahead reads a
+    page only once the one before committed."""
+    source = _Source(_rows(5))
+    source.read_ahead = True
+    assert await _run(source) == 5
+    assert source.events == [
+        ("read", None),
+        ("read", 2),
+        ("insert", [1, 2]),
+        ("read", 4),
+        ("insert", [3, 4]),
+        ("read", 5),
+        ("insert", [5]),
+    ]
+    assert all(source.sequential) and db.copied == [1, 2, 3, 4, 5]
+    db.records.clear()
+    serial = _Source(_rows(3))
+    assert await _run(serial) == 3
+    assert serial.events == [
+        ("read", None),
+        ("insert", [1, 2]),
+        ("read", 2),
+        ("insert", [3]),
+        ("read", 3),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_commit_drops_the_page_read_ahead_and_the_copy_resumes(
+    db: _Postgres,
+) -> None:
+    source = _Source(_rows(5))
+    source.read_ahead, source.fail_insert_at = True, 1
+    with pytest.raises(ConnectionError):
+        await _run(source)
+    await asyncio.sleep(0)
+    assert db.records[STEP] == {"passed_at": None, "cursor": 2} and db.copied == [1, 2]
+    # The read past 4 started beside the failed commit and was dropped before it ended.
+    assert source.events[-1] == ("read", 4) and source.reads == [None, 2]
+    assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+    resumed = _Source(_rows(5))
+    resumed.read_ahead = True
+    assert await _run(resumed) == 3
     assert db.copied == [1, 2, 3, 4, 5]
 
 

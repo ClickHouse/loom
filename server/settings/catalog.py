@@ -2940,7 +2940,10 @@ class KnowledgeSettings(BaseModel):
     # ---- knowledge reports ----
     # Under the Postgres authority, the most reports one page or fold of knowledge.reports.list
     # reads from its index before it applies the other filters; past it the answer says
-    # truncated. ClickHouse-only reads the namespace whole.
+    # truncated. The reported-targets count reads at most as many open incorrect and outdated
+    # reports, the newest: past it curator.status lists no target (too_large) and the curator
+    # pass picks the targets to correct among those reports only. ClickHouse-only reads the
+    # namespace whole.
     knowledge_reports_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
 
     # ---- chunking ----

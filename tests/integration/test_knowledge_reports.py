@@ -169,8 +169,8 @@ async def test_the_queue_filters_and_orders_by_the_latest_change() -> None:
             "reporter": "",
             "limit": 50,
         }
-        rows = await reports_store.list_reports(org, NS, **{**base, **kw})
-        return [r["report_id"] for r in rows]
+        page = await reports_store.list_reports(org, NS, **{**base, **kw})
+        return [r["report_id"] for r in page.rows]
 
     assert await ids() == ["b", "a"]
     assert await ids(states=["open"]) == ["a"]
@@ -269,7 +269,7 @@ async def test_a_report_filed_through_the_sdk_without_a_run_is_stored(agent: Any
         reporter="",
         limit=50,
     )
-    assert [r["report_id"] for r in stored] == [filed["report_id"]]
+    assert [r["report_id"] for r in stored.rows] == [filed["report_id"]]
 
 
 async def test_a_memory_version_above_2_53_is_filed_and_read_back_exactly(
@@ -1149,5 +1149,5 @@ async def test_a_fold_over_many_reports_is_one_bounded_statement(
         reporter="",
         limit=REVISIONS + 1,
     )
-    assert len(whole) == REVISIONS
-    assert sum(int(r["report_count"]) for r in whole) == REPORTS
+    assert len(whole.rows) == REVISIONS
+    assert sum(int(r["report_count"]) for r in whole.rows) == REPORTS

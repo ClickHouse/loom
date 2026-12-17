@@ -700,9 +700,10 @@ it walked, at most `knowledge_reports_scan_cap` of them (20,000 by default, live
 reporter's reports when the caller names one, else the assignee's, the reports at one
 address, the open reports, and otherwise the whole queue (for a fold, its targeted
 reports). A walk that stopped at the cap with rows left in its range answers `truncated`,
-and a fold's counts are then floors; a filter the walk's index holds, such as `reporter`,
-reads past it. The reads of the open reports below read the partial indexes of the open
-reports alone, so their cost follows the reports that are open.
+and a fold's counts are then floors. A filter the walk's index leads with, such as
+`reporter`, narrows the range the cap applies to, so such a read stops at the cap only when
+that filter alone matches more reports. The reads of the open reports below read the
+partial indexes of the open reports alone, so their cost follows the reports that are open.
 
 A removal request stores what it asks in `remove_what` and what was done in
 `resolution_action`: the action as JSON with sorted keys (`kind`, `ref`, `reason`,
@@ -848,12 +849,14 @@ ClickHouse step, a page per transaction that holds the org's report lock
 writer waits for one bounded page. A user's pages read only the reports that name the user,
 through the GIN index on `person_keys`: `<org>/<name>` for the reporter, the user id, the
 assignee, `reason_by` and `written_by`, lower-cased, which every write of a row sets. A
-cleared report keeps its version. The ClickHouse steps take no write fence under that
-authority: no build writes the ClickHouse table there, so the rows they reach are the
-frozen ones the first boot copied. Deleting a memory, a document or a source deletes no
-report: a report copies nothing from its target, which then reads as gone, so only the
-reporter reads the report's words. A reference to the deleted item stays too: its kind,
-key, agent and revision are served as stored, since nothing reads the item again.
+cleared report keeps its version, so a writer builds its change from a head it read after
+it started, never from an earlier read, which the version would not show stale. The
+ClickHouse steps take no write fence under that authority: no build writes the ClickHouse
+table there, so the rows they reach are the frozen ones the first boot copied. Deleting a
+memory, a document or a source deletes no report: a report copies nothing from its target,
+which then reads as gone, so only the reporter reads the report's words. A reference to the
+deleted item stays too: its kind, key, agent and revision are served as stored, since
+nothing reads the item again.
 
 Each write takes the org's durable write fence (`writer_lease_name` in
 `server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,

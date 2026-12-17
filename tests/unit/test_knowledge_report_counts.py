@@ -19,9 +19,14 @@ from server.knowledge.app.report_counts import (
     ReportedTarget,
     ReportedTargets,
 )
-from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES, ReportKind, ReportState
+from server.knowledge.domain.reports import (
+    FINAL_STATES,
+    OPEN_STATES,
+    ReportKind,
+    ReportPage,
+    ReportState,
+)
 from server.knowledge.store import reports as reports_store
-from server.knowledge.store.pg_reports import ReportPage
 
 FILED = datetime(2026, 1, 5, 9, 30, 0, 123000)
 _SEQUENTIAL = "SETTINGS select_sequential_consistency = 1"

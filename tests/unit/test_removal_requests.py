@@ -1094,10 +1094,10 @@ async def test_a_postgres_request_that_meets_another_filing_answers_its_state(
     first = await _ask()
     pg_world.rows[first.report_id] |= {"state": "taken", "version": 2}
     stored = pg_world.latest
-    reads = iter([None])
+    reads = iter([None, None])
 
     async def late(org: str, namespace: str, report_id: str, **kw: Any) -> Any:
-        # The early read misses the other filing, which lands before the insert.
+        # Both reads miss the other filing, which lands before the insert.
         return next(reads, None) or await stored(org, namespace, report_id, **kw)
 
     monkeypatch.setattr(reports_store, "latest", late)
@@ -1153,15 +1153,24 @@ async def test_finishing_a_copied_request_rewrites_its_frozen_note_before_its_he
     assert pg_world.rows["rep-3"]["state"] == "taken"
 
 
-async def test_a_postgres_take_reads_no_head_again_and_a_moved_head_is_busy(
+async def test_a_postgres_take_carries_a_clear_made_since_the_request_was_read(
     pg_world: _World,
 ) -> None:
-    pg_world.report()
+    """Fails when the take writes over the head `report_for_erasure` read: a user erasure
+    that cleared the request's reason in place since then, keeping its version, would see
+    the reason and its author come back."""
+    pg_world.report(state="needs_evidence", reason="Which meeting?", reason_by=BOB)
     pg_world.person = OLGA
     report = await app.report_for_erasure(ORG, [NS], "rep-1")
-    reads = pg_world.reads
+    pg_world.rows["rep-1"] |= {"reason": "", "reason_by": ""}
     await app.take_for_erasure(report, ERASURE)
-    assert pg_world.reads == reads and pg_world.rows["rep-1"]["state"] == "taken"
+    row = pg_world.rows["rep-1"]
+    assert (row["state"], row["version"], row["reason"], row["reason_by"]) == ("taken", 4, "", "")
+    assert pg_world.fenced[-1] == {ANA, "-", OLGA, ""}
+
+
+async def test_a_postgres_take_of_a_moved_head_is_busy(pg_world: _World) -> None:
+    pg_world.person = OLGA
     pg_world.report(report_id="rep-2")
     report = await app.report_for_erasure(ORG, [NS], "rep-2")
     pg_world.moves.append({"state": "needs_evidence"})

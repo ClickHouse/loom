@@ -47,9 +47,9 @@ from server.knowledge.app import document_reads, record_writes, source_access, s
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import reports as rules
+from server.knowledge.domain.reports import ReportPage
 from server.knowledge.store import documents, pg_reports
 from server.knowledge.store import reports as reports_store
-from server.knowledge.store.pg_reports import ReportPage
 from server.memory.app.handlers import ReadableRow
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.store import shared as shared_repo

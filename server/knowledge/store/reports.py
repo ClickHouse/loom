@@ -23,9 +23,9 @@ from server.knowledge.domain.reports import (
     NOTE_REMOVED,
     OPEN_STATES,
     SAGA_COMPLETED,
+    ReportPage,
 )
 from server.knowledge.store import pg_reports
-from server.knowledge.store.pg_reports import ReportPage
 
 TABLE = "loom.knowledge_reports"
 

@@ -1957,15 +1957,17 @@ booting together take it in turn and the later ones find it passed.
 
 Each page is read from ClickHouse with sequential reads, since a replica behind would
 lose the last rows for good, and before the Postgres transaction that inserts it and
-advances the key, so no transaction stays open across a ClickHouse read. Once a page
-returns no key, a step that empties its table submits its clear and only then records
-the pass: a boot stopped between the two submits the clear again. Such a step leaves out
-the rows of each saga the Postgres erasure ledger has not completed, abandoned ones
-included, and its clear deletes them with the rest, so a saga resumed later finds none
-brought back. A step that leaves its rows frozen copies them all, since the resumed saga's
-Postgres step erases what it copied, or reads it, as the paragraph on the document vector
-index state below says. A Postgres restore to before the step passed has the next boot copy
-again from the frozen rows.
+advances the key, so no transaction stays open across a ClickHouse read. A step whose
+pages read nothing an earlier page inserts, such as the reports' copy (`read_ahead`),
+reads the next page while the current one commits; the transaction never waits for that
+read. Once a page returns no key, a step that empties its table submits its clear and
+only then records the pass: a boot stopped between the two submits the clear again. Such
+a step leaves out the rows of each saga the Postgres erasure ledger has not completed,
+abandoned ones included, and its clear deletes them with the rest, so a saga resumed
+later finds none brought back. A step that leaves its rows frozen copies them all, since
+the resumed saga's Postgres step erases what it copied, or reads it, as the paragraph on
+the document vector index state below says. A Postgres restore to before the step passed
+has the next boot copy again from the frozen rows.
 
 No erasure reaches the record, and a saga that ran between a page's read and its insert
 would find its scope's rows written back, so no saga runs while a step is open: no

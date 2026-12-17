@@ -1,13 +1,14 @@
 """Knowledge reports written and read under the Postgres authority, against Postgres on a
 database of the test's own (LOOM_PG_DSN) and the ClickHouse the run names (LOOM_CH_HOST):
 concurrent filings of one report write one head and concurrent changes lose none; a write
-beside an erasure page answers the reports' busy error and writes nothing; while a user
-erasure is open a write reads the directory between two transactions, and the writer's
-own erasure refuses it; every read answers what the ClickHouse read answers on one seed, a
-walk says when it stopped at its scan cap and reads its index under a generic plan; the
-first boot's step copies each report's newest version, resuming after a stop and leaving
-what Postgres cannot store; and a change that removes a copied report's note rewrites its
-frozen ClickHouse versions (server/knowledge/store/pg_reports.py,
+beside an erasure page answers the reports' busy error and writes nothing; no report op,
+nor another op's read of the reports, sends a ClickHouse statement naming their table;
+while a user erasure is open a write reads the directory between two transactions, and the
+writer's own erasure refuses it; every read answers what the ClickHouse read answers on one
+seed, a walk says when it stopped at its scan cap and reads its index under a generic plan;
+the first boot's step copies each report's newest version, resuming after a stop and
+leaving what Postgres cannot store; and a change that removes a copied report's note
+rewrites its frozen ClickHouse versions (server/knowledge/store/pg_reports.py,
 server/knowledge/app/reports_boot.py)."""
 
 from __future__ import annotations
@@ -24,18 +25,33 @@ from unittest.mock import AsyncMock
 import asyncpg
 import pytest
 
+from server.core import ch as ch_module
 from server.core import mode_steps, pg
 from server.core.errors import ErasureRunningError
 from server.erasure.domain.scopes import Unfinished
+from server.identity.api.models_worklist import NamespaceWorklistInput
+from server.identity.app.namespace_worklist import handle_namespace_worklist
 from server.knowledge.api.models_reports import (
+    KnowledgeReportsEvidenceInput,
+    KnowledgeReportsGetInput,
+    KnowledgeReportsListInput,
+    KnowledgeReportsRequestRemovalInput,
     KnowledgeReportsSubmitInput,
     KnowledgeReportsUpdateInput,
 )
-from server.knowledge.app import record_writes, reports_boot
+from server.knowledge.api.models_suites import KnowledgeSuitesListInput
+from server.knowledge.app import record_writes, removal_requests, reports_boot
 from server.knowledge.app import reports as app
+from server.knowledge.app.suites import handle_knowledge_suites_list
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import pg_reports, reports
+from server.memory.api.models_curator import CuratorStatusInput
+from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
+from server.memory.app.curator_status import handle_curator_status
+from server.memory.app.definition_disputes import handle_memory_definitions_disputes
 from server.settings import settings
+from server.tasks.api.models_revision import RunRevisionRunsInput
+from server.tasks.app.revision_runs import handle_run_revision_runs
 from tests.integration._in_process import stores
 from tests.integration._pg_database import own_database
 from tests.integration._pg_plans import plan_nodes, record_statements
@@ -171,6 +187,69 @@ async def test_a_write_beside_an_erasure_page_answers_busy_and_writes_nothing(
     head = await _head(org, rid)
     assert head is not None and (head["version"], head["state"]) == (1, "open")
     assert await pg.fetchval("SELECT count(*) FROM loom.knowledge_reports WHERE org = $1", org) == 1
+
+
+async def test_no_report_op_sends_a_clickhouse_statement_naming_the_table(
+    org: str, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report ops, and the reads of other ops that list reports, under one query tag:
+    no ClickHouse statement they send names loom.knowledge_reports, and none takes a
+    report's claim or the org's write fence. The control is a statement the test sends
+    under the tag. The reads outside the reports (a removal request's item, a cited
+    reference) are stubbed: they read no report."""
+
+    def no_claim(name: str) -> Any:
+        raise AssertionError(f"a claim under the Postgres authority: {name}")
+
+    async def no_fence(*args: Any, **kw: Any) -> None:
+        raise AssertionError("a write fence under the Postgres authority")
+
+    async def document(_: Any) -> dict[str, Any]:
+        return {"target_kind": "document", "target_key": ADDRESS, "target_version": 1}
+
+    monkeypatch.setattr(record_writes, "claim", no_claim)
+    monkeypatch.setattr(record_writes, "fenced_insert", no_fence)
+    monkeypatch.setattr(removal_requests, "_removal_target", document)
+    monkeypatch.setattr(app, "_check_cited", AsyncMock())
+    tag = f"report-ops-{uuid.uuid4().hex}"
+    scope = {"org": org, "namespace": NS}
+    with ch_module.query_tag(tag):
+        await ch.query_one("SELECT 'report-ops control' AS control")
+        rid = (await _file(org)).report_id
+        with _as(org, "ana"):
+            await app.handle_knowledge_reports_get(KnowledgeReportsGetInput(**scope, report_id=rid))
+            await app.handle_knowledge_reports_evidence(
+                KnowledgeReportsEvidenceInput(**scope, report_id=rid, evidence=["gap:g1"])
+            )
+            asked = await removal_requests.handle_knowledge_reports_request_removal(
+                KnowledgeReportsRequestRemovalInput(
+                    **scope, target={"source_uri": ADDRESS}, remove_what="item"
+                )
+            )
+        await _change(org, "olga", rid, action="take")
+        with _as(org, "olga", "admin"):
+            await app.handle_knowledge_reports_list(KnowledgeReportsListInput(**scope))
+            await app.handle_knowledge_reports_list(
+                KnowledgeReportsListInput(**scope, group_by=["target"])
+            )
+            request = await removal_requests.report_for_erasure(org, [NS], asked.report_id)
+            await removal_requests.take_for_erasure(request, ERASURE)
+            await removal_requests.release_for_erasure(request, ERASURE)
+            await handle_namespace_worklist(NamespaceWorklistInput(**scope))
+            await handle_curator_status(CuratorStatusInput(**scope))
+            await handle_memory_definitions_disputes(MemoryDefinitionsDisputesInput(**scope))
+            await handle_run_revision_runs(RunRevisionRunsInput(**scope, report_id=rid))
+            await handle_knowledge_suites_list(KnowledgeSuitesListInput(**scope))
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    logged = await ch.query_all(
+        "SELECT query, has(tables, 'loom.knowledge_reports') AS reports FROM system.query_log"
+        " WHERE type != 'QueryStart' AND startsWith(log_comment, {tag:String})",
+        params={"tag": tag},
+    )
+    assert any("report-ops control" in r["query"] for r in logged)
+    assert [r["query"] for r in logged if r["reports"]] == []
+    head = await _head(org, asked.report_id)
+    assert head is not None and head["state"] == "open" and head["version"] == 3
 
 
 async def _open_user_erasure(org: str, user: str) -> None:
@@ -351,7 +430,7 @@ async def test_every_read_answers_what_the_clickhouse_read_answers(
         for limit in (3, 50):
             kw = {**base, "assignee": "", "reporter": "", "limit": limit, **f}
             from_pg, from_ch = await both(reports.list_reports, org, NS, **kw)
-            assert from_pg == from_ch and len(from_ch[0]) > 0, f
+            assert from_pg == from_ch and len(from_ch.rows) > 0, f
             if "oldest_first" in kw:
                 continue
             from_pg, from_ch = await both(reports.fold_by_target, org, NS, **kw)

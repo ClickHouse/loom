@@ -42,6 +42,7 @@ from server.core.errors import OverloadedError, ValidationError
 from server.knowledge.domain.reports import (
     OPEN_STATES,
     SAGA_COMPLETED,
+    ReportPage,
     parse_resolution_action,
     row_person_keys,
 )
@@ -144,15 +145,6 @@ _COPIED = (
 class ReportsBusy(OverloadedError):
     """A report write waited past `pg_commit_lock_timeout_ms` for the org's report lock,
     which a page of an erasure holds, or for the report's row, which another write holds."""
-
-
-class ReportPage(NamedTuple):
-    """The rows of a list or a fold, and whether its walk stopped at the scan cap with
-    more rows in its range (`capped`), so the rows may miss a match. ClickHouse-only reads
-    the namespace whole and answers `capped` False."""
-
-    rows: list[dict[str, Any]]
-    capped: bool = False
 
 
 def _too_large(row: Mapping[str, Any]) -> str | None:
@@ -839,14 +831,21 @@ async def copied(org: str, namespace: str, report_id: str) -> bool:
     return not pg.unstorable(key) and bool(await pg.fetchval(_COPIED, *key))
 
 
-async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
-    """The boot's copy of a page of ClickHouse heads, each `copyable`, in one statement; a
-    report that already has a head keeps it. The rows inserted."""
-    if not rows:
-        return 0
+def copy_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
+    """What the boot's copy binds for a page of ClickHouse heads, each `copyable`: one
+    array a stored column. Built with the page's read, so it runs while the page before
+    commits."""
     columns: list[list[Any]] = [[] for _ in _STORED]
     for row in rows:
         for i, (c, val) in enumerate(zip(_STORED, _values(row), strict=True)):
             columns[i].append(json.dumps(val) if c in _JSON_ARRAYS else val)
+    return columns
+
+
+async def copy(conn: Any, columns: list[list[Any]]) -> int:
+    """The boot's copy of a page (`copy_columns`) in one statement; a report that already
+    has a head keeps it. The rows inserted."""
+    if not columns[0]:
+        return 0
     status = await conn.execute(_COPY, *columns)
     return int(status.split()[-1])

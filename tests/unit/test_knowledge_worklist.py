@@ -25,10 +25,9 @@ from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.drafts import OpenCounts, OpenRow
-from server.knowledge.domain.reports import OPEN_STATES
+from server.knowledge.domain.reports import OPEN_STATES, ReportPage
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
-from server.knowledge.store.pg_reports import ReportPage
 from server.memory.app import worklist as worklist_app
 from server.memory.domain.worklist import KINDS, Caller, Entry
 from server.observability import degradations

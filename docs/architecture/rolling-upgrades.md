@@ -7862,8 +7862,8 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      each report's newest ClickHouse version there (step `heads_copied:knowledge_reports`,
      rule 335) and writes the ClickHouse table no more: its rows stay, frozen, and the
      reports' ClickHouse erasure steps, which take no fence there, still reach them. Run
-     `loom migrate` before starting the servers: one process copied about 7,500 reports of
-     2 KB a second (15 MiB of words a second) on RAM-backed test stores, a deployment with
+     `loom migrate` before starting the servers: one process copied about 12,000 reports of
+     2 KB a second (22 MiB of words a second) on RAM-backed test stores, a deployment with
      many reports copies for minutes, which add to the full stop's outage, and a boot the
      startup probe kills goes on from the last page it recorded. This ClickHouse query
      sizes the copy, high, since it counts the versions not merged yet:

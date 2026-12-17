@@ -6,9 +6,9 @@ Under the Postgres authority a knowledge report is a Postgres head
 table's key order and copies each report's latest version there, a page per transaction:
 the next keys with their sizes, cut at the store's PAGE_ROWS versions and PAGE_BYTES (a
 larger report a page alone, `mode_steps.page_of`), then those reports read FINAL over their
-key range. A
-report holding text Postgres cannot store outside its words, or a count past bigint, gets
-no head: it is left in ClickHouse, logged by its key, and counted when the walk ends.
+key range, each page read and encoded while the page before commits. A report holding text
+Postgres cannot store outside its words, or a count past bigint, gets no head: it is left
+in ClickHouse, logged by its key, and counted when the walk ends.
 
 The step clears nothing. Under the Postgres authority no build writes the ClickHouse table,
 the reports' ClickHouse erasure steps still reach the rows there, and a Postgres restore to
@@ -62,11 +62,14 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
                 tuple(str(row[c]) for c in pg_reports.KEY),
             )
 
+        columns = pg_reports.copy_columns(rows)
+
         async def insert(conn: Any) -> int:
-            return await pg_reports.copy(conn, rows)
+            return await pg_reports.copy(conn, columns)
 
         # One JSON string: its ASCII escapes let the jsonb cursor hold any text of a key.
         last = json.dumps([kept[-1].org, kept[-1].namespace, kept[-1].report_id])
         return mode_steps.Page(insert, last)
 
-    return mode_steps.Step(page)
+    # A page reads ClickHouse alone, so the next is read while this one commits.
+    return mode_steps.Step(page, read_ahead=True)

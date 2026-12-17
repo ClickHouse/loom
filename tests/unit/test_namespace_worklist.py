@@ -43,9 +43,9 @@ from server.identity.store import skills as skills_store
 from server.knowledge.app import suite_stores
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain.drafts import OpenCounts, OpenDraft, OpenRow
+from server.knowledge.domain.reports import ReportPage
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import reports as reports_store
-from server.knowledge.store.pg_reports import ReportPage
 from server.memory.api.models_kinds import KindState
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,

@@ -20,8 +20,8 @@ from server.knowledge.api.models_reports import (
 from server.knowledge.app import record_writes
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app.people import PersonUnresolved
+from server.knowledge.domain.reports import ReportPage
 from server.knowledge.store import reports as reports_store
-from server.knowledge.store.pg_reports import ReportPage
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.test_knowledge_reports import (

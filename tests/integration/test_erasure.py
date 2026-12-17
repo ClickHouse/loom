@@ -629,6 +629,7 @@ async def test_a_reporter_s_erasure_removes_the_draft_of_their_report(
     from server.memory.domain.definitions import CURATOR_DRAFT_KIND
     from server.memory.workers import curator as worker
     from server.tasks.domain.session_runs import PASS_AGENT
+    from tests.integration import _knowledge_reports
     from tests.integration._curator import _Org
     from tests.integration.test_curator_pass import (
         CASES,
@@ -661,13 +662,8 @@ async def test_a_reporter_s_erasure_removes_the_draft_of_their_report(
             waiting, rejected, accepted = [
                 await _report(org, team, case["problem"], rita) for case in cases
             ]
-            scope = {"org": org.org, "ns": team}
-            filed_by = ch_client.query(
-                "SELECT DISTINCT reporter FROM loom.knowledge_reports FINAL"
-                " WHERE org = {org:String} AND namespace = {ns:String}",
-                parameters=scope,
-            ).result_rows
-            assert [r[0] for r in filed_by] == [reporter]
+            filed_by = await _knowledge_reports.held(ch_client, org.org, "reporter", team)
+            assert filed_by == [(reporter,)] * len(cases)
 
             assert (await worker.run_pass())["failed"] == 0
             drafts = {row[3]: row for row in await _held_drafts(ch_client, org, team)}
@@ -722,12 +718,7 @@ async def test_a_reporter_s_erasure_removes_the_draft_of_their_report(
             assert result["census"]["loom.learnings_queue"] == 0
             assert result["census"]["loom.knowledge_reports"] == 0
 
-            reports = ch_client.query(
-                "SELECT count() FROM loom.knowledge_reports"
-                " WHERE org = {org:String} AND namespace = {ns:String}",
-                parameters=scope,
-            ).result_rows
-            assert reports[0][0] == 0
+            assert await _knowledge_reports.held(ch_client, org.org, "report_id", team) == []
             # The waiting draft left with its report; a decided one keeps its decision
             # and holds no text.
             left = {

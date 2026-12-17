@@ -32,6 +32,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
 
 log = logging.getLogger(__name__)
+
 # A record's changes are read-modify-write under its claim, one writer at a time.
 CLAIM_TTL_S = 30.0  # not a setting: one change's bound, not a capacity
 CLAIM_WAIT_S = 5.0  # not a setting: how long a second writer waits its turn
