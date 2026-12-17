@@ -1,9 +1,9 @@
-"""A cached replay row names the caller it belongs to, erasure deletes it
-by that owner.
+"""A cached replay row carries the org its call acted in and its caller's
+subject, and erasure deletes it by that org.
 
 A replay body quotes whatever the op returned, memory text included, and the
-row key is a hash; without the owner columns erasure had nothing to find the
-rows by. CH-free: a recording client stands in for ClickHouse.
+row key is a hash, so erasure finds the rows by their `org` column. CH-free: a
+recording client stands in for ClickHouse.
 """
 
 from __future__ import annotations

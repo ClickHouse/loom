@@ -748,7 +748,8 @@ _UNNOTED_CALLERS = {
         "words why a row of a read-only listing is not readable, which stores no answer"
     ),
     ("server/knowledge/app/originals.py", "deletes_namespace"): (
-        "calls the erasure scope's function of the same name, which judges no caller"
+        "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
+        "with `authz.names_namespace` and judges no caller"
     ),
 }
 
