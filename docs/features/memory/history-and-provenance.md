@@ -425,7 +425,8 @@ grade `cited` with the references to the cited revisions. A `memory.update` that
 the text keeps the trace; a `memory.set` or `memory.pin` of the row, a revision that
 holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
 starts with `memory.delete_version:`, `copy_rule:`, `correction:`, `amend:`,
-`restore-carry:` or `memory.set_aside:`: a caller's write that carries one is refused with 422.
+`restore-carry:`, `decision_cascade:` or `memory.set_aside:`: a caller's write that carries one is
+refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new

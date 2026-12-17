@@ -503,9 +503,9 @@ class MemorySetInput(_Identity):
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and one starting with
-    # `memory.delete_version:`, `copy_rule:`, `correction:`, `amend:`, `restore-carry:` or
-    # `memory.set_aside:`, markers only the server writes, or holding a line `moved:`, is
-    # refused. Not in the MCP listing.
+    # `memory.delete_version:`, `copy_rule:`, `correction:`, `amend:`, `restore-carry:`,
+    # `decision_cascade:` or `memory.set_aside:`, markers only the server writes, or holding
+    # a line `moved:`, is refused. Not in the MCP listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
