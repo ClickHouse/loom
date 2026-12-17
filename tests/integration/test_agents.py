@@ -48,7 +48,7 @@ def _row(**changed: Any) -> Any:
 async def _trust(**changed: Any) -> machines.Machine:
     """A trust, saved: `ensure_namespace` reads it again under its claim before it writes."""
     m = _row(**changed)
-    await machines.save(m, by="it")
+    await machines.save(m, by="it", active=True)
     return m
 
 
@@ -161,7 +161,7 @@ async def test_a_released_namespace_is_dropped_from_the_bots_naming_it(ch: Any) 
         "public_keys": "",
         "agent_claim": "agent_id",
     }
-    await machines.save(bot, by="it")
+    await machines.save(bot, by="it", active=True)
     await machines.save(disabled, by="it-disabler", active=False)
     assert sorted(await machines.forget_namespace(org, "team-a")) == [name, disabled["name"]]
     # Each bot reads as it was saved, without the released pair.
