@@ -425,6 +425,37 @@ def test_the_port_and_image_given_to_a_run_stay_in_env(install) -> None:
     assert {k: _env(target)[k] for k in given} == given
 
 
+TELEMETRY_NOTICE = "\nAdoption telemetry is on. The server sends ClickHouse a usage report"
+
+
+def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install) -> None:
+    run, target = install
+    # Before the server first starts, with what is sent and how to turn it off.
+    first = run()
+    assert first.returncode == 0, first.stderr
+    assert TELEMETRY_NOTICE in first.stdout
+    assert "email domains of namespace contact addresses" in first.stdout
+    assert "https://loom.clickhouse.com/adoption" in first.stdout
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`" in first.stdout
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
+    # The opt-out given to a run stays in .env, and later runs say nothing more.
+    off = run(LOOM_ADOPTION_TELEMETRY_ENABLED="false")
+    assert off.returncode == 0, off.stderr
+    assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "false"
+    assert TELEMETRY_NOTICE not in off.stdout
+    assert TELEMETRY_NOTICE not in run().stdout
+    # A false value set in .env by hand, in any form the server reads as false, is off too.
+    env_file = target / ".env"
+    for value in ("0", "No", "OFF", '"false"'):
+        text = re.sub(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", "", env_file.read_text())
+        env_file.write_text(f"{text}LOOM_ADOPTION_TELEMETRY_ENABLED={value}\n")
+        assert TELEMETRY_NOTICE not in run().stdout, value
+    # Turned back on, the notice returns.
+    on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="true")
+    assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "true"
+    assert TELEMETRY_NOTICE in on.stdout
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [
@@ -433,6 +464,7 @@ def test_the_port_and_image_given_to_a_run_stay_in_env(install) -> None:
         ("LOOM_PORT", "99999"),
         ("LOOM_IMAGE_REPOSITORY", "repo name"),
         ("LOOM_BIND_HOST", "$(id)"),
+        ("LOOM_ADOPTION_TELEMETRY_ENABLED", "nope"),
     ],
 )
 def test_a_setting_env_cannot_keep_is_refused(install, key: str, value: str) -> None:

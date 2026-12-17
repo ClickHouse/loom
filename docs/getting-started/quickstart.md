@@ -122,10 +122,11 @@ LOOM_INSTALL_BUNDLE="$PWD/loom-stack.tar.gz" \
   LOOM_INSTALL_CHECKSUM="$PWD/loom-stack.tar.gz.sha256" sh loom-install.sh && rm loom-install.sh
 ```
 
-`LOOM_PORT`, `LOOM_BIND_HOST`, `LOOM_IMAGE_REPOSITORY`, `LOOM_EXTRACTOR_IMAGE_REPOSITORY`
-and `LOOM_CLICKHOUSE_IMAGE` given to the installer are written to the install directory's
-`.env`, so later `docker compose` commands there and later installer runs use the same
-port and images. A `LOOM_BIND_HOST` other than loopback publishes Loom beyond this host,
+`LOOM_PORT`, `LOOM_BIND_HOST`, `LOOM_IMAGE_REPOSITORY`, `LOOM_EXTRACTOR_IMAGE_REPOSITORY`,
+`LOOM_CLICKHOUSE_IMAGE` and `LOOM_ADOPTION_TELEMETRY_ENABLED` given to the installer are
+written to the install directory's `.env`, so later `docker compose` commands there and
+later installer runs use the same port, images and
+[adoption telemetry](#adoption-telemetry) setting. A `LOOM_BIND_HOST` other than loopback publishes Loom beyond this host,
 and the server refuses to start that way without `LOOM_PUBLIC_BASE_URL` and sign-in:
 install with `LOOM_SKIP_START=1`, set them in `.env` (below), then run the install command
 again without `LOOM_SKIP_START=1`.
@@ -351,9 +352,11 @@ counts, and the email domains of namespace contact addresses with their activity
 domain activity feeds the public [adoption page](https://loom.clickhouse.com/adoption).
 Full email addresses, names, customer content and credentials are not sent.
 
-To turn it off, set `LOOM_ADOPTION_TELEMETRY_ENABLED=false` on every server and worker
-replica: add it to `~/.loom/.env` (released stack) or `.env` (checkout) and recreate the
-server. With a settings file, set `adoption_telemetry_enabled: false`.
+The installer says so before the server starts, on every run while it is on. To turn it
+off, set `LOOM_ADOPTION_TELEMETRY_ENABLED=false` on every server and worker replica: run
+the install command with it in front of `sh loom-install.sh` (released stack), which keeps
+it in `~/.loom/.env`, or add it to `~/.loom/.env` (released stack) or `.env` (checkout) and
+recreate the server. With a settings file, set `adoption_telemetry_enabled: false`.
 [Telemetry](../features/observability/telemetry.md#self-hosted-adoption) lists every field
 sent.
 

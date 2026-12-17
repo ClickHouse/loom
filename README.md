@@ -261,8 +261,10 @@ minutes: an installation UUID, the Loom, ClickHouse and Postgres versions and ho
 labels, request and active-user counts, and the email domains of namespace contact
 addresses with their activity. That domain activity feeds the public
 [adoption page](https://loom.clickhouse.com/adoption). Full email addresses, names,
-customer content and credentials are not sent. To turn it off, add
-`LOOM_ADOPTION_TELEMETRY_ENABLED=false` to `~/.loom/.env` and recreate the server
+customer content and credentials are not sent. The installer says so before the server
+starts. To turn it off, run the install command with `LOOM_ADOPTION_TELEMETRY_ENABLED=false`
+in front of `sh loom-install.sh`, which keeps it in `~/.loom/.env`, or add that line to
+`~/.loom/.env` and recreate the server
 (`docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`).
 [What is sent and how to disable it](./docs/features/observability/telemetry.md#self-hosted-adoption).
 

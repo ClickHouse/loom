@@ -68,8 +68,9 @@ main() {
   }
 
   # Settings this run is given that .env keeps, so a later `docker compose` in the
-  # install directory, which reads only .env, uses the same address and images.
-  KEPT_SETTINGS="LOOM_PORT LOOM_BIND_HOST LOOM_IMAGE_REPOSITORY LOOM_EXTRACTOR_IMAGE_REPOSITORY LOOM_CLICKHOUSE_IMAGE"
+  # install directory, which reads only .env, uses the same address, images and
+  # adoption telemetry switch.
+  KEPT_SETTINGS="LOOM_PORT LOOM_BIND_HOST LOOM_IMAGE_REPOSITORY LOOM_EXTRACTOR_IMAGE_REPOSITORY LOOM_CLICKHOUSE_IMAGE LOOM_ADOPTION_TELEMETRY_ENABLED"
   # given KEY: the value this run was given for KEY, empty when none.
   given() {
     eval "printf '%s' \"\${$1-}\""
@@ -84,6 +85,10 @@ main() {
     *[!0-9]*) fail "LOOM_PORT must be a port number: $LOOM_PORT" ;;
     *) [ "$LOOM_PORT" -ge 1 ] && [ "$LOOM_PORT" -le 65535 ] \
       || fail "LOOM_PORT must be between 1 and 65535: $LOOM_PORT" ;;
+  esac
+  case ${LOOM_ADOPTION_TELEMETRY_ENABLED-} in
+    '' | true | false) ;;
+    *) fail "LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: $LOOM_ADOPTION_TELEMETRY_ENABLED" ;;
   esac
 
   # LOOM_LOCAL_MODELS: ollama sets Loom's model jobs on the Ollama of this machine
@@ -459,6 +464,16 @@ main() {
   fi
   chmod 600 "$INSTALL_DIR/.env"
   umask "$saved_umask"
+
+  # Adoption telemetry is on unless .env turns it off (the values the server reads
+  # as false): said before the server starts, and on every run while it is on.
+  case $(get_env LOOM_ADOPTION_TELEMETRY_ENABLED | tr '[:upper:]' '[:lower:]') in
+    0 | f | false | n | no | off) ;;
+    *)
+      printf '\nAdoption telemetry is on. The server sends ClickHouse a usage report every 12 hours and an activity snapshot every 30 minutes: an installation UUID, versions, request and active-user counts, and the email domains of namespace contact addresses with their activity, which the public adoption page lists (https://loom.clickhouse.com/adoption). No full email address, name, content or credential is sent.\n'
+      printf 'To turn it off, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`. What is sent: https://github.com/%s/blob/main/docs/features/observability/telemetry.md#self-hosted-adoption\n' "$REPOSITORY"
+      ;;
+  esac
 
   if [ "$SKIP_START" = 1 ]; then
     printf 'Installed Loom %s stack files in %s\n' "$version" "$INSTALL_DIR"
