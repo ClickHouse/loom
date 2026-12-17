@@ -307,7 +307,7 @@ The Conversations page has one search box. Its words rank turns by words and mea
 together (the default `hybrid`), so a search finds the turns kept for memories and the
 recorded sessions alike. A part of the box in quotes, straight or curly, is the `phrase`
 every hit holds (the first such part, cut after the last whole word within 200 characters);
-a box that holds only the quoted part lists the turns that hold it, newest first. **Only
+a box that holds only the quoted part lists the turns that hold it, newest first. A quote mark with no partner is left out of the words. **Only
 mine** keeps your own sessions in the search (`mine`); the recent threads list every
 writer's.
 

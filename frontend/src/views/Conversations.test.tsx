@@ -856,11 +856,23 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     search('"  " retry');
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(5));
     expect(lastSearch().opts.phrase).toBeUndefined();
+    expect(lastSearch().query).toBe("retry");
 
     // A blank quoted part before a real one leaves the real one the phrase.
     search('"" "retry budget"');
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(6));
     expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget" }) });
+
+    // A closing curly mark opens a part too, as some writing systems quote.
+    search("\u201dretry budget\u201d");
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(7));
+    expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget" }) });
+
+    // An unclosed quote is no phrase, and its mark is no word.
+    search('"retry budget');
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(8));
+    expect(lastSearch().query).toBe("retry budget");
+    expect(lastSearch().opts.phrase).toBeUndefined();
   });
 
   // Fails when a hit line bolds the box's text with its quote marks, which match no word, or
@@ -872,6 +884,13 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     await screen.findAllByText(/ran out at the/);
     const bold = Array.from(document.querySelectorAll("strong")).map((b) => b.textContent);
     expect(bold).toEqual(expect.arrayContaining(["retry", "budget", "timeout"]));
+
+    // An unclosed quote bolds its words, not the word with the mark.
+    searchConversations.mockResolvedValueOnce({ hits: [hit("thread-b", "a retry budget again")] });
+    search('"retry budget');
+    await screen.findAllByText(/again/);
+    const unclosed = Array.from(document.querySelectorAll("strong")).map((b) => b.textContent);
+    expect(unclosed).toEqual(expect.arrayContaining(["retry", "budget"]));
 
     searchConversations.mockResolvedValueOnce({ hits: [] });
     search("\u201cretry budget\u201d");

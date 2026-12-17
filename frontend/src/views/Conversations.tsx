@@ -92,20 +92,22 @@ function phraseOf(text: string): string {
     .slice(0, PHRASE_MAX_CHARS);
 }
 
-// A part in straight or curly quotes that holds more than spaces.
-const QUOTED = /["\u201c]\s*([^"\u201c\u201d\s][^"\u201c\u201d]*)["\u201d]/;
+// Straight and curly quote marks; either curly mark opens or closes a part, as writing
+// systems differ in which comes first.
+const QUOTE_MARKS = /["\u201c\u201d]/g;
+// A part in quotes that holds more than spaces.
+const QUOTED = /["\u201c\u201d]\s*([^"\u201c\u201d\s][^"\u201c\u201d]*)["\u201c\u201d]/;
 
 /** What the search sends for the box's text: its first part in quotes as the phrase every hit
  *  holds, the rest as the words to rank by, under the server's default mode, which fuses the
- *  words and meaning rankings. Only quotes: the box is searched by phrase alone, newest first. */
+ *  words and meaning rankings. Only quotes: the box is searched by phrase alone, newest first.
+ *  A stray quote mark is no word to rank by; a box of marks alone is sent as typed. */
 // ponytail: the server takes one phrase; a second quoted part is searched as words.
 function searchArgs(text: string): { query: string; phrase?: string } {
   const quoted = QUOTED.exec(text);
-  const phrase = quoted ? phraseOf(quoted[1]) : "";
-  if (!quoted || !phrase) return { query: text };
-  // A stray quote mark left in the rest is no word to rank by.
-  const rest = text.replace(quoted[0], " ").replace(/["\u201c\u201d]/g, " ");
-  return { query: rest.replace(/\s+/g, " ").trim(), phrase };
+  const rest = (quoted ? text.replace(quoted[0], " ") : text).replace(QUOTE_MARKS, " ").replace(/\s+/g, " ").trim();
+  if (!quoted) return { query: rest || text };
+  return { query: rest, phrase: phraseOf(quoted[1]) };
 }
 
 /** A listed thread's name: its title, else the user's message the list carries (its last
@@ -810,7 +812,7 @@ export function Conversations() {
             <ListState
               kind="filtered"
               things="conversations"
-              filter={/["\u201c\u201d]/.test(hitsFor) ? hitsFor : `"${hitsFor}"`}
+              filter={hitsFor.match(QUOTE_MARKS) ? hitsFor : `"${hitsFor}"`}
               onClear={() => {
                 setSearchBox((n) => n + 1);
                 clearSearch();
