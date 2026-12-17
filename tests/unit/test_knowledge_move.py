@@ -248,7 +248,7 @@ async def test_the_arrival_ends_the_edges_there_unless_the_carry_ended_them(
     for carry in (carried, fails):
         monkeypatch.setattr(move, "_carry", carry)
         arrival = WriteContext(ORG, "dst", URI, "knowledge.move", "human:ada", None, there)
-        await move._delete_and_record(src, "dst", {}, None, arrival)
+        await move._delete_and_record(src, "dst", set(), None, arrival)
     assert [[(c.namespace, c.row is None, c.inert_edges) for c in cs] for cs in handed] == [
         [("dst", False, "ended"), ("src", True, "end")],
         [("dst", False, "end"), ("src", True, "end")],
@@ -370,22 +370,26 @@ async def test_the_moves_own_row_is_written_right_after_its_tombstone(
 
     monkeypatch.setattr(move, "_delete_source", deleted)
     monkeypatch.setattr(move.document_effects, "after_publish_many", effects)
-    moved: dict[str, bool] = {}
+    moved: set[str] = set()
     await move._delete_and_record(_doc("src"), "dst", moved, None, None)
     [row] = store["audited"]
     assert (row["namespace"], row["subject"]) == (
         "dst",
         {"from_namespace": "src", "source_uris": [URI]},
     )
-    assert moved == {URI: True} and events == ["tombstone", "row 1"]
+    assert moved == {URI} and events == ["tombstone", "row 1"]
 
 
-async def test_a_row_not_written_at_its_tombstone_is_written_at_the_calls_end(
+async def test_a_row_that_failed_at_its_tombstone_is_not_written_later(
     store: dict[str, Any],
 ) -> None:
+    """Fails when the call writes a move's row that failed at its tombstone once more, after
+    its claims are given up: if the document was moved back and deleted meanwhile, that row
+    lands within a minute of the delete's tombstone, and the source reads moved. Without
+    the row the move reads as a plain delete."""
     store["audit_answers"] = [""]  # the write at the tombstone fails open
     assert _answers(await _run()) == [(URI, True, "")]
-    assert [r["subject"]["source_uris"] for r in store["audited"]] == [[URI], [URI]]
+    assert len(store["audited"]) == 1
 
 
 async def test_the_moves_that_finished_before_a_failure_are_audited(

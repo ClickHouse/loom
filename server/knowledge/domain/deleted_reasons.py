@@ -21,10 +21,10 @@ DeletedReason = Literal[
 ]
 DELETED_REASONS: Final[tuple[DeletedReason, ...]] = get_args(DeletedReason)
 # not a setting: how far from a tombstone a removal's audit row still counts for it. A
-# delete row counts from this long before the tombstone and a move's own row until this
-# long after it (`deletions.removal_events`); a source retirement row matches a tombstone
-# up to this long after it (`matched_retirement`), as retire_listed writes its row right
-# after the page's tombstones.
+# delete row counts from this long before the tombstone (`deletions.removal_events`; a move
+# row has its own bounds there); a source retirement row matches a tombstone up to this
+# long after it (`matched_retirement`), as retire_listed writes its row right after the
+# page's tombstones.
 RETIREMENT_MATCH: Final = timedelta(seconds=60)
 # `subject.reason` of a source retirement's knowledge.delete row -> deleted_reason
 # (server/knowledge/store/source_retirements.py REMOVED, EXPIRED, REVOKED;

@@ -81,6 +81,14 @@ _ROWS = [
         {"from_namespace": "team", "source_uris": ["l.md"]},
         "human:bo",
     ),
+    # A move's own row half a minute after one tombstone and 61 s after another.
+    _row(
+        "2030-01-01 00:50:30",
+        "knowledge.move",
+        "col-q3",
+        {"from_namespace": "team", "source_uris": ["w.md"]},
+        "human:bo",
+    ),
 ]
 _T = datetime(2030, 1, 1, tzinfo=UTC)
 _MOVED = ("knowledge.move", "human:bo", "col-q3")
@@ -117,6 +125,13 @@ def test_a_move_row_long_after_a_later_tombstone_is_not_read() -> None:
     assert _events({"l.md": _T + timedelta(minutes=39)}) == {
         "l.md": ("knowledge.delete", "human:ana", "")
     }
+
+
+def test_a_move_row_counts_until_a_minute_after_its_tombstone() -> None:
+    """Fails when the move row's upper bound moves: a row half a minute after its tombstone
+    is the move, one 61 s after it is not."""
+    assert _events({"w.md": _T + timedelta(minutes=50)}) == {"w.md": _MOVED}
+    assert _events({"w.md": _T + timedelta(minutes=49, seconds=29)}) == {}
 
 
 def test_a_bulk_delete_that_ran_long_keeps_its_row() -> None:

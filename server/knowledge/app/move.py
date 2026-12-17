@@ -177,8 +177,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         if admission.held:
             raise document_gate.refusal(admission)
         # A few sources at a time, each under its own claims. A failure that is not one
-        # source's (`_BUSY`) is raised once every source has answered, so the moves that
-        # finished are audited.
+        # source's (`_BUSY`) is raised once every source has answered, so the others still
+        # move.
         slots = asyncio.Semaphore(_AT_ONCE)
 
         reasons: dict[str, MoveReason] = {}
@@ -186,9 +186,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         suppressed: dict[str, str] = {}
         failures: list[tuple[str, Exception]] = []
         # Each source is added the moment its tombstone is in, under its claims: what
-        # follows (their release, the table cleanup) may be cancelled. True once the move's
-        # own row for it is written.
-        moved: dict[str, bool] = {}
+        # follows (their release, the table cleanup) may be cancelled.
+        moved: set[str] = set()
 
         async def one(uri: str) -> None:
             async with slots:
@@ -199,13 +198,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
                 except Exception as e:  # noqa: BLE001 — raised below, after the others
                     failures.append((uri, e))
 
-        try:
-            await asyncio.gather(*(one(u) for u in uris))
-        finally:
-            # A cancel of the request too: a move made whose own row was not written.
-            await _audit_moved(
-                input.org, input.namespace, to, [u for u in uris if moved.get(u) is False]
-            )
+        await asyncio.gather(*(one(u) for u in uris))
     if failures:
         _raise_first(failures, docs, uris, moved)
     return KnowledgeMoveOutput(
@@ -228,7 +221,7 @@ def _raise_first(
     failures: list[tuple[str, Exception]],
     docs: dict[str, DocumentRow],
     uris: list[str],
-    moved: dict[str, bool],
+    moved: set[str],
 ) -> NoReturn:
     """Raise the call's first failure; the others are logged. A hold refusal here was met
     under one document's claims, by a hold placed, or the holds unread, since the call's
@@ -275,33 +268,26 @@ async def _judge_move(
     )
 
 
-async def _audit_moved(org: str, src: str, to: str, moved: list[str]) -> bool:
-    """The move's own row where they went, naming where they came from, run to its end
-    however the request ends: the transport writes its row under the source only for a
-    call that answers. False when it was not written (audit writes fail open)."""
-    if not moved:
-        return True
+async def _audit_moved(doc: DocumentRow, to: str) -> None:
+    """The move's own row where the document went, naming where it came from: the
+    transport writes its row under the source only for a call that answers."""
     from server.observability import audit
 
-    written = await to_its_end(
-        audit.emit(
-            event_type="knowledge.move",
-            org=org,
-            namespace=to,
-            actor=writer_actor(),
-            subject={"from_namespace": src, "source_uris": moved},
-            request_id=request_id_var.get() or "",
-        ),
-        name=f"knowledge.move audit {to}",
+    await audit.emit(
+        event_type="knowledge.move",
+        org=doc.org,
+        namespace=to,
+        actor=writer_actor(),
+        subject={"from_namespace": doc.namespace, "source_uris": [doc.source_uri]},
+        request_id=request_id_var.get() or "",
     )
-    return bool(written)
 
 
 async def _move(
     doc: DocumentRow | None,
     dst: str,
     started: int,
-    moved: dict[str, bool],
+    moved: set[str],
     admission: DocumentAdmission,
     suppressed: dict[str, str],
 ) -> MoveReason:
@@ -383,7 +369,7 @@ async def _claimed(
     originals: dict[str, Any],
     arrived: int,
     started: int,
-    moved: dict[str, bool],
+    moved: set[str],
     admission: DocumentAdmission,
     suppressed: dict[str, str],
 ) -> MoveReason:
@@ -724,7 +710,7 @@ async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
 async def _delete_and_record(
     doc: DocumentRow,
     dst: str,
-    moved: dict[str, bool],
+    moved: set[str],
     copy: _Copy | None,
     arrival: WriteContext | None,
 ) -> None:
@@ -740,10 +726,12 @@ async def _delete_and_record(
         if copy is not None:
             await _remove_copy(copy)
         raise
-    moved[doc.source_uri] = False
-    # Within a moment of its tombstone, the one it counts for (`deletions.removal_events`);
-    # a row not written here is written at the call's end.
-    moved[doc.source_uri] = await _audit_moved(doc.org, doc.namespace, dst, [doc.source_uri])
+    moved.add(doc.source_uri)
+    # Under the claims, within a moment of the tombstone it counts for
+    # (`deletions.removal_events`), or never: a row written once the claims are given up
+    # could land after a move back and a delete, and name that delete a move. A row that
+    # failed (audit writes fail open) leaves a plain delete.
+    await _audit_moved(doc, dst)
     if deleted and arrival is not None and arrival.row is not None:
         # the code state and the sources go with the text: the arrival's parse then finds
         # its anchors and open marks, and the source's tombstone none left to close
