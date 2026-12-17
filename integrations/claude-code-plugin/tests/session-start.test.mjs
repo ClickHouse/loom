@@ -905,7 +905,7 @@ test("a session with no credential whose sign-up fails prints the server address
   const loom = await fakeLoom();
   t.after(() => loom.close());
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-address-"));
-  const { code, out } = await sessionProcess(loom, home, { LOOM_BASE_URL: `${loom.url}/a​` });
+  const { code, out } = await sessionProcess(loom, home, { LOOM_BASE_URL: `${loom.url}/a\u200b` });
   assert.equal(code, 0);
   assert.equal(
     out,
@@ -2106,12 +2106,12 @@ test("the session start hook prints a memory the server lists with what is not d
   const { home, dir } = checkout(t);
   const listed = (format) => `- [conventions/format source=fact] Run make ${format} before committing.`;
   const loom = await fakeLoom({
-    pack: () => ({ rendered: `<memories>\n${listed("‮format\u{e0049}")}\n</memories>` }),
+    pack: () => ({ rendered: `<memories>\n${listed("\u202eformat\u{e0049}")}\n</memories>` }),
   });
   t.after(loom.close);
   const out = await startSession(loom.url, dir, home, { env: { LOOM_MODE: "memory" }, source: "startup" });
   assert.ok(out.includes(`\n${listed("\\u202eformat\\udb40\\udc49")}\n</memories>\n`), out);
-  assert.doesNotMatch(out, /[‮\u{e0049}]/u);
+  assert.doesNotMatch(out, /[\u202e\u{e0049}]/u);
 });
 
 /** The `token_budget` of every `context.pack` a memory-mode session sends with
