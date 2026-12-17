@@ -12,7 +12,9 @@ markers in the `pg.transaction()` block it runs in, before that block commits, o
 transaction of its own before it returns (`mark_direct`). A read waits on the markers its
 barrier, or a search's gap read, captured and confirms them itself (`captured`), a
 publication lane sweeps its share of the rest (`oldest`), and an erasure deletes the
-markers of what it erases (storage-authority.md, "Confirmed publication").
+markers of what it erases (storage-authority.md, "Confirmed publication"). A search
+document's marker keeps its revision's staged vectors, which a search scores in its place,
+until the marker goes (`delete`).
 
 On one server there is no listing: an insert is visible at its acknowledgement, and no
 marker is written. Boot refuses a replicated `loom.memory` with no cluster listing its
@@ -400,12 +402,21 @@ async def captured(
 
 
 async def delete(stored: Sequence[Stored]) -> None:
+    """Delete these markers and, in the same statement, the staged vectors a search
+    document's marker kept for its revision (`pg_memory._STAMP_LATE`), which a search
+    scored while the marker stood."""
     from server.core import pg
 
     if stored:
         await pg.execute(
-            f"DELETE FROM {TABLE} u USING unnest($1::text[], $2::text[], $3::bigint[]) AS "
-            "k(org, namespace, id) WHERE (u.org, u.namespace, u.id) = (k.org, k.namespace, k.id)",
+            f"WITH gone AS (DELETE FROM {TABLE} u USING unnest($1::text[], $2::text[], "
+            "$3::bigint[]) AS k(org, namespace, id) "
+            "WHERE (u.org, u.namespace, u.id) = (k.org, k.namespace, k.id) "
+            "RETURNING u.org, u.namespace, u.seq, u.tbl) "
+            "DELETE FROM loom.memory_vector_stage v USING gone m JOIN loom.memory_revisions r "
+            "ON (r.org, r.namespace, r.seq) = (m.org, m.namespace, m.seq) "
+            "WHERE m.tbl = 'memory_embeddings' AND (v.org, v.namespace, v.memory_id, v.version) "
+            "= (r.org, r.namespace, r.memory_id, r.version)",
             [s.marker.org for s in stored],
             [s.marker.namespace for s in stored],
             [s.id for s in stored],

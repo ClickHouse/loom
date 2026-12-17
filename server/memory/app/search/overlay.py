@@ -1,7 +1,8 @@
 """The search overlay: under the Postgres authority, memory.search reads its namespaces'
-gap, the revisions ClickHouse may not hold yet, from Postgres before any leg
-(`pg_memory.gap`), and the fact leg scores their search documents beside its own rows
-(`server.memory.app.retrieval.gap_leg`) instead of waiting for the publication lanes.
+gap, the revisions ClickHouse may not hold yet or, on self-managed replicas, may not show
+on every replica yet, from Postgres before any leg (`pg_memory.gap`), and the fact leg
+scores their search documents beside its own rows (`server.memory.app.retrieval.gap_leg`)
+instead of waiting for the publication lanes or the confirm.
 docs/architecture/storage-authority.md, "Search".
 """
 
@@ -29,34 +30,38 @@ async def admit(
     """Each namespace's overlay, for those whose gap changes a search document, and whether
     the rest of the pass reads sequentially. The gap read captures, as the barrier's
     statement does, the newest unconfirmed marker of the namespaces on a replicated
-    ClickHouse. A namespace whose gap is longer than LOOM_PG_SEARCH_OVERLAY_ROWS is not
+    ClickHouse, and on self-managed replicas reads the revisions whose clear left one as
+    owed ones. A namespace whose gap is longer than LOOM_PG_SEARCH_OVERLAY_ROWS is not
     overlaid: while it holds an owed delivery it is waited for as at the barrier, and when
-    all of its deliveries are parked it is only probed for a parked live head. The wait and
-    the markers go as the barrier's do (`pg_validation.admit_seen`, no longer than `cap_s`
-    when set): a marker makes the read sequential, and on self-managed replicas it is
-    confirmed first. A parked revision that is its key's live head and gets no document from
-    the overlay is named in `degraded`, as the barrier names it. Under ClickHouse alone
-    nothing is read."""
+    all of its deliveries are parked it is only probed for a parked live head. The wait
+    and the markers go as the barrier's do (`pg_validation.admit_seen`, no longer than
+    `cap_s` when set): a marker makes the read sequential, and on self-managed replicas the
+    markers of a namespace the overlay does not stand for are confirmed first: one past
+    the cap, one holding a direct write's marker, and one with a marked revision the
+    overlay has no document of (`_marked_unscored`). A parked revision that is its key's
+    live head and gets no document from the overlay is named in `degraded`, as the barrier
+    names it. Under ClickHouse alone nothing is read."""
     if not pg.enabled():
         return {}, False
     listing = await unconfirmed.listing()
-    gap = await pg_memory.gap(
-        org, namespaces, settings.pg_search_overlay_rows, marked=listing is not None
-    )
-    seen = pg_memory.Barrier(gap.over, marked=gap.marked)
-    sequential = await pg_validation.admit_seen(
-        org, namespaces, seen, listing, cap_s, parked="heads"
-    )
-    if gap.parked and await pg_memory.parked_in(org, gap.parked, pg_memory.SEARCHED, "heads"):
-        pg_validation.note_parked()
+    gap = await pg_memory.gap(org, namespaces, settings.pg_search_overlay_rows, listing)
     overlays = {}
+    confirm = set(gap.unread)
     for namespace, rows in gap.rows.items():
         overlay = overlay_of(rows)
         if _parked_unserved(rows, overlay):
             pg_validation.note_parked()
+        if _marked_unscored(rows):
+            confirm.add(namespace)
         if overlay.replaced:
             overlays[namespace] = overlay
-    return overlays, sequential
+    seen = pg_memory.Barrier(gap.over, marked=max((gap.markers[n] for n in confirm), default=0))
+    waited = await pg_validation.admit_seen(
+        org, sorted(confirm | gap.over.keys()), seen, listing, cap_s, parked="heads"
+    )
+    if gap.parked and await pg_memory.parked_in(org, gap.parked, pg_memory.SEARCHED, "heads"):
+        pg_validation.note_parked()
+    return overlays, waited or bool(gap.markers)
 
 
 def overlay_of(rows: Sequence[pg_memory.GapRow]) -> Overlay:
@@ -69,7 +74,8 @@ def overlay_of(rows: Sequence[pg_memory.GapRow]) -> Overlay:
     embedding worker fills later, adds nothing, as it ranks nowhere once published, and
     neither does a revision whose head serves no document; ClickHouse's row at its
     version, which its writer may have inserted itself, is kept. A revision owing only its
-    memory row changes no document."""
+    memory row changes no document. A marked target counts as owed: its staged vectors
+    stay while its marker stands."""
     from server.embedding import get_embedder
 
     model = get_embedder().model_name
@@ -108,6 +114,21 @@ def _parked_unserved(rows: Sequence[pg_memory.GapRow], overlay: Overlay) -> bool
         and key_in_namespace(g.row) not in served
         for g in rows
     )
+
+
+def _marked_unscored(rows: Sequence[pg_memory.GapRow]) -> bool:
+    """Whether a revision whose search document's clear left a marker has no staged
+    vectors while its key's head serves a live embedded row from it: a replica may not
+    show ClickHouse's document yet, and the overlay has none to score in its place (the
+    stage was lost, or the revision was marked before the clear that emptied its
+    delivery)."""
+    for g in rows:
+        if not g.marked & pg_memory.SEARCH_DOC or g.staged is not None:
+            continue
+        row = served_row(g.row, g.head)
+        if row is not None and row.get("tombstoned_at") is None and pg_memory.embedded(row):
+            return True
+    return False
 
 
 def _version(g: pg_memory.GapRow) -> int:

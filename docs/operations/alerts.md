@@ -766,8 +766,9 @@ again.
 The oldest unconfirmed marker the lanes' last sweeps read is older than 60 seconds: a
 replica of the replicated ClickHouse has not shown a published row for a minute ([confirmed
 publication](../architecture/storage-authority.md#confirmed-publication)). Searches in that
-namespace wait for the marker, then answer 503 `PROJECTION_BEHIND`, or read sequentially on
-SharedMergeTree.
+namespace score its marked writes from Postgres until they outnumber
+`LOOM_PG_SEARCH_OVERLAY_ROWS`, then wait for the markers and answer 503 `PROJECTION_BEHIND`,
+or read sequentially on SharedMergeTree.
 
 First step: the oldest markers' tables and namespaces, then the replicas that
 `LOOM_CH_CLUSTER` lists: `system.replication_queue` and `system.replicas` (`is_readonly`,
