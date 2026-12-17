@@ -999,7 +999,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   is checked against the copy whatever its time: a write lands a while after it draws its
   time, and a step writes only what the copy does not hold. An erasure is run again when
   it completed from twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`) before `--point`
-  on. `--point` is the time the backup started, in UTC when it carries no offset; an
+  on, a session's from 5 seconds before `--point`'s whole second at the latest. `--point` is the time the backup started, in UTC when it carries no offset; an
   earlier time runs again an erasure that completed in between, which deletes what its
   user wrote after it, and a later one is refused when the copy holds no completed row of
   an erasure it would skip. Take it from the backup's own record: the backup tool's, or
@@ -1132,8 +1132,8 @@ receivers heard of each when the store made it. A completed erasure run again an
 `memory.erased` under its first event id, which a receiver drops as a repeat. A version
 an earlier entry's redaction marked, a copy on its key or a profile version built from
 its memory, gets its own `memory.redact` row too. It prints one line per entry from
-twice the write limit before the point, and one for each earlier entry it issues or that
-fails, with a count of the rest; a pattern is named by its id, never its text. It exits
+twice the write limit before the point, and one for each earlier entry it issues, does
+not carry or that fails, with a count of the rest; a pattern is named by its id, never its text. It exits
 1 when one failed, after running the rest; run again, it issues only what the copy still
 lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census of
 the restored copy.

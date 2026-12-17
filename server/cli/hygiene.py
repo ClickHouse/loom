@@ -1105,11 +1105,13 @@ async def _late_read_receipts_left(
     return left
 
 
-# When the saga's last `erasure.failed` audit row was written: the export closes a failed
-# run's start by that row's time (`restore_carry._SESSIONS_OPEN`).
+# When the saga's last `erasure.failed` audit row was written, under the session's namespace
+# (`saga.audit_namespace`): the export closes a failed run's start by that row's time
+# (`restore_carry._SESSIONS_OPEN`).
 _LAST_FAILED_AUDIT = (
-    "SELECT max(ts) AS at FROM loom.audit_log WHERE org = {org:String} "
-    "AND event_type = 'erasure.failed' AND JSONExtractString(subject, 'erasure_id') = {id:String}"
+    "SELECT max(ts) AS at FROM loom.audit_log WHERE org = {org:String} AND namespace = "
+    "{ns:String} AND event_type = 'erasure.failed' "
+    "AND JSONExtractString(subject, 'erasure_id') = {id:String}"
 )
 
 
@@ -1122,11 +1124,13 @@ async def _session_resume_from(ch: Any, row: Mapping[str, Any]) -> datetime | No
     checkpoint, stored to the second and read as its end, and the audit row's time. This
     process takes the resume's census, so its clock is read against both."""
     from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
+    from server.erasure.app.saga import audit_namespace
 
     if row["scope_type"] != "session":
         return None
     after = end_of_second(as_aware_utc(row["last_checkpoint_at"]))
-    params = {"org": str(row["org"]), "id": str(row["id"])}
+    namespace = audit_namespace("session", str(row["scope_value"]))
+    params = {"org": str(row["org"]), "ns": namespace, "id": str(row["id"])}
     failed = await ch.query_one(_LAST_FAILED_AUDIT, params=params) or {}
     if (failed_at := as_aware_utc(failed.get("at"))) is not None:
         after = max(after, failed_at)
