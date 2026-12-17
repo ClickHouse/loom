@@ -481,6 +481,8 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
         "false  # kept off",
         '"false" # kept off',
         "'no'# off",
+        '"false"  ',
+        " false",
     ):
         text = re.sub(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", "", env_file.read_text())
         env_file.write_text(f"{text}LOOM_ADOPTION_TELEMETRY_ENABLED={value}\n")
@@ -575,6 +577,9 @@ def test_the_install_reads_the_telemetry_switch_as_the_server_does(
     assert (result.returncode == 0) == (server is not None), (word, result.stderr)
     if server is not None:
         assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == server, word
+    else:
+        assert "LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false" in result.stderr, word
+        assert not (target / ".env").exists(), word
 
 
 @pytest.mark.parametrize(
