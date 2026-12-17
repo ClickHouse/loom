@@ -3,7 +3,8 @@
 server/memory/store/pg_projection_repairs.py).
 
 - a batch is recorded in one statement, each failure its job at its id, the recorded
-  payload under its writer; an intent falls due once its writer's flush had its turn;
+  payload under each user it names; an intent falls due once its writer's flush had its
+  turn;
 - the list, a resolve and the intents' flush send no ClickHouse statement and no mutation;
 - a repair runs while its job is held, its writes under the lease as last renewed, ends
   it by its outcome, and stops writing once an erasure or another claim takes it;
@@ -178,6 +179,71 @@ async def test_an_intent_falls_due_once_its_writer_s_flush_had_its_turn(
     ((_, (batch,), _),) = sent
     assert batch[0].delay_s == delay
     assert str(batch[0].id) == failure_id  # dashed, as ClickHouse's
+
+
+def _retired(user: str, n: int) -> dict[str, str]:
+    """A retired row's entry, as `auto_resolution.retired_entry` writes it."""
+    return {"memory_id": f"m{n}", "superseded_by": "w", "memory_key": f"k{n}", "user_id": user}
+
+
+async def test_a_retirement_s_entries_are_held_under_the_users_of_their_rows(
+    postgres: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a retirement that names no writer is held under '-' alone: the erasure
+    of a retired row's user would not find it, though the ClickHouse one deletes the row
+    (`PAYLOAD_UID`)."""
+    sent = _calls(monkeypatch, jobs, "enqueue_many")
+    retired = [_retired("alice", 1), _retired("alice", 2), _retired("bob", 3)]
+    payload = {"pairs": [["m1", "w"], ["m2", "w"], ["m3", "w"]], "retired": retired}
+
+    await pf.record_projection_failure(
+        org="o",
+        namespace="n",
+        projection=pf.FOLLOW_OWED,
+        error="owed",
+        payload={**payload, "reason": "r"},
+        user_id="",
+    )
+
+    ((_, ((job,),), _),) = sent
+    assert (job.user_id, job.session_id) == ("-", "-")
+    assert job.payload["users"] == {
+        "alice": {"pairs": [["m1", "w"], ["m2", "w"]], "retired": retired[:2], "reason": "r"},
+        "bob": {"pairs": [["m3", "w"]], "retired": retired[2:], "reason": "r"},
+    }
+    # A run reads the whole payload back; once bob's erasure took his part, alice's alone.
+    assert pf._claimed(_job(payload=job.payload, user_id="-")).payload == {
+        **payload,
+        "reason": "r",
+    }
+    alice = {"users": {"alice": job.payload["users"]["alice"]}}
+    assert pf._claimed(_job(payload=alice, user_id="-")).payload["pairs"] == [
+        ["m1", "w"],
+        ["m2", "w"],
+    ]
+
+
+async def test_a_writer_s_name_stays_in_its_own_part(
+    postgres: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when another user's part carries the writer's name, which the writer's
+    erasure would then leave in the job."""
+    sent = _calls(monkeypatch, jobs, "enqueue_many")
+    payload = {"pairs": [["m1", "w"]], "retired": [_retired("bob", 1)], "reason": "r"}
+
+    await pf.record_projection_failure(
+        org="o",
+        namespace="n",
+        projection=pf.FOLLOW_OWED,
+        error="owed",
+        payload=payload,
+        user_id="carol",
+    )
+
+    ((_, ((job,),), _),) = sent
+    assert job.user_id == "carol"
+    assert job.payload["users"] == {"carol": {"user_id": "carol"}, "bob": payload}
+    assert pf._claimed(_job(payload=job.payload)).payload == {**payload, "user_id": "carol"}
 
 
 # --- the operator's ops -----------------------------------------------------------------
@@ -424,6 +490,28 @@ async def test_a_payload_change_is_saved_under_the_run_s_token(
     assert payload["error_message"] == "boom"
 
 
+async def test_a_retirement_s_saved_payload_stays_under_its_users(
+    postgres: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved: list[Any] = []
+
+    async def save(job: jobs.Job, payload: dict[str, Any], **kw: Any) -> jobs.Job:
+        saved.append(payload)
+        return job
+
+    monkeypatch.setattr(jobs, "save", save)
+    users = {
+        user: {"pairs": [[f"m{n}", "w"]], "retired": [_retired(user, n)], "reason": "r"}
+        for n, user in enumerate(("alice", "bob"))
+    }
+    failure = pf._claimed(_job(payload={"users": users}, user_id="-"))
+
+    await pf._update_payload(failure, {"landed": [1]}, ch=None)
+
+    (payload,) = saved
+    assert payload["users"] == {u: {**part, "landed": [1]} for u, part in users.items()}
+
+
 async def test_the_op_retry_claims_each_failure_by_id_right_before_it_runs(
     postgres: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -632,6 +720,27 @@ async def test_the_step_pages_by_key_and_leaves_out_an_erasure_s_rows(
     assert copies == [[1, 3], [4]]
 
 
+async def test_the_step_leaves_out_a_retirement_naming_an_erased_row_s_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step leaves out a failure by its writer alone: a retirement names the
+    user of each row it retired in its entry, by which that user's ClickHouse step deletes
+    it (`PAYLOAD_UID`), so the copy would bring back a job the resumed saga cannot find."""
+    retired = '{"pairs": [["m1", "w"]], "retired": [{"memory_id": "m1", "user_id": "erased"}]}'
+    rows = [_ch_row(1, "active", pf.FOLLOW_OWED, payload=retired), _ch_row(2, "active")]
+    step, _ = _boot(monkeypatch, rows, [10, 10])
+    copies: list[Any] = []
+
+    async def copy(conn: Any, carried_rows: list[jobs.Carried]) -> jobs.Copied:
+        copies.extend(c.job.id.int for c in carried_rows)
+        return jobs.Copied(len(carried_rows), 0)
+
+    monkeypatch.setattr(jobs, "copy", copy)
+    page = await step.page(None)
+    assert page.insert is not None and await page.insert(None) == 1
+    assert copies == [2]
+
+
 async def test_a_session_erasure_leaves_no_failure_out(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the step leaves out a failure by the session its payload names: no
     session erasure deletes a failure, so the clear would drop it unrepaired."""
@@ -714,6 +823,10 @@ async def test_the_copy_reads_sizes_then_rows_by_key_range() -> None:
     assert (sizes.params["lim"], read.params["lim"]) == (1000, 3)
     assert clear.sql.startswith("ALTER TABLE loom.memory_projection_failures DELETE WHERE NOT")
     assert "(org, JSONExtractString(payload, 'user_id')) IN {uid:" in clear.sql
+    # A retirement's entries name the users of its rows, as the erasure step reads them.
+    assert "(org, JSONExtractString(e, 'user_id'))), JSONExtractArrayRaw(payload, 'retired')" in (
+        clear.sql
+    )
     assert clear.params == {"ns": [("o", "gone")], "uid": [("o", "erased")]}
     assert "mutations_sync = 0" in clear.sql
 

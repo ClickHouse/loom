@@ -1571,7 +1571,8 @@ recorded or replayed; the reply names it as the `entity_types_dropped` degradati
 
 Under the Postgres authority a failure is a job of kind `projection_repair` in
 `loom.jobs` ([jobs](storage-layout.md#jobs)), its id the `failure_id` and its payload
-held under its writer, so a user's erasure finds it. A failure the writer settles itself
+held under each user it names, its writer or the user of each row a retirement names, so
+each user's erasure finds what names that user. A failure the writer settles itself
 (an intent) falls due 20 seconds later, two periods of the writer's flush, and a follow or
 owed-facts intent 10 minutes later (`OWED_GRACE_S`), so the flush withdraws it once its
 work landed. The worker claims one due failure a statement, one org after another, keeps

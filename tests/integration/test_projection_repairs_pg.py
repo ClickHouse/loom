@@ -3,9 +3,10 @@ server/memory/store/pg_projection_repairs.py), on a database of the test's own
 (LOOM_PG_DSN): a failure is recorded as a job and listed as the failure it holds; an
 intent waits for its writer's flush, which withdraws it; a resolve ends a run's job under
 it; the op's retry leaves a failure the worker runs; a run ends its job by its outcome; a
-user's erasure deletes the writer's failures; the org-wide list reads its index; an intent
-writes little WAL; and the first boot copies the active and abandoned failures, whose read
-runs against the ClickHouse of the run (LOOM_CH_HOST)."""
+user's erasure deletes the writer's failures and takes out a retirement's entries naming
+the user; the org-wide list reads its index; an intent writes little WAL; and the first
+boot copies the active and abandoned failures, whose read runs against the ClickHouse of
+the run (LOOM_CH_HOST)."""
 
 from __future__ import annotations
 
@@ -275,6 +276,46 @@ async def test_a_user_erasure_deletes_the_writer_s_failures(dsn: str) -> None:
     assert [r.failure_id for r in await pf.list_projection_failures(org=ORG)] == [bob]
 
 
+def _retired(user: str) -> dict[str, str]:
+    """A retired row's entry, as `auto_resolution.retired_entry` writes it."""
+    return {
+        "memory_id": str(uuid.uuid4()),
+        "memory_key": f"user/{user}/email",
+        "user_id": user,
+        "session_id": "s1",
+        "agent": "a",
+        "superseded_by": str(uuid.uuid4()),
+    }
+
+
+async def _owe(*retired: dict[str, str]) -> str:
+    """An owed retirement as `auto_resolution._owe` records it: no top-level user."""
+    pairs = [[e["memory_id"], e["superseded_by"]] for e in retired]
+    payload = {"pairs": pairs, "retired": list(retired), "reason": "r"}
+    return await _record(pf.FOLLOW_OWED, payload=payload, user_id="")
+
+
+async def test_a_user_erasure_takes_out_a_retirement_naming_the_user(dsn: str) -> None:
+    """Fails when an owed retirement, which names no writer, is held under '-' alone: the
+    erasure of a retired row's user and its census would not find it."""
+    alice, bob = _retired("alice"), _retired("bob")
+    await _owe(alice)
+    both = await _owe(_retired("alice"), bob)
+    residue = await pg.fetchval(jobs.USER_RESIDUE, ORG, "alice")
+
+    await steps_pg.delete_pg_cell_jobs_by_user(ORG, "alice")
+
+    assert (residue, await pg.fetchval(jobs.USER_RESIDUE, ORG, "alice")) == (2, 0)
+    assert (await steps_pg.pg_residue(ORG, "user_id", "alice"))["pg:loom.jobs"] == 0
+    # The retirement naming alice alone is gone; bob's entry stays for the repair.
+    (left,) = await pf.list_projection_failures(org=ORG)
+    assert (left.failure_id, left.payload) == (
+        both,
+        {"pairs": [[bob["memory_id"], bob["superseded_by"]]], "retired": [bob], "reason": "r"},
+    )
+    assert "alice" not in json.dumps((await _job(both))["payload"])
+
+
 async def test_the_list_reads_its_index(dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
     for n in range(300):
         await _record(namespace=f"n{n % 30}")
@@ -326,7 +367,9 @@ def _ch_row(org: str, n: int, status: str, **kw: Any) -> dict[str, Any]:
         "memory_keys": ["k"],
         "error_type": "RuntimeError",
         "error_message": kw.pop("error_message", "boom"),
-        "payload": json.dumps({"user_id": kw.pop("user_id", "u1"), "memory_id": "m"}),
+        "payload": kw.pop(
+            "payload", json.dumps({"user_id": kw.pop("user_id", "u1"), "memory_id": "m"})
+        ),
         "status": status,
         "created_at": datetime(2026, 9, 12, 10, 0) + timedelta(seconds=n),
         **kw,
@@ -342,6 +385,8 @@ async def test_the_first_boot_copies_the_active_and_abandoned_failures_once(
         _ch_row(ORG, 3, "abandoned", error_message="boom; abandoned: malformed_payload"),
         _ch_row(ORG, 4, "active", projection=pf.FOLLOW_OWED),
         _ch_row(ORG, 5, "active", user_id="erased"),
+        # A retirement names the users of its rows in its entries.
+        _ch_row(ORG, 6, "active", payload=json.dumps({"retired": [{"user_id": "erased"}]})),
     ]
     clears: list[Any] = []
 

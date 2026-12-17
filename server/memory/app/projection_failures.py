@@ -1,14 +1,14 @@
 """Durable logging for best-effort memory projection failures.
 
-Under the Postgres authority a failure is a job of kind `projection_repair` in
-`loom.jobs` (`server/memory/store/pg_projection_repairs.py`, `server/core/jobs.py`), its
-id the failure id, and nothing here reads or writes the ClickHouse table, which the first
-boot copied and emptied (`server/memory/app/projection_repair_boot.py`). A batch is
-recorded in one statement. An intent falls due 20 s later (`2 * intent_marks.FLUSH_S`), and
-a follow or owed-facts intent `OWED_GRACE_S` (600 s) later, so its writer's flush withdraws
-it before a claim takes it (`intent_marks`). A repair runs one claimed job at a time while
-the job is held, and ends it by its outcome: done once repaired, failed once given up on,
-else due again a pass later.
+Under the Postgres authority a failure is a job of kind `projection_repair` in `loom.jobs`
+(`server/memory/store/pg_projection_repairs.py`, `server/core/jobs.py`), its id the failure
+id, and nothing here reads or writes the ClickHouse table: the first boot copied its active
+and abandoned failures and then deleted its rows but those of an unfinished erasure
+(`server/memory/app/projection_repair_boot.py`). A batch is recorded in one statement. An
+intent falls due 20 s later (`2 * intent_marks.FLUSH_S`), and a follow or owed-facts intent
+`OWED_GRACE_S` (600 s) later, so its writer's flush withdraws it before a claim takes it
+(`intent_marks`). A repair runs one claimed job at a time while the job is held, and ends it
+by its outcome: done once repaired, failed once given up on, else due again a pass later.
 """
 
 from __future__ import annotations
@@ -200,10 +200,62 @@ _LEASE_S = 120  # not a setting: renewed while a run lasts
 ABANDONED_SEP = "; abandoned: "
 
 
+def named_users(raw: object) -> set[str]:
+    """The users a recorded payload names, as a user's ClickHouse erasure finds the row
+    (`PAYLOAD_UID`): its writer ('-' for none) and the user of each row a retirement
+    names."""
+    payload = _decode_payload(raw)
+    retired = payload.get("retired")
+    entries = retired if isinstance(retired, list) else []
+    return {str(payload.get("user_id") or "-")} | {
+        str(e.get("user_id") or "-") for e in entries if isinstance(e, Mapping)
+    }
+
+
+def _by_user(payload: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The recorded payload under each user it names, the job's `users`, so that a user's
+    erasure takes out what names them as the ClickHouse one deletes the row: a retirement's
+    entries, each with its pair as the writers record them (`auto_resolution`,
+    `conflict_resolver`), under the user of the row it retired, and any other payload whole
+    under its writer."""
+    writer = str(payload.get("user_id") or "-")
+    pairs, retired = payload.get("pairs"), payload.get("retired")
+    if not (
+        isinstance(pairs, list)
+        and isinstance(retired, list)
+        and 0 < len(retired) == len(pairs)
+        and all(isinstance(e, Mapping) for e in retired)
+    ):
+        return {writer: dict(payload)}
+    shared = {k: v for k, v in payload.items() if k not in ("user_id", "pairs", "retired")}
+    # The writer's name only in its own part, which its erasure takes out.
+    parts: dict[str, dict[str, Any]] = {} if writer == "-" else {writer: {"user_id": writer}}
+    for pair, entry in zip(pairs, retired, strict=True):
+        part = parts.setdefault(str(entry.get("user_id") or writer), {})
+        if "retired" not in part:
+            part.update(shared, pairs=[], retired=[])
+        part["pairs"].append(pair)
+        part["retired"].append(entry)
+    return parts
+
+
+def _joined(users: Mapping[str, Any]) -> dict[str, Any]:
+    """The recorded payload from the parts `_by_user` made, those an erasure left: a
+    retirement's entries and pairs of each part in turn."""
+    joined: dict[str, Any] = {}
+    for part in users.values():
+        for key, value in (part or {}).items():
+            if key in ("pairs", "retired") and key in joined:
+                joined[key] = [*joined[key], *value]
+            else:
+                joined.setdefault(key, value)
+    return joined
+
+
 def _new_job(row: Mapping[str, Any], *, intent: bool) -> jobs.NewJob:
-    """A `projection_failure_row` as its job: the recorded payload under its writer, due
-    now, or for an intent its writer settles once its writer's flush has had its turn
-    (`OWED_GRACE_S` for those the repair leaves that long)."""
+    """A `projection_failure_row` as its job: the recorded payload under each user it names
+    (`_by_user`), due now, or for an intent its writer settles once its writer's flush has
+    had its turn (`OWED_GRACE_S` for those the repair leaves that long)."""
     payload = _decode_payload(row["payload"])
     writer = str(payload.get("user_id") or "-")
     projection = str(row["projection"])
@@ -217,7 +269,7 @@ def _new_job(row: Mapping[str, Any], *, intent: bool) -> jobs.NewJob:
         id=uuid.UUID(str(row["failure_id"])),
         kind=pg_repairs.KIND,
         payload={
-            "users": {writer: payload},
+            "users": _by_user(payload),
             "memory_keys": [str(k) for k in row["memory_keys"]],
             "source_resource_id": str(row["source_resource_id"]),
             "error_message": str(row["error_message"]),
@@ -345,7 +397,7 @@ def _active(
         memory_keys=[str(k) for k in payload.get("memory_keys") or []],
         error_type=str(summary.get("error_type") or ""),
         error_message=str(payload.get("error_message") or ""),
-        payload=dict(next(iter(payload.get("users", {}).values()), None) or {}),
+        payload=_joined(payload.get("users", {})),
     )
 
 
@@ -1615,7 +1667,7 @@ async def _update_payload(
         job = failure.job
         if job is None:
             raise RuntimeError(f"projection failure {failure.failure_id} is not held by a run")
-        await jobs.save(job, {**job.payload, "users": {job.user_id: payload}})
+        await jobs.save(job, {**job.payload, "users": _by_user(payload)})
         return
     # Synchronous: the next retry reads the payload this one leaves.
     await ch.execute(
@@ -1725,16 +1777,19 @@ def carried_job(row: Mapping[str, Any]) -> jobs.Carried:
 
 
 async def clear_failures(
-    ch: Any, namespaces: Collection[tuple[str, str]], writers: Collection[tuple[str, str]]
+    ch: Any, namespaces: Collection[tuple[str, str]], users: Collection[tuple[str, str]]
 ) -> None:
-    """Submit the delete of every failure but those in the `namespaces` or of the `writers`
-    (each with its org) of an erasure not completed, which its own step deletes. Not waited
-    for: under the Postgres authority no path reads the table once the first boot copied the
-    active and abandoned ones."""
+    """Submit the delete of every failure but those in the `namespaces` or naming the
+    `users` (each with its org) of an erasure not completed, which its own step deletes:
+    the users as that step reads them, its writer or the user of a row a retirement names
+    (`PAYLOAD_UID`). Not waited for: under the Postgres authority no path reads the table
+    once the first boot copied the active and abandoned ones."""
     await ch.execute(
         "ALTER TABLE loom.memory_projection_failures DELETE WHERE NOT ("
         "(org, namespace) IN {ns:Array(Tuple(String, String))} "
-        "OR (org, JSONExtractString(payload, 'user_id')) IN {uid:Array(Tuple(String, String))}"
+        "OR (org, JSONExtractString(payload, 'user_id')) IN {uid:Array(Tuple(String, String))} "
+        "OR arrayExists(e -> has({uid:Array(Tuple(String, String))}, "
+        "(org, JSONExtractString(e, 'user_id'))), JSONExtractArrayRaw(payload, 'retired'))"
         ") SETTINGS mutations_sync = 0",
-        params={"ns": sorted(namespaces), "uid": sorted(writers)},
+        params={"ns": sorted(namespaces), "uid": sorted(users)},
     )

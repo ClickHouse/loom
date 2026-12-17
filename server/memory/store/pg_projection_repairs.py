@@ -1,10 +1,10 @@
 """Projection failures under the Postgres authority: jobs of kind `projection_repair` in
 `loom.jobs` (`server/core/jobs.py`), one a failure, its id the failure id. The recorded
-payload is the job payload's `users[writer]`, the writer being the user it names, beside
-the failure's `memory_keys`, `source_resource_id` and `error_message`; the summary holds
-the projection, the error's kind and the source operation. A failure is active while its
-job is ready or running, resolved once done and abandoned once failed, the reason it was
-given up on its `last_error`.
+payload is the job payload's `users`, under each user it names (its writer, or the user of
+each row a retirement names), beside the failure's `memory_keys`, `source_resource_id` and
+`error_message`; the summary holds the projection, the error's kind and the source
+operation. A failure is active while its job is ready or running, resolved once done and
+abandoned once failed, the reason it was given up on its `last_error`.
 
 The kind's own statements are here: the list and an operator's resolve and retry. The
 claims and a run's writes are the jobs core's."""

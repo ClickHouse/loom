@@ -2576,7 +2576,7 @@ versions.
   the table again (`loom.knowledge_uploads`, step `queue_carried:knowledge_uploads`;
   `loom.memory_extraction_queue`, step `queue_carried:memory_extraction_queue`). The step
   `queue_carried:memory_projection_failures` submits its delete of
-  `loom.memory_projection_failures` the same way, sparing the namespaces and writers of an
+  `loom.memory_projection_failures` the same way, sparing the namespaces and users of an
   unfinished erasure, whose own step deletes their rows.
 - **Provider lock recovery** takes over one `loom._migration_lock` Keeper key with a
   conditional `UPDATE` under strict mode, once the key expired and the previous
