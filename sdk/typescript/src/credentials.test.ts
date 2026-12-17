@@ -1381,6 +1381,11 @@ describe("a server address in the sign-in's texts", () => {
     expect(unread).toBeInstanceOf(BackendUnavailable);
     expect(unread.message).toBe(`${S} answered something that is not JSON`);
     expect(readFileSync(credentialsPath(), "utf8")).toBe(before);
+    // An address with nothing to cut keeps the route of the request in the same message.
+    store("q", { server: S });
+    srv.queue("/base/v1/whoami", { status: 200, body: [] });
+    const routed = (await whoami("q", { fetch: srv.fetch }).catch((e: unknown) => e)) as Error;
+    expect(routed.message).toBe(`${S}/v1/whoami answered something that is not a JSON object`);
   });
 
   /** The line that sends the person of profile `p` to sign in again at `named`. */

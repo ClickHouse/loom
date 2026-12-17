@@ -346,7 +346,7 @@ A refresh holds the lock directory `~/.loom/.credentials.lock.d`, which the Pyth
 
 `headers` is an object of header names and values or is left out (`undefined` or `null`): an array of pairs, a `Headers` object, a `Map`, another iterable or a value that is not an object is refused when the client is built. `apiKey` (or `LOOM_API_KEY`) and the headers of the `headers` option are held in private fields: `JSON.stringify(loom)` shows `apiKey: "…1234"` and no header, and `util.inspect(loom)` shows neither. A blank or whitespace value is no key, so an exported-but-empty variable does not turn into `Authorization: Bearer ` and a puzzling 401: the client goes on down the list above, and with nothing found the request carries no `Authorization` header.
 
-An error message, `JSON.stringify` and `util.inspect` of a client, its transport or a login, a log line, the lines `login()` prints and the `server` of `whoami()` name a server without any `user:password@`, query or fragment. A client follows no redirect: an answer with status 301, 302, 303, 307 or 308 throws a `LoomError` that is not retryable, holds no part of the answer and says to set `baseUrl` to the address the server redirects to.
+An error message, `JSON.stringify` and `util.inspect` of a client, its transport or a login, a log line, the lines `login()` prints and the `server` of `whoami()` name a server without any `user:password@`, query or fragment. A client follows no redirect: an answer with status 301, 302, 303, 307 or 308 throws a `LoomError` that is not retryable, holds nothing of the answer's `Location` header or body and says to set `baseUrl` to the address the server redirects to.
 
 ### Bots and CI jobs
 
