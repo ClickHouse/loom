@@ -38,8 +38,12 @@ from tests.unit import code_registry_fake
 ORG, COL = "acme", "col-arch"
 PERSON, AGENT = "human:dana", "process:ci-bot"
 AT = datetime(2026, 12, 1, 9, 0)
-# The code registry's repository, and a second one on a port of its own.
+# The code registry's repository with a branch of it in a code namespace of its own, and
+# a second repository on a port of its own.
 API = code_registry_fake.entry("code-api", "acme/api", "https://git.example/acme/api.git")
+API_BRANCH = code_registry_fake.entry(
+    "code-api-25", "acme/api", "https://git.example/acme/api.git", branch="25.8"
+)
 APP = code_registry_fake.entry("code-app", "team/app", "ssh://git@git.example:2222/team/app.git")
 API_ID, APP_ID = "f838eeb29e", code_registry_fake.repo_id(APP)
 
@@ -117,15 +121,21 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
 
 @pytest.fixture
-def reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    """The code registry holds `API` and `APP`, read by the real resolver; the caller
-    reads their code while the one answer held is True."""
+def registry(monkeypatch: pytest.MonkeyPatch) -> code_registry_fake.Derivations:
+    """The code registry holds `API`, its branch `API_BRANCH` and `APP`, read by the real
+    resolver; the answer counts how often the test derived it."""
+    return code_registry_fake.configure(monkeypatch, API, API_BRANCH, APP)
+
+
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch, registry: code_registry_fake.Derivations) -> list[bool]:
+    """Over the code registry of `registry`, the caller reads the repositories' code
+    while the one answer held is True."""
     answer = [True]
 
     async def row_reach(org: str, namespace: str, role: Role) -> bool:
         return answer[0]
 
-    code_registry_fake.configure(monkeypatch, API, APP)
     monkeypatch.setattr(code_readers, "row_reach", row_reach)
     return answer
 
@@ -431,6 +441,7 @@ async def test_document_repo_is_stored_under_a_name_the_registry_holds(
         ("git.example/acme/api", "git.example/acme/api"),
         ("acme/API", "acme/api"),
         ("code-api", "code-api"),
+        ("code-api-25", "code-api-25"),  # a branch's code namespace, as written
         (f"repo:{API_ID}", f"repo:{API_ID}"),
         (API_ID, API_ID),
         ("made-up@git.example/acme/api", "acme/api"),
@@ -485,6 +496,7 @@ _STORED = [
     ("git.example/acme/api", "git.example/acme/api"),
     ("git.example:²/acme/api", "git.example/acme/api"),  # a digit that is no decimal
     ("code-api", "code-api"),
+    ("code-api-25", "code-api-25"),  # a branch's code namespace, as written
     (f"repo:{API_ID}", f"repo:{API_ID}"),
 ]
 
@@ -529,9 +541,15 @@ async def test_a_reference_stored_without_its_port_is_answered_as_the_owner_and_
 
 
 async def test_a_page_of_rules_asks_the_registry_once_for_each_distinct_reference(
-    world: _World, monkeypatch: pytest.MonkeyPatch, reads: list[bool]
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    reads: list[bool],
+    registry: code_registry_fake.Derivations,
 ) -> None:
-    """Fails when a read of many namespaces' rules scans the registry once a row."""
+    """Fails when a read of many namespaces' rules scans the registry once a row, or
+    derives it more than once. Counted: the calls of `shown_reference`, and the
+    derivations of the registry, which are the reads of its entries outside a
+    `derived_once` block and the blocks that hold one."""
     asked: list[tuple[str, str]] = []
     shown = document_rules.shown_reference
 
@@ -545,16 +563,33 @@ async def test_a_page_of_rules_asks_the_registry_once_for_each_distinct_referenc
         ref = "acme/api" if i % 2 else "code-api"
         world.rules[ns] = _row(ns, document_repo=API_ID, document_repo_ref=ref)
     world.rules["col-bare"] = _row("col-bare")
+    registry.clear()
     rows = await document_rules.served_rows(ORG, [*names, "col-bare"])
     assert [rows[ns].document_repo_ref for ns in names] == ["code-api", "acme/api"] * 3
     assert rows["col-bare"].document_repo_ref == ""
     # once for each distinct pair: a row without a repository is one, answered unscanned
     assert sorted(asked) == [("", ""), (API_ID, "acme/api"), (API_ID, "code-api")]
+    # the repository's name and both references read one derivation
+    assert registry.count == 1
     # the rules a call's child collections are compared by hold no reference
     asked.clear()
     world.tree = sharing.Tree(parent={COL: "", **dict.fromkeys(names, COL), "col-bare": COL})
     lacking = await document_rules.children_without(ORG, COL, rows[names[0]], ["document_repo"])
-    assert (lacking, asked) == (["col-bare"], [])
+    assert (lacking, asked, registry.count) == (["col-bare"], [], 1)
+
+
+async def test_the_rules_of_one_namespace_derive_the_registry_once(
+    world: _World, reads: list[bool], registry: code_registry_fake.Derivations
+) -> None:
+    """Fails when the rules of one namespace derive the registry for the repository's
+    name and again for its reference. Counted: the derivations of the registry, which
+    are the reads of its entries outside a `derived_once` block and the blocks that
+    hold one."""
+    world.rules[COL] = _row(COL, document_repo=API_ID, document_repo_ref="code-api-25")
+    registry.clear()
+    out = await document_rules.served_of(ORG, COL)
+    assert (out.document_repo_name, out.document_repo_ref) == ("acme/api", "code-api-25")
+    assert registry.count == 1
 
 
 async def test_an_unknown_repository_is_refused_without_a_part_of_its_user_info(
@@ -570,6 +605,28 @@ async def test_an_unknown_repository_is_refused_without_a_part_of_its_user_info(
         "document_repo: the repository named is unknown to this server, or you cannot read it"
     )
     assert "made" not in str(refused.value.to_detail())
+    assert world.written == []
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "https://git.example/acme/nothing.git?name=value",
+        "https://git.example/acme/nothing.git#name=value",
+        "acme/nothing?name=value",
+    ],
+)
+async def test_an_unknown_repository_written_with_a_query_or_a_fragment_is_refused_unnamed(
+    world: _World, reads: list[bool], sent: str
+) -> None:
+    """Fails when the refusal names a reference that holds a `?` or a `#`: it reads the
+    words it reads for a reference it does not name."""
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_collection_document_rules_set(_set(document_repo=sent))
+    assert refused.value.message == (
+        "document_repo: the repository named is unknown to this server, or you cannot read it"
+    )
+    assert "value" not in str(refused.value.to_detail())
     assert world.written == []
 
 

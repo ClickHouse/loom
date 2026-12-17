@@ -29,7 +29,7 @@ from tests.unit import code_registry_fake
 T0 = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
 # The code registry's one repository, read by the real `shown_reference`.
 BILLING = code_registry_fake.entry(
-    "acme-billing", "acme/billing", "https://github.com/acme/billing.git"
+    "acme-billing", "acme/billing", "https://git.example/acme/billing.git"
 )
 BILLING_ID = code_registry_fake.repo_id(BILLING)
 
@@ -296,7 +296,7 @@ async def test_a_default_repository_named_again_by_another_name_is_written_and_n
         "docs",
         None,
         document_repo=BILLING_ID,
-        document_repo_ref="ci/made-up@github.com/acme",
+        document_repo_ref="ci/made-up@git.example/acme",
         updated_at=T0,
     )
     out = await rules.set(document_repo="acme/billing")

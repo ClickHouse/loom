@@ -421,15 +421,13 @@ def _anchor_view(row: Mapping[str, object]) -> AnchorView:
 Shown = Callable[[str, str, str], str]
 
 
-def declared_label(
-    org: str, index: SectionIndex | None, repo_id: str, shown: Shown | None = None
-) -> str:
+def declared_label(org: str, index: SectionIndex | None, repo_id: str, shown: Shown) -> str:
     """How a caller who cannot read `repo_id` is told of it: as the document names it (its
     `loom-repo:` value as written, its own `repo:<id>` tag, the namespace's default by the
-    name the registry holds for it that its administrator used, else as the default);
-    never the stored id of a repository the document does not name, nor a default
-    record's reference as stored. `shown`: a page's `shown_reference`, which asks once
-    for each distinct reference."""
+    name its administrator used for it when the registry holds that name for the
+    repository, else as the default); never the stored id of a repository the document
+    does not name, nor a default record's reference as stored. `shown`: a page's
+    `shown_reference`, which asks once for each distinct reference."""
     if index is None or repo_id not in index.repo_ids:
         return mark_notes.UNREADABLE_REPOSITORY
     if index.scope_via == "frontmatter" and index.scope_ref:
@@ -437,8 +435,7 @@ def declared_label(
     if index.scope_via == "tag":
         return f"repo:{repo_id}"
     if index.scope_via == "default":
-        name = (shown or shown_reference)(org, repo_id, index.scope_ref)
-        return name or mark_notes.DEFAULT_REPOSITORY
+        return shown(org, repo_id, index.scope_ref) or mark_notes.DEFAULT_REPOSITORY
     return mark_notes.UNREADABLE_REPOSITORY
 
 

@@ -350,8 +350,8 @@ async def _admit_policy(sent: str, *, actor: str) -> None:
 
 async def _repo_fields(org: str, ref: str) -> dict[str, str]:
     """The stored form of a `document_repo` value: the id of the repository it names and
-    the name of the registry it names it by (`repo_scope.shown_reference`), '' for a
-    value that resolves and is no such name."""
+    the name the value uses for it, when the code registry holds that name for the
+    repository (`repo_scope.shown_reference`), else ''."""
     if not ref.strip():
         return {"document_repo": "", "document_repo_ref": ""}
     repo = await readable_repo(org, ref)
@@ -521,11 +521,13 @@ async def stored_values(org: str, namespace: str) -> dict[str, Any]:
 
 async def served(row: RulesRow | None, namespace: str) -> DocumentRulesOut:
     """The rules as the caller is served them: the repository's name only to a caller
-    who reads it, and its reference as a name the registry holds for it."""
+    who reads it, and its reference as a name the registry holds for it, both over one
+    derivation of the registry."""
     if row is None:
         return DocumentRulesOut(namespace=namespace)
-    name = await _readable_name(row["org"], row["document_repo"])
-    return _served(row, namespace, name, _reference_of(row))
+    with derived_once():  # the name and the reference each ask the registry
+        name = await _readable_name(row["org"], row["document_repo"])
+        return _served(row, namespace, name, _reference_of(row))
 
 
 async def served_rows(org: str, namespaces: Sequence[str]) -> dict[str, DocumentRulesOut]:

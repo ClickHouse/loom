@@ -1335,8 +1335,12 @@ async def test_unknown_and_unreadable_default_repositories_answer_alike(world: _
     registry lacks: the same warnings and no automatic anchor in it."""
     text = "# Guide\n\n<!-- loom:covers src/billing.py -->\n\nCall `charge`.\n"
 
+    stored: list[dict[str, str]] = []
+
     async def answer() -> tuple[list[AnchorWarning], list[AnchorRow]]:
         plan = await _plan(_doc(text, namespace="docs"), reads=_reads())
+        assert plan.parse is not None
+        stored.append(json.loads(plan.parse["anchor_warnings"])[-1])
         return plan.outcome.warnings, _automatic_rows(plan)
 
     world.namespace_rules = NamespaceAnchorRules(
@@ -1346,8 +1350,14 @@ async def test_unknown_and_unreadable_default_repositories_answer_alike(world: _
     world.repos.pop(PRIVATE.repo_id)
     unknown = await answer()
     assert unknown == unreadable
-    # the warning of a default repository carries no reference
+    # the warning of a default repository carries no reference, answered or stored
     assert unknown[0] == [AnchorWarning("repository_unknown", "", detail="default")]
+    for held in stored:
+        assert (held["code"], held["detail"], held["declared"]) == (
+            "repository_unknown",
+            "default",
+            "",
+        )
 
 
 def test_a_stored_default_warning_is_read_without_its_reference_and_parsed_again_by_a_reader(

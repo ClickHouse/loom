@@ -164,11 +164,16 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
         ("ci:tok/en/more@git.example/acme/api", ""),
         ("https://proxy.example/https://ci:made-up@git.example/acme/api.git", ""),
         ("first.last@corp.example@git.example:acme/api.git", ""),
+        # a value with a query or a fragment names nothing, with a scheme or without one
+        ("https://git.example/acme/api.git?name=value", ""),
+        ("https://git.example/acme/api.git#name=value", ""),
+        ("acme/api?name=value", ""),
     ],
 )
 def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> None:
     """Named in a refusal, a reference keeps no credentials, also when it names no
     owner/name, when its user info holds an `@` or a raw `/`, behind a remote-helper
     prefix, and after a character that renders as nothing; one whose reduction holds an
-    `@`, in a part it shows or past them, is not named."""
+    `@`, in a part it shows or past them, is not named, nor is one that holds a `?` or
+    a `#`."""
     assert written_ref(ref) == shown

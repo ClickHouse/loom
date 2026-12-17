@@ -69,7 +69,7 @@ AUTHOR = "Ada Lovelace"
 SECRETS = ("verifyToken", "src/auth", LATEST[:12], ANCHORED[:12], AUTHOR)
 # The code registry's one repository: a namespace's default.
 PAYMENTS = code_registry_fake.entry(
-    "payments-svc", "acme/payments", "https://github.com/acme/payments.git"
+    "payments-svc", "acme/payments", "https://git.example/acme/payments.git"
 )
 PAYMENTS_ID = code_registry_fake.repo_id(PAYMENTS)
 
@@ -342,12 +342,19 @@ def _default(ref: str) -> SectionIndex:
     return _index((PAYMENTS_ID,), via="default", ref=ref)
 
 
-def test_declared_label_names_the_default_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
+def _label(org: str, index: SectionIndex | None, repo_id: str) -> str:
+    """`declared_label` over the module's `shown_reference`, as `served` asks it."""
+    return marks_read.declared_label(org, index, repo_id, marks_read.shown_reference)
+
+
+def test_declared_label_names_the_default_by_a_name_of_the_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     code_registry_fake.configure(monkeypatch, PAYMENTS)
-    label = marks_read.declared_label
+    label = _label
     assert label("acme", _default("payments-svc"), PAYMENTS_ID) == "payments-svc"
-    assert label("acme", _default("github.com/acme/payments"), PAYMENTS_ID) == (
-        "github.com/acme/payments"
+    assert label("acme", _default("git.example/acme/payments"), PAYMENTS_ID) == (
+        "git.example/acme/payments"
     )
     assert label("acme", _default(""), PAYMENTS_ID) == mark_notes.DEFAULT_REPOSITORY
     assert label("acme", _index(via="tag", ref=""), "r1") == "repo:r1"
@@ -361,11 +368,11 @@ def test_a_default_label_is_a_name_the_registry_holds_for_the_repository(
     a text that is no name of the registry, and a caller who cannot read the repository
     is shown the label."""
     code_registry_fake.configure(monkeypatch, PAYMENTS)
-    label = marks_read.declared_label
+    label = _label
     default = mark_notes.DEFAULT_REPOSITORY
-    for stored in ("ci/made-up@git.example/acme", "ci/tok/en", "github.com/acme/other"):
+    for stored in ("ci/made-up@git.example/acme", "ci/tok/en", "git.example/acme/other"):
         assert label("acme", _default(stored), PAYMENTS_ID) == default
-    assert label("acme", _default("made-up@github.com/acme/payments"), PAYMENTS_ID) == (
+    assert label("acme", _default("made-up@git.example/acme/payments"), PAYMENTS_ID) == (
         "acme/payments"
     )
     # in another org the registry holds no such repository
@@ -389,8 +396,11 @@ def test_a_default_label_is_a_name_the_registry_holds_for_the_repository(
 def test_a_page_asks_the_registry_once_for_each_distinct_default_reference(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when `served` scans the registry once a mark or a document."""
-    code_registry_fake.configure(monkeypatch, PAYMENTS)
+    """Fails when `served` scans the registry once a mark or a document, or derives it
+    more than once a page. Counted: the calls of `shown_reference`, and the derivations
+    of the registry, which are the reads of its entries outside a `derived_once` block
+    and the blocks that hold one."""
+    registry = code_registry_fake.configure(monkeypatch, PAYMENTS)
     asked: list[tuple[str, str]] = []
     shown = marks_read.shown_reference
 
@@ -419,10 +429,11 @@ def test_a_page_asks_the_registry_once_for_each_distinct_default_reference(
         ("payments-svc",),
     ] * 3
     assert sorted(asked) == [(PAYMENTS_ID, "acme/payments"), (PAYMENTS_ID, "payments-svc")]
+    assert registry.count == 1
 
 
 def test_declared_label_never_prints_a_stored_id() -> None:
-    label = functools.partial(marks_read.declared_label, "acme")
+    label = functools.partial(_label, "acme")
     unreadable = mark_notes.UNREADABLE_REPOSITORY
     assert label(None, "r1") == unreadable  # no record
     assert label(_index(("r2",)), "r1") == unreadable  # a repository the record does not name

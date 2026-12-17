@@ -380,8 +380,13 @@ def written_ref(ref: str) -> str:
     or to as much of it as it names, so no scheme, user info, port or `.git` is kept. ''
     when a part of the reduction holds an `@`, one past the three it shows included: the
     reader cuts a user info only where it knows its end, so the text before an `@` that
-    is left can be a part of one, and the refusal then names no reference."""
+    is left can be a part of one, and the refusal then names no reference. '' as well
+    for a value that holds a `?` or a `#`, with a scheme or without one: a query or a
+    fragment is no part of a repository's name, and the refusal names no reference that
+    holds one."""
     ref = ref.strip()
+    if "?" in ref or "#" in ref:
+        return ""
     if "://" not in ref and "@" not in ref:
         return ref
     parts = remote_parts(ref)
