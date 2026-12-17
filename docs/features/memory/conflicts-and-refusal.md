@@ -105,9 +105,8 @@ resolver then clears both rows' flags with no model call, on either row's turn, 
 judges or retires an event. A pinned row keeps its flags, so such a pair stays for a
 person. A replacement never flags an event as a restatement. A merge, a duplicate and a
 pinned peer's refusal still apply. A row tagged `event` or `observation` by its writer
-is judged as any other; only the
-distiller writes the event source trace, and a writer that sets it opts only its own row
-out, as `decision:proposed` does.
+is judged as any other; only the distiller writes the event source trace, and a writer
+that sets it opts only its own row out, as `decision:proposed` does.
 
 No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
 judges flagged and nearby pairs afterwards.

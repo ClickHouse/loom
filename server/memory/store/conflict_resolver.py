@@ -11,7 +11,7 @@ its content (`content_sha256`):
 - `RELEASED_MARK` (1970-01-01 00:00:03): the resolver released the pairs of an event
   distilled from a run, which it never judges; a pair it could not release (a pinned
   row's) stays for a person, and the row is not read again. A row the recheck read as an
-  event whose memory row is none is stamped so too, unjudged.
+  event whose memory row is not one, or is gone, is stamped so too, unjudged.
 - the epoch itself (00:00:00): a judgement an older build deferred and lost; owed.
 - any real time: a verdict an older build stamped; owed only while the row is
   `conflicted` (the re-check of flags this build did not raise).
@@ -19,7 +19,7 @@ its content (`content_sha256`):
 A build older than these marks reads only the epoch as its own pending mark
 (`toUnixTimestamp(...) = 0`), so none of them enters its sweep or its `pending` read.
 The previous build's recheck reads `RELEASED_MARK` as a verdict time (rolling-upgrades
-rule 405).
+rule 406).
 """
 
 from __future__ import annotations

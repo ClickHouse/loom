@@ -745,7 +745,7 @@ async def resolve_row(
         # for a person and the row is not read again.
         try:
             await _release_dead_flags(org, namespace, row, counts)
-            await _release(org, namespace, row, row.conflict_with, counts)
+            await _release_event_pairs(org, namespace, row, row.conflict_with, counts)
         except PreconditionFailedError:
             counts.skipped_changed += 1  # a key is busy: the row is read again
             return None
@@ -768,7 +768,7 @@ async def resolve_row(
             await _release_dead_flags(org, namespace, row, counts)
             events = await queue.event_flags(org, namespace, queue.key_identity(row))
             if events:
-                await _release(org, namespace, row, events, counts)
+                await _release_event_pairs(org, namespace, row, events, counts)
         except PreconditionFailedError:
             counts.skipped_changed += 1  # a key is busy: the row stays owed
             return None
@@ -845,16 +845,6 @@ async def _release_dead_flags(org: str, namespace: str, row: Any, counts: Counts
         await _audit(org, namespace, head, acted, "")
 
 
-async def _release(
-    org: str, namespace: str, row: Any, peer_ids: Sequence[Any], counts: Counts
-) -> None:
-    """`_release_event_pairs` to its end through a cancellation (the pass deadline, a
-    shutdown), as a verdict's pairs are acted on: a pair cut between its two writes would
-    stay half cleared, with no audit row."""
-    release = _release_event_pairs(org, namespace, row, peer_ids, counts)
-    await shielded.to_its_end(release, name="conflict_resolver.release")
-
-
 async def _release_event_pairs(
     org: str, namespace: str, row: Any, peer_ids: Sequence[Any], counts: Counts
 ) -> None:
@@ -864,39 +854,49 @@ async def _release_event_pairs(
     Pair by pair under both keys' locks, both rows read again there; a peer no longer live
     is left to `_release_dead_flags`, and a pinned row keeps its flags, as `_unlink` keeps
     them. The clears write one audit row, against the head the last was written under;
-    when a later pair stops or fails, the pairs done still get it."""
+    when a later pair stops or fails, the pairs done still get it. Each pair runs to its
+    end through a cancellation (the pass deadline, a shutdown), as a verdict's pairs do:
+    cut between its two writes it would stay half cleared, with no audit row. Between
+    pairs the release stops, and the event's next turn goes on."""
     sha = str(row.content_sha256 or "")
     acted: list[dict[str, Any]] = []
     written = row
+
+    async def release(peer: Any) -> bool:
+        """Clear one pair; False once `row` no longer holds or an erasure began."""
+        nonlocal written
+        peer_id = str(peer.memory_id)
+        async with _pair_locks(org, namespace, row, peer):
+            head = await _head(org, namespace, str(row.memory_id))
+            peer = await _head(org, namespace, peer_id)
+            if not (
+                _live(head)
+                and str(head.namespace) == namespace
+                and str(head.content_sha256 or "") == sha
+            ):
+                return False
+            if await queue.under_erasure(org):
+                return False
+            # A peer no longer live, or a pair rewritten with no event in it since its flag
+            # was read (the pair is judged), is left.
+            event = memory_stage.is_distilled_event
+            if (
+                _live(peer)
+                and (event(head.source_trace) or event(peer.source_trace))
+                and await _clear(org, head, peer)
+            ):
+                written = head
+                counts.cleared += 1
+                acted.append({"peer_id": peer_id, "action": cr.CLEAR, "reason": "disputes_nothing"})
+        return True
+
     try:
         for peer_id in [str(x) for x in peer_ids]:
             peer = await _head(org, namespace, peer_id)
             if not _live(peer):
                 continue
-            async with _pair_locks(org, namespace, row, peer):
-                head = await _head(org, namespace, str(row.memory_id))
-                peer = await _head(org, namespace, peer_id)
-                if not (
-                    _live(head)
-                    and str(head.namespace) == namespace
-                    and str(head.content_sha256 or "") == sha
-                ):
-                    break
-                if await queue.under_erasure(org):
-                    break
-                if not _live(peer):
-                    continue
-                if not (
-                    memory_stage.is_distilled_event(head.source_trace)
-                    or memory_stage.is_distilled_event(peer.source_trace)
-                ):
-                    continue  # rewritten since its flag was read: the pair is judged
-                if await _clear(org, head, peer):
-                    written = head
-                    counts.cleared += 1
-                    acted.append(
-                        {"peer_id": peer_id, "action": cr.CLEAR, "reason": "disputes_nothing"}
-                    )
+            if not await shielded.to_its_end(release(peer), name="conflict_resolver.release"):
+                break
     except BaseException:
         # The pairs done still get their audit row, and the error raised is the one that
         # stopped them, not one from the audit.

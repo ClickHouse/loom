@@ -1561,6 +1561,35 @@ async def test_a_cancellation_while_acting_lets_the_act_and_its_audit_finish(
     assert row_env.stamped == [], "cut short before its stamp: judged again next pass"
 
 
+async def test_a_cancellation_while_releasing_lets_the_pair_and_its_audit_finish(
+    row_env: NS, monkeypatch
+) -> None:
+    # Cancelled inside the first pair's clear: that pair ends, with its audit row; the next
+    # pair is not started and the event is not stamped, so its next turn goes on.
+    row_env.mem.source_trace = _EVENT_TRACE
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2", "m3"]
+    row_env.heads["m3"] = _mem("m3", session_id="s3", status="conflicted", conflict_with=["m1"])
+    clearing = asyncio.Event()
+
+    async def slow_clear(org: str, row: Any, peer: Any) -> bool:
+        clearing.set()
+        await asyncio.sleep(0.05)
+        row_env.acted.append((cr.CLEAR, row.memory_id, peer.memory_id))
+        return True
+
+    monkeypatch.setattr(resolver, "_clear", slow_clear)
+    task = asyncio.ensure_future(
+        resolver.resolve_row(_q(), policy="newest_wins", counts=resolver.Counts())
+    )
+    await clearing.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    assert row_env.audits == [[{"peer_id": "m2", "action": cr.CLEAR, "reason": "disputes_nothing"}]]
+    assert row_env.stamped == []
+
+
 async def test_the_recheck_clears_a_false_flag_and_judges_the_flagged_peer(row_env: NS) -> None:
     row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
     row_env.answer = _answer(_entry("p1", "unrelated", 0.98))
