@@ -384,8 +384,8 @@ async def check_mode_steps() -> None:
         ) from None
     if pending:
         raise ModeStepsOpen(
-            f"refusing: the first Postgres-mode boot has not finished its one-time step "
-            f"{pending[0]}; start a server and run this again once it serves"
+            f"refusing: the Postgres-mode step {pending[0]} has not passed; run this build's "
+            "`loom migrate`, or start a server and wait until it serves, then run this again"
         )
 
 
@@ -397,7 +397,7 @@ async def _open_mode_steps() -> list[str]:
     from server.knowledge.app import threads_boot
     from server.knowledge.store import pg_threads
 
-    pending = await mode_steps.open_steps(list(boot.MODE_STEPS)) if boot.MODE_STEPS else []
+    pending = await mode_steps.open_steps(list(boot.MODE_STEPS))
     if not await pg_threads.copy_ended():
         pending.append(threads_boot.STEP)
     return pending
@@ -588,8 +588,10 @@ def run_postgres_copies(*, one_time_steps: bool) -> int:
 
 
 def _threads_progress(copied: Copied) -> None:
+    from server.knowledge.app.threads_boot import PAGE_ROWS
+
     # A long history copies for minutes: a line per million rows shows it moving.
-    if copied.pages % 200 == 0:
+    if copied.pages % (1_000_000 // PAGE_ROWS) == 0:
         print(f"  · Postgres: {copied.rows} conversation thread row(s) copied so far", flush=True)
 
 

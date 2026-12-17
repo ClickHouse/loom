@@ -404,8 +404,8 @@ def _steps_open(
     from server.knowledge.store import pg_threads
 
     async def open_steps(steps: list[str]) -> list[str]:
-        assert steps == [STEP]
-        return pending
+        assert steps == list(boot.MODE_STEPS)
+        return list(pending)
 
     async def copy_ended() -> bool:
         return threads_copied
@@ -432,8 +432,10 @@ async def test_a_cli_saga_waits_for_the_thread_copy(monkeypatch: pytest.MonkeyPa
     from server.knowledge.app import threads_boot
 
     _steps_open(monkeypatch, [], threads_copied=False)
-    with pytest.raises(_ch.ModeStepsOpen, match=threads_boot.STEP):
+    with pytest.raises(_ch.ModeStepsOpen, match=threads_boot.STEP) as refused:
         await _ch.check_mode_steps()
+    # Past a boot's bound only `loom migrate` copies them.
+    assert "`loom migrate`" in str(refused.value)
     monkeypatch.setattr(boot, "MODE_STEPS", {})
     with pytest.raises(_ch.ModeStepsOpen, match=threads_boot.STEP):
         await _ch.check_mode_steps()
