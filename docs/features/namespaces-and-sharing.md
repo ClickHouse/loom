@@ -188,23 +188,25 @@ the [tokens and grants guide](../guides/tokens-and-grants.md).
 A memory stays in the namespace it was written in. These are the ways to put it, or a
 document, in front of more agents:
 
-| To                                       | In the dashboard                                                    | Operation                                        | Reviewed                                                                                                                                                          |
-| ---------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Share a memory in this namespace         | the memory drawer's **Share with every agent here**                 | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                              |
-| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                       | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace other than you accepts or rejects it in the Review queue's **Proposals**; search and recall serve it once it is accepted. |
-| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                    | `memory.copy_to` (writer there)                  | No. The copy is live there at once.                                                                                                                               |
-| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page           | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                      |
-| Share documents                          | a collection's **Share** in the [Library](dashboard.md#the-library) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                         |
+| To                                       | In the dashboard                                                    | Operation                                        | Reviewed                                                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Share a memory in this namespace         | the memory drawer's **Share with every agent here**                 | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
+| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                       | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
+| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                    | `memory.copy_to` (writer there)                  | No. The copy is live there at once.                                                                                                                                                             |
+| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page           | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
+| Share documents                          | a collection's **Share** in the [Library](dashboard.md#the-library) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
 
 **Propose to namespace…** lists the memory namespaces you can write, other than the
 memory's own: a repository and a collection take no proposals. The proposal keeps the key
-and the value, with the type, tags, entities, confidence, sensitivity, source and validity
-of the row the drawer shows. It is the namespace's (agent, user and session `-`) and is
-declared `imported`, as a copy is, and it names no source memory. A key the namespace
-already holds as an accepted memory refuses it (409 `KEY_HOLDS_FACT`), as does a key that
-holds another proposal there, waiting or rejected. The message that says it waits has
-**Open proposals**, which switches to that namespace and opens its **Proposals**
-([proposals](memory/writing.md#proposals), [the Review queue](dashboard.md#the-review-queue)).
+and the value, with the type, tags, entities, confidence, sensitivity and validity of the
+row the drawer shows. It records no source: the row's conversation or document belongs to
+its own namespace, and the review of the other one could not read it. The proposal is the
+namespace's (agent, user and session `-`), is declared `imported`, as a copy is, and names
+no source memory. A key the namespace already holds as an accepted memory refuses it (409
+`KEY_HOLDS_FACT`), as does a key whose namespace-wide row there is a proposal, a rejected
+one or a retired one. The message that says it waits has **Open proposals**, which
+switches to that namespace and opens its **Proposals** ([the Review
+queue](dashboard.md#the-review-queue)).
 
 ## Sharing facts across agents and namespaces
 

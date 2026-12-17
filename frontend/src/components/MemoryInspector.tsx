@@ -2804,8 +2804,7 @@ export function MemoryInspector({
           <CopyToNamespaceDialog open={copyOpen} onOpenChange={setCopyOpen} source={identity} memoryKey={memoryKey} />
           {proposing && (
             <ProposeToNamespaceDialog
-              open
-              onOpenChange={(v) => !v && setProposing(null)}
+              onClose={() => setProposing(null)}
               source={proposing.source}
               memoryKey={proposing.key}
               row={proposing.row}

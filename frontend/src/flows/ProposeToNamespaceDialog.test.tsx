@@ -57,11 +57,9 @@ const ROW: MemoryDetail = {
   tags: ["infra"],
 };
 
-function open(onOpenChange = vi.fn()) {
-  render(
-    <ProposeToNamespaceDialog open onOpenChange={onOpenChange} source={source} memoryKey="deploy/freeze" row={ROW} />,
-  );
-  return onOpenChange;
+function open(onClose = vi.fn()) {
+  render(<ProposeToNamespaceDialog onClose={onClose} source={source} memoryKey="deploy/freeze" row={ROW} />);
+  return onClose;
 }
 
 async function pick(namespace: string) {
@@ -105,21 +103,21 @@ describe("ProposeToNamespaceDialog", () => {
     open();
     const dialog = screen.getByRole("dialog", { name: "Propose to namespace" });
     expect(dialog).toHaveTextContent(
-      "An administrator of that namespace other than you accepts or rejects it in its Review queue; until it is accepted, no agent there recalls it.",
+      "An administrator of that namespace accepts or rejects it in its Review queue; until it is accepted, no agent there recalls it.",
     );
     expect(screen.getByRole("button", { name: "Propose memory" })).toBeDisabled();
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
   it("proposes the memory and says it waits, with a way to that namespace's proposals", async () => {
-    const onOpenChange = open();
+    const onClose = open();
     await pick("ops");
     await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
     await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", "ops", "deploy/freeze", ROW));
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onClose).toHaveBeenCalled();
     const [said, kind, opts] = vi.mocked(toast).mock.calls[0];
     expect([said, kind, opts?.action?.label]).toEqual([
-      "Proposed to ops: it waits for an administrator of ops other than you to accept it, and is not recalled until then.",
+      "Proposed to ops: it waits for an administrator of ops to accept it, and is not recalled until then.",
       "ok",
       "Open proposals",
     ]);
@@ -147,13 +145,13 @@ describe("ProposeToNamespaceDialog", () => {
 
   it("says a proposal committed while only the lists lag, with the same way to it", async () => {
     vi.mocked(proposeMemoryTo).mockRejectedValueOnce(new ApiError({ status: 503, code: "PUBLICATION_PENDING" }));
-    const onOpenChange = open();
+    const onClose = open();
     await pick("ops");
     await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
-    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
     const [said, kind, , opts] = vi.mocked(toastWithId).mock.calls[0];
     expect([said, kind, opts?.action?.label]).toEqual([
-      "Proposed to ops: it waits for an administrator of ops other than you to accept it, and is not recalled until then.",
+      "Proposed to ops: it waits for an administrator of ops to accept it, and is not recalled until then.",
       "info",
       "Open proposals",
     ]);
@@ -163,19 +161,19 @@ describe("ProposeToNamespaceDialog", () => {
   it.each([
     [
       new ApiError({ status: 409, code: "KEY_HOLDS_FACT", message: "already holds an accepted fact" }),
-      "ops already holds an accepted memory under deploy/freeze, and a proposal cannot replace it.",
+      "ops already holds an accepted memory under deploy/freeze, and a proposal cannot replace it. Edit that memory in ops instead.",
     ],
     [
       new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "if_match_sha256 does not match" }),
-      "ops already holds a proposal under deploy/freeze, waiting or rejected.",
+      "ops already holds a memory under deploy/freeze that is not live: a proposal, a rejected one or a retired one. Open deploy/freeze in ops to see which.",
     ],
   ])("words a refusal of the key in the dialog (%s)", async (refusal, line) => {
     vi.mocked(proposeMemoryTo).mockRejectedValueOnce(refusal);
-    const onOpenChange = open();
+    const onClose = open();
     await pick("ops");
     await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(line);
-    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
   });
 });

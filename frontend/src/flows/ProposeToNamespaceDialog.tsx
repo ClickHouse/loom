@@ -13,8 +13,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert } from "../components/ui";
 
 interface Props {
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
+  onClose: () => void;
   /** Where the memory is read: its org and namespace. */
   source: Identity;
   memoryKey: string;
@@ -44,9 +43,9 @@ export function proposalTargets(
 }
 
 const waits = (namespace: string) =>
-  `Proposed to ${namespace}: it waits for an administrator of ${namespace} other than you to accept it, and is not recalled until then.`;
+  `Proposed to ${namespace}: it waits for an administrator of ${namespace} to accept it, and is not recalled until then.`;
 
-/** The proposal's review, in its namespace: the page switches to it, as the picker would. */
+/** The proposal's review, in its namespace, which the page switches to for the visit. */
 function openProposals(namespace: string, key: string): ToastAction {
   return {
     label: "Open proposals",
@@ -58,31 +57,24 @@ function openProposals(namespace: string, key: string): ToastAction {
   };
 }
 
-/** A refusal of the key in the dialog's words, since the server's words name request fields. */
+/** A refusal of the key in the dialog's words, since the server's words name request fields.
+ *  `PRECONDITION_FAILED` answers the `absent` the proposal sends: the key's namespace-wide row
+ *  there is not deleted, and the accepted ones answered `KEY_HOLDS_FACT` first. */
 function refusalLine(e: unknown, namespace: string, key: string): string {
   if (e instanceof ApiError && e.code === "KEY_HOLDS_FACT")
-    return `${namespace} already holds an accepted memory under ${key}, and a proposal cannot replace it.`;
+    return `${namespace} already holds an accepted memory under ${key}, and a proposal cannot replace it. Edit that memory in ${namespace} instead.`;
   if (e instanceof ApiError && e.code === "PRECONDITION_FAILED")
-    return `${namespace} already holds a proposal under ${key}, waiting or rejected.`;
+    return `${namespace} already holds a memory under ${key} that is not live: a proposal, a rejected one or a retired one. Open ${key} in ${namespace} to see which.`;
   return humanizeError(e);
 }
 
-export function ProposeToNamespaceDialog({ open, onOpenChange, source, memoryKey, row }: Props) {
+export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row }: Props) {
   const whoami = useStore((s) => s.whoami);
   const { rows, loading } = useNamespaceRoleRead(source.namespace);
   const targets = rows ? proposalTargets(rows, whoami, source.namespace) : [];
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const close = (v: boolean) => {
-    if (!v) {
-      setTarget("");
-      setError(null);
-      setBusy(false);
-    }
-    onOpenChange(v);
-  };
 
   const onSubmit = async () => {
     if (target === "" || busy) return;
@@ -102,11 +94,16 @@ export function ProposeToNamespaceDialog({ open, onOpenChange, source, memoryKey
       }
       toastCommitted(e, waits(target), { action: openProposals(target, memoryKey) });
     }
-    close(false);
+    onClose();
   };
 
   return (
-    <Modal open={open} onOpenChange={close} title="Propose to namespace" className="w-full max-w-[520px]">
+    <Modal
+      open
+      onOpenChange={(v) => !v && !busy && onClose()}
+      title="Propose to namespace"
+      className="w-full max-w-[520px]"
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -117,8 +114,8 @@ export function ProposeToNamespaceDialog({ open, onOpenChange, source, memoryKey
           <p className="text-sm text-text-muted leading-relaxed">
             Proposes <span className="font-mono text-text">{memoryKey}</span> from{" "}
             <span className="font-mono text-text">{source.namespace}</span> to another namespace, under the same key. An
-            administrator of that namespace other than you accepts or rejects it in its Review queue; until it is
-            accepted, no agent there recalls it. The original stays where it is.
+            administrator of that namespace accepts or rejects it in its Review queue; until it is accepted, no agent
+            there recalls it. The original stays where it is.
           </p>
           <Select
             id="propose-target-namespace"
@@ -145,7 +142,7 @@ export function ProposeToNamespaceDialog({ open, onOpenChange, source, memoryKey
           {error && <Alert role="alert" state="danger" text={error} />}
         </div>
         <ModalFooter>
-          <Button type="secondary" htmlType="button" onClick={() => close(false)}>
+          <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
           <Button type="primary" htmlType="submit" disabled={target === "" || busy} loading={busy}>

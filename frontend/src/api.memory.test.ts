@@ -387,6 +387,7 @@ describe("proposeMemoryTo", () => {
     tags: ["infra"],
     entities: ["deploy"],
     source_trace: "conversation:t1",
+    source_resource_id: "doc-1",
     source_class: "extracted",
     sensitivity: "medium",
     valid_at: "2026-09-01T00:00:00Z",
@@ -396,7 +397,8 @@ describe("proposeMemoryTo", () => {
   };
 
   // Fails when the proposal is written live, under the source row's writer, over another
-  // proposal of the key, or without the fields the row carries.
+  // proposal of the key, without the fields the row carries, or with a source the other
+  // namespace's review cannot read.
   it("writes the row as a namespace-wide proposal in the other namespace, under the same key", async () => {
     vi.stubGlobal("localStorage", {
       getItem: vi.fn(() => null),
@@ -427,7 +429,6 @@ describe("proposeMemoryTo", () => {
       entities: ["deploy"],
       confidence: 0.8,
       sensitivity: "medium",
-      source_trace: "conversation:t1",
       source_class: "imported",
       valid_at: "2026-09-01T00:00:00Z",
       proposed: true,
