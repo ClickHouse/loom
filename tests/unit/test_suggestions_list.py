@@ -210,6 +210,18 @@ async def page(**kw: Any) -> MemorySuggestionsOutput:
     )
 
 
+async def test_the_count_and_the_page_keep_their_own_budgets(world: World) -> None:
+    from server.observability.budgets import declared_budget_ms
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["memory.suggestions"]
+    await page(count_only=True)
+    assert declared_budget_ms(op.name, op.budget_p99_ms) == 100
+    await page()
+    assert budget_shape_var.get() == "page"
+    assert declared_budget_ms(op.name, op.budget_p99_ms) == 300
+
+
 async def test_unreadable_end_counts_hidden(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     mine = head("m-1", "auth/login", user_id="ana")
     theirs = head("m-2", "auth/tokens", user_id="bo")

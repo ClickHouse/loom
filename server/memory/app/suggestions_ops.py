@@ -8,6 +8,5 @@ from server.observability.budget_shape import note_budget_shape
 
 
 async def handle_memory_suggestions(input: MemorySuggestionsInput) -> MemorySuggestionsOutput:
-    if input.count_only:
-        note_budget_shape("count_only")
+    note_budget_shape("count_only" if input.count_only else "page")
     return await link_suggestions.list_page(input.org, input.namespace, input)

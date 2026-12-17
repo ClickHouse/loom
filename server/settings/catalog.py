@@ -8141,9 +8141,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # each identity-scoped point-lookups.
     "memory.stack": 200,
     "memory.statuses": 80,
-    # One FINAL read of at most 500 pending suggestions, their count beside the two reads
-    # of their ends by id, then the kind suggestions an evidence link needs.
-    "memory.suggestions": 300,
+    # The count of pending suggestions alone. A page also reads the linked rows.
+    "memory.suggestions": 100,
     "memory.sweep_expired": 2000,
     "memory.timeline": 120,
     "memory.touch": 40,
@@ -8722,8 +8721,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
-    # "count_only": the count of the pending suggestions alone, with no end read.
-    "memory.suggestions": {"count_only": 100},
+    # A page scans up to 500 suggestions, reads their ends by id and fetches the kind
+    # suggestions an evidence link needs. A count reads only the total.
+    "memory.suggestions": {"count_only": 100, "page": 300},
     "memory.restore": {"undo": 130, "webhook": 130},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},
