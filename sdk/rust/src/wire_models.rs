@@ -1468,6 +1468,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("memory.set_aside", true, false, &["namespace", "org"], &[]),
     ("memory.demonstrate", true, true, &["namespace", "org"], &[]),
     ("audit.list", true, true, &["org"], &[]),
     ("namespace.register", true, false, &["org"], &["namespace"]),
@@ -71789,6 +71790,144 @@ impl SearchTraceLogInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SetAsideRow {
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemorySetAsideOutput {
+    pub memory_key: String,
+    pub rows: Vec<SetAsideRow>,
+    pub kind_state: KindState,
+    #[serde(default = "default_memory_set_aside_output_notes_settled")]
+    pub notes_settled: Vec<SettledNote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetAsideInputReason {
+    #[serde(rename = "priority")]
+    Priority,
+    #[serde(rename = "constraint")]
+    Constraint,
+    #[serde(rename = "scope")]
+    Scope,
+    #[serde(rename = "premise")]
+    Premise,
+    #[serde(rename = "other")]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemorySetAsideInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub agent: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    pub memory_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reason: Option<Option<MemorySetAsideInputReason>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub restore: Option<bool>,
+}
+impl MemorySetAsideInput {
+    pub fn new(agent: impl Into<String>, memory_key: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: agent.into(),
+            user_id: None,
+            session_id: None,
+            memory_key: memory_key.into(),
+            reason: None,
+            note: None,
+            restore: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn reason(mut self, reason: MemorySetAsideInputReason) -> Self {
+        self.reason = Some(Some(reason));
+        self
+    }
+    pub fn reason_null(mut self) -> Self {
+        self.reason = Some(None);
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub fn restore(mut self, restore: bool) -> Self {
+        self.restore = Some(restore);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemorySetAsideOutput>, crate::CallFailure> {
+        client.call("memory.set_aside", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RefusedFact {
     pub memory_key: String,
     pub verdict: String,
@@ -112025,6 +112164,9 @@ fn default_search_trace_log_row_operation() -> String {
 }
 fn default_search_trace_log_output_empty_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_set_aside_output_notes_settled() -> Vec<SettledNote> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_set_from_messages_output_written() -> Vec<BulkSetResult> {
     serde_json::from_str("[]").expect("schema default")

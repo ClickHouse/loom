@@ -369,6 +369,32 @@ async def test_a_round_sends_every_orgs_rows_in_one_insert_under_the_claims_leas
     assert (result.claimed, result.sent, result.refused, result.left) == (3, 3, 0, 0)
 
 
+async def test_a_claim_is_leased_for_the_lease_setting(
+    monkeypatch: pytest.MonkeyPatch, walk: task_event_send._Walk
+) -> None:
+    """Fails when a round's claim is not leased for `task_event_send_lease_seconds`."""
+    outbox = _Outbox({1: ORG}).install(monkeypatch)
+    leases: list[float] = []
+
+    async def claim(refused: list[str], *, limit: int, lease_s: float, after: int) -> Any:
+        leases.append(lease_s)
+        return await outbox.claim(refused, limit=limit, lease_s=lease_s, after=after)
+
+    monkeypatch.setattr(pg_task_outbox, "claim", claim)
+    monkeypatch.setattr(task_event_send.settings, "task_event_send_lease_seconds", 45)
+    _refusing(monkeypatch, [])
+    await task_event_send.send_once(task_event_send.SendResult(), ch=_CH())
+    assert leases and set(leases) == {45.0}
+
+
+def test_the_sender_runs_at_its_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the worker's row does not read `task_event_send_interval_seconds`."""
+    from server.workers.registry import worker_spec
+
+    monkeypatch.setattr(task_event_send.settings, "task_event_send_interval_seconds", 7)
+    assert worker_spec("task_event_send").interval_seconds == 7
+
+
 async def test_a_round_leaves_the_rows_of_an_org_suspended_since_its_claim(
     monkeypatch: pytest.MonkeyPatch, walk: task_event_send._Walk
 ) -> None:
