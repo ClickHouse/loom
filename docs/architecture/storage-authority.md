@@ -1580,9 +1580,9 @@ confirm is sent and no marker is written.
   `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS` (1000) it clears them with a marker each, in the same
   transaction. A send with nothing sent asks no confirm. A search document's marker keeps
   its revision's staged vectors: the clear that empties the delivery and the retention sweep
-  leave them, each finding the marker by `seq` (`084_memory_unconfirmed_documents.sql`), and
+  leave them, each finding the marker by `seq` (`085_memory_unconfirmed_documents.sql`), and
   the marker's deletion takes them in its statement, through the journal row its `seq` and
-  `committed_at` name (`085_memory_unconfirmed_committed_at.sql`).
+  `committed_at` name (`086_memory_unconfirmed_committed_at.sql`).
 - **Every other clear** (an admission's help, a reconcile, a copy's document settle)
   inserts a marker per cleared delivery and searched table in its own transaction. A search
   document's marker names the model it was built with; one ClickHouse already held was read
