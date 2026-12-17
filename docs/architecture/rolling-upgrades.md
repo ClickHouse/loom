@@ -7572,7 +7572,38 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_namespace_release_bot_registry.py` checks N's side; the
      mixed-version gate does not check this rule.
 
-390. **The rationale of `code.review_brief` reads no row for a narrowed request** (no
+390. **Words kept out after speaker erasures** (no migration): N serves
+     `erasure.suppressions_list` and `erasure.suppressions_remove`; N-1 answers both as an
+     unknown operation, which the SDKs, the CLI and the dashboard show in the server's
+     words. A removal writes the entry's next version with `state` `removed`, a value the
+     column already holds; N-1's suppressor and gate read only `state = 'active'` entries
+     under `FINAL`, so an entry N removed lets the person's turns back in on both builds,
+     and N-1's release of a hold still reads the entry in any state. Nothing new is
+     stored, so a rollback needs no step: entries N removed stay removed.
+     `tests/unit/test_erasure_suppressions.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+391. **A session's kept agent, reading-rule mark and claimed-run check are kept per
+     caller on N** (`POST /mcp`, `DELETE /mcp`; no migration, no stored form): N keeps
+     the agent a session's client name gave it, whether the reading rule of
+     `loom_search` was sent and the positive check of a run `X-Loom-Run-Id` claims for
+     the caller and the session id together. The caller is the token's org claim and
+     subject, and one caller for every request with no verified token. A client that
+     sends one token on every request of a session writes as the same agent on both
+     builds. One that sends `initialize` with no token, or under a token of another org
+     or subject than its calls, under a session id it chose itself writes on N as the
+     default agent unless a call names `agent`, and on N-1 as the agent its `initialize`
+     named, on the process that served it; under an id the server assigned it writes on
+     N as the agent the id names. On N a client that searches under the tokens of two
+     callers with one session id is sent the reading rule once for each, and a
+     `DELETE /mcp` drops the caller's reading-rule mark with its kept agent, so the
+     caller's next search under that id is sent the rule again. A process answers by
+     its own build and from what it kept itself. A rollback leaves nothing behind.
+     `tests/unit/test_mcp_session_state_by_caller.py` and
+     `tests/unit/test_mcp_claimed_run.py` check N's answers. The mixed-version gate
+     does not check this rule.
+
+392. **The rationale of `code.review_brief` reads no row for a narrowed request** (no
      migration, no stored form): on N `code.review_brief` reads no decision or constraint
      row for a request narrowed to one user or session and answers
      `rationale.verdict: unknown` with the cause `read_scope_narrowed` where the read is

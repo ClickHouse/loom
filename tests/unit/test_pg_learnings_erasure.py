@@ -356,7 +356,7 @@ def test_a_users_residue_counts_their_supporters_and_the_orphan_drafts(
         {"namespace": "a", "candidate_id": UUID(int=i), "source_resource_id": f"report:r{i}"}
         for i in range(3)
     ]
-    conn = _Conn({steps_pg._REPORT_DRAFTS: [drafts]})
+    conn = _Conn({steps_pg._REPORT_DRAFTS: [drafts], steps_pg._PERSON_PAGE: []})
     _run(monkeypatch, conn, {("a", "r0")})
     monkeypatch.setattr(pg, "enabled", lambda: True)
     out = asyncio.run(steps_pg.pg_residue("o", "user_id", "u1"))

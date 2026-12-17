@@ -409,7 +409,7 @@ for (const width of [1400, 375]) {
       await open(page, "/admin/users");
       await expect(page.getByRole("heading", { name: "Couldn't load users" })).toBeVisible();
       await expect(page.getByText("request id req-e2e-1")).toBeVisible();
-      await expect(page.getByText("No accounts yet")).toHaveCount(0);
+      await expect(page.getByText("No accounts to show")).toHaveCount(0);
       expect(await violations(page)).toEqual([]);
       fail = false;
       await page.getByRole("button", { name: "Retry" }).click();

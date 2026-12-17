@@ -28,6 +28,7 @@ from server.memory.app.search.telemetry import credit_merged_hits
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain import code_change
 from server.memory.domain.search_types import SearchHit
+from server.transport.mcp_runs import caller_session
 from tests.unit.checked_repo_search_fakes import install_repo_search
 from tests.unit.memory_search_fakes import install_search_fakes
 
@@ -800,7 +801,9 @@ async def test_a_decision_answer_first_withholds_leaves_the_mcp_text(monkeypatch
     out = _output([_hit("home_fact", 0.8, "me"), _hit("decision:evict", 0.5, TRUNK, "decision")])
     payload = await _assemble(monkeypatch, out)
     assert payload["withheld"]["memory"] == 1
-    text = mcp_tools.search_answer(payload, {"query": BASE.query}, "me", "s1")["content"][0]["text"]
+    text = mcp_tools.search_answer(
+        payload, {"query": BASE.query}, "me", caller_session(None, "s1")
+    )["content"][0]["text"]
     assert "[home_fact]" in text and "decision:evict" not in text
 
 
@@ -882,7 +885,9 @@ async def test_a_later_page_says_a_hits_code_changed_on_its_plain_line(monkeypat
     parked = await handle_memory_search(BASE.model_copy(update={"page": handle}))
     assert parked.reader_block == ""
     payload = await _assemble(monkeypatch, parked, page=handle)
-    answer = mcp_tools.search_answer(payload, {"query": BASE.query, "page": handle}, "me", "s1")
+    answer = mcp_tools.search_answer(
+        payload, {"query": BASE.query, "page": handle}, "me", caller_session(None, "s1")
+    )
     assert (
         "  - [evict_rule] (ns=me) (code_state=changed)"
         " (its code changed since it was written: check before relying on it)"

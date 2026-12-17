@@ -267,6 +267,9 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "knowledge.document.rewritten":
       return "Document rewritten by a speaker erasure";
+    case "erasure.suppressions_remove":
+      // `removed: false`: the entry was already removed, and the call changed nothing.
+      return subject["removed"] === false ? "Words-kept-out entry already removed" : "Words-kept-out entry removed";
     case "erasure.speaker_preview": {
       // The subject holds the namespaces and counts, never an identifier.
       const n = Number(s("documents"));

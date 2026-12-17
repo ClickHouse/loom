@@ -45,15 +45,18 @@ async def meeting(
     participants: Sequence[Participant] = (),
     *,
     at: datetime = START,
+    meeting_id: str = "",
+    modified: datetime | None = None,
 ) -> str:
     """Write a Zoom transcript of `lines` (speaker, words), one every 12 seconds, as a
     recording source's sync pass writes it, with the participants its store listed; its
-    address. Speakers take turns, so line n is turn n + 1."""
-    meeting_id = uuid.uuid4().hex[:10]
+    address. Speakers take turns, so line n is turn n + 1. `meeting_id` syncs that meeting
+    again (the last part of its address), changed at `modified`."""
+    meeting_id = meeting_id or uuid.uuid4().hex[:10]
     f = {
         "id": f"rec-{meeting_id}",
         "name": title,
-        "modifiedTime": at.isoformat().replace("+00:00", "Z"),
+        "modifiedTime": (modified or at).isoformat().replace("+00:00", "Z"),
         "uri": f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings",
         "meeting_id": meeting_id,
     }

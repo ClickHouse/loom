@@ -8,7 +8,7 @@ name and never searches one under `["*"]`, as `handle_erasure_export` does.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from server.auth import authz, sharing
@@ -50,14 +50,33 @@ async def saga_visible(auth: AuthInfo, org: str, namespaces: Sequence[str] | Non
     ordinary namespace, which would serve a scope that also names a hidden one."""
     if namespaces is None:
         return authz.org_wide_admin(auth, org)
-    if not authz.org_wide_admin(auth, org):
-        for ns in namespaces:
-            if await authz.row_in_scope(org, ns, Role.ADMIN):
-                break
-        else:
-            return False
-    view = await org_wide_view(auth, org)
-    return view is not None and all(admits_org_wide(ns, view) for ns in namespaces)
+    scope = tuple(namespaces)
+    return scope in await visible_scopes(auth, org, [scope])
 
 
-__all__ = ["OrgWideView", "admits_org_wide", "org_wide_view", "saga_visible"]
+async def visible_scopes(
+    auth: AuthInfo, org: str, scopes: Collection[tuple[str, ...]]
+) -> set[tuple[str, ...]]:
+    """The scopes of `scopes` whose sagas the caller may read by `saga_visible`'s rule,
+    decided together for a page of sagas: at most one `row_in_scope` per namespace, each
+    scope stopping at the first namespace it administers, and one view read, none when no
+    scope passed the admin test."""
+    org_wide = authz.org_wide_admin(auth, org)
+    admin_of: dict[str, bool] = {}
+
+    async def administers(scope: tuple[str, ...]) -> bool:
+        for ns in scope:
+            if ns not in admin_of:
+                admin_of[ns] = await authz.row_in_scope(org, ns, Role.ADMIN)
+            if admin_of[ns]:
+                return True
+        return False
+
+    admitted = [s for s in scopes if org_wide or await administers(s)]
+    view = await org_wide_view(auth, org) if admitted else None
+    if view is None:
+        return set()
+    return {s for s in admitted if all(admits_org_wide(ns, view) for ns in s)}
+
+
+__all__ = ["OrgWideView", "admits_org_wide", "org_wide_view", "saga_visible", "visible_scopes"]

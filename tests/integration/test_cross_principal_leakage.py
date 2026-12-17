@@ -543,6 +543,8 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "from_memory_key": seed.keys[0],
         "to_memory_key": seed.keys[1],
         "erasure_id": seed.erasure_id or str(uuid.uuid4()),
+        # A words-kept-out entry's id: `sx_` and 12 hex characters.
+        "entry_id": "sx_" + "0" * 12,
         "file": "canary.py",
         "path": "canary.py",
         # A commit is 40 lower-case hex characters.
@@ -13452,3 +13454,81 @@ def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
             got = _post(control_plane_url, tok, op, {"org": org, **sent})
             assert r not in got.text, (op, got.text[:500])
     assert sees(vera) == (True, True)
+
+
+def test_words_kept_out_answer_only_the_admins_of_their_namespace(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A words-kept-out entry names its erasure and reference to an admin of its namespace
+    (the positive control). A viewer of that namespace and an admin of another are refused
+    its list and its removal; the other admin's own list holds none of it, and removing
+    its id there is not found. No refusal names the entry or its reference, and the entry
+    stays active."""
+    from server.erasure.app.speaker_entries import entry_id_of
+    from server.erasure.store import speaker_suppressions
+
+    org = unique_org("leak-words-kept-out")
+    nonce = _canary()
+    a, b = f"a-{nonce[-6:]}", f"b-{nonce[-6:]}"
+    erasure_id = str(uuid.uuid4())
+    entry_id = entry_id_of(erasure_id, a)
+    reference = f"PRIV-{nonce}"
+
+    async def seed() -> None:
+        await speaker_suppressions.insert_entry(
+            org,
+            a,
+            entry_id=entry_id,
+            erasure_id=erasure_id,
+            reference=reference,
+            emails=["e" * 64],
+            slack_ids=[],
+            names=[],
+            title_tokens=[],
+            retitled=[],
+            kept_titles=[],
+            selected={},
+            decision_reach=[a],
+            include_naming_decisions=False,
+            retitle_later=False,
+            counts={"emails": 1, "slack_user_ids": 0, "speaker_names": 0},
+        )
+
+    _in_process.run(seed)
+
+    def token(name: str, namespaces: list[str], roles: list[str]) -> str:
+        subject = f"{name}-{nonce[-6:]}@example.com"
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=roles, subject=subject, is_service_account=False
+        )
+
+    ada = token("ada", [a], ["admin"])
+    listed = _post(
+        control_plane_url, ada, "erasure.suppressions_list", {"org": org, "namespace": a}
+    )
+    assert listed.status_code == 200, listed.text[:300]
+    [entry] = listed.json()["entries"]
+    assert (entry["entry_id"], entry["reference"]) == (entry_id, reference)
+
+    remove = {"entry_id": entry_id, "confirm": entry_id}
+    for who in (token("vic", [a], ["viewer"]), token("bea", [b], ["admin"])):
+        for op, body in (
+            ("erasure.suppressions_list", {}),
+            ("erasure.suppressions_remove", remove),
+        ):
+            r = _post(control_plane_url, who, op, {"org": org, "namespace": a, **body})
+            assert r.status_code == 403, (op, r.status_code, r.text[:300])
+            assert nonce not in r.text and entry_id not in r.text, (op, r.text[:300])
+    bea = token("bea", [b], ["admin"])
+    own = _post(control_plane_url, bea, "erasure.suppressions_list", {"org": org, "namespace": b})
+    assert own.status_code == 200 and own.json()["entries"] == [], own.text[:300]
+    r = _post(
+        control_plane_url,
+        bea,
+        "erasure.suppressions_remove",
+        {"org": org, "namespace": b, **remove},
+    )
+    assert r.status_code == 404, r.text[:300]
+    assert nonce not in r.text and entry_id not in r.text, r.text[:300]
+    again = _post(control_plane_url, ada, "erasure.suppressions_list", {"org": org, "namespace": a})
+    assert [e["entry_id"] for e in again.json()["entries"]] == [entry_id], again.text[:300]
