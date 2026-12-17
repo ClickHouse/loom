@@ -1476,9 +1476,8 @@ export function Runs() {
   // The run the replay draws: the list's row, or what run.get answered for the address's.
   const open = opened?.row ?? fetched;
   const replayed = fetched ?? open;
-  // The memories written under the run: run.get's live read (top-level, or in its run row
-  // on a server that sends none there), else the list row's.
-  const written = detail?.memories_written || fetched?.memories_written || open?.memories_written || [];
+  // The memories written under the run: run.get's live read, else the list row's.
+  const written = fetched?.memories_written ?? open?.memories_written ?? [];
   const notFound = opened?.row === null && missing === opened.id;
   // The namespace that holds the open run: its reads, its grade and its memories are there.
   const runScope = { org: identity.org, namespace: opened?.namespace ?? identity.namespace };
