@@ -143,16 +143,13 @@ async def _census(org: str, scope_type: str, scope: str) -> dict[str, int]:
     from server.erasure.app import saga_steps
     from server.erasure.store import census
 
-    async def count() -> dict[str, int]:
+    async with stores():
         spellings = (
             await saga_steps.folded_spellings(org, scope) if scope_type == "user_id" else None
         )
         out = await census.residue_census(org, scope_type, scope, spellings=spellings)
-        out.pop("loom.read_receipts", None)
-        return out
-
-    async with stores():
-        return await count()
+    out.pop("loom.read_receipts", None)
+    return out
 
 
 def _left(census: dict[str, int]) -> dict[str, int]:
@@ -296,7 +293,7 @@ async def _protect(org: str, ns: str, user: str, uris: list[str], monkeypatch: A
 
     monkeypatch.setattr(document_rules, "fleet_at", fleet_at)
 
-    async def protect() -> None:
+    async with stores():
         before = current_auth()
         set_current_auth(
             AuthInfo(
@@ -318,9 +315,6 @@ async def _protect(org: str, ns: str, user: str, uris: list[str], monkeypatch: A
                     assert out.protected_by == f"human:{user}", out
         finally:
             set_current_auth(before)
-
-    async with stores():
-        await protect()
 
 
 async def _protected_docs(
@@ -394,22 +388,17 @@ async def test_a_users_document_step_in_pages_blanks_the_name_on_unheld_document
         control_plane_url, mint_test_token, monkeypatch, "eraseheldpg"
     )
     monkeypatch.setattr(steps_held, "exclusion", lambda _held: None)
-
-    def step() -> Any:
-        return saga_steps.beside_holds(
+    async with stores():
+        await saga_steps.beside_holds(
             api.org,
             "user_id",
             user,
             lambda: saga_steps._step_delete_documents_by_user(api.org, user),
             user_id=user,
         )
-
-    async with stores():
-        await step()
+        residue = await census.table_residue(api.org, "user", user, spellings=[user])
     assert _protector(api, held) == f"human:{user}"
     assert _protector(api, free) == "<erased>"
-    async with stores():
-        residue = await census.table_residue(api.org, "user", user, spellings=[user])
     assert residue["loom.documents"] == 0
     names = ch_client.query(
         "SELECT DISTINCT source_uri FROM loom.documents WHERE org = {o:String}"
@@ -419,7 +408,7 @@ async def test_a_users_document_step_in_pages_blanks_the_name_on_unheld_document
     assert names == [(held,)]
 
 
-async def test_an_unreadable_hold_refuses_the_erasure_with_nothing_recorded(
+def test_an_unreadable_hold_refuses_the_erasure_with_nothing_recorded(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     org, tag = unique_org("eraseunread"), uuid.uuid4().hex[:6]

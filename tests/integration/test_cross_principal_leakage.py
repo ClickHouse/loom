@@ -50,6 +50,7 @@ from tests.integration._eventually import (
 )
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
+    past_rate_limit,
     past_rate_limit_sync,
     unique_org,
 )
@@ -12690,23 +12691,28 @@ async def test_only_the_namespace_s_admin_checks_one_of_its_documents(
     row = RemovedRow(org, ns, uri, "other_document", None, "retention", "")
     async with _in_process.stores():
         await audit_removed([row], event_type=REMOVED, pass_id="p_1", actor="w:t")
-    check = {"namespace": ns, "document": uri, "limit": 100}
+    check = {"org": org, "namespace": ns, "document": uri, "limit": 100}
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="ana")
-    wait_until(
-        lambda: (
-            _past_own_pace(control_plane_url, admin, "audit.list", {"org": org, **check})
-            .json()
-            .get("rows")
-        ),
-        description="the owner's admin to find the removal",
-    )
     viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="val")
-    r = _past_own_pace(control_plane_url, viewer, "audit.list", {"org": org, **check})
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
     stranger = mint_test_token(
         org=other, namespaces=["*"], roles=["admin", "writer"], subject="eve"
     )
-    r = _past_own_pace(control_plane_url, stranger, "audit.list", {"org": org, **check})
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as c:
+
+        async def checked(token: str) -> httpx.Response:
+            headers = {"Authorization": f"Bearer {token}"}
+            return await past_rate_limit(
+                lambda: c.post("/v1/audit.list", json=check, headers=headers)
+            )
+
+        async def admin_rows() -> list[Any]:
+            return (await checked(admin)).json().get("rows")
+
+        await eventually(admin_rows, description="the owner's admin to find the removal")
+        r = await checked(viewer)
+        assert r.status_code == 403, r.text[:300]
+        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
+        r = await checked(stranger)
     assert nonce not in r.text, f"another org's admin reads the check: {r.text[:300]}"
     assert r.status_code in (200, 403), r.text[:300]
     if r.status_code == 200:
@@ -13552,13 +13558,23 @@ async def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_read
         {"request": {"org": org, **request}, "answer": answer}, requester="ops@example.com"
     )
     erasure_id = ok(vera, "erasure.request", body)["erasure_id"]
-    status: dict[str, Any] = {}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as c:
 
-    def ended() -> bool:
-        status.update(ok(vera, "erasure.status", {"erasure_id": erasure_id}))
-        return status.get("status") in ("completed", "failed", "abandoned")
+        async def ended() -> dict[str, Any]:
+            got = await past_rate_limit(
+                lambda: c.post(
+                    "/v1/erasure.status",
+                    json={"org": org, "erasure_id": erasure_id},
+                    headers={"Authorization": f"Bearer {vera}"},
+                )
+            )
+            assert got.status_code == 200, f"erasure.status: {got.text[:500]}"
+            status: dict[str, Any] = got.json()
+            return status if status.get("status") in ("completed", "failed", "abandoned") else {}
 
-    wait_until(ended, max_wait=420, interval=2, description="the speaker saga's end")
+        status = await eventually(
+            ended, max_wait=420, interval=2, description="the speaker saga's end"
+        )
     assert status["status"] == "completed", status
 
     def sees(tok: str) -> tuple[bool, bool]:
