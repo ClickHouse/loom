@@ -582,7 +582,8 @@ complete URL. An empty token uses the [lookups below](#configuration).
   primer says to save it in `config.json`. A token goes on a header only when it is
   printable ASCII, and each reader judges the first token of the sources it is given:
   with the hooks' token refused and another one saved, the Loom tools send the saved
-  one, and the session start line and the status check say so
+  one, and for a token from `LOOM_API_KEY` or the named file the session start line and
+  the status check say so
   ([where the token is read](../../../integrations/claude-code-plugin/README.md#where-the-token-is-read)).
 - **No credential at all.** On a server with `LOOM_SELF_SIGNUP=open`, the first session
   signs the machine up: token to `~/.loom/config.json`, a claim code to

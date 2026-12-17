@@ -3,8 +3,12 @@ import { noIds } from "./recalled-block.mjs";
 import { test } from "node:test";
 import { pathUnder, repoIdentity } from "../lib/loom-client.mjs";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { INVISIBLE_RANGES } from "../lib/invisible-ranges.mjs";
+import { checkoutRemotes, remoteAt } from "../lib/repo-scope.mjs";
 import {
   classifyGrep,
   classifyRead,
@@ -129,11 +133,23 @@ test("a repository address is read in one pass", () => {
   }
 });
 
-test("a reduction of a repository address reads a run of slashes inside it once", () => {
-  const value = "https://h/o/n" + "/".repeat(200_000) + "x";
+test("a reduction of a repository address reads a run of slashes inside it once", (t) => {
+  const run = "/".repeat(200_000);
+  const value = `https://h/o/n${run}x`;
+  // A run with an owner and a name after it: the remote is a candidate, and
+  // each of its fields is a reduction of the same value.
+  const named = `https://h/a${run}o/n`;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "loom-slash-run-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
+  // Written to the file: the value is longer than one argument of a command may be.
+  fs.appendFileSync(path.join(root, ".git", "config"), `[remote "origin"]\n\turl = ${named}\n`);
+  const candidate = { slug: "o/n", stated: "o/n", via: "origin", name: "o/n", at: `h/a${run}o/n` };
   const reductions = [
     ["repoSlug", () => assert.equal(repoSlug(value), "")],
     ["repoIdentity", () => assert.equal(repoIdentity(value).canonical, "h/o/n")],
+    ["remoteAt", () => assert.equal(remoteAt(named), candidate.at)],
+    ["checkoutRemotes", () => assert.deepEqual(checkoutRemotes(root, {}), [candidate])],
   ];
   for (const [name, reduce] of reductions) {
     assert.ok(bestOfThree(reduce) < 500, `${name}: the run is read again from each of its slashes`);

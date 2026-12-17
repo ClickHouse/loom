@@ -304,3 +304,23 @@ test("a session whose LOOM_API_KEY is not printable ASCII is told so and, beside
     for (const dir of [beside, alone]) fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a saved token that is not printable ASCII is named alone, whatever server it was saved for", async () => {
+  const { srv, url, sent } = await server();
+  const dir = home({ token: "sk-made\tup-key", url: SAVED_FOR });
+  const refusal =
+    `Loom: the token from ${path.join(dir, ".loom", "config.json")} must be printable ASCII: ` +
+    "it holds a line break or another character outside printable ASCII";
+  try {
+    // The Loom tools send no bearer for that token: no line says they send it to the entry's server.
+    const told = JSON.parse(await run(dir, { LOOM_BASE_URL: url }));
+    assert.deepEqual(told, {
+      systemMessage: refusal,
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `${refusal}\n` },
+    });
+    assert.deepEqual(sent, []);
+  } finally {
+    srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -292,6 +292,8 @@ test("installTokenNotice: when the helper will send a config token saved for ano
   assert.equal(installTokenNotice({ ...stale, configUrl: "https://new" }, named), "");
   assert.equal(installTokenNotice({ ...stale, configUrl: "" }, named), "");
   assert.equal(installTokenNotice({ ...stale, configHasToken: false }, named), "");
+  // a config token no header carries is sent to no server
+  assert.equal(installTokenNotice({ ...stale, configRefused: true }, named), "");
   assert.equal(line.includes("LOOM_API_KEY"), false, "the helper is not given the variable");
   // the helper sends the config's token whatever LOOM_API_KEY holds
   assert.ok(installTokenNotice(stale, { ...named, LOOM_API_KEY: "e" }).includes("send to https://new."));

@@ -35,7 +35,7 @@ import {
   resolveToken,
   shuntCachePath,
 } from "./loom-client.mjs";
-import { repoSlug, withoutUserInfo } from "./code-shunt.mjs";
+import { repoSlug, withoutTrailingSlashes, withoutUserInfo } from "./code-shunt.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { checkoutDir, readCache } from "./repo-due.mjs";
 import { readJsonFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
@@ -96,8 +96,7 @@ export function remoteAt(remoteUrl) {
     }
   }
   host = host.toLowerCase().replace(/\.$/, "");
-  at = at
-    .replace(/^\/+|\/+$/g, "")
+  at = withoutTrailingSlashes(at.replace(/^\/+/, ""))
     .replace(/\.git$/i, "")
     .toLowerCase();
   return host && at ? `${HOST_ALIASES[host] || host}/${at}` : "";
@@ -378,8 +377,7 @@ function remoteLines(root) {
 /** owner/name as the remote spells it (the primer prints it), read without
  *  its user info from the shapes `repoSlug` reads; "" if none. */
 function displaySlug(remoteUrl) {
-  const m = withoutUserInfo(remoteUrl)
-    .replace(/\/+$/, "")
+  const m = withoutTrailingSlashes(withoutUserInfo(remoteUrl))
     .replace(/\.git$/, "")
     .match(/[:/]([^/:]+)\/([^/]+)$/);
   return m ? `${m[1]}/${m[2]}` : "";

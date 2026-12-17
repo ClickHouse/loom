@@ -822,10 +822,10 @@ requires a token answers with 401.
 
 Under Claude Code's plugin the header helper reads `~/.loom/config.json` and
 `~/.loom/token` only. So with the hooks' token refused and another token
-saved in one of the two, the Loom tools send the saved one, and the status
-check's `source` line and the SessionStart hook say so. With no token saved,
-the first hook saves the one it was given, so the helper finds it, refuses it
-too and signs nobody up.
+saved in one of the two, the Loom tools send the saved one; for a token from
+`LOOM_API_KEY` or the named file, the status check's `source` line and the
+SessionStart hook say so. With no token saved, the first hook saves the one
+it was given, so the helper finds it, refuses it too and signs nobody up.
 
 One line names the source and holds no part of the token:
 `Loom: the token from <source> must be printable ASCII: it holds a line break or another character outside printable ASCII`.
@@ -833,9 +833,10 @@ A hook or a script writes it to standard error once. With context injection
 on (`LOOM_INJECT_CONTEXT`), the SessionStart hook hands it to the person: as
 the `systemMessage` of its answer under Claude Code's plugin, elsewhere as a
 line that opens with `Tell the user once:`; the line on which token the Loom
-tools send follows it, and says to correct the hooks' token before saving it.
-The status check reports the refusal either way: it fails its `token` line
-with it and says it again on its `code hook: principal` line.
+tools send follows it when there is one, and says to correct the hooks' token
+before saving it. The status check reports the refusal either way for a token
+its shell is given, which leaves out the install option: it fails its `token`
+line with it and says it again on its `code hook: principal` line.
 `loom doctor --client` judges the token it finds by the same rule: its
 `client:token` line fails and it starts no check script. The token a
 first-session sign-up hands back is judged the same way.

@@ -357,10 +357,11 @@ export function helperToken(configToken, fileToken = readTokenFile(loomTokenPath
  *  corrected when no header carries it (`plan.givenRefused`). Otherwise,
  *  when the config's token was saved for another server
  *  than the MCP entry calls, which refuses it: no notice when this hook has
- *  just written the config's token itself, or when the config names no
- *  server. That remedy depends on whether anything named the entry's server:
- *  when nothing did, the entry fell back to localhost and the fix is to name
- *  the config's server. Pure; never holds a token. */
+ *  just written the config's token itself, when the config names no server,
+ *  or when no header carries that token (`plan.configRefused`), which the
+ *  helper sends to no server. That remedy depends on whether anything named
+ *  the entry's server: when nothing did, the entry fell back to localhost and
+ *  the fix is to name the config's server. Pure; never holds a token. */
 export function installTokenNotice(plan, env = process.env) {
   if (plan.helperFinds) {
     const config = loomConfigPath(env);
@@ -377,7 +378,7 @@ export function installTokenNotice(plan, env = process.env) {
         `as \`token\` in ${config} and restart Claude Code.`,
     );
   }
-  if (plan.write || !plan.configHasToken) return "";
+  if (plan.write || !plan.configHasToken || plan.configRefused) return "";
   const saved = String(plan.configUrl || "").trim();
   const inUse = mcpServerUrl(env);
   if (!saved || sameServer(saved, inUse)) return "";
@@ -416,7 +417,10 @@ export function applyPluginOptions(env = process.env, paths = {}, { envHidden = 
     envHidden,
   });
   plan.configUrl = String(existing.url || "").trim();
-  plan.configHasToken = Boolean(String(existing.token || "").trim());
+  const configToken = String(existing.token || "").trim();
+  plan.configHasToken = Boolean(configToken);
+  // No header carries the config's token: the helper sends it to no server.
+  plan.configRefused = Boolean(tokenRefusal(configToken, "config"));
   // For the notice, the token the helper is not given: LOOM_API_KEY, else the
   // named file's unless the option outranks it for the hooks. "another" token
   // is what the helper sends in its place, a "refused" one is saved there and
