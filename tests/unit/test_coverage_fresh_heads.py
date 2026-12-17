@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from server.code.api.models_status import CodeCompilerTier, CodeIndexStatusOutput
 from server.code.app.index_status import _fresh_heads
 
@@ -103,3 +105,33 @@ def test_the_python_watermark_by_name_follows_the_state_too() -> None:
         ("clang",),
     )
     assert (st.scip_commit_py, st.scip_py_lag) == ("n3wpy", -1)
+
+
+@pytest.mark.parametrize(
+    ("head", "clone", "lags"),
+    [
+        ("5d00ecff", "5d00ecff", (0, 0, 0, 0)),
+        ("5d00ecff", "5e65b017", (-1, -1, -1, -1)),
+        ("585f97e8", "5d00ecff", (-1, 0, 0, 0)),
+    ],
+    ids=["nothing-moved", "tip-moved", "head-moved"],
+)
+def test_a_lag_stays_only_while_its_watermark_and_the_clone_tip_are_the_ones_it_counted(
+    head: str, clone: str, lags: tuple[int, int, int, int]
+) -> None:
+    """The cache counted lag 0 from each watermark to the tip 5d00ecff: the fast tier's,
+    the C++ card's (the primary) and Python's by name. This call's state keeps every
+    watermark. A tip that moved drops every lag; a fast tier head that moved drops its own."""
+    st = _cached().model_copy(
+        update={"fast_tier_lag": 0, "scip_commit_py": "0ldpy", "scip_py_lag": 0}
+    )
+    st.compiler_tiers = [st.compiler_tiers[0].model_copy(update={"lag": 0})]
+    state = {
+        "git_head": {"value": head},
+        "clone_head": {"value": clone},
+        "scip_commit": {"value": "old0"},
+        "scip_commit_py": {"value": "0ldpy"},
+    }
+    _fresh_heads(st, state, "clang", ("clang",))
+    assert (st.git_head, st.clone_head) == (head, clone)
+    assert (st.fast_tier_lag, st.compiler_tiers[0].lag, st.scip_lag, st.scip_py_lag) == lags

@@ -864,22 +864,33 @@ def _fresh_heads(
 ) -> None:
     """The heads and compiler tiers a coverage answer is judged against, the primary tier's
     fields and `scip_commit_py`: this call's state read and the tiers the entry `runs` over
-    its tree now. A lag stays only while its watermark is the one that lag counts from.
+    its tree now. A lag stays only while its watermark and the clone tip are both the ones it
+    counted between, as `published_lags` keeps them.
     The cached status is stale-while-revalidate: a web process not asked for an hour would
     answer its hour-old `git_head` and tiers, so one call could say a commit was covered and
     the next that it was not. An empty state (a failed read) keeps the cached ones."""
+    old_head, old_clone = st.git_head, st.clone_head
     for key in ("git_head", "clone_head"):
         if value := state_value(state, key):
             setattr(st, key, value)
     if not state:
         return
-    if (py := state_value(state, "scip_commit_py")) != st.scip_commit_py:
+    # a lag counts commits from its watermark to the clone tip: either end moving drops it
+    moved = st.clone_head != old_clone
+    if moved or st.git_head != old_head:
+        st.fast_tier_lag = -1
+    py = state_value(state, "scip_commit_py")
+    if moved or py != st.scip_commit_py:
         st.scip_commit_py, st.scip_py_lag = py, -1
-    lags = {
-        t.watermark_key: t.lag
-        for t in st.compiler_tiers
-        if t.commit == state_value(state, t.watermark_key)
-    }
+    lags = (
+        {}
+        if moved
+        else {
+            t.watermark_key: t.lag
+            for t in st.compiler_tiers
+            if t.commit == state_value(state, t.watermark_key)
+        }
+    )
     tiers = [CodeCompilerTier(**t) for t in compiler_tiers(entry_producer, state, lags, runs)]
     primary = next((t for t in tiers if t.primary), None)
     st.compiler_tiers = tiers
