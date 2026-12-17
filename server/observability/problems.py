@@ -404,7 +404,7 @@ def _revocation_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 
 # The Postgres migration that creates the keyring's table under the Postgres authority.
-_KEYRING_PG_MIGRATION = "079_signing_keys.sql"
+_KEYRING_PG_MIGRATION = "080_signing_keys.sql"
 
 
 def _keyring_read_fix() -> str:

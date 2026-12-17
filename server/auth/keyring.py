@@ -7,7 +7,7 @@ that reaches this ClickHouse with the same root secret verifies every token any
 other Loom of the deployment minted.
 
 Under the Postgres authority the keyring is the Postgres table of that name
-(`server.auth.pg_keyring`, schemas/pg_migrations/079_signing_keys.sql), on the
+(`server.auth.pg_keyring`, schemas/pg_migrations/080_signing_keys.sql), on the
 Postgres clock, copied from ClickHouse at the upgrade's boot, which then deletes
 the rows it copied there (`copy_step`). ClickHouse-only keeps the ClickHouse table.
 
