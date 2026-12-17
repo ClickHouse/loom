@@ -3108,9 +3108,9 @@ person. Tags match as stored, case-sensitively.
   a branch, sets `fact_scope_ended` and, on a search hit, the label
   `(session ended)` or `(branch <b> merged)` (the `memory.search` op renders its
   `reader_block` again when a label changed); a session that has not ended reads
-  `(applies to: session of 12 Dec, "<goal>")`, the goal of its newest run, cleaned and cut
-  to 40 characters, only when that run is on the record and its user is in the caller's
-  read scope. `memory.list`'s `applies: "ended"` resolves the namespace's ended lineages
+  `(applies to: session of 12 Dec, "<goal>")`, the goal of its newest run inside the
+  request's read scope, cleaned and cut to 40 characters, only when that run is on the
+  record. `memory.list`'s `applies: "ended"` resolves the namespace's ended lineages
   and merged branches first, from the lines of its newest 1000 scoped rows inside the
   caller's read scope (a full read notes the answer as partial), binds them to its list
   and count reads, and marks every entry it lists ended. What has ended moves with time,

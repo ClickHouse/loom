@@ -360,7 +360,7 @@ with `include_scoped` mark it with `fact_scope_ended`, and a search hit, in `rea
 too, reads `(session ended)` or `(branch feat/x merged)`; another session's memory that
 has not ended reads
 `(applies to: session of 12 Dec, "fix flaky test")`, with the goal of that session's
-newest run when the run is on the record and the caller may read that user's rows.
+newest run inside the request's read scope when the run is on the record.
 `memory.list` takes `applies: "ended"` to list the ended ones, and the coding plugins
 say once a week at session start how many of your session and branch notes ended. A
 branch whose repository you cannot read reads as never merged.
