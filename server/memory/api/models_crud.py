@@ -732,8 +732,7 @@ class MemoryDeleteOutput(BaseModel):
     # number that no row carries.
     version: int
     # False when no live row of this key exists for the caller's user under any agent or
-    # session — already deleted, or never written. The delete looked past the caller's
-    # own (agent, session) first.
+    # session — already deleted, or never written.
     found: bool = True
     # When nothing was deleted, why, and the user_id the key is live under when the call
     # named no user; "" when a row was deleted.
