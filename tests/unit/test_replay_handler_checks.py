@@ -37,7 +37,9 @@ from server.memory.app.blacklist_sweep import SweepResult
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
-from server.transport import post_rows
+from server.settings import settings
+from server.tracker.app import sources as tracker_sources
+from server.transport import gates, post_rows
 from tests.unit.nesting_transports import probe
 from tests.unit.test_replay_by_id_row_namespace import _answer, _key_refusal
 from tests.unit.test_restricted_access_row_by_id import (
@@ -363,8 +365,8 @@ def test_a_refused_check_another_principals_check_and_a_check_outside_the_handle
 ) -> None:
     """Fails when a check is kept that refused, that judged another principal than the
     request's, that named no namespace, or that ran before or after the handler; when a
-    lower role replaces a higher one kept for the same namespace; or when a check made
-    while diagnostics are hidden is lost."""
+    lower role replaces a higher one kept for the same namespace, or a higher one does
+    not replace a lower one; or when a check made while diagnostics are hidden is lost."""
 
     async def _claims(_auth: Any, _role: Role, _org: Any = None, namespace: Any = None, **_: Any):
         if namespace == "refused":
@@ -378,6 +380,8 @@ def test_a_refused_check_another_principals_check_and_a_check_outside_the_handle
         with request_work.handler_checks_noted():
             await authz.check_authorized(caller, Role.WRITER, "o", "held")
             await authz.check_authorized(caller, Role.VIEWER, "o", "held")
+            await authz.check_authorized(caller, Role.VIEWER, "o", "raised")
+            await authz.check_authorized(caller, Role.ADMIN, "o", "raised")
             await authz.check_authorized(dataclasses.replace(caller), Role.VIEWER, "o", "equal")
             await authz.check_authorized(another, Role.ADMIN, "o", "anothers")
             await authz.check_authorized(caller, Role.ADMIN, "o", None)
@@ -391,10 +395,45 @@ def test_a_refused_check_another_principals_check_and_a_check_outside_the_handle
     monkeypatch.setattr(authz, "_check_authorized_claims", _claims)
     assert asyncio.run(_checks()) == {
         ("o", "held"): ("WRITER", int(Role.WRITER)),
+        ("o", "raised"): ("ADMIN", int(Role.ADMIN)),
         ("o", "equal"): ("VIEWER", int(Role.VIEWER)),
         ("o", "hidden"): ("ADMIN", int(Role.ADMIN)),
     }
     assert request_work.handler_checks() == {}  # outside a request
+
+
+def test_the_tracker_source_handlers_keep_their_verdict_on_a_restricted_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `sources._admits`, which decides a restricted namespace of a tracker
+    source by its own rule and not by the gate, keeps no check for the caller it admits
+    there, or another one than admin: the stored answer of `tracker.source.remove` or
+    `tracker.source.set_mapping` would record nothing of that verdict. Fails also when it
+    keeps a check for a caller whose grant there is below admin, whom it refuses."""
+    grant = [Role.ADMIN]
+
+    async def _restricted(_org: str, _namespace: str) -> bool:
+        return True
+
+    async def _grant(_org: str, _namespace: str, _subject: str) -> Role | None:
+        return grant[0]
+
+    async def _verdict() -> tuple[bool, dict[tuple[str, str], tuple[str, int]]]:
+        caller = _caller()
+        request_work.begin()
+        auth_context.current_auth_var.set(caller)
+        with request_work.handler_checks_noted():
+            admitted = await tracker_sources._admits(caller, "o", "vault", flagged=False)
+        return admitted, request_work.handler_checks()
+
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    monkeypatch.setattr(
+        "server.auth.directory.directory", lambda: SimpleNamespace(is_restricted=_restricted)
+    )
+    monkeypatch.setattr(authz, "grant_role_for", _grant)
+    assert asyncio.run(_verdict()) == (True, {("o", "vault"): ("ADMIN", int(Role.ADMIN))})
+    grant[0] = Role.WRITER
+    assert asyncio.run(_verdict()) == (False, {})
 
 
 def _stored_with(
@@ -495,8 +534,9 @@ def test_an_answer_that_records_no_check_is_served_and_an_unknown_role_is_not(
     served: _Served, transport: str
 ) -> None:
     """Fails when a stored answer that records no check is not served as the role gate
-    admits the call, with no check asked; or when one that records a role name this
-    build does not know is served, or asked as any role: its repeat runs."""
+    admits the call, with no check asked; when one that records a role name this build
+    does not know is served, or asked as any role: its repeat runs; or when one that
+    records a check is held by a call admitted in no org, or a check is asked for it."""
     key = f"key-{transport}"
     body = {"org": "o", "namespace": "home", "other": "n"}
     assert _answer(served, served.asks, body, transport, key) == (_FOUND, False)
@@ -511,6 +551,10 @@ def test_an_answer_that_records_no_check_is_served_and_an_unknown_role_is_not(
     assert _answer(served, served.asks, body, transport, key) == (_FOUND, False)
     assert served.handled[runs:] == ["n"]
     assert served.reach[reach:] == [("n", "VIEWER")]  # the handler's own check
+    in_no_org = gates.Target(None, None, None, None)
+    recorded = idempotency.CacheHit(200, _FOUND, {}, handler_checks={"n": "VIEWER"})
+    assert asyncio.run(gates._handler_checks_held(in_no_org, recorded)) is False
+    assert served.reach[reach:] == [("n", "VIEWER")]
 
 
 @_TRANSPORTS
@@ -611,7 +655,9 @@ _NOTES_NOTHING = {
     "restricted_refusal": "a handler that decides with it asks `row_in_scope` at admin next",
     "restricted_verdict": "the listing filter built on it would keep every restricted name",
     "claims_reach": "judges claims no request carries",
-    "platform_reach": "read from the token's own flat roles; no grant change moves it",
+    "platform_reach": "reads the token's own flat role, which a stored answer does not record",
+    "org_reach": "reads the token's own flat role, which a stored answer does not record",
+    "own_reach": "reads the token's own flat role, which a stored answer does not record",
     "names_namespace": "reads the token's claim alone and admits nobody",
     "wielding_admits": "words a refusal",
     "wielding_admits_read": "words a refusal",
@@ -629,18 +675,25 @@ _NOTES_NOTHING = {
     "GRANT_ROLES": "a constant",
     "Role": "the role type",
 }
-# The functions above that judge a principal on a namespace or read its grant there. A
-# handler that decides with one notes its check (`authz.note_admitted`), sets
-# `replays=False` on its op, or is listed in `_UNNOTED_CALLERS`, by file and function,
-# with why its repeat needs no check.
+# The functions above that judge a principal on a namespace or in an org, or read its
+# grant there, and three of `authz` that `__all__` does not name and that read a grant
+# (`subject_grant_role`, `_lookup_grant`, `delegated_role`). A handler that decides with
+# one notes its check (`authz.note_admitted`), sets `replays=False` on its op, or is
+# listed in `_UNNOTED_CALLERS`, by file and function, with why its stored answer records
+# no check of it.
 _DECIDES_UNNOTED = {
     "restricted_allows",
     "restricted_refusal",
     "restricted_verdict",
     "claims_reach",
     "platform_reach",
+    "org_reach",
+    "own_reach",
     "grant_role_for",
     "read_grant_role",
+    "subject_grant_role",
+    "_lookup_grant",
+    "delegated_role",
     "claim_cap",
     "live_claims",
     "names_namespace",
@@ -670,8 +723,8 @@ def test_every_function_that_decides_the_callers_role_on_a_namespace_notes_it(
     """Fails when a name of `authz.__all__` that answers whether the calling principal
     holds a role on a namespace keeps no check for a true verdict and is not listed with
     its reason: a stored answer its verdict decided would be served with no check. Fails
-    also when `CachedGate.admits_without_platform_reach` keeps a check for a platform
-    admin: it asks for a token lowered to writer, which no request carries."""
+    also when `CachedGate.admits_without_reach` keeps a check for a platform admin: it
+    asks for a token lowered to writer, which no request carries."""
     kept = {("o", "n"): ("WRITER", int(Role.WRITER))}
 
     async def _no_grants(*_a: Any, **_k: Any) -> Any:
@@ -692,19 +745,47 @@ def test_every_function_that_decides_the_callers_role_on_a_namespace_notes_it(
     assert set(notes) | set(_NOTES_NOTHING) == set(authz.__all__)
     for name, check in notes.items():
         assert _held(monkeypatch, check) == kept, name
-    lowered = authz.CachedGate(_caller(), "o").admits_without_platform_reach
+    lowered = authz.CachedGate(_caller(), "o").admits_without_reach
     assert _held(monkeypatch, lambda: lowered("n", Role.WRITER)) == kept
     platform = dataclasses.replace(_caller(), roles=(Role.PLATFORM_ADMIN,))
     monkeypatch.setattr(auth_context, "current_auth", lambda: platform)
-    unlowered = authz.CachedGate(platform, "o").admits_without_platform_reach
+    unlowered = authz.CachedGate(platform, "o").admits_without_reach
     assert _held(monkeypatch, lambda: unlowered("n", Role.WRITER)) == {}
 
 
 # Each function of a handler package that calls a name of `_DECIDES_UNNOTED`, with why a
-# stored answer needs no check of it.
+# stored answer records no check of it.
 _UNNOTED_CALLERS = {
+    ("server/code/app/member_writes.py", "is_member"): (
+        "asked by the role gate (`authorize_op`), which runs before a stored answer is read"
+    ),
+    ("server/code/app/repos.py", "_my_role"): (
+        "words `my_role` of a read-only listing, which stores no answer"
+    ),
+    ("server/identity/app/caller_home.py", "search_home"): (
+        "picks the namespace of an unaddressed search, a read-only op, which stores no answer"
+    ),
+    ("server/identity/app/invites.py", "_maker_admin"): (
+        "judges the maker of an invitation link, who is the caller only in `grants.invite`, "
+        "which stores no answer"
+    ),
+    ("server/identity/app/namespace.py", "_delegated_role"): (
+        "words `my_role` of a read-only listing, which stores no answer"
+    ),
+    ("server/identity/app/namespace.py", "_is_admin"): (
+        "reads the grant only with auth off; with auth on it asks `row_in_scope` at admin"
+    ),
     ("server/identity/app/namespace.py", "require_admin_of_existing"): (
         "asks `row_in_scope` at admin after the restricted gate"
+    ),
+    ("server/identity/app/org_admin.py", "own_authority"): (
+        "admits by the token's own flat role, which a stored answer does not record"
+    ),
+    ("server/identity/app/scim_groups.py", "_caller"): (
+        "authenticates the group routes, which are no op and store no answer"
+    ),
+    ("server/tracker/app/sources.py", "_held"): (
+        "words `held_role` of a read-only listing, which stores no answer"
     ),
     ("server/identity/app/namespace_classification.py", "may_administer"): (
         "decides the claim release and adoption routes, which are no op and store no answer"
@@ -780,5 +861,12 @@ def test_every_handler_that_decides_with_a_check_that_keeps_nothing_is_listed() 
     keeps nothing for the stored answer (`_DECIDES_UNNOTED`) and is not listed with why,
     or when a listed one is gone. Whoever adds such a call notes the check
     (`authz.note_admitted`), sets `replays=False` on the op, or lists it here with the
-    reason a repeat of its stored answer needs no check."""
+    reason its stored answer records no check of it.
+
+    The scan reads the calls a function of a handler package (`server/*/app/`) makes by
+    name. It does not see a handler that admits by a flat org-wide or platform role read
+    off the token (`authz.org_wide_admin`, `authz.is_platform_admin`,
+    `authz.require_platform_admin`), by the sharing reads (`sharing.readable`,
+    `sharing.roles`) or by `agents.owns`, nor a call a function outside the handler
+    packages makes."""
     assert _unnoted_callers() == set(_UNNOTED_CALLERS)

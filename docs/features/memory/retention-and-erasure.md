@@ -649,8 +649,8 @@ flowchart TD
   (query vectors, never their text) carry the org but no end user. A stored answer is
   filed under the org its call acted in, whichever org its caller's token is of. It names
   namespaces only in what it records for its replay: the namespace that held the row,
-  for a call addressed by a row's id, and each namespace its handler checked the
-  caller's role on, with the role. An erasure at either scope deletes all of the org's
+  for a call addressed by a row's id, and each namespace its handler was admitted on by
+  the gate's check, with the role. An erasure at either scope deletes all of the org's
   rows in both tables. The cost is cache misses. The census counts `loom.idempotency`
   org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires

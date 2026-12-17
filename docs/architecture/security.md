@@ -712,11 +712,18 @@ op's role or a lower one. A repeat of the key is served the answer only once
 `authz.row_in_scope` admits the caller at each recorded role, in the org the call is
 admitted in (`gates.idempotency_check`); a check that cannot be verified and a role name
 the build does not know do not serve it. A call that would record more than 32 checks,
-or a check of another org, stores no answer. The restricted-namespace predicates, and
-the org-wide and platform roles a handler reads from the token, record nothing.
+or a check of another org, stores no answer. The restricted-namespace predicates, the
+org-wide and platform roles a handler reads from the token, and a collection a handler
+reads through the sharing reads (`sharing.readable`, `sharing.roles`) record nothing. A
+stored answer whose handler admitted the caller by an org-wide or platform role is
+served to any token of the same org, subject and pinned end user that passes the role
+gate and the checks the answer records.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
-names the namespace, so a caller whose token does not name it has the call run.
+names the namespace, so a caller whose token does not name it has the call run. A keyed
+retry of `tracker.source.remove` that is not served its stored answer answers
+`NOT_A_SOURCE` once the removal landed, and a client reads that as done; a retry of
+`tracker.source.set_mapping` writes the same mapping again.
 
 The answer of a row-scoped op also records the namespace its handler admitted the caller
 on as the one that holds the row, and a repeat of the key is served it only once

@@ -160,11 +160,11 @@ Why this order:
   subject, the end user its token is pinned to and the op (`server/core/idempotency.py`,
   `scoped_key`; `gates.idempotency_check` is the one place the key is built). A replay
   never reaches an anonymous caller, another tenant, another end user of the same subject
-  or another op. A stored answer records each namespace its handler checked the caller's
-  role on, with the role, and is served while the caller holds each of them. The stored
-  answer of a call addressed by a row's id also records the namespace that held the row
-  and is served once the caller holds the op's role there. Otherwise the call runs as one
-  sent with no key.
+  or another op. A stored answer records each namespace its handler was admitted on by
+  the gate's check, with the role, and is served while the caller holds each of them. The
+  stored answer of a call addressed by a row's id also records the namespace that held
+  the row and is served once the caller holds the op's role there. Otherwise the call
+  runs as one sent with no key.
 
 **Fail-open gates.** Traffic classification and the rate limiter are availability
 controls. When either raises, the call is admitted and the failure is counted and logged
@@ -649,8 +649,8 @@ combinations of these. See [memory](../concepts/memory.md).
   ledger, the limiter or the replay cache when auth is on.
 - The rate limiter keys on the verified token's org. A replay is served only to the
   caller, org and op that produced it, while that caller holds each role its handler
-  checked on a namespace, and for a call by a row's id only while that caller holds the
-  op's role on the namespace that held the row.
+  was admitted at on a namespace by the gate's check, and for a call by a row's id only
+  while that caller holds the op's role on the namespace that held the row.
 - Authentication and authorization fail closed; traffic classification and rate limiting
   fail open, counted.
 - Over MCP, a refusal is a result with `isError: true`; only 401 and 5xx are JSON-RPC

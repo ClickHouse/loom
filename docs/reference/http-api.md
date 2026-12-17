@@ -604,14 +604,18 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
   Under any other token of the subject the call runs and stores its own answer.
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
-- A stored answer records each namespace the call's handler checked the caller's role
-  on, with the role, beside the namespace the role gate checks: the pattern's namespace
-  of `blacklist.sweep`, `from_namespace` of `skill.fork`, the name `namespace.register`
-  registers. A retry gets the stored answer while its caller holds each recorded role
-  there. Otherwise the call runs as one sent with no key: the handler answers, with no
-  `X-Idempotent-Replay`, and the stored answer stays for a caller who holds them. A
-  call whose handler checked more than 32 such namespaces stores no answer, so its
-  retry runs.
+- A stored answer records each namespace the call's handler was admitted on by the
+  gate's check, with the role, beside the namespace the role gate checks: the pattern's
+  namespace of `blacklist.sweep`, `from_namespace` of `skill.fork`, the name
+  `namespace.register` registers. A retry gets the stored answer while its caller holds
+  each recorded role there. Otherwise the call runs as one sent with no key: the handler
+  answers, with no `X-Idempotent-Replay`, and the stored answer stays for a caller who
+  holds them. A retry of `tracker.source.remove` that runs this way answers
+  `NOT_A_SOURCE` once the removal landed, and a client reads that as done; one of
+  `tracker.source.set_mapping` writes the same mapping again. A call whose handler was
+  admitted on more than 32 such namespaces stores no answer, so its retry runs: a retry
+  of `code.repo.remove_all` past the bound answers `NOT_A_REPO` once the named branch is
+  retired, and a client reads that as done.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
   `decision.review`) records the namespace that held the row. A retry gets it once
