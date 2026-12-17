@@ -13,6 +13,38 @@ describe("ProblemsBanner", () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  // Fails when an outage the page loaded during stays on screen after ClickHouse answers
+  // again: the banner reads health once a minute while it says degraded.
+  it("leads a ClickHouse outage's 503 with it, and clears once health answers again", async () => {
+    vi.useFakeTimers();
+    const down = {
+      status: "degraded",
+      ch_ok: false,
+      problems: [
+        {
+          code: "clickhouse_unreachable",
+          severity: "error",
+          message: "ClickHouse does not answer (OperationalError).",
+          fix: "Check LOOM_CH_HOST.",
+        },
+        { code: "fake_llm", severity: "warn", message: "The LLM is fake.", fix: "Set it." },
+      ],
+    };
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ status: "ok", problems: [] })));
+    fetch.mockImplementationOnce(async () => new Response(JSON.stringify(down), { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+    await act(async () => {
+      render(<ProblemsBanner />);
+    });
+    expect(screen.getByText(/Loom is degraded — 2 problems/)).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("ClickHouse does not answer");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(screen.queryByTestId("problems-banner")).not.toBeInTheDocument();
   });
 
   it("renders each warn/error problem with its fix, errors first, and hides info", async () => {

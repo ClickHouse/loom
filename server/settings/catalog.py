@@ -6970,18 +6970,39 @@ def retention_cache_cap_s() -> int:
 # ===== Task ===================================================================
 
 
+def _ended_tasks_retention(days: int) -> int:
+    """A week at least: a reminder's turn posts the week's reminder again when it finds
+    none under the week's key, so a shorter retention would post one the week has had."""
+    if 0 < days < 7:
+        raise ValueError("must be 0 (keep every task) or at least 7 days")
+    return days
+
+
 class TaskSettings(BaseModel):
     """The task inbox workers and what run.complete does to a run's rows."""
 
     # ---- task inbox ----
     # Lease sweeper: return expired leases to todo, resume deferred tasks at
-    # resume_at, escalate stale triage, and put right lease rows a race left out of
-    # step with their task.
+    # resume_at, escalate stale triage, and, under ClickHouse-only, put right lease rows a
+    # race left out of step with their task.
     task_lease_sweep_enabled: bool = True
-    # Seconds between task-lease sweep passes while there is work.
+    # Seconds between task-lease sweep passes while there is work; under the Postgres
+    # authority, between every two passes.
     task_lease_sweep_interval_seconds: int = 60
-    # Seconds between task-lease sweep passes that found nothing.
+    # Seconds between task-lease sweep passes that found nothing, under ClickHouse-only.
     task_lease_sweep_idle_interval_seconds: int = 300
+    # Under the Postgres authority, seconds a process keeps the inbox row task.claim,
+    # task.heartbeat, task.pull and task.defer read, so an edit of its lease length,
+    # default claimant or defer cap made in another process reaches them within this
+    # time; 0 reads it every call. ClickHouse-only reads it every call.
+    task_inbox_cache_seconds: Annotated[int, LIVE] = Field(default=5, ge=0)
+    # Under the Postgres authority, days a task in done, failed, wont_do or cancelled is
+    # kept after it ended, then deleted by the tasks_pg_retention_sweep worker; 0 keeps
+    # every task, 1 to 6 is refused. Its events stay in loom.task_events. ClickHouse-only
+    # keeps every task and ignores it.
+    retention_ended_tasks_days: Annotated[int, LIVE, AfterValidator(_ended_tasks_retention)] = (
+        Field(default=0, ge=0)
+    )
     # Under the Postgres authority, seconds between passes of the always-on worker that
     # sends the task events committed in loom.task_outbox to ClickHouse.
     task_event_send_interval_seconds: int = Field(default=1, ge=1)
@@ -8060,6 +8081,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.bulk_get": 80,
     # One CH insert + N embeds; the audit-row wait runs beside the graph legs.
     "memory.bulk_set": 300,
+    # Both walks side by side, each hop one edge read (two legs of at most 1,000 rows) and
+    # one read of the reached keys' rows, at most 200 keys a walk; then the version ladder,
+    # the kind states of refuted or set-aside rows, a hypothesis's evidence, record history
+    # and sources, the seed's decision record and the pending suggestions, side by side.
+    # Default depth 3; depth 4 is the "depth_4" shape. bench/upstream_note_cost.py
+    # --scenario chain (a namespace of 10^6 edges, both ways, 399 rows shown, 15
+    # statements) measured p50 203-210 ms and p99 254-450 ms over 200 calls.
+    "memory.chain": 500,
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
@@ -8737,6 +8766,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # (68 statements, statement p99 39 ms). Priced as statements times the statement p99:
     # 67 at 40 ms, about 2,700 ms, and 68 at 40 ms, about 2,750 ms.
     "memory.delete": {"webhook": 80, "kinds": 2700, "webhook_kinds": 2750},
+    # "depth_4": a walk four hops deep, whose last edge read takes a frontier of up to 197
+    # keys through the `to_key` bloom index, which passes most of the namespace's granules.
+    # The same bench (401 rows shown, 19 statements, 3.3 million edge rows read) measured
+    # p50 272-307 ms and p99 333-384 ms over 200 calls.
+    "memory.chain": {"depth_4": 800},
     # "kinds" and "webhook_kinds": as memory.delete's, over this op's base budgets; not
     # measured.
     "memory.delete_version": {"webhook": 130, "kinds": 2800, "webhook_kinds": 2850},

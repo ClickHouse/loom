@@ -69,9 +69,9 @@ those tables in ClickHouse as before.
    A moved document's row is a new key (its new namespace). A move N-1 makes after N's
    migration added a `loom.documents` column fills that column from the new key's newest row
    (a document deleted there, or the column's default), not from the source's: the copy
-   lacks that value for good, and a restore of the source, whose deleted row keeps it,
-   brings it back there. A move N makes builds the row with every column; its chunks and
-   table rows are copied with `SELECT *` and keep every column.
+   lacks that value for good, which the source's deleted row keeps. A move N makes builds
+   the row with every column; its chunks and table rows are copied with `SELECT *` and
+   keep every column.
    - Each process checks `loom._migrations` and the carried tables' metadata time
      in the background each time it renews its acknowledgement (every 7.5 s, below),
      and then re-reads the column lists.
@@ -6537,10 +6537,11 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names fifteen steps:
+     the start runs them first. N names sixteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
-     (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
+     (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
+     (rule 428), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
      356), `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
@@ -8295,11 +8296,72 @@ those tables in ClickHouse as before.
      N's dashboard lists its Policies page only while the mode is `shadow` or `enforce`.
      N-1 answers no such key, and N's dashboard reads a missing key as `off`: while both
      builds serve, a dashboard whose health read reaches N-1 leaves Policies out of the
-     admin drawer, and its address still opens it. Nothing is stored, so a rollback
+     admin drawer, and its address still opens it. The sidebar reads the mode again each
+     minute only on a memory namespace, where its badges poll: on a code or tracker
+     namespace the sign-in read stands until a reload. Nothing is stored, so a rollback
      needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
      gate does not check this rule.
 
-426. **No document moves from or to an address an erasure waits on** (`knowledge.move`;
+426. **A moved document is restored where it went, on N only** (`knowledge.restore`
+     reason `moved`, `moved_to` on the restore answer and on `knowledge.list`
+     `deleted_only` rows; no migration, no stored form): N answers a restore at an
+     address a move emptied with `moved` and restores nothing, and counts an address's
+     audit rows only from its tombstone, a move's row first. While both builds serve:
+     - N-1 restores a moved document where it was, so it stands live in both places, as
+       after a cut-off move; a move back or a delete of either copy settles it.
+     - N-1's deleted list counts the transport's row of a move in the source, which names
+       every document the call asked for, so a document a person deleted reads as moved
+       there, and a later delete call's row hides a move.
+     - N's dashboard and `loom docs deleted`, reading a list N-1 answered that calls a
+       person's delete `moved`, offer no Restore for that row; the list N answers, or a
+       `knowledge.restore` call, restores it.
+     - A dashboard bundle of N-1 answered by N toasts "was not restored: undefined" for
+       `moved`, which its refusal texts do not name; a reload loads N's bundle.
+     - A client built from a closed enum of reasons reads `moved` once regenerated; an
+       older Rust client fails to parse the restore answer that carries it.
+
+     A rollback leaves nothing behind. `tests/unit/test_knowledge_restore.py` and
+     `tests/unit/test_removal_events_sql.py` check N's side. The mixed-version gate does
+     not check this rule.
+
+427. **`memory.chain` reads the typed path through a row** (no migration, no stored
+     form): N serves `memory.chain`, which walks a row's edges up to four hops over every
+     relation and serves each shown row's kind, status, label and assessments. N-1 answers
+     it as an unknown operation; no caller in this release sends it, and a client that
+     does succeeds on a retry that reaches N. N walks `decision.chain` with the same walk
+     over its four relations, as N-1 does under one 200-key cap for both directions and
+     reading on past a hop whose edges fill a read, so its answer is the one N-1 serves.
+     Both read `loom.operator_edges` through the sort key and the `to_key` index N-1
+     reads, and write nothing. **Rollback**: nothing to undo; `decision.chain` is served
+     by both builds. `tests/unit/test_memory_chain_walk.py`,
+     `tests/unit/test_decision_ops.py` and `tests/integration/test_memory_chain.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+428. **Tasks live in Postgres** (`loom.tasks`, `loom.task_counts` and `loom.task_outbox`,
+     Postgres migrations `075_tasks.sql`, `076_task_outbox.sql` and
+     `089_task_questions.sql`; the one-time step `tasks_copied`): under the Postgres
+     authority, a task is one Postgres row that carries its own lease. A claim, a pull, a
+     heartbeat and every transition is one guarded `UPDATE`, a create one
+     `INSERT … ON CONFLICT`, and each commits its events' rows in `loom.task_outbox`, which
+     the `task_event_send` worker sends to `loom.task_events`; no task op sends a KeeperMap
+     statement or reads `loom.tasks`. A question is a Postgres task row too, whose reads
+     filter on the run, inbox and addressee columns its create writes from the brief. Before
+     a process of N serves under the Postgres authority, its boot copies the live tasks of
+     `loom.tasks` in chunks every booting process takes, then empties the KeeperMap
+     `loom.task_leases` with `TRUNCATE TABLE IF EXISTS` and moves `loom.task_seq` above
+     every version and event seq ClickHouse holds before it records the step
+     (`server/tasks/app/tasks_boot.py`). N-1 claims in the KeeperMap and writes
+     `loom.tasks`, so the two builds would each hand out one task: N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it. Under the
+     ClickHouse authority N writes tasks and leases as N-1 does and runs no step. A rollback
+     is the full stop's restore; N-1 ignores the Postgres tables.
+     `tests/unit/test_tasks_pg_mode.py`, `tests/unit/test_questions_pg.py` and
+     `tests/unit/test_tasks_boot.py` check the handlers and the copy, and
+     `tests/integration/test_tasks_pg.py` and `tests/integration/test_task_handlers_pg.py`
+     the statements, the handlers and the copy on a live Postgres; the mixed-version gate
+     does not check this rule.
+
+429. **No document moves from or to an address an erasure waits on** (`knowledge.move`;
      no migration, no stored form): N's move reads the `waiting` rows of
      `loom.erasure_hold_waits` at the document's address and at the address it would take,
      where it reads the erasure ledger, and answers `erased` when a waiting row names

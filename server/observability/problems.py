@@ -88,6 +88,10 @@ class HealthState:
     repo_sandbox: bool | None = None
     # Why the host layout refuses sandboxed jobs ('' = it does not).
     repo_sandbox_refusal: str = ""
+    # Whether ClickHouse answered `/v1/health`'s ping: None = not asked (`loom doctor`).
+    ch_ok: bool | None = None
+    # The ping's error kind when it failed ('' when it named none).
+    ch_error: str = ""
     # Whether a read as LOOM_CH_READER_USER worked: None = not probed or unset.
     ch_reader_ok: bool | None = None
     # ClickHouse's answer when that read failed.
@@ -1006,6 +1010,24 @@ def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
     ]
 
 
+def _clickhouse_problems(state: HealthState) -> list[Problem]:
+    """The outage a 503 reports, so a degraded `status` never lists only the warnings
+    it does not cause."""
+    if state.ch_ok is not False:
+        return []
+    kind = f" ({state.ch_error})" if state.ch_error else ""
+    return [
+        Problem(
+            "clickhouse_unreachable",
+            "error",
+            f"ClickHouse does not answer{kind}: every read and write fails until it does.",
+            "Check that ClickHouse at LOOM_CH_HOST and LOOM_CH_PORT is running and accepts "
+            "LOOM_CH_USER; this server's log names the error.",
+            source="runtime",
+        )
+    ]
+
+
 def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
     """The caller-shaped reads (code.grep, code.search with a pattern or globs,
     memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
@@ -1446,8 +1468,9 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _out_of_date_problems(st)
         + _audit_problems(st)
     )
-    # within a severity, the deployment's own problems first
-    return sorted(
+    # An outage leads, since every read and write fails behind it; within a severity, the
+    # deployment's own problems first.
+    return _clickhouse_problems(st) + sorted(
         problems,
         key=lambda p: (SEVERITY_RANK.get(p.severity, 9), p.code in NOT_DEPLOYMENT_FAULTS, p.code),
     )

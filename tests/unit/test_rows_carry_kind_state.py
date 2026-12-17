@@ -28,11 +28,13 @@ KIND_ROW_MODELS: dict[str, str] = {
     "server.memory.api.models_context.ContextUseGuidance": "context.pack",
     "server.memory.api.models_lifecycle._StackEntry": "memory.stack",
     "server.identity.api.models_worklist.WorklistItem": "namespace.worklist",
+    "server.memory.api.models_chain.ChainRow": "memory.chain",
 }
 
 # The models that serve memory rows and no `kind_state`, each with why.
 NOT_KIND_ROWS: dict[str, str] = {
-    **NOT_DECISION_ROWS,
+    # The trust census's rows without trust fields, but those that carry `kind_state`.
+    **{n: why for n, why in NOT_DECISION_ROWS.items() if n not in KIND_ROW_MODELS},
     "server.memory.api.models_graph._MemoryRelatedHit": (
         "dedup neighbours of one row, read for merging; kind state is read through memory.get"
     ),
