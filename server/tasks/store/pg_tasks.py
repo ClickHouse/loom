@@ -638,6 +638,7 @@ _EXPIRE = (
     "WHERE t.org = u.org AND t.task_id = u.task_id AND t.status = 'in_progress' "
     f"AND t.fence = u.fence AND t.lease_until < now() {_RETURNING}"
 )
+# Locked once, in a MATERIALIZED CTE, as _PULL is.
 _RESUME = (
     "WITH d AS MATERIALIZED (SELECT s.org, s.task_id FROM loom.tasks s "
     "WHERE s.status = 'deferred' AND s.resume_at <= now() "

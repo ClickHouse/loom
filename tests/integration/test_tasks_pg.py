@@ -703,8 +703,8 @@ async def test_the_retention_deletes_tasks_ended_past_it(dsn: str) -> None:
         "UPDATE loom.tasks SET ended_at = now() - interval '2 days' WHERE ended_at IS NOT NULL"
     )
     assert await pg_tasks.ended_age(None, days=1) > 0
-    first, last = await pg_tasks.delete_ended(3, None, days=1)
-    assert first == 3
+    deleted, last = await pg_tasks.delete_ended(3, None, days=1)
+    assert deleted == 3
     rest, last = await pg_tasks.delete_ended(1000, last, days=1)
     assert rest == 4 and last is not None
     assert await pg_tasks.ended_age(last, days=1) == 0
@@ -750,14 +750,19 @@ async def test_ended_leases_go_back_to_todo_in_one_pass(dsn: str) -> None:
     await _counts_match()
 
 
-@pytest.mark.parametrize("age", ["13 - g", "g"], ids=["queued", "reversed"])
+@pytest.mark.parametrize(
+    "resume_at",
+    ["now() - interval '1 hour' + make_interval(secs => g)", "now() - make_interval(secs => g)"],
+    ids=["queued", "reversed"],
+)
 async def test_deferred_tasks_resume_in_batches(
-    dsn: str, monkeypatch: pytest.MonkeyPatch, age: str
+    dsn: str, monkeypatch: pytest.MonkeyPatch, resume_at: str
 ) -> None:
     """Each batch resumes and locks BATCH tasks at most, on a table with no statistics
-    yet: while it is open, another session can lock every other deferred task."""
+    yet: while it is open, another session can lock every other deferred task. The due
+    tasks are stored in resume order, then in reverse."""
     monkeypatch.setattr(pg_tasks, "BATCH", 5)
-    await _bulk(12, status="'deferred'", resume_at=f"now() - make_interval(secs => {age})")
+    await _bulk(12, status="'deferred'", resume_at=resume_at)
     await _bulk(5, status="'deferred'", resume_at="now() + interval '1 day'")
     batches: list[tuple[int, int]] = []
 
