@@ -805,6 +805,15 @@ the draft that answers it for one whose report is gone.
 The steps and the census count reports with `select_sequential_consistency`: on a replica
 that has not fetched an acknowledged report, a count of zero would skip the step's
 mutation and record no residue.
+Under the Postgres authority the step `pg_reports.delete`
+(`server/erasure/store/steps_pg.py`) does the same to the reports' Postgres table after the
+ClickHouse step, a page per transaction under the org's report lock (`pg.REPORTS_LOCK_KEY`),
+held alone, which a report write holds shared. A page stops at `pg_erasure_page_rows` rows
+and at 16 MiB of the stored size of what it removes, so a writer waits for one bounded page.
+A user's pages read only the reports that name the user, through the GIN index on
+`person_keys`: `<org>/<name>` for the reporter, the user id, the assignee, `reason_by` and
+`written_by`, lower-cased, which every write of a row sets. A cleared report keeps its
+version. No op writes the Postgres table yet, so the step finds no row there.
 Deleting a memory, a document or a source deletes no report: a report copies nothing from
 its target, which then reads as gone, so only the reporter reads the report's words. A
 reference to the deleted item stays too: its kind, key, agent and revision are served as

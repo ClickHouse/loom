@@ -286,11 +286,15 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
     # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
-    # learnings page deletes by key from one of the two learnings tables.
+    # learnings page deletes by key from one of the two learnings tables; the knowledge
+    # reports' pages, a delete by namespace, a delete and a clear by user (`_REPORTS`,
+    # loom.knowledge_reports).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
         ("_delete_by_keys", "DELETE FROM", "{table}"): 1,
+        ("", "DELETE FROM", "{_REPORTS}"): 2,
+        ("", "UPDATE", "{_REPORTS}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -388,6 +392,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete", "DELETE FROM", "{TABLE}"): 1,
         ("delete", "DELETE FROM", "{UPLOADS}"): 1,
         ("forget_uploads", "DELETE FROM", "{UPLOADS}"): 1,
+    },
+    # The knowledge reports under the Postgres authority: a report's first head, the boot's
+    # page copy and an update at the version read, each on `TABLE`, loom.knowledge_reports.
+    "server/knowledge/store/pg_reports.py": {
+        ("", "INSERT INTO", "{TABLE}"): 2,
+        ("", "UPDATE", "{TABLE}"): 1,
     },
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1

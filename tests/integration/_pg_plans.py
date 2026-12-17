@@ -29,8 +29,10 @@ def record_statements(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[Statem
     return sent
 
 
-def _literal(value: str | Sequence[Any]) -> str:
-    """`value` as a SQL literal: text, or an array of text or of bigint."""
+def _literal(value: str | int | Sequence[Any]) -> str:
+    """`value` as a SQL literal: text, a bigint, or an array of text or of bigint."""
+    if isinstance(value, int):
+        return str(value)
     if isinstance(value, str):
         return "'" + value.replace("'", "''") + "'"
     if value and isinstance(value[0], int):
@@ -38,7 +40,9 @@ def _literal(value: str | Sequence[Any]) -> str:
     return f"ARRAY[{', '.join(_literal(v) for v in value)}]::text[]"
 
 
-def _type(value: str | Sequence[Any]) -> str:
+def _type(value: str | int | Sequence[Any]) -> str:
+    if isinstance(value, int):
+        return "bigint"
     if isinstance(value, str):
         return "text"
     return "bigint[]" if value and isinstance(value[0], int) else "text[]"
@@ -46,8 +50,8 @@ def _type(value: str | Sequence[Any]) -> str:
 
 async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[str, Any]]:
     """Every node of the plan Postgres runs a sent `statement` with under `plan` (a
-    `plan_cache_mode`), with its actual rows and loops. Its arguments may be text, or arrays
-    of text or of bigint."""
+    `plan_cache_mode`), with its actual rows and loops. Its arguments may be text, a
+    bigint, or arrays of text or of bigint."""
     sql, args = statement
     await conn.execute(f"SET plan_cache_mode = {plan}")
     await conn.execute(f"PREPARE q({', '.join(_type(a) for a in args)}) AS {sql}")

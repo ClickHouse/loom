@@ -16,14 +16,10 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core.ch import sequential_reads
+from server.core.mode_steps import PAGE_ROWS
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.sources import STATE_KEY_PREFIX
 from server.knowledge.store.sources import STATE_TABLE, TABLE
-
-# Rows and detail bytes one page of the copy reads and commits; a larger row is a page
-# alone.
-PAGE_ROWS = 500  # not a setting: a bound on one statement and one transaction
-PAGE_BYTES = 16 * 1024 * 1024  # not a setting: as above
 
 
 class StateKey(NamedTuple):
@@ -62,18 +58,6 @@ async def page_keys(after: tuple[str, str, str], *, ch: _CHClient | None = None)
         key = (str(r["org"]), str(r["namespace"]), str(r["state_key"]))
         sizes[key] = max(sizes.get(key, 0), int(r["size"]))
     return [StateKey(*key, size) for key, size in sizes.items()]
-
-
-def page_of(keys: list[StateKey]) -> list[StateKey]:
-    """The keys of `keys` one page copies: up to PAGE_BYTES of detail, the first at least."""
-    page: list[StateKey] = []
-    size = 0
-    for key in keys:
-        if page and size + key.size > PAGE_BYTES:
-            break
-        page.append(key)
-        size += key.size
-    return page
 
 
 async def page_rows(
@@ -126,12 +110,9 @@ async def registered(
 
 
 __all__ = [
-    "PAGE_BYTES",
-    "PAGE_ROWS",
     "Registered",
     "StateKey",
     "page_keys",
-    "page_of",
     "page_rows",
     "registered",
 ]

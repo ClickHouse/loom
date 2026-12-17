@@ -10,13 +10,30 @@ table moves".
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import sequential_reads
 
 log = logging.getLogger("loom.mode_steps")
+
+# Rows and bytes one page of a copy reads and commits; a larger row is a page alone.
+PAGE_ROWS = 500  # not a setting: a bound on one statement and one transaction
+PAGE_BYTES = 16 * 1024 * 1024  # not a setting: as above
+
+
+def page_of[K](sized: Iterable[tuple[K, int]], limit: int = PAGE_BYTES) -> list[K]:
+    """The leading keys of `sized`, (key, size) pairs, whose sizes add up to at most
+    `limit`: the first key at least, however large it is."""
+    page: list[K] = []
+    total = 0
+    for key, size in sized:
+        if page and total + size > limit:
+            break
+        page.append(key)
+        total += size
+    return page
 
 
 class Page(NamedTuple):

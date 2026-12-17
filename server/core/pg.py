@@ -1853,6 +1853,11 @@ SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::t
 # transaction of their erasure step alone, so writers wait only for one erasure batch.
 DEFINITION_LOCK_KEY = "hashtextextended('loom.definition_writer/' || $1::text, 0)"
 
+# The advisory lock of an org's knowledge reports (`$1` the org): every write of
+# `loom.knowledge_reports` holds it shared and each transaction of their erasure step alone,
+# so writers wait only for one erasure page.
+REPORTS_LOCK_KEY = "hashtextextended('loom.knowledge_reports/' || $1::text, 0)"
+
 
 async def _lock_namespaces(
     conn: Any,
