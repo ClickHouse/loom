@@ -1032,8 +1032,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the last run deleted them, and a completed row that names that census shows only that
   the backup copied the ledger after it. When the copy holds a row of the session, a turn
   that run deleted or one written since, the entry is not carried and no step runs, so a
-  turn written since stays: the apply exits 3, and an `erasure.request` for the session
-  sent again deletes every row of it the copy holds, that turn too. When the backup
+  turn written since stays: the apply exits 3, and an `erasure.request` sent again for the
+  session the record's line of that erasure names deletes every row of it the copy holds,
+  that turn too. When the backup
   copied that run's start and not its receipt, a later export refuses the session as it
   refuses one the backup caught mid-run (below). In a copy that holds no row of the
   session every step runs again and finds nothing to delete, and the apply's receipt

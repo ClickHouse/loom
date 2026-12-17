@@ -849,7 +849,7 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
     (carried,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure_id]
     census = datetime.fromisoformat(carried["verified_at"])
-    assert census > point + timedelta(seconds=CLOCK_MARGIN_S), carried
+    assert census >= point + timedelta(seconds=CLOCK_MARGIN_S + 1), carried
 
     for t, rows in backup.items():
         ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
@@ -867,7 +867,7 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     # A point within the skew of the census, still after the first run: the copy's census
     # counts the turn, which no step deletes.
     near = census.replace(microsecond=0) - timedelta(seconds=2)
-    assert ": not carried: its last census is within" in await applied(near, rc=3)
+    assert ": not carried: its last census" in await applied(near, rc=3)
     assert turns() == ["m-between"]
     assert ": issued, residue 0" in await applied(point)
     assert turns() == []

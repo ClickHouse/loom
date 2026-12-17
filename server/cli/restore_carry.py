@@ -10,9 +10,9 @@ its time. It holds no memory value, but unsalted SHA-256 digests of deleted and 
 values, of the value the head of a redacted version's key, or the live head a move of
 that key leads to, serves when the version's row or the head has no hash, and of the
 evidence, rejection reason, set-aside note and terms that head holds when it may serve
-the version's value, which give away a short or guessable one to enumeration, and in clear the keys,
-the ids of the typed records the store holds of a redacted version's key whose head may
-serve its value, user ids, erasure scopes and the references requests named,
+the version's value, which give away a short or guessable one to enumeration, and in
+clear the keys, the ids of the typed records the store holds of a redacted version's key
+whose head may serve its value, user ids, erasure scopes and the references requests named,
 blacklist patterns, grant subjects, the actors and requesters of the removals and the
 reasons given for redactions and patterns, because issuing them again needs them: it is
 written owner-only.
@@ -521,13 +521,11 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "of the value the head of a redacted version's key, or the live head a move of that "
         "key leads to, serves when the version's row or the head has no hash, and of the "
         "evidence, rejection reason, set-aside note and terms that head holds when it may "
-        "serve the "
-        "version's value, which give away a short or guessable one to enumeration, and in "
-        "clear the keys, the ids of the typed records the store holds of such a key, user "
-        "ids, erasure scopes and the references requests named, blacklist patterns, grant "
-        "subjects, the actors and requesters of "
-        "the removals and the reasons given for redactions and patterns. Stop every server "
-        "and worker first. Reads only.",
+        "serve the version's value, which give away a short or guessable one to "
+        "enumeration, and in clear the keys, the ids of the typed records the store holds of "
+        "such a key, user ids, erasure scopes and the references requests named, blacklist "
+        "patterns, grant subjects, the actors and requesters of the removals and the reasons "
+        "given for redactions and patterns. Stop every server and worker first. Reads only.",
     )
     e.add_argument("--out", required=True, type=Path, help="the file to write; must not exist")
     e.set_defaults(func=_cmd_export)
@@ -2322,7 +2320,6 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         restore_carry_apply,
     )
     from server.erasure.store.ledger import trusted_row
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     org, erasure_id = str(e["org"]), str(e["id"])
     trusted = await trusted_row(org, erasure_id, before=run.point, actor=run.actor, ch=run.ch)
@@ -2337,10 +2334,11 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if near and (rows := await _session_rows(run, e)):
         run.not_carried.add(erasure_id)
         return (
-            f"not carried: its last census is within {CLOCK_MARGIN_S} seconds of the point, and "
-            f"the copy holds {rows} rows of the session, which the backup may have copied "
-            "before that run deleted them or which were written since: no step runs; send "
-            "`erasure.request` for the session again, which deletes them all"
+            "not carried: its last census, or its time in the file when it names none, is "
+            f"within the clocks' skew of the point, and the copy holds {rows} rows of the "
+            "session, which the backup may have copied before that run deleted them or which "
+            "were written since: no step runs; send `erasure.request` again for the session "
+            "its line in the record names, which deletes them all"
         )
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     verified_at = _verified_before_point(run, e, trusted)

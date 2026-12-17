@@ -1553,9 +1553,9 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
     its quotes (evidence, rejection reason, set-aside note) or its terms have another
     digest than the store's head's. Its value stays, and the part that differs goes, with
     the key's cached answers and precedents, which `memory.redact` deleted, and its
-    `memory.redact` row is written before the head's rows. A head that holds what the store's head holds beside
-    it, or nothing, as a second run finds it, keeps all of it, and loses those caches all
-    the same: the store's redaction deleted them whatever it cleared, and the copy holds
+    `memory.redact` row is written before the head's rows. A head that holds what the
+    store's head holds beside it, or nothing, as a second run finds it, keeps all of it,
+    and loses those caches all the same: the store's redaction deleted them whatever it cleared, and the copy holds
     its backup's, or those written since an earlier apply."""
     import server.memory.store as memory_repo
     from server.observability import audit
@@ -3012,7 +3012,7 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
         near = later | {"verified_at": _iso(last)}
         assert applied(near, apply=apply, census=exact, rows=2, rc=3) == []
         out, err = capsys.readouterr()
-        assert "seconds of the point, and the copy holds 2 rows of the session" in out
+        assert "skew of the point, and the copy holds 2 rows of the session" in out
         assert "1 erasures are not carried" in err
     # So with an earlier run's completed row, and with none.
     earlier = exact - timedelta(seconds=1)

@@ -371,10 +371,10 @@ async def scrub_beside_value(
     return sum((await run_scrubs(scrubs, apply=True, ch=ch)).values())
 
 
-async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> int:
+async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> None:
     """The key's live search rows, which copy the head's terms and tags, re-emitted without
     what `scrub_beside_value` clears on the head: with `terms` the terms, every row, and
-    with `quotes` the set-aside note, each row that holds one. Returns the rows written."""
+    with `quotes` the set-aside note, each row that holds one."""
     from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
 
     org, namespace, agent, user_id, session_id, memory_key = key
@@ -390,15 +390,13 @@ async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CH
     by_tags: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for r in rows:
         by_tags.setdefault(tuple(r.get("tags") or ()), []).append(r)
-    written = 0
     for tags, group in by_tags.items():
         overrides: dict[str, Any] = {"entities": [], "concepts": []} if terms else {}
         kept = [t for t in tags if not t.startswith(SET_ASIDE_NOTE)]
         if quotes and len(kept) < len(tags):
             overrides["tags"] = kept
         if overrides:
-            written += await reemit_rows(group, overrides, ch=ch)
-    return written
+            await reemit_rows(group, overrides, ch=ch)
 
 
 async def redact_versions(

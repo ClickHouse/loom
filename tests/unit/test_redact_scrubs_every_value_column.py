@@ -116,17 +116,24 @@ def _recorded_reemits(
     monkeypatch: pytest.MonkeyPatch, *tags: list[str]
 ) -> list[tuple[list[list[str]], dict[str, Any]]]:
     """The key's search rows `scrub_beside_value` re-emits, by their tags, and with what:
-    the key's live rows hold each of `tags`, one row each."""
+    the key's live rows hold each of `tags`, one row each. Each re-emitted row is built
+    as the insert would write it, and holds what the overrides set."""
     from server.memory.store import embeddings
+    from tests.unit.test_embedding_reemit import _LIVE
 
     calls: list[tuple[list[list[str]], dict[str, Any]]] = []
+    identity = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
 
     async def live(ch: Any, **key: Any) -> list[dict[str, Any]]:
-        identity = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
         assert tuple(key[c] for c in identity) == _KEY
-        return [{"tags": list(t), "scope": "private"} for t in tags]
+        return [_LIVE | dict(zip(identity, _KEY, strict=True)) | {"tags": list(t)} for t in tags]
 
     async def reemit(rows: list[dict[str, Any]], overrides: dict[str, Any], *, ch: Any) -> int:
+        for row in rows:
+            copy = embeddings._copy_row(row, overrides)
+            assert copy is not None and copy["version"] == row["version"] + 1
+            assert {c: copy[c] for c in overrides} == overrides
+            assert copy["content_excerpt"] == row["content_excerpt"]
         calls.append(([r["tags"] for r in rows], overrides))
         return len(rows)
 
