@@ -65,3 +65,19 @@ it.each(["revocation_list_unready", "signing_keyring_unready"])(
     ).toEqual({ kind: "token_state" });
   },
 );
+
+it("reports a model provider that failed the last call without blocking a question", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ checks: { assistant: { ok: false, reason: "provider_failing", required: false } } }),
+          { status: 200 },
+        ),
+    ),
+  );
+  expect(await readAssistantCheck()).toEqual({ check: "provider_failing", reason: "provider_failing" });
+  // Only an answer that succeeds clears it, so the panel keeps its question field.
+  expect(await readReadiness()).toBeNull();
+});

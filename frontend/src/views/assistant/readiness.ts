@@ -3,8 +3,10 @@ import { isRecord } from "../../lib/guards";
 
 /** `token_state`: with auth off, the server has not read its token revocation list or
  *  signing keys recently (server/assistant/app/service.py `TOKEN_STATE_REASONS`), which the next
- *  read that succeeds clears; `failing`: any other reason, a configuration to fix. */
-export type AssistantCheck = "ready" | "not_configured" | "failing" | "token_state";
+ *  read that succeeds clears; `provider_failing`: the model provider failed this server's last
+ *  assistant call, which the next answer that succeeds clears; `failing`: any other reason, a
+ *  configuration to fix. */
+export type AssistantCheck = "ready" | "not_configured" | "failing" | "token_state" | "provider_failing";
 
 const TOKEN_STATE_REASONS = new Set(["revocation_list_unready", "signing_keyring_unready"]);
 
@@ -41,6 +43,7 @@ export async function readAssistantCheck(signal?: AbortSignal): Promise<Assistan
     if (a === undefined) return { check: "not_configured", reason: "" };
     if (!isRecord(a)) return null;
     if (a.ok === true) return { check: "ready", reason: "" };
+    if (a.reason === "provider_failing") return { check: "provider_failing", reason: a.reason };
     return { check: failingKind(a.reason), reason: typeof a.reason === "string" ? a.reason : "" };
   } catch {
     return null;
@@ -50,9 +53,11 @@ export async function readAssistantCheck(signal?: AbortSignal): Promise<Assistan
   }
 }
 
-/** The reason readiness gives the panel: none when the assistant is ready or the read
- *  failed (the chat route's refusal then decides). */
+/** The reason readiness gives the panel: none when the assistant is ready, when its model
+ *  provider failed the last call (only an answer that succeeds clears that, so it never blocks
+ *  a question; an answer that fails says why), or when the read failed (the chat route's
+ *  refusal then decides). */
 export async function readReadiness(signal?: AbortSignal): Promise<AssistantReason | null> {
   const s = await readAssistantCheck(signal);
-  return s === null || s.check === "ready" ? null : { kind: s.check };
+  return s === null || s.check === "ready" || s.check === "provider_failing" ? null : { kind: s.check };
 }

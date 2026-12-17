@@ -11,7 +11,7 @@ from server.core import readiness
 from server.core.provider_keys import provider_key
 from server.llm import gateway
 from server.llm.local import is_free_local_server
-from server.observability import cost_accumulator
+from server.observability import cost_accumulator, provider_health
 from server.observability.cost_accumulator import LOCAL_MODEL_PRICE
 from server.settings import settings
 
@@ -123,5 +123,14 @@ def assistant_state() -> tuple[bool | None, str]:
 
 
 def readiness_check() -> readiness.CheckResult:
+    """The configuration's reason first, then `provider_failing` while the model provider
+    failed this process's last assistant call (`provider_health`, the record of calls
+    already made: readiness makes none). That reason refuses no answer: the next call that
+    succeeds clears it."""
     error = configuration_error()
+    if not error:
+        record = provider_health.status()["providers"].get(
+            f"{current_definition().provider}:assistant", {}
+        )
+        error = "provider_failing" if record.get("failing") else ""
     return readiness.result(not error, error)

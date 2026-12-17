@@ -9,14 +9,26 @@ import { AssistantHealthRow } from "./AssistantHealthRow";
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-type Check = "ready" | "not_configured" | "failing" | "failing_no_reason" | "token_state" | "read_failed";
+type Check =
+  | "ready"
+  | "not_configured"
+  | "failing"
+  | "failing_no_reason"
+  | "token_state"
+  | "provider_failing"
+  | "read_failed";
 const FIX = "Configure the native assistant provider and credentials.";
 
 let check: Check = "ready";
 let problem = false;
 
 function readiness(): Response {
-  const reason = check === "token_state" ? "revocation_list_unready" : "provider_key_missing";
+  const reason =
+    check === "token_state"
+      ? "revocation_list_unready"
+      : check === "provider_failing"
+        ? "provider_failing"
+        : "provider_key_missing";
   const a =
     check === "ready"
       ? { ok: true, required: false }
@@ -87,11 +99,14 @@ describe("who sees the Assistant row", () => {
     ["a platform admin", true, "not_configured", true],
     ["a platform admin", true, "failing", true],
     ["a platform admin", true, "token_state", true],
+    ["a platform admin", true, "provider_failing", true],
     ["a platform admin", true, "read_failed", false],
     ["a viewer", false, "ready", false],
     ["a viewer", false, "not_configured", false],
     ["a viewer", false, "failing", true],
     ["a viewer", false, "token_state", true],
+    // The assistant still answers questions: nothing for a viewer to act on.
+    ["a viewer", false, "provider_failing", false],
     ["a viewer", false, "read_failed", false],
   ])("%s (platform admin: %s), check %s: shown %s", async (_who, platform, c, visible) => {
     signIn(platform);
@@ -151,5 +166,13 @@ describe("what the row says", () => {
       "Assistant: The native assistant cannot answer yet: this server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does.",
     );
     expect(row).not.toHaveTextContent("configuration");
+  });
+
+  it("names a model provider that failed the last call as its own cause", async () => {
+    signIn(true);
+    check = "provider_failing";
+    expect(await shown()).toHaveTextContent(
+      "Assistant: The model provider failed the assistant's last call on this server. Questions can still be asked, and the next answer that succeeds clears this; the provider's own problem names its error.",
+    );
   });
 });

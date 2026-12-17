@@ -2118,9 +2118,10 @@ page line it was asked with, after it ended or was stopped. An answer that faile
 one sentence: "The answer stopped before it finished. Your question is kept." for a stream
 cut short, and the server's reason when the answer itself failed inside the stream ("The
 assistant could not finish this answer: the model provider answered HTTP 400. Your
-question is kept."), with **Retry** inside the alert where sending it again may pass (the server marks
-the error retryable, or the connection was lost); its partial text keeps its numbers,
-unlinked. **Edit question**, an icon button on the last question, puts it in the field while
+question is kept."), with **Retry** inside the alert where sending it again may pass: the
+server marks the error retryable (a provider that failed or could not be reached, not one
+that refused the request itself, such as an HTTP 400), or the connection was lost. Its
+partial text keeps its numbers, unlinked. **Edit question**, an icon button on the last question, puts it in the field while
 the field is empty; Ask then replaces its answer (with sources when it was asked with them),
 and **Cancel edit** empties the field; while an edit is open, Ask again and Ask again with
 sources are not offered. Enter in the field asks and Shift+Enter adds a line. A label that
@@ -2353,7 +2354,11 @@ card, nothing asked.
 
 **Each question says which page it is asked from**, and shows it: a chip above the field,
 "Includes: Memories", sends one leading line with the question (`Context: Memories page`),
-which the transcript shows as the chip, not as text. Its remove button, **Don't include this
+which the transcript shows as the chip, not as text. The answer reads the line, but the
+assistant's first reads search for the question and the item it names, never the page's
+name, so a question asked on the Review queue page reads the worklist only when it asks
+about what waits. A follow-up question searches with the conversation's earlier questions
+after it, so "And what if renewal fails?" searches with the subject asked about before. Its remove button, **Don't include this
 page**, sends nothing about the page for that question; the next question, or another page,
 carries the chip again. The chip's tooltip says the question names the page and that ×
 leaves it out. **Ask about this** adds the item to the chip for one question ("Includes:
@@ -2428,13 +2433,17 @@ configuration fails or its token state is out of date; a read that takes over 10
 failed, and the chat route's refusal then decides), and the chat route's refusals by their
 `detail.reason`: an org-wide or narrowed token (also read from the token's own claims), a token
 that expires before an answer could finish, and model calls switched off for the org (see [the
-assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). **Try again**
+assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). A model
+provider that failed the server's last assistant call (`provider_failing`) blocks no
+question: only an answer that succeeds clears it, and an answer that fails says why. **Try again**
 reads readiness again and asks a refused question again once nothing refuses it, with what
 the chip shows then; when the chip's line would make it longer than the route accepts it
 sends nothing, leaving the question in the field, which says why, or, with other text there,
 saying why in the panel. **Health** shows the same check as its Assistant row, once
 readiness can be read: to platform admins always, and to anyone else who opens Health while
-the assistant sets up or fails.
+the assistant sets up or fails. For `provider_failing` the row says the model provider failed
+the assistant's last call on this server, that questions can still be asked and that the
+next answer that succeeds clears it.
 
 **The header search answers a question in place.** Its results end with an **Ask AI about
 "<the text>"** option, with a visible **Ask**, under an **Ask AI** label; for text that
