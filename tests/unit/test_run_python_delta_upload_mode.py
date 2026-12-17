@@ -545,6 +545,46 @@ def test_the_manual_python_pass_judges_the_head_it_builds_not_the_branch_tip(
     assert tip_tree.await_count == (1 if py_worker else 0)
 
 
+def test_the_identity_read_judges_the_head_it_reads_with_its_tree(monkeypatch, capsys) -> None:
+    """The head moves from a, whose tree calls for Go alone, to b, which adds a
+    pyproject.toml, right after the first read, and the Python worker is off. The snippet
+    reads the head, its tree and the Python watermark in one read: it names a and gives a
+    no Python pass, never a with b's tree."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from server.code.domain.index import repos
+    from server.code.store import index as store_index
+    from server.core import ch
+    from server.settings import settings
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(org="org", namespace="code-x")
+    a, b, scope = "a" * 40, "b" * 40, tree_scope(cfg)
+    before = {"git_head": a, TREE_KEY: f"{a}:{scope}:go"}
+    after = {"git_head": b, TREE_KEY: f"{b}:{scope}:go,python;{a}:{scope}:go"}
+    reads: list[int] = []
+
+    def now() -> dict[str, str]:
+        reads.append(1)
+        return before if len(reads) <= 2 else after  # the read(s) of the head, then the move
+
+    repo = AsyncMock()
+    repo.get_state.side_effect = lambda _o, _n, key: now().get(key, "")
+    repo.get_states.side_effect = lambda _o, _n, keys: {k: v for k, v in now().items() if k in keys}
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    monkeypatch.setattr(settings, "code_scip_py_delta_enabled", False)
+    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setenv("ORG_ARG", "org")
+    monkeypatch.setenv("NS_ARG", "code-x")
+    exec(_ident_snippet(), {})
+    fields = _fields(capsys.readouterr().out)
+    assert (fields[3], fields[5]) == (a, "none")
+
+
 def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
     monkeypatch, capsys
 ) -> None:
@@ -647,7 +687,16 @@ def test_an_entry_another_instance_indexes_stops_the_identity_read(monkeypatch) 
     repo.get_state.assert_not_called()
 
 
-def _real_ident(monkeypatch, capsys, cfg, *, py_worker: bool, wm: str, head: str) -> str:
+def _real_ident(
+    monkeypatch,
+    capsys,
+    cfg,
+    *,
+    py_worker: bool,
+    wm: str,
+    head: str,
+    extra: dict[str, str] | None = None,
+) -> str:
     """What the script's identity snippet prints for `cfg`, for the stub `python` to replay."""
     from unittest.mock import AsyncMock
 
@@ -658,9 +707,8 @@ def _real_ident(monkeypatch, capsys, cfg, *, py_worker: bool, wm: str, head: str
     from server.settings import settings
 
     repo = AsyncMock()
-    repo.get_state.side_effect = lambda _org, _ns, key: {"scip_commit_py": wm, "git_head": head}[
-        key
-    ]
+    rows = {"scip_commit_py": wm, "git_head": head, **(extra or {})}
+    repo.get_states.side_effect = lambda _o, _n, keys: {k: v for k, v in rows.items() if k in keys}
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
     monkeypatch.setattr(settings, "code_scip_py_delta_enabled", py_worker)

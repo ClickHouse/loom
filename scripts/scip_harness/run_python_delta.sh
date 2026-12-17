@@ -53,7 +53,8 @@ else
   # one read: org, namespace, watermark (org/namespace MUST reach the
   # converter — a namespace-scoped writer token 403s on a body without
   # them; the transport then checks GLOBAL roles), the fast tier's git_head
-  # (the commit this pass indexes — the checkout's own HEAD only says where
+  # (the commit this pass indexes, read in one statement with the tree published
+  # with it and the watermark, as the checkout's own HEAD only says where
   # the last pass left it), the entry's bare clone, whether this pass or the
   # in-process code_scip_py_delta worker runs the tier (this pass runs under
   # `loom code entry-lock`, the same lock a full C++ re-index holds), and
@@ -69,7 +70,7 @@ from server.settings import settings
 async def m():
     c = get_client(); await c.connect()
     from server.code.store.index import CodeRepo
-    from server.code.app.index.producer_inference import worker_owns
+    from server.code.app.index.producer_inference import HEAD_KEYS, worker_owns
     from server.code.domain.index.repos import (
         INDEXED_ELSEWHERE,
         checkout_for,
@@ -88,13 +89,14 @@ async def m():
         raise SystemExit(
             f"run_python_delta: {cfg.label} {INDEXED_ELSEWHERE}: run it on that instance"
         )
-    wm = await repo.get_state(org, ns, "scip_commit_py")
-    head = await repo.get_state(org, ns, "git_head")
+    # one read: the head, the tree published with it and the watermark, as scip-full reads them
+    rows = await repo.get_states(org, ns, [*HEAD_KEYS, "scip_commit_py"])
+    wm, head = rows.get("scip_commit_py", ""), rows.get("git_head", "")
     bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
     py_worker = settings.code_scip_py_delta_enabled
     # the worker builds the branch tip and this pass git_head: each judges its own commit
-    owns = cfg is not None and await worker_owns(repo, cfg, "python", at_head=not py_worker)
+    owns = cfg is not None and await worker_owns(repo, cfg, "python", at_head=not py_worker, rows=rows)
     if owns and py_worker:
         owner = "worker"
     elif cfg and not owns:
