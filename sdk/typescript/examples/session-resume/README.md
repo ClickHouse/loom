@@ -2,6 +2,9 @@
 
 Resume a conversation after a restart, with the session in Loom: the transcript, the extracted facts and a parked tool result all survive the process.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 Run 1 tells the agent a fact and exits, taking the process and all in-memory state with it. Run 2 constructs a brand-new `Agent` with the same session id, resumes it (the context pack becomes the system prompt), and lets a model answer through loom's tools.
 
 ```bash

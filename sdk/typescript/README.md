@@ -2,6 +2,9 @@
 
 Typed client for [ClickHouse Loom](https://loom.clickhouse.com/docs/), memory for coding agents, linked to your code. The server is self-hosted and stores shared memory, a code index, document search, decision records, and run history. Every wire operation the server declares is a typed method here; the types are generated from the server's operation registry, so what the deployment serves is what the SDK types.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 ```bash
 npm install @clickhouse/loom
 ```

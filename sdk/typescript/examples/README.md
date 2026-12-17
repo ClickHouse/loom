@@ -7,6 +7,9 @@ TypeScript files that `npm run check` compiles against the SDK, and claim no liv
 result. The built-from page example needs a model provider on the server and claims no
 live result. Each directory contains its own README and script.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 |     | Example                                                   | What it shows                                                                                   |
 | --- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | 🧠  | [agent-memory](./agent-memory/)                           | probe → remember → recall → ask with citations → outcome; typed errors                          |

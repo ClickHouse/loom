@@ -6,6 +6,9 @@ the server serves is a method, generated from the server's registry
 by regeneration alone. It depends on the standard library only (`net/http` and `json`)
 and needs Ruby 3.1 or later.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 The gem is named `clickhouse-loom`. Build and install it from a checkout:
 
 ```bash

@@ -5,6 +5,9 @@
 the memory id, so the turns a chat memory keeps are also in Loom's transcript and
 `conversation.search`.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 Requires Java 17+ and LangChain4j 1.x (built against `langchain4j-core` 1.24.0).
 
 ## Example

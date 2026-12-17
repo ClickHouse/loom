@@ -5,6 +5,9 @@ artifact. The service runs one child process per extraction, with limits on
 memory, CPU and elapsed time. It holds no Loom or database credential. It runs
 on Linux, macOS and Windows x86_64.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 It parses Markdown, HTML, plain text, SQL, TOML, CSV, PDF, DOCX, PPTX, XLSX
 and, when pyarrow is installed, Parquet. Its capabilities declare `hidden_text`:
 each DOCX, HTML and PDF artifact marks the text the file hides from its reader

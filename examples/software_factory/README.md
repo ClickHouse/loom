@@ -3,6 +3,9 @@
 Use the [Claude Code setup recipe](SETUP.md) to configure your own factory with
 the same direct Loom MCP connection and source instructions used in the benchmark.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 Run the Python E2E example with a local Docker daemon:
 
 ```bash

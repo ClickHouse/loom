@@ -3,6 +3,9 @@
 Remember facts, recall a user's memories and search documents in your Loom deployment.
 The plugin calls the Loom Python SDK over HTTP. It adds no database, cache or local store.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 ## Install and connect
 
 Use Dify's Plugins page to install the `.difypkg` from a local package file.

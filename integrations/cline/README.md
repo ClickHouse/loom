@@ -2,6 +2,9 @@
 
 Two Cline hooks give a Cline agent Loom's memory without a tool call, and record each task as a Loom run. The agent gets the session primer and the memories recalled for its task on its first tool call, and a file's memories when it reads that file (and after it edits one). The task's run shows on the Runs page and in `run.active`, with the files it edits and a warning before an edit when another active run is changing the same file ([the task's run](#the-tasks-run)). They run the Claude Code plugin's hook scripts unchanged (`../claude-code-plugin/hooks/`), through `loom-cline.mjs`, which translates Cline's payload to theirs. Loom's tools in Cline come separately, through MCP: for the CLI, `cline mcp add` ([MCP clients](../../docs/features/integrations/mcp-clients.md#other-editors-and-agents)).
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 Experimental: the primer, the recall and the file blocks were tested with the Cline CLI 3.0.74 on Linux (`cline --json -y`), with project hooks in `.clinerules/hooks/`. The task's run, the `loom:` switches, the cancelled calls and the tool hold were checked against Cline's source and with Cline's payloads, and have not yet run in a Cline session. On that version the hooks did not run from the directory the CLI's `--hooks-dir` option names, so install them in the project.
 
 ## What Cline shows the model

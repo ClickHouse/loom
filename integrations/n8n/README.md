@@ -5,6 +5,9 @@ The Loom action node remembers facts, recalls memories and searches knowledge do
 it can also connect to an AI Agent as a tool. Data stays in your Loom deployment on
 ClickHouse or Postgres. These nodes add no database or cache.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 This package targets self-hosted n8n. It bundles Loom's SDK and its framework libraries;
 it is not verified for n8n Cloud. The node callbacks and the framework memory interface
 are tested with `n8n-workflow` 2.47.2, `@langchain/classic` 1.0.27 and

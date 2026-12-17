@@ -7,6 +7,9 @@ memory changes arrive as diffs the team already reviews. A diff nobody can
 gate is a log, not a review. `loom okf-lint` is the gate, and this directory
 is how such a repository runs it in CI.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 ## What the gate checks
 
 `loom okf-lint DIR` reads the bundle directory and nothing else: no server,

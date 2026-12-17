@@ -6,6 +6,9 @@ cheap to create, suspend and throw away. Each sandbox starts empty, and AX has
 no memory layer. Loom adds one: what a task learns outlives the sandbox, the
 next task recalls it, and every task's run sits in Loom's run ledger.
 
+> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
+> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+
 | File                 | What it is                                                                                                 |
 | -------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `task.yaml`          | A `Workspace` that writes Loom's MCP config and an `AGENTS.md`, and a `Task` that binds it                 |
