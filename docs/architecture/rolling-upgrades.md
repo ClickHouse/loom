@@ -4312,7 +4312,8 @@ those tables in ClickHouse as before.
      is not among the tables whose unknown columns are carried, so N-1's write leaves
      `used_versions` at its default. `run.reliance` on N then reads the item `reported`
      with an empty `reported_version`, never `reported_and_served`: a state the report
-     did not earn is not answered. A `run.complete` sent again to N stores the versions.
+     did not earn is not answered. A `run.begin` and then a `run.complete` sent again to N
+     store the versions.
      N reads a row whose `memories_used` and `used_versions` have different lengths as
      one that names no version.
 
@@ -8446,7 +8447,45 @@ those tables in ClickHouse as before.
      `tests/unit/test_ops_incidents.py` and `tests/unit/test_org_owner_claims.py` check
      N's side, and the mixed-version gate does not check this rule.
 
-431. **A subject's revocation is written for a caller every org admits**
+431. **A run takes one close from its client, and `run.get` answers a run's writes in
+     its row** (no migration): N's `run.get` answers the live list of what a run wrote
+     as `run.memories_written` and no longer at the top level. N's dashboard reads only
+     the row's list, so when N-1 answers, an open run, or a closed run whose rows landed
+     after its close, reads as having written nothing, and an N-1 `loom runs show`
+     against N prints no writes. N's `run.list(memory_activity="with")` keeps active
+     runs and `"without"` leaves them out, while N-1 folds an active run as one with no
+     memory activity, so the Runs page's default list and its total depend on the
+     replica that answers. N keeps the first client close's status, confidence and
+     credit on a later close; N-1 replaces the record, so a coding plugin's session-end
+     close that lands on N-1 overwrites the agent's status, credits its memories again
+     and replaces `memories_used` with its own list, empty when it reports none. After a
+     rollback every later close does so. N-1 also keeps a `closed_by` a client sends and
+     drops the server's when it cuts oversize metadata, so N can read such a close as
+     the other kind. No fleet gate: the differences last as long as the rollout, and a
+     rollback changes no stored data. `tests/unit/test_run_ledger.py` checks N's close
+     and fold, and the mixed-version gate does not check this rule.
+
+432. **Memory webhook events are jobs under the Postgres authority** (no migration): N
+     announces each (event, webhook) as a job of kind `webhook` in `loom.jobs` at its event
+     id, its webhook the fairness and serial key, in one transaction after the write, a
+     `memory.erased` event in namespace `''`; the `memory_webhook_deliver` worker gives up
+     the events of removed, unsecured and late webhooks, claims the oldest due event of each
+     webhook it can send to (`jobs.claim_keys`), POSTs it under the same `webhook-id`, ends
+     the job with its counted attempts and last HTTP status, and deletes the jobs enqueued 3
+     days ago; `webhook.deliveries` reads the jobs, and a user's or a namespace's erasure
+     deletes them (the step `pg_cell_jobs.delete`). N's first boot runs the step
+     `queue_carried:memory_webhook_outbox`, which copies the events of the last 3 days not
+     delivered from `loom.memory_webhook_outbox`, each with its newest attempt from
+     `loom.memory_webhook_attempts`, and then deletes every row of both tables. N-1
+     announces and delivers in ClickHouse alone, where N neither reads nor writes: N is the
+     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N.
+     Under the ClickHouse authority N announces and delivers in ClickHouse with the
+     statements N-1 runs. A rollback is the full stop's restore; N-1 ignores the jobs, so an
+     event announced on N is not sent by N-1. `tests/unit/test_webhook_jobs.py` and
+     `tests/integration/test_webhook_jobs_pg.py` check the paths; the mixed-version gate
+     does not check this rule.
+
+433. **A subject's revocation is written for a caller every org admits**
      (`POST /v1/admin/revoke_subject` and `POST /v1/admin/sso.adopt`; no migration): N
      writes a subject's own revocation and its operator cutoff, which hold in every
      org, only for a caller every org admits, and with auth off. Any other token
