@@ -7597,7 +7597,8 @@ writes those tables in ClickHouse as before.
      the agent a session's client name gave it, whether the reading rule of
      `loom_search` was sent and the positive check of a run `X-Loom-Run-Id` claims for
      the caller and the session id together. The caller is the token's org claim and
-     subject, and one caller for every request with no verified token. A client that
+     subject and, by the rule on the pinned end user, the end user the token is pinned
+     to, and one caller for every request with no verified token. A client that
      sends one token on every request of a session writes as the same agent on both
      builds. One that sends `initialize` with no token, or under a token of another org
      or subject than its calls, under a session id it chose itself writes on N as the
@@ -7913,7 +7914,35 @@ writes those tables in ClickHouse as before.
      conflicted ones, as before. `tests/unit/test_conflict_resolver.py` checks N's side;
      the mixed-version gate does not check this rule.
 
-407. **A namespace's release keeps a bot's claim until its save of that bot has landed
+407. **The end user a token is pinned to is part of its caller on N** (`POST /mcp`,
+     `DELETE /mcp`, `Idempotency-Key`; no migration, no stored form): N keeps a session's
+     agent, its reading-rule mark, its claimed-run check and its implicit run, and each
+     stored idempotent answer, for the caller, and the caller holds the end user its
+     token is pinned to (`read_user_id`, or an end-user issuer's token, which is pinned
+     to its user). A token with no pin, and a request with no token, have the same
+     session run id and the same stored-answer key on both builds.
+     A pinned token's session has a run id on N that N-1 does not compute, so a session
+     both builds serve has a run on each, closed by a `DELETE /mcp` that reaches a
+     process of its build or by the idle sweep. A pinned token's retry is answered from
+     a stored answer by a process of the build that stored it, and runs its handler
+     again on a process of the other, as a retry after the answer expired does, until
+     the answers the other build stored have expired (24 hours). A run a pinned token
+     opens with `run.begin` over MCP records the session run id of the build that served
+     the `run.begin`, so `run.reliance` on it leaves out the reads a process of the other
+     build labelled, until a `run.begin` sent again for the run on N records N's id. On N
+     a client that sends `initialize` under one token and its calls under a token pinned
+     to another end user, or under the subject's token with no pin, with a session id it
+     chose itself writes as the default agent unless a call names `agent`. A process
+     keeps its session state itself, and finds a stored answer and a session's run by
+     the key and the run id its own build computes. A rollback leaves the runs N opened
+     for pinned sessions, which the idle sweep closes, and N's stored answers, which
+     expire. `tests/unit/test_mcp_session_state_by_caller.py`,
+     `tests/unit/test_mcp_session_runs.py`,
+     `tests/unit/test_stored_answer_by_user_pin.py` and
+     `tests/unit/test_idempotency_transport.py` check N's side. The mixed-version gate
+     does not check this rule.
+
+408. **A namespace's release keeps a bot's claim until its save of that bot has landed
      or stopped** (no migration, no stored form): N's release holds the claim of each
      bot it saves, and the namespace's, until that save has answered, also when the
      release is stopped while the save is in flight (its request cancelled, its process

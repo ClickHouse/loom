@@ -237,7 +237,9 @@ process.
   It raises `LoomError` when the server did not apply the filter.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
-  call), adds a fresh `Idempotency-Key` unless you pass `idempotency_key=`
+  call; a read whose `agent` defaults to every agent's rows, such as
+  `memory.search`, gets `"*"` unless `agent_id=` names one), adds a fresh
+  `Idempotency-Key` unless you pass `idempotency_key=`
   (the server honours it only for registry-idempotent ops), and returns the response dict. This is the path for an op or a field the group
   clients do not cover. An op name is two or more parts joined by a dot, each an ASCII
   letter followed by ASCII letters, digits and underscores. Any other value raises
@@ -307,7 +309,8 @@ process.
 ### Typed shapes
 
 `loom.ops` is generated from the server's registry: `OPS` (per op: idempotency,
-role, maturity, latency budget, audit, read-only, client timeout), `OpName` (a
+role, maturity, latency budget, audit, read-only, client timeout, whether
+its `agent` reads every agent's rows by default), `OpName` (a
 `Literal` of every op) and a `TypedDict` per input, body and output model
 (`MemorySearchInput`, `MemorySearchBody`, `MemorySearchOutput`, …) with
 `Required[...]` on the fields the server requires. A `…Body` type is the input

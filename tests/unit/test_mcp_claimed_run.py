@@ -125,7 +125,7 @@ def test_an_unstamped_call_still_takes_the_claim(
     checks = _checks(monkeypatch, True)
     session = "s"
     if unstamped == "begin-failed":
-        run_id = mcp_runs.session_label(session, DEFAULTS, mcp_runs.Caller().subject)
+        run_id = mcp_runs.session_label(session, DEFAULTS, mcp_runs.Caller().subject, "")
         mcp_runs._BEGIN_FAILED_AT.put(run_id, time.monotonic())
     else:
         session = ""

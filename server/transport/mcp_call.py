@@ -747,6 +747,7 @@ async def _bind_session_run(
     session_run_id = ""
     try:
         from server.auth.context import current_auth
+        from server.identity.domain.read_scope import pinned_user
         from server.observability.run_context import set_ledger_run, set_session_run
 
         if caller is not None:
@@ -757,8 +758,9 @@ async def _bind_session_run(
             # An assistant call opens no session run: it is labelled with its answer's id.
             session_run_id = answer_run()
         else:
-            subject = _mcp_runs.subject_of(current_auth())
-            set_session_run(_mcp_runs.session_label(mcp_session_id, defaults, subject))
+            auth = current_auth()
+            subject, pin = _mcp_runs.subject_of(auth), pinned_user(auth)
+            set_session_run(_mcp_runs.session_label(mcp_session_id, defaults, subject, pin))
         set_ledger_run(session_run_id)
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
