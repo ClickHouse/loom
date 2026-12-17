@@ -20,7 +20,7 @@ calls too.
 | Provider    | Credentials and route                                                                                                          |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `anthropic` | Existing Anthropic key or guarded inference gateway; Messages streaming tools                                                  |
-| `openai`    | Existing OpenAI key or guarded inference gateway; chat-completions streaming tools                                             |
+| `openai`    | Existing OpenAI key or guarded inference gateway; Responses API streaming tools                                                |
 | `bedrock`   | Standard AWS credential chain, `LOOM_BEDROCK_REGION`, Converse streaming permission and an explicit model or inference profile |
 | `vertex`    | Google Application Default Credentials, `LOOM_VERTEX_PROJECT`, `LOOM_VERTEX_LOCATION` and an explicit Gemini model             |
 | `local`     | `LOOM_LOCAL_LLM_BASE_URL` (Ollama's by default) and an explicit model it serves; off the gateway its answers cost nothing      |
@@ -38,7 +38,9 @@ mesh mTLS or an egress proxy that injects a key, is yours to declare: set
 The `openai` provider answers through the Responses API (`LOOM_OPENAI_BASE_URL` +
 `/responses`), as Loom's other OpenAI calls do: Chat Completions refuses function tools
 beside a reasoning model's default effort. A `local` server answers through Chat
-Completions. A refused request logs the field the provider named (its `error.param`).
+Completions, so an endpoint that serves only Chat Completions answers as `local`: set
+`LOOM_ASSISTANT_PROVIDER=local` and point `LOOM_LOCAL_LLM_BASE_URL` at it. A refused
+request logs the field the provider named (its `error.param`).
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as
 `LOOM_ASSISTANT_MODEL=gemini-3.1-flash-lite`. The general LLM provider
 (`LOOM_LLM_PROVIDER`) is independent. Bedrock and Vertex answer only over their direct

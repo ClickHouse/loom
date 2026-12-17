@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -19,8 +20,10 @@ from server.observability.provider_health import recording
 from server.settings import settings
 
 log = logging.getLogger(__name__)
-# How much of a local server's 404 body is read to tell a missing model from a wrong path.
-_NOT_FOUND_BYTES = 4096
+# How much of an error body is read, and for how long: a local server's 404 (a missing model
+# or a wrong path) and a refusal's error fields are at its start.
+_ERROR_BODY_BYTES = 4096
+_ERROR_BODY_S = 5.0
 
 
 def anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -113,7 +116,7 @@ class HTTPAgentModel:
             else settings.openai_base_url
         ).rstrip("/")
         # OpenAI's Chat Completions refuses function tools beside a reasoning model's default
-        # effort, so OpenAI is asked through the Responses API, as every other Loom call is.
+        # effort, so OpenAI is asked through the Responses API, as Loom's other OpenAI calls are.
         url = root + {"anthropic": "/v1/messages", "openai": "/responses"}.get(
             self.provider, "/chat/completions"
         )
@@ -199,9 +202,13 @@ class HTTPAgentModel:
                 if response.is_error:
                     await _log_refusal(response, self.provider, self.model)
                 response.raise_for_status()
-                parser = {"anthropic": AnthropicStream, "openai": ResponsesStream}.get(
-                    self.provider, OpenAIStream
-                )(turn)
+                parser: AnthropicStream | ResponsesStream | ChatCompletionsStream = (
+                    AnthropicStream(turn)
+                    if self.provider == "anthropic"
+                    else ResponsesStream(turn)
+                    if self.provider == "openai"
+                    else ChatCompletionsStream(turn)
+                )
                 async for frame in sse(response):
                     text = parser.feed(frame)
                     if text:
@@ -234,13 +241,7 @@ def _local_server(provider: str, url: str) -> Iterator[None]:
 async def _not_served(response: httpx.Response, url: str, model: str) -> AssistantUpstreamError:
     """A local server's 404: the model is missing when the body's start says so,
     else the base URL's path serves no Chat Completions (Ollama's ends in /v1)."""
-    body = b""
-    with contextlib.suppress(httpx.HTTPError, httpx.StreamError):
-        async for chunk in response.aiter_bytes():
-            body += chunk
-            if len(body) >= _NOT_FOUND_BYTES:
-                break
-    text = body[:_NOT_FOUND_BYTES].decode("utf-8", "replace").lower()
+    text = (await _body_prefix(response)).decode("utf-8", "replace").lower()
     if "model" in text and ("not found" in text or "does not exist" in text):
         log.warning(
             "the model server at %s does not serve %s (with Ollama: ollama pull %s)",
@@ -261,6 +262,19 @@ async def _not_served(response: httpx.Response, url: str, model: str) -> Assista
     )
 
 
+async def _body_prefix(response: httpx.Response) -> bytes:
+    """An error body's first bytes, read within a short deadline: they only name the error,
+    so a stalled or trickled body never holds the failed answer."""
+    body = b""
+    with contextlib.suppress(httpx.HTTPError, httpx.StreamError, TimeoutError):
+        async with asyncio.timeout(_ERROR_BODY_S):
+            async for chunk in response.aiter_bytes():
+                body += chunk
+                if len(body) >= _ERROR_BODY_BYTES:
+                    break
+    return body[:_ERROR_BODY_BYTES]
+
+
 def _shown(url: str) -> str:
     """`url` for a log line, without the userinfo a credential can ride in."""
     return str(httpx.URL(url).copy_with(userinfo=b""))
@@ -270,15 +284,10 @@ async def _log_refusal(response: httpx.Response, provider: str, model: str) -> N
     """Log what a refusal's body names: its error type, code and the field it refused
     (OpenAI's `error.param`), read from a bounded prefix. Not its message, which can quote
     part of the key, and nothing to the caller."""
-    body = b""
-    with contextlib.suppress(httpx.HTTPError, httpx.StreamError):
-        async for chunk in response.aiter_bytes():
-            body += chunk
-            if len(body) >= _NOT_FOUND_BYTES:
-                break
     fields: dict[str, Any] = {}
     with contextlib.suppress(ValueError, UnicodeError):
-        error = json.loads(body[:_NOT_FOUND_BYTES]).get("error")
+        data = json.loads(await _body_prefix(response))
+        error = data.get("error") if isinstance(data, dict) else None
         if isinstance(error, dict):
             fields = {k: error[k] for k in ("type", "code", "param") if error.get(k)}
     log.warning(
@@ -290,7 +299,9 @@ async def _log_refusal(response: httpx.Response, provider: str, model: str) -> N
     )
 
 
-class OpenAIStream:
+class ChatCompletionsStream:
+    """Chat Completions chunks, which the `local` provider streams."""
+
     def __init__(self, turn: Turn) -> None:
         self.turn = turn
         self.calls: dict[int, ToolCall] = {}

@@ -24,6 +24,7 @@ from server.settings import settings
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "local"])
 def test_provider_request_uses_explicit_streaming_tools_without_temperature(monkeypatch, provider):
     seen = []
+    paths = []
     if provider == "anthropic":
         frames = [
             {"type": "message_start", "message": {"usage": {"input_tokens": 100}}},
@@ -68,6 +69,7 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
 
     def reply(request):
         seen.append(json.loads(request.content))
+        paths.append(request.url.path)
         return httpx.Response(200, content=wire)
 
     async def customer():
@@ -111,6 +113,13 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
 
     asyncio.run(scenario())
     assert len(seen) == 1 and seen[0]["model"] == "explicit-model" and seen[0]["stream"]
+    assert paths == [
+        {
+            "openai": "/v1/responses",
+            "anthropic": "/v1/v1/messages",
+            "local": "/v1/chat/completions",
+        }[provider]
+    ]
     assert seen[0]["tools"] and "temperature" not in seen[0]
     assert "reasoning_effort" not in seen[0] and "reasoning" not in seen[0]
     if provider == "openai":
@@ -156,6 +165,20 @@ def test_openai_tool_calls_go_back_as_responses_items():
         },
         {"type": "function_call_output", "call_id": "call_1", "output": '{"rows": []}'},
     ]
+
+
+_OPENED = {
+    "type": "response.output_item.added",
+    "output_index": 0,
+    "item": {"type": "function_call", "call_id": "call_a", "name": "loom_memory_get"},
+}
+_DELTA = {"type": "response.function_call_arguments.delta", "output_index": 0}
+_DONE = [
+    {
+        "type": "response.completed",
+        "response": {"status": "completed", "usage": {"input_tokens": 1, "output_tokens": 1}},
+    }
+]
 
 
 def _responses_turn(frames):
@@ -228,11 +251,33 @@ def test_a_responses_stream_yields_tool_calls_in_output_order_with_usage():
         ([{"type": "response.failed", "response": {"status": "failed"}}], "failed the answer"),
         ([{"type": "error", "code": "server_error"}], "stream error"),
         ([{"type": "response.output_text.delta", "output_index": 0, "delta": "x"}], "terminal"),
+        ([{"type": "response.refusal.delta", "output_index": 0, "delta": "no"}], "refused"),
+        (
+            [{"type": "response.function_call_arguments.delta", "output_index": 3, "delta": "{"}],
+            "unopened tool call",
+        ),
+        ([*_DONE, {"type": "response.output_text.delta", "delta": "x"}], "after its terminal"),
+        ([_OPENED, _OPENED], "repeated or exceeded"),
+        (
+            [_OPENED, {**_DELTA, "delta": "x" * 20001}],
+            "oversized tool request",
+        ),
     ],
 )
 def test_a_responses_stream_that_does_not_complete_is_refused(frames, said):
     with pytest.raises(AssistantUpstreamError, match=said):
         _responses_turn(frames)
+
+
+def test_a_responses_stream_refuses_more_tool_calls_than_an_answer_may_make(monkeypatch):
+    monkeypatch.setattr(settings, "assistant_max_tool_calls", 2)
+    opened = [
+        {**_OPENED, "output_index": i, "item": {**_OPENED["item"], "call_id": f"call_{i}"}}
+        for i in range(3)
+    ]
+    _responses_turn([*opened[:2], *_DONE])
+    with pytest.raises(AssistantUpstreamError, match="repeated or exceeded"):
+        _responses_turn([*opened, *_DONE])
 
 
 def test_a_provider_refusal_logs_the_refused_field_not_its_message(monkeypatch, caplog):
@@ -271,6 +316,34 @@ def test_a_provider_refusal_logs_the_refused_field_not_its_message(monkeypatch, 
             asyncio.run(scenario())
     assert '"param": "reasoning_effort"' in caplog.text and "HTTP 400" in caplog.text
     assert "sk-ab" not in caplog.text
+
+
+@pytest.mark.parametrize("body", [b"[1, 2]", b"null", b'"busy"', b"<html>busy</html>", b""])
+def test_a_refusal_body_that_names_no_error_object_keeps_the_status_error(
+    monkeypatch, caplog, body
+):
+    async def customer():
+        return Customer()
+
+    async def bearer(key, url):
+        return key
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    monkeypatch.setattr(agent_http, "provider_key", lambda _: "k")
+
+    async def scenario():
+        transport = httpx.MockTransport(lambda _: httpx.Response(502, content=body))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(agent_http, "get_model_client", lambda: client)
+            model = agent_http.HTTPAgentModel("openai", "gpt-6-luna")
+            async for _ in model.stream([{"role": "system", "content": "r"}], [], 10, Turn()):
+                pass
+
+    with caplog.at_level("WARNING", logger=agent_http.__name__):
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(scenario())
+    assert "(HTTP 502) {}" in caplog.text
 
 
 @pytest.mark.parametrize(

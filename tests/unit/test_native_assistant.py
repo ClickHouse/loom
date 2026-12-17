@@ -16,7 +16,7 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.core.errors import AssistantUpstreamError, AuthInsufficientError
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
-from server.llm.agent_http import AnthropicStream, OpenAIStream
+from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
 from server.observability import cost_accumulator
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -584,9 +584,9 @@ def test_budget_refusal_sends_no_model(
         run()
 
 
-def _openai(text: str = "answer", stop: str = "stop", usage: bool = True) -> OpenAIStream:
+def _openai(text: str = "answer", stop: str = "stop", usage: bool = True) -> ChatCompletionsStream:
     turn = model.Turn()
-    parser = OpenAIStream(turn)
+    parser = ChatCompletionsStream(turn)
     parser.feed({"choices": [{"delta": {"content": text}, "finish_reason": stop}]})
     turn.text = text
     if usage:
