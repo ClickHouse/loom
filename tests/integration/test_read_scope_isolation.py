@@ -46,6 +46,7 @@ import pytest
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
+from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration import _in_process
@@ -181,6 +182,10 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
 _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # memory.apply is per agent, so it refuses `*`; its label is a structured change.
     MemoryApplyInput: {"agent": "a", "label": None},
+    # memory.set_aside needs a reason to reach its read of the key. The walk's memory.set
+    # writes W's plain fact at V's first key, which would answer 422 not_a_kind; the second
+    # key is V's alone, so W gets 404.
+    MemorySetAsideInput: {"reason": "priority", "memory_key": f"canary/{V}/1"},
 }
 
 

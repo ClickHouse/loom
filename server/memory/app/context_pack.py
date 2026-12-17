@@ -444,10 +444,27 @@ def _start_out_of_date(st: _PackState) -> None:
     st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
 
 
-def _slot_keys(slot: OutOfDateSlot | None) -> set[str]:
-    """The keys of the memories slot 1 prints, in the pack's namespace: they leave the
-    pack's own sections, so each prints once. None for no slot."""
-    return {item.memory_key for item in slot.items} if slot else set()
+@dataclass(frozen=True)
+class _SlotMemories:
+    """The memories slot 1 prints, in the pack's namespace, by id and by key: they leave
+    the pack's own sections, so each prints once. Empty for no slot."""
+
+    ids: frozenset[str]
+    keys: frozenset[str]
+
+    def holds(self, memory_id: str, memory_key: str) -> bool:
+        """Whether a section's row is a memory the slot prints. A row is told by its
+        memory id, so another memory stored under a listed key stays in its section; a
+        row whose id the section did not read ("") is told by its key."""
+        return memory_id in self.ids if memory_id else memory_key in self.keys
+
+
+def _slot_memories(slot: OutOfDateSlot | None) -> _SlotMemories:
+    """The memories `slot` lists; none for no slot."""
+    items = slot.items if slot else []
+    return _SlotMemories(
+        frozenset(item.memory_id for item in items), frozenset(item.memory_key for item in items)
+    )
 
 
 async def _pack_working_memory(st: _PackState) -> None:
@@ -511,13 +528,13 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     kinds: list[KindState | None] = []
     labels: list[str] = []  # the label each line prints, "" for none
     writer_shown = False  # a labelled line is a teammate's (its flag names a writer)
-    printed = _slot_keys(st.out_of_date_slot)  # slot 1's memories print there alone
+    printed = _slot_memories(st.out_of_date_slot)  # slot 1's memories print there alone
     for entry in out.entries:
         layer = entry.section
         if (
             layer in _SLOT_STACK_LAYERS
             and (entry.namespace or input.namespace) == input.namespace
-            and entry.memory_key in printed
+            and printed.holds(getattr(entry, "_memory_id", ""), entry.memory_key)
         ):
             continue
         if layer not in layers:
@@ -707,10 +724,11 @@ async def _pack_startup_recall(st: _PackState) -> None:
         input.org, input.namespace, hits, op="context.pack", surface="startup"
     )
     # A memory slot 1 prints leaves before the cut too, so the listing still shows k rows.
-    printed = _slot_keys(await st.slot_result())
+    # Another memory stored under its key stays, one row a key.
+    printed = _slot_memories(await st.slot_result())
     by_key: dict[str, Any] = {}
     for h in hits:
-        if h.memory_key not in printed:
+        if not printed.holds(str(getattr(h.row, "memory_id", "") or ""), h.memory_key):
             by_key.setdefault(h.memory_key, h)
     hits = list(by_key.values())[:k]
     if not hits:
@@ -1660,13 +1678,15 @@ async def _pack_memories(st: _PackState) -> None:
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
     hits = _without_transcript_rows(found)
-    # A memory slot 1 prints leaves both the memories and the decisions sections.
-    if printed := _slot_keys(await st.slot_result()):
-        hits = [
-            h
-            for h in hits
-            if (h.namespace or input.namespace) != input.namespace or h.memory_key not in printed
-        ]
+    # A memory slot 1 prints leaves both the memories and the decisions sections. A hit is
+    # told by the id of the head it was served from, and by its key when none was read.
+    printed = _slot_memories(await st.slot_result())
+    hits = [
+        h
+        for h in hits
+        if (h.namespace or input.namespace) != input.namespace
+        or not printed.holds(getattr(h, "_memory_id", ""), h.memory_key)
+    ]
     actors = await _hit_actors(input, hits) if hits else {}
     if input.include_decisions and st.wanted("decisions"):
         decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]

@@ -114,7 +114,7 @@ async def enqueue(ch: Any, rows: Sequence[ReadRow]) -> None:
 
 
 _COLUMNS: Final = ", ".join(f.name for f in fields(ReadRow))
-_NS_PER_S: Final = 1_000_000_000
+_NS_PER_S: Final = 1_000_000_000  # not a setting: a unit
 
 
 def _row(r: Mapping[str, Any]) -> ReadRow:

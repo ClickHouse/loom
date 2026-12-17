@@ -202,6 +202,7 @@
  "code_doc_anchors_reconcile_batch": 2000,
  "code_doc_anchors_reconcile_concurrency": 8,
  "code_doc_anchors_reconcile_cycle_seconds": 21600,
+ "code_doc_decision_links_interval_seconds": 20,
  "code_draft_doc_model": "",
  "code_edit_context_diff_reads": 64,
  "code_egress_connect_timeout_s": 15.0,

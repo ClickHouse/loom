@@ -139,11 +139,13 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
             print(f"No entry in {ns} matches this email.")
         else:
             print(f"No words are kept out in {ns}.")
+        cli_output.print_notes(answer)
         return 0
     lines = entry_lines(entries)
     if cursor := answer.get("next_cursor"):
         lines.append(f"More: {_next_page(args, str(cursor))}")
     print("\n".join(lines))
+    cli_output.print_notes(answer)
     return 0
 
 
@@ -195,8 +197,9 @@ def run_remove(args: argparse.Namespace, base_url: str | None) -> int:
         return _refused(e)
     if not answer.get("removed"):
         print(f"Entry {_line(args.entry_id)} was already removed.")
-        return 0
-    print(_line(answer.get("returns") or ""))
+    else:
+        print(_line(answer.get("returns") or ""))
+    cli_output.print_notes(answer)
     return 0
 
 

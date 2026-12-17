@@ -2978,10 +2978,12 @@ Supported server versions are in
 | Keeper                             | Required: the bundled stack runs an embedded one (`deploy/clickhouse-config/keeper.xml`). | Keeper is available.                                                                                                                                                                                                                   |
 | Durability                         | A single node has no replication or backups unless you add them.                          | Replication and backups are managed by the service.                                                                                                                                                                                    |
 
-Before 26.8, a vector-search read with a `WHERE` clause can record wrong entries in the
-query condition cache, and a later plain `SELECT` with the same condition can return fewer
-rows. When any replica is older, every Loom session turns the cache off when it connects
-(`server/core/ch.py`, `condition_cache_unsafe`).
+A statement can record wrong entries in the query condition cache, and a later plain
+`SELECT` with the same condition can then return fewer rows: before 26.8 a vector-search
+read with a `WHERE` clause, and before 26.12 a statement with a `JOIN`, or with a filter
+above `LIMIT` or `LIMIT BY` on a join side. When any replica is older than 26.12, every
+Loom connection turns the cache off when it connects (`server/core/ch.py`,
+`condition_cache_unsafe`).
 
 ## Invariants
 

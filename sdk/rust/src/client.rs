@@ -1109,7 +1109,15 @@ impl ClientBuilder {
                 "configure only one credential source".into(),
             ));
         }
-        let login = self.profile.map(crate::StoredLogin::profile).transpose()?;
+        // A profile that cannot be read advises a sign-in at the address the builder was given.
+        let login = match self.profile {
+            Some(profile) => Some(crate::StoredLogin::load(
+                crate::credentials::default_path()?,
+                profile,
+                self.base_url.as_deref(),
+            )?),
+            None => None,
+        };
         let bound_server = login
             .as_ref()
             .map(|login| login.server())
@@ -1250,30 +1258,31 @@ fn agent_name_for(program: &str, executable_extension: &str) -> String {
 /// The server bounds the ledger's `consumer` column to this many characters.
 const CONSUMER_MAX_CHARS: usize = 64;
 
-/// The server keeps printable Unicode characters and ASCII space.
-fn consumer_label(value: &str) -> String {
+/// The ASCII space, or a character of no control, format, separator, private-use,
+/// surrogate or unassigned category.
+pub(crate) fn printable(c: char) -> bool {
     use GeneralCategory::{
         Control, Format, LineSeparator, ParagraphSeparator, PrivateUse, SpaceSeparator, Surrogate,
         Unassigned,
     };
 
-    let text: String = value
-        .chars()
-        .filter(|&c| {
-            c == ' '
-                || !matches!(
-                    get_general_category(c),
-                    Control
-                        | Format
-                        | LineSeparator
-                        | ParagraphSeparator
-                        | PrivateUse
-                        | SpaceSeparator
-                        | Surrogate
-                        | Unassigned
-                )
-        })
-        .collect();
+    c == ' '
+        || !matches!(
+            get_general_category(c),
+            Control
+                | Format
+                | LineSeparator
+                | ParagraphSeparator
+                | PrivateUse
+                | SpaceSeparator
+                | Surrogate
+                | Unassigned
+        )
+}
+
+/// The server keeps printable Unicode characters and ASCII space.
+fn consumer_label(value: &str) -> String {
+    let text: String = value.chars().filter(|&c| printable(c)).collect();
     let text = text.trim();
     if text.is_empty() || text == "-" {
         return String::new();
