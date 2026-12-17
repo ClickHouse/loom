@@ -850,29 +850,30 @@ ClickHouse cannot buffer ([batched inserts](clickhouse.md#batched-inserts)), so 
 insert per write is one part per write. A writer therefore sends nothing itself: its
 commit's one write statement (`pg_memory._WRITE`) writes the heads, the revisions, their
 journal rows, their search documents' vectors (the stage) and their deliveries, unsent
-(`lease_token` 0) and due 50 ms later, and the publication lanes send every due delivery
-of every namespace and org ([delivery](#delivery)). A lane pass claims up to
-`LOOM_PG_DELIVERY_BATCH_ROWS` deliveries and sends them in one insert into each of
-`loom.memory` and `loom.memory_embeddings`, split into blocks of at most 100 months of
-`created_at` (ClickHouse Cloud pins `max_partitions_per_insert_block` at 100), and one
-batched insert of the audit rows into `loom.audit_log`, then clears what landed in
-Postgres. The month of `created_at` is the memory tables' partition key on a deployment
-created under the ClickHouse authority; one created under this authority has none
-([partitioning](clickhouse.md#partitioning-and-ttl)). A lane starts a pass every
+(`lease_token` 0) and due 50 ms after the commit's transaction began, and the publication
+lanes send every due delivery of every namespace and org ([delivery](#delivery)). A lane
+pass claims up to `LOOM_PG_DELIVERY_BATCH_ROWS` deliveries and sends them in one insert
+into each of `loom.memory` and `loom.memory_embeddings`, split into blocks of at most 100
+months of `created_at` (ClickHouse Cloud pins `max_partitions_per_insert_block` at 100),
+and one batched insert of the audit rows into `loom.audit_log`, then clears what landed
+in Postgres. The month of `created_at` is the memory tables' partition key on a
+deployment created under the ClickHouse authority; one created under this authority has
+none ([partitioning](clickhouse.md#partitioning-and-ttl)). A lane starts a pass every
 `LOOM_PG_PUBLISH_INTERVAL_MS` (100) and a cell runs `LOOM_PG_PUBLISH_LANES` (2), so the
 memory tables get from writes at most 20 inserts a second at the defaults, however many
 processes serve and whatever the write rate; an insert makes a part for each partition
 its rows span, and a pass's retirement of old vectors (`OLD_VECTORS`) and a refused send
 sent again in halves add their own.
 
-A writer waits for the lanes: from when its commit's deliveries come due, it reads them
-every 25 ms for two lane passes, within which a lane usually sends them, and then twice as
-long after each read, up to a pass, until they owe nothing but a deleted decision's record
-(`pg_publish.publish`). It answers `PUBLICATION_PENDING` when they still do
-`LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit started. A write is in ClickHouse about one
-lane pass and one insert after its commit. On a replicated ClickHouse a write also waits for
-its lane's confirm, up to `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, since the lane clears its
-memory rows only after it ([confirmed publication](#confirmed-publication)).
+A writer waits for the lanes: it reads its commit's deliveries 25 ms after the later of
+their due time and the commit's return, then every 25 ms for two lane passes, within which a
+lane usually sends them, and then twice as long after each read, up to a pass, until they
+owe nothing but a deleted decision's record (`pg_publish.publish`). It answers
+`PUBLICATION_PENDING` when they still do `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit
+started. A write is in ClickHouse about one lane pass and one insert after its commit. On a
+replicated ClickHouse a write also waits for its lane's confirm, up to
+`LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, since the lane clears its memory rows only after it
+([confirmed publication](#confirmed-publication)).
 
 Measured, for merges alone, on one ClickHouse node: inserts of this shape at about 21 new
 parts a second into one partition of each memory table, for two minutes, peaked at 58

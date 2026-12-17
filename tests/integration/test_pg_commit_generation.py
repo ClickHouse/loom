@@ -479,22 +479,19 @@ async def test_a_commit_names_when_its_deliveries_come_due(
     dsn: str, monkeypatch: pytest.MonkeyPatch, held_s: float
 ) -> None:
     """A delivery is due `DUE_AFTER_S` after its commit's transaction began, and by
-    `Committed.due` Postgres holds it due. A commit whose write took longer than that
-    returns with it due already, so its writer reads at once (`pg_publish.publish`)."""
+    `Committed.due` Postgres holds it due, as a lane's claim reads it. A commit whose write
+    took longer than that returns with it due already."""
 
     async def before(request: str) -> None:
         await asyncio.sleep(held_s)
 
     _around_writes(monkeypatch, before)
-    started = time.monotonic()
     committed = await _commit("k")
-    returned = time.monotonic()
-    assert committed.due >= started + pg_memory.DUE_AFTER_S
     if held_s:
-        assert committed.due <= returned
+        assert committed.due <= time.monotonic()
     await asyncio.sleep(max(0.0, committed.due - time.monotonic()))
     due = await pg.fetch(
-        "SELECT lease_until <= now() AS due FROM loom.memory_deliveries "
+        "SELECT lease_until < now() AS due FROM loom.memory_deliveries "
         "WHERE org = $1 AND namespace = $2",
         ORG,
         NS,

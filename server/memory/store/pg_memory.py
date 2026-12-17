@@ -568,7 +568,8 @@ class Committed:
     # nothing more (an erasure waits out only the leases it removed).
     deadline: float = 0.0
     # time.monotonic() by which its deliveries are due, DUE_AFTER_S after its transaction
-    # began, unless its writer holds them for follow-ups.
+    # began. A writer with follow-ups holds them instead: they come due at `hand_over`,
+    # before or after this time.
     due: float = 0.0
 
 
