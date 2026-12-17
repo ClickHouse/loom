@@ -7586,7 +7586,7 @@ def test_a_send_under_a_lease_starts_by_the_leases_end(monkeypatch: pytest.Monke
 @pytest.mark.parametrize("kind", ["decision", "requirement", "hypothesis", "experiment"])
 def test_a_deleted_kind_row_owes_its_record_retirement(kind: str) -> None:
     """A deleted kind row's delivery owes the retirement of its record as a target of its
-    own, apart from the memory row the search barrier waits on."""
+    own, apart from the memory row the barrier waits on."""
     deleted = {"memory_type": kind, "tombstoned_at": "2026-01-01T00:00:00"}
     assert pg_memory.deleted_kind_record(deleted)
     assert not pg_memory.deleted_kind_record({**deleted, "tombstoned_at": None})
