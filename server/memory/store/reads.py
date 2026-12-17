@@ -1100,6 +1100,33 @@ async def kind_heads(
     return [_kind_head(namespace, r) for r in rows]
 
 
+# not settings: a user's experiment keys read in one namespace, and the namespaces read
+EXPERIMENT_KEYS_PER_NAMESPACE = 10_000
+EXPERIMENT_NAMESPACES = 10_000
+# The keys of a user's experiment rows, by namespace, for the erasure step that sets again
+# the status of the hypotheses they assessed. No FINAL: any version the user wrote names a
+# key, a deleted one included, since its edges may still have assessed. The memory
+# tombstone's predicate (`user_id` as stored), so it finds the rows that step deleted.
+_EXPERIMENT_KEYS_OF_USER_SQL = f"""
+        SELECT namespace, groupUniqArray({EXPERIMENT_KEYS_PER_NAMESPACE})(memory_key) AS keys
+        FROM loom.memory
+        WHERE org = {{org:String}} AND user_id = {{uid:String}} AND memory_type = 'experiment'
+        GROUP BY namespace
+        LIMIT {EXPERIMENT_NAMESPACES}
+        """
+
+
+async def experiment_keys_of_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, list[str]]]:
+    """Each namespace of `org` where `user_id` wrote an experiment row, with the keys of
+    those rows (at most EXPERIMENT_KEYS_PER_NAMESPACE)."""
+    rows = await (ch or _default_client()).query_all(
+        _EXPERIMENT_KEYS_OF_USER_SQL, {"org": org, "uid": user_id}
+    )
+    return [(str(r["namespace"]), sorted(map(str, r["keys"]))) for r in rows]
+
+
 async def rows_at_keys(
     org: str, namespace: str, memory_keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

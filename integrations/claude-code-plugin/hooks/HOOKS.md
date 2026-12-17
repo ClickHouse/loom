@@ -17,7 +17,9 @@ is JSON on stdin.
   is swallowed. A hook that ends in `runHookMain` (`lib/loom-client.mjs`)
   writes that error's first line to stderr under `LOOM_HOOK_DEBUG=on`, with
   bearer tokens and JWTs redacted, also when `loom-record` runs it in the
-  hook; nothing else reaches stderr. The one
+  hook. A hook whose token is not printable ASCII writes the line that names
+  the token's source to stderr, once a process and never in a host's process
+  (README, "Where the token is read"); nothing else reaches stderr. The one
   exception is a missing Node: Claude Code reports `node` not found, and the
   launcher exits 1 with one `loom:` line on stderr; both are non-blocking
   errors.
@@ -625,24 +627,30 @@ in.
   its one identity, so there is no claim code and the primer just says it
   connected. The MCP headers helper receives neither the token install option
   nor `LOOM_API_KEY` or `LOOM_API_KEY_FILE` from Claude Code's plugin. Outside
-  workload agent mode, with no resolved credential, the helper waits for this
-  hook's credential, under Claude Code and under Codex alike. The wait is
-  bounded by `LOOM_MCP_HOOK_WAIT_MS` (5 s, under Codex's 10 s helper limit),
-  before the helper signs up through the same lock itself.
+  workload agent mode, when no source it reads holds a token, the helper waits
+  for this hook's credential, under Claude Code and under Codex alike. The
+  wait is bounded by `LOOM_MCP_HOOK_WAIT_MS` (5 s, under Codex's 10 s helper
+  limit), before the helper signs up through the same lock itself.
   `LOOM_AUTO_SIGNUP=off` disables it; a server without self-signup (404) or
   rate-limiting it (429) leaves the machine without a credential and the primer
-  says how to get a token by hand. A token given as the `token` install option
-  is first copied into ~/.loom/config.json, where the headers helper can read
-  it. So is LOOM_API_KEY, or the token in the file LOOM_API_KEY_FILE names,
-  where Claude Code runs the hook for its plugin (CLAUDE_PLUGIN_ROOT set, not an
-  agent): it keeps both variables from the plugin's helper. None replaces a
-  saved token: when the hooks use another token than the helper will send, from
-  LOOM_API_KEY or the named file, or the helper will find none, the primer says
-  to save the hooks' token in the config. There too, when that helper will send
-  the config's token and the config names another server than the MCP entry's,
-  the primer says so. The hook saves the control-plane base of the endpoint in
-  use, the `server_url` option's or the default's, excluding `/mcp` and the
-  query but keeping any proxy prefix. It also saves the mode parsed from the
+  says how to get a token by hand. A token that is not printable ASCII is a
+  token a source holds: neither the hook nor the helper signs anybody up
+  beside it, the helper sends no bearer and does not wait, and the hook says
+  which source holds it (README, "Where the token is read"). A token given
+  as the `token` install option is first copied into ~/.loom/config.json,
+  where the headers helper can read it. So is LOOM_API_KEY, or the token in
+  the file LOOM_API_KEY_FILE names, where Claude Code runs the hook for its
+  plugin (CLAUDE_PLUGIN_ROOT set, not an agent): it keeps both variables from
+  the plugin's helper. None replaces a saved token: when the hooks use another
+  token than the helper will send, from LOOM_API_KEY or the named file, or the
+  helper will find none or one that is not printable ASCII, the primer says to
+  save the hooks' token in the config; for a hooks' token that is itself
+  refused, the line follows the refusal and says to correct that token before
+  saving it. There too, when that helper will send the config's token and the
+  config names another server than the MCP entry's, the primer says so. The
+  hook saves the control-plane base of the endpoint in use, the `server_url`
+  option's or the default's, excluding `/mcp` and the query but keeping any
+  proxy prefix. It also saves the mode parsed from the
   endpoint, the prompt pointers setting, the `prompt_context` and
   `prompt_recall` options as written, and whether it ran for the plugin. The
   status script reads these from `loom-install-<hash>.json` because its shell
@@ -1438,7 +1446,8 @@ in.
   field ignores it.
   Default `first`: one bounded `context.pack`
   (memories, decisions, procedures, the prompt as the query) on the first
-  qualifying prompt of a session; `LOOM_PROMPT_RECALL=on` (or the install
+  qualifying prompt of a session, with `namespace_scope: "taken_up"`, so the
+  memories' search also reads the namespaces the user took up; `LOOM_PROMPT_RECALL=on` (or the install
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
   the mode (**What a prompt gets**, above).
@@ -1462,8 +1471,16 @@ in.
   under their own tag (`episodic.conversations`): the section's header line,
   then whole turn lines in the pack's order while the text stays within the
   cap, none the session has seen (its refs join the seen list). With no room
-  for one turn line the header is left out too. The three-plane cap counts
-  the memory planes only.
+  for one turn line the header is left out too. The rows of the taken-up
+  namespaces (`taken_up_memories`, one line each naming its namespace and
+  writer, at most 300 tokens beside the pack's budget) are taken whenever the
+  section has text, whatever the home memories' confidence: the server prints
+  no row of a namespace whose own search abstains, and the pack carries no
+  confidence for them, so `LOOM_PROMPT_RECALL_MIN_CONF` does not apply. They
+  follow the home namespace's memory planes under their own tag
+  (`recall.taken_up_memories`), in the room those leave inside the same cap,
+  and before the past-session turns; their citations join the seen list. The
+  three-plane cap counts the home namespace's memory planes only.
   The repository's test cost row, command conventions row and command cost
   row are memories
   of the namespace the pack reads and match every prompt about the
@@ -1482,8 +1499,8 @@ in.
   a session with the test report off name no key. A server that does not
   know the field serves the request as before and names the field in
   `ignored_args`.
-  Injects only unseen records, only when memory is not abstaining and
-  retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
+  Injects only unseen records, the home namespace's only when memory is not
+  abstaining and retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). A memories section that cites no
   memory, which holds the line for each name of the prompt a person marked
   not an entity, gates no plane; its lines open the records, in the room
@@ -1493,9 +1510,9 @@ in.
   memories that answer alone are under none, and memories that show the
   reader's own write (a line with its text and no `by=`) open with
   `A memory shown with no by= is your own write.` Records are added whole, in the
-  pack's order, while the text stays within the cap: one that does not fit
-  is left out, and a record the pack cut after a whole one is left out with
-  it. A record is cut only when it is the one record there is to give: a
+  pack's order with the taken-up rows last, while the text stays within the
+  cap: one that does not fit is left out, and a record the pack cut after a
+  whole one is left out with it. A record is cut only when it is the one record there is to give: a
   block's only record that the pack cut (one decision or one procedure
   longer than its section's budget), or the first record when none fits the
   cap. It ends at its last whole sentence, procedure step or line (at a
@@ -3608,7 +3625,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | Setting                                                                                                                                       | Read by                                                             | Meaning                                                                                                                                              |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_API_KEY`, `LOOM_BASE_URL`                                                                                                               | every hook                                                          | the credential and the server                                                                                                                        |
-| `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_AGENT`                                                                                                    | every hook                                                          | identity; default from the token's claims (`coding` namespace)                                                                                       |
+| `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_AGENT`                                                                                                    | every hook                                                          | identity; default from the token's claims (namespace: `saves_to`, else the first other than `*`, else `coding`)                                      |
 | `LOOM_PROJECT_NAME`, `LOOM_PROJECT_SCOPE` (tag)                                                                                               | every hook                                                          | project name override (file memory is asked by repository); `namespace` makes it the namespace                                                       |
 | `LOOM_REPO_REMOTE`                                                                                                                            | every hook                                                          | the remote the `repo:<id>` tag hashes; file memory is then asked by that id alone                                                                    |
 | `LOOM_MODE` (both)                                                                                                                            | every hook, headers helper                                          | Hook mode for Codex and hand-wired clients. The Claude Code plugin uses its `server_url` query.                                                      |

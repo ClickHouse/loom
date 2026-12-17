@@ -1,5 +1,5 @@
-"""The latency budgets of hypothesis.record, requirement.record and memory.set_aside
-against a live server.
+"""The latency budgets of the kind record ops, memory.set_aside, and the memory.link and
+memory.delete shapes that set a hypothesis's status, against a live server.
 
 Each case times 200 sequential calls after 20 warm-ups (`_op_timing`) and asserts their
 p99 within the op's budget. On ClickHouse it also counts the statements each call ran
@@ -16,6 +16,7 @@ only p99 is asserted: the Postgres commit is not in `query_log`. Needs LOOM_BASE
 
 from __future__ import annotations
 
+import asyncio
 import statistics
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -25,8 +26,15 @@ import httpx
 import pytest
 
 from server.settings import settings
-from server.settings.catalog import OP_BUDGETS_P99_MS
-from tests.integration._op_timing import Statement, Timing, statements_by_call, time_op
+from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
+from tests.integration._op_timing import (
+    MEASURED,
+    WARM_UP,
+    Statement,
+    Timing,
+    statements_by_call,
+    time_op,
+)
 from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.slow]
@@ -43,7 +51,20 @@ CLAIM = "Warming the cache before a deploy halves the first-minute latency"
 # the version insert; the vector rows' status mirror with a fence, head read, refusal
 # checks and insert of its own; the sensitivity read.
 RECOMPUTE = 26
-ADDED = {("hypothesis.record", "status"): RECOMPUTE}
+ADDED = {
+    ("hypothesis.record", "status"): RECOMPUTE,
+    # The tests' one edge insert (the old outcome's removal with the new edge).
+    ("experiment.record", "outcome"): 1 + RECOMPUTE,
+    # The kinds gate's fleet read, the planned check's read of the experiment's rows and
+    # the read of the stored edge, whose declaration a re-link keeps.
+    ("memory.link", "evidence"): 3 + RECOMPUTE,
+    # The liveness hook's gate read and its read of the experiment's evidence edges; the
+    # status mirror's refusal check also reads the anchors of the refusal rows the earlier
+    # deletes left in the namespace.
+    ("memory.delete", "kinds"): 3 + RECOMPUTE,
+    ("memory.delete", "webhook_kinds"): 3 + RECOMPUTE,
+}
+SEEDED = WARM_UP + MEASURED  # one key a timed call
 # requirement.record with one depends_on and one derived_from, on ClickHouse: the kinds
 # gate's fleet read (1); the writer's head (1); the edge check's reads of the edges out
 # of the key and of the upstream keys' history and live rows (3); the kind schema check
@@ -121,7 +142,8 @@ def _checked(
 ) -> None:
     """Print the case's row for the PR body, then assert its p99 and, on ClickHouse, its
     statements per call."""
-    budget = OP_BUDGETS_P99_MS[op] * settings.latency_budget_multiplier
+    shaped = OP_SHAPE_BUDGETS_P99_MS.get(op, {}).get(shape)
+    budget = (shaped or OP_BUDGETS_P99_MS[op]) * settings.latency_budget_multiplier
     if not w.on_ch:
         print(f"\n{op} {shape or '-'} p50 {timing.p50_ms:.1f} ms p99 {timing.p99_ms:.1f} ms")
         assert timing.p99_ms <= budget, (timing.p99_ms, budget)
@@ -203,3 +225,166 @@ async def test_set_aside_meets_its_budget(writer: _Writer, ch_client: Any) -> No
     last = (await writer.call(op, memory_key=key, reason="priority")).json()
     assert [r["changed"] for r in last["rows"]] == [True], last
     _checked(writer, ch_client, op, "", timing, None)
+
+
+async def _experiments_refuting(w: _Writer, prefix: str, n: int) -> None:
+    """`n` hypotheses, each refuted by an experiment of its own: `<prefix>:hyp-i` and
+    `<prefix>:exp-i`."""
+    for i in range(n):
+        await w.call(
+            "hypothesis.record", memory_key=f"{prefix}:hyp-{i}", name=f"h {i}", claim=CLAIM
+        )
+        await w.call(
+            "experiment.record",
+            memory_key=f"{prefix}:exp-{i}",
+            name=f"run {i}",
+            tried="Deployed with the cache warmed",
+            status="done",
+            tests=[{"key": f"{prefix}:hyp-{i}", "outcome": "refutes"}],
+        )
+
+
+async def _decisions(w: _Writer, n: int) -> list[str]:
+    """`n` recorded decisions' keys."""
+    keys = []
+    for i in range(n):
+        out = (
+            await w.call(
+                "decision.record",
+                category="cache",
+                scenario=f"when to warm the cache {i}",
+                reasoning="the first minute is the slowest",
+                outcome=f"warm before deploy {i}",
+            )
+        ).json()
+        keys.append(out["memory_key"])
+    return keys
+
+
+async def test_experiment_record_meets_its_budget(writer: _Writer, ch_client: Any) -> None:
+    op = "experiment.record"
+    hyp = "hyp:warm-cache"
+    await writer.call("hypothesis.record", memory_key=hyp, name="warm cache", claim=CLAIM)
+    fields = {"name": "warm cache run", "tried": "Deployed with the cache warmed", "status": "done"}
+    await writer.call(
+        op, **fields, result="p50 down 8%", tests=[{"key": hyp, "outcome": "refutes"}]
+    )
+    # The same outcome and result: the row and record are written, no edge, no recompute.
+    base = [
+        (
+            await writer.call(
+                op,
+                **fields,
+                result="p50 down 8%",
+                conditions=f"staging run {i}",
+                tests=[{"key": hyp, "outcome": "refutes"}],
+            )
+        ).headers["X-Request-Id"]
+        for i in range(BASE_CALLS)
+    ]
+
+    def body(n: int) -> dict[str, Any]:
+        # A new result reruns it, and the outcome alternates: each call replaces the edge
+        # and writes the status.
+        outcome = "supports" if n % 2 == 0 else "refutes"
+        return {**fields, "result": f"run {n}", "tests": [{"key": hyp, "outcome": outcome}]}
+
+    timing = await writer.timed(op, body)
+    last = (await writer.call(op, **body(WARM_UP + MEASURED))).json()
+    assert last["edges_written"] == 1 and last["status_set"], last
+    _checked(writer, ch_client, op, "outcome", timing, base)
+
+
+async def test_an_evidence_link_meets_its_budget(writer: _Writer, ch_client: Any) -> None:
+    op = "memory.link"
+    exp = "exp:warm-cache"
+    await writer.call(
+        "experiment.record", memory_key=exp, name="warm cache run", tried="Warmed", status="done"
+    )
+    for i in range(SEEDED):
+        await writer.call(
+            "memory.set", memory_key=f"hyp:h-{i}", memory_type="hypothesis", value=f"{CLAIM} {i}"
+        )
+    for i in range(BASE_CALLS):
+        await writer.call("memory.set", memory_key=f"fact:f-{i}", value=f"Deploys go out at {i}.")
+    base = [
+        (
+            await writer.call(
+                "memory.link", from_key=exp, to_key=f"fact:f-{i}", relation="related_to"
+            )
+        ).headers["X-Request-Id"]
+        for i in range(BASE_CALLS)
+    ]
+    timing = await writer.timed(
+        op, lambda n: {"from_key": exp, "to_key": f"hyp:h-{n}", "relation": "refutes"}
+    )
+    got = (await writer.call("memory.get", memory_key=f"hyp:h-{SEEDED - 1}")).json()
+    assert got["kind_state"]["status"] == "refuted", got["kind_state"]
+    _checked(writer, ch_client, op, "evidence", timing, base)
+
+
+async def test_deleting_an_experiment_meets_its_budget(writer: _Writer, ch_client: Any) -> None:
+    op = "memory.delete"
+    await _experiments_refuting(writer, "d", SEEDED)
+    base = [
+        (await writer.call(op, memory_key=key)).headers["X-Request-Id"]
+        for key in await _decisions(writer, BASE_CALLS)
+    ]
+    timing = await writer.timed(op, lambda n: {"memory_key": f"d:exp-{n}"})
+    for i in (0, SEEDED - 1):
+        got = (await writer.call("memory.get", memory_key=f"d:hyp-{i}")).json()
+        assert got["kind_state"]["status"] == "open", (i, got["kind_state"])
+    _checked(writer, ch_client, op, "kinds", timing, base)
+
+
+async def test_deleting_an_experiment_with_a_webhook_meets_its_budget(
+    writer: _Writer, ch_client: Any, mint_test_token: Any
+) -> None:
+    from server.core.webhook_secrets import webhook_secret_org_prefix
+
+    op = "memory.delete"
+    org, namespace = writer.ident["org"], writer.ident["namespace"]
+    admin = mint_test_token(org=org, namespaces=[namespace], roles=["admin"])
+    r = await writer.c.post(
+        "/v1/webhook.register",
+        json={
+            "org": org,
+            "namespace": namespace,
+            "url": "http://127.0.0.1:9/hooks/loom",
+            "secret_ref": webhook_secret_org_prefix(org) + "BUDGET",
+            "events": ["memory.tombstoned"],
+        },
+        headers={"Authorization": f"Bearer {admin}"},
+    )
+    if r.status_code == 422 and "url refused" in r.text:
+        # As test_memory_webhooks.py: a server that refuses the URL prices no announce.
+        pytest.skip("the server refuses http to 127.0.0.1 (LOOM_MEMORY_WEBHOOK_ALLOW_HTTP)")
+    assert r.status_code == 200, r.text
+    await _until_announced(writer, admin)
+    await _experiments_refuting(writer, "w", SEEDED)
+    base = [
+        (await writer.call(op, memory_key=key)).headers["X-Request-Id"]
+        for key in await _decisions(writer, BASE_CALLS)
+    ]
+    timing = await writer.timed(op, lambda n: {"memory_key": f"w:exp-{n}"})
+    got = (await writer.call("memory.get", memory_key=f"w:hyp-{SEEDED - 1}")).json()
+    assert got["kind_state"]["status"] == "open", got["kind_state"]
+    _checked(writer, ch_client, op, "webhook_kinds", timing, base)
+
+
+async def _until_announced(w: _Writer, admin: str) -> None:
+    """Until the server announces a delete in the namespace: every process reads the
+    webhook registry within its refresh interval."""
+    scope = {"org": w.ident["org"], "namespace": w.ident["namespace"], "limit": 500}
+    for i in range(240):
+        key = f"probe-{i}"
+        await w.call("memory.set", memory_key=key, value=f"probe {i}")
+        await w.call("memory.delete", memory_key=key)
+        r = await w.c.post(
+            "/v1/webhook.deliveries", json=scope, headers={"Authorization": f"Bearer {admin}"}
+        )
+        assert r.status_code == 200, r.text
+        if key in {d["memory_key"] for d in r.json()["deliveries"]}:
+            return
+        await asyncio.sleep(0.25)
+    raise AssertionError("the server never announced a delete")

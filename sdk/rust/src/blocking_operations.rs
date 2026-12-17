@@ -4271,6 +4271,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::RequirementRecordOutput>, crate::CallFailure> {
         self.call("requirement.record", &request, options)
     }
+    /// Call `experiment.record`.
+    pub fn experiment_record(
+        &self,
+        request: crate::ExperimentRecordInput,
+    ) -> Result<crate::ExperimentRecordOutput, crate::Error> {
+        self.experiment_record_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `experiment.record` with per-request options and metadata.
+    pub fn experiment_record_with_options(
+        &self,
+        request: crate::ExperimentRecordInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ExperimentRecordOutput>, crate::CallFailure> {
+        self.call("experiment.record", &request, options)
+    }
     /// Call `memory.set_aside`.
     pub fn memory_set_aside(
         &self,

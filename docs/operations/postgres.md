@@ -515,13 +515,13 @@ landed`). So a ClickHouse that is down, hangs every insert or is out of the proc
 parks no revision, even while other processes land rows
 ([delivery](../architecture/storage-authority.md#delivery)).
 
-One parked with `last_error` `payload cleared, nothing to send` is a version whose
-payload the [payload clearing](../architecture/storage-authority.md#payload-clearing)
-pass cleared and that a later version of its key has replaced: ClickHouse serves the
-key's head, and that version's content is gone (a restore that skipped the
-[runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its
-audit row is not sent again either: it stays in the revision's `audit` in
-`loom.memory_revisions`. Retrying the delivery cannot succeed; once noted, delete its row:
+One parked with `last_error` `payload cleared, nothing to send` is a version whose payload
+an older build's payload clearing pass cleared and that a later version of its key had
+replaced by the upgrade: ClickHouse serves the key's head, and that version's content is
+gone (a restore that skipped the
+[runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its audit
+row is not sent again either: it stays in the revision's `audit` in `loom.memory_revisions`.
+Retrying the delivery cannot succeed; once noted, delete its row:
 
 ```sql
 DELETE FROM loom.memory_deliveries
@@ -601,15 +601,18 @@ On a replicated ClickHouse a write is published once every replica of the cluste
 `LOOM_CH_CLUSTER` names shows it
 ([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). A
 listed replica that is down or unreachable fails every confirm: the publication lanes clear
-their sends with unconfirmed markers, their sweeps delete none, and
-`loom.pg.unconfirmed_oldest_age_s` grows. On self-managed replicas a search of a namespace
-that holds markers waits `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`
-with `a replica the cluster lists did not answer in time`, or with
-`not on every replica yet` when a replica hangs and the wait ends before the confirm fails.
-A search that answers 503 after a failed confirm logs one warning with its ClickHouse error
-code; the lanes log `unconfirmed markers not swept`. A rolling restart of the ClickHouse
-servers does the same while each one is down. On SharedMergeTree a search with markers reads
-sequentially instead, and waits on no replica.
+their sends with unconfirmed markers, their sweeps delete none, each marked search document
+keeps its staged vectors in `loom.memory_vector_stage` until its marker goes, and
+`loom.pg.unconfirmed_oldest_age_s` grows. On self-managed replicas a search scores the
+marked writes of a namespace from Postgres until they outnumber
+`LOOM_PG_SEARCH_OVERLAY_ROWS`, or the namespace holds a direct write's marker; it then waits
+`LOOM_PG_PROJECTION_WAIT_MS` and answers 503 `PROJECTION_BEHIND` with
+`a replica the cluster lists did not answer in time`, or with `not on every replica yet`
+when a replica hangs and the wait ends before the confirm fails. A search that answers 503
+after a failed confirm logs one warning with its ClickHouse error code; the lanes log
+`unconfirmed markers not swept`. A rolling restart of the ClickHouse servers does the same
+while each one is down. On SharedMergeTree a search with markers reads sequentially instead,
+and waits on no replica.
 
 To serve searches while a replica is out:
 

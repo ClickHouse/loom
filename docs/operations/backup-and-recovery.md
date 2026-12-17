@@ -3,8 +3,9 @@
 A Loom backup is a ClickHouse backup, plus the document bucket while any catalog row
 names an object in it, and under the Postgres authority a backup of Postgres too.
 ClickHouse holds the originals' catalog (`loom.document_blobs`, and on the default store
-their bytes), the token signing keys (`loom.signing_keys`) and the admin runtime
-overrides (`loom.runtime_overrides`). These sit outside ClickHouse:
+their bytes), the token signing keys (`loom.signing_keys`, in Postgres under the Postgres
+authority) and the admin runtime overrides (`loom.runtime_overrides`). These sit outside
+ClickHouse:
 
 - `LOOM_JWT_SECRET`, the root secret. It seals the stored credentials and the signing
   keys, so a backup restored without it opens neither. Keep it with the env config.
@@ -283,18 +284,20 @@ the same pattern, a `grants.revoke`. With the workers off, none acts on a restor
 before that removal is issued. Stop the process and start the deployment as usual once
 they are issued.
 
-Token revocations, signing keys and bots live in ClickHouse under either authority, so a
-restore of ClickHouse loses those written after the backup: a revoked token, a disabled or
-replaced bot and a retired key work again, and so do the tokens a subject cutoff (an SSO
-adopt, an admin revoke, an org admin removal) or a SCIM deactivation ended. With sign-in on,
-once every process has stopped and before the restore, record them with the deployment's
-configuration as [step 2 of restoring Lite](#restoring-lite) does:
-`loom revoke-token --list --json`, `loom signing-key list` and `loom bot list`. After the
-restore, before the deployment serves, issue each again by its `kind`, as steps 3 and 4
-there do: `loom revoke-token`, `loom bot disable` or the bot's last `loom bot create`, and
-`loom signing-key retire` from the command line, then each other cutoff, SCIM deactivation
-and org admin removal through the server started with its workers off on an address no
-client is configured for, as above.
+Token revocations and bots live in ClickHouse under either authority, and signing keys under
+ClickHouse-only (in Postgres under the Postgres authority), so a restore of the store that
+holds one loses those written after the backup: a revoked token, a disabled or replaced bot
+and a retired key work again, and so do the tokens a subject cutoff (an SSO adopt, an admin
+revoke, an org admin removal) or a SCIM deactivation ended. With sign-in on, once every
+process has stopped and before the restore, record them with the deployment's configuration
+as [step 2 of restoring Lite](#restoring-lite) does: `loom revoke-token --list --json` and
+`loom bot list` before a ClickHouse restore, and `loom signing-key list` before a restore of
+the store that holds the signing keys (under the Postgres authority a Postgres restore, a
+point-in-time restore included). After the restore, before the deployment serves, issue each
+again by its `kind`, as steps 3 and 4 there do: `loom revoke-token`, `loom bot disable` or
+the bot's last `loom bot create`, and `loom signing-key retire` from the command line, then
+each other cutoff, SCIM deactivation and org admin removal through the server started with
+its workers off on an address no client is configured for, as above.
 
 ## Verifying the audit log after a restore
 
@@ -311,8 +314,9 @@ checkpoints are chained separately ([audit](../features/observability/audit.md))
 These operations undo a bad write, a misbehaving agent or a wrong import without a
 ClickHouse restore. Each is scoped to one namespace. `namespace.snapshot`,
 `namespace.restore` and `namespace.rollback` are not on the MCP `all` listing; call them
-by name or over HTTP, or use the [dashboard](../features/dashboard.md)'s Health →
-Repairs tab, where a namespace admin downloads a snapshot, restores one and rolls back.
+by name or over HTTP, or use **Repairs** on the [dashboard](../features/dashboard.md)'s
+Health page (`/admin/health?tab=repairs`), where a namespace admin downloads a snapshot,
+restores one and rolls back.
 
 | Operation            | Role                                                   | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | -------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -462,16 +466,37 @@ WHERE database = 'loom' AND event_type = 'NewPart' AND startsWith(part_name, 'pa
 The [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies
 the patch parts, and needs no fold.
 
+### Compiler-tier upload parts
+
+Under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3`, the parts of a
+compiler-tier upload (`code.scip_ingest`) are objects in the document bucket under
+`<LOOM_DOCUMENT_S3_PREFIX>-scip/`, beside the originals' prefix and outside it. Give that
+prefix a lifecycle rule that expires an object 7 days after it is written, as
+`code_scip_parts`' TTL drops a part kept in ClickHouse. Loom deletes a part with its batch
+30 days after the batch's upload, and when an erasure or an org deletion reaches it. A put
+that lands later than its upload's lease's end plus the insert bound, which an erasure
+waits out, deletes its own object. Only the rule removes an object when the process stops
+before that delete, the bucket refuses it (logged at ERROR with the key), or the bucket
+fails the retention sweep's delete after the sweep has deleted the batch; without the rule
+such an object stays. A backup need not keep the parts: a batch whose part is gone fails at
+its apply, naming the part, and its producer uploads it again.
+
+Each upload records the bucket and prefix it placed its parts under, and its apply and
+retention go there. A change of `LOOM_DOCUMENT_S3_BUCKET` or `LOOM_DOCUMENT_S3_PREFIX`
+while uploads keep parts under the old ones fails the erasure of their namespaces, as an
+original under the old ones does, until the uploads pass their 30 days or the settings
+are set back.
+
 ### Restoring one store
 
-Before a ClickHouse restore with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` on, stop the payload
-clearing and choose the backup as
+Under the Postgres authority, choose a ClickHouse backup as
 [the Postgres journal and a ClickHouse restore](#the-postgres-journal-and-a-clickhouse-restore)
-says. Once a clearing pass has run, run step 4's `loom reconcile` with a build that carries
-`010_revision_delivered_at.sql`, and start the deployment on that build in step 5
-(rolling-upgrade [rule 43](../architecture/rolling-upgrades.md#the-rules)); then:
+says; then:
 
-1. Stop every server and worker of the deployment.
+1. Stop every server and worker of the deployment. With sign-in on, record the revocations,
+   bots and signing keys the restored store loses
+   ([after a restore](#connected-account-authority-after-a-restore)): under the Postgres
+   authority a Postgres restore loses the signing keys' retirements.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
    A native ClickHouse backup taken without the steps in
@@ -500,7 +525,9 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
    latch again while ClickHouse holds a live mirror, since the restore may have taken back
    a latch set after its point
    ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
-5. Start the deployment. For a cell step 3 closed, reopen it with
+5. With sign-in on, issue again what step 1 recorded, as
+   [after a restore](#connected-account-authority-after-a-restore) says. Start the
+   deployment. For a cell step 3 closed, reopen it with
    `loom cell limit --cell <cell> --open` with the router operator credential, after attach
    for a cell that is still attaching
    ([when to reopen](../architecture/cells.md#restoring-a-cell)).
@@ -528,24 +555,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 2. A managed service restores into a new service: point the release at it with
    `helm upgrade ... --set replicaCount=0 --set workers.replicaCount=0 --set autoscaling.enabled=false`
    (and the new `clickhouse.host` or `postgres.host`), so no pod starts. The point is the
-   start time the service lists for the backup, or the Postgres recovery target. On a
-   release that clears payloads, this upgrade and step 3's also carry
-   `--set-string env.LOOM_PG_PAYLOAD_CLEAR_ENABLED=false`
-   ([stopping the clearing](#the-postgres-journal-and-a-clickhouse-restore)).
-3. The Job below runs the release's image. Once a clearing pass has run and the release is
-   on a build without `010_revision_delivered_at.sql`, first
-   `helm upgrade ... --set image.tag=<a build that carries it>` (or `image.digest`, which
-   wins when set) with step 2's new host and its three `--set` overrides, so no pod starts,
-   and keep that image in step 4. Run the reconcile in a Job made from the web pod's own
-   spec, so it has the release's environment, Secret and Postgres CA, its own component
-   label (the NetworkPolicy selects it, the Service does not), and no probes. First run
-   `loom migrate` in the same kind of Job, since the chart migrates only as a pod boots: a
-   store restored to a point before a migration lacks it, and the reconcile reads the
-   tables the image's migrations create. For a cell, also run `loom router migrate` where
-   the router runs, with its configuration, then `loom cell limit --cell <cell> --closed`
-   if the cell is open, and `loom cell restore`, each in the same kind of Job with the
-   router operator credential (`LOOM_ROUTER_OPERATOR_TOKEN`) added from a Secret, while
-   every process stays stopped:
+   start time the service lists for the backup, or the Postgres recovery target.
+3. The Job below runs the release's image. Run the reconcile in a Job made from the web
+   pod's own spec, so it has the release's environment, Secret and Postgres CA, its own
+   component label (the NetworkPolicy selects it, the Service does not), and no probes.
+   First run `loom migrate` in the same kind of Job, since the chart migrates only as a pod
+   boots: a store restored to a point before a migration lacks it, and the reconcile reads
+   the tables the image's migrations create. For a cell, also run `loom router migrate`
+   where the router runs, with its configuration, then
+   `loom cell limit --cell <cell> --closed` if the cell is open, and `loom cell restore`,
+   each in the same kind of Job with the router operator credential
+   (`LOOM_ROUTER_OPERATOR_TOKEN`) added from a Secret, while every process stays stopped:
 
    ```bash
    kubectl get deploy/loom -o json | jq '{apiVersion: "batch/v1", kind: "Job",
@@ -585,12 +605,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    `"--apply"` appended.
 
 4. Start it again: `helm upgrade` with the release's values file, carrying step 2's new host
-   and step 3's `image.tag` or `image.digest` if step 3 set one, and without step 2's three
-   `--set` overrides or the clearing switch's `--set-string` (unless rule 43 keeps the
-   switch off), and resume the analytics export. Run each `loom rechunk` the reconcile
-   printed with `kubectl exec deploy/loom -- loom rechunk ...`, and upload and ingest again
-   each source it names under "to ingest again". For a cell step 3 closed, reopen it with
-   `loom cell limit --cell <cell> --open`, after attach for a cell that is still attaching
+   and without step 2's three `--set` overrides, and resume the analytics export. Run each
+   `loom rechunk` the reconcile printed with `kubectl exec deploy/loom -- loom rechunk ...`,
+   and upload and ingest again each source it names under "to ingest again". For a cell
+   step 3 closed, reopen it with `loom cell limit --cell <cell> --open`, after attach for a
+   cell that is still attaching
    ([when to reopen](../architecture/cells.md#restoring-a-cell)).
 
 `loom reconcile --apply`:
@@ -634,7 +653,16 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a ClickHouse restore, in the cleanup step: removes again each source worker
   registration whose account Postgres does not hold
   ([above](#connected-account-authority-after-a-restore));
-- after a Postgres restore, first (step `source_states`, right after the lease rows are
+- after a Postgres restore with a document bucket, first, before the lease rows are
+  emptied (step `originals`): relinks each catalog row that places its original's bytes in
+  ClickHouse while ClickHouse holds none, the sweep having freed them after a move to the
+  bucket the restore lost, to the object under its original's prefix, unless a write
+  restamped the row since; and refuses, changing nothing, while the restored Postgres has not passed the
+  first boot's `heads_copied:document_catalog` step and the bucket holds an object of an
+  original no `loom.document_blobs` row holds, which the next boot would not copy and the
+  bucket walk would then delete: restore a Postgres backup taken after that boot. The dry
+  run counts both;
+- after a Postgres restore, then (step `source_states`, right after the lease rows are
   emptied): runs the copy of the document sources' sync states from ClickHouse, which reads
   only its record when the restored Postgres holds its end, and after a restore to a point
   before the copy ended copies the frozen ClickHouse rows again; nothing reads or erases a
@@ -676,7 +704,15 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   restore brings back when its point falls between the erasure's two resets: the build
   drops every partition of the namespace before it copies the chunks again, as that drop
   would. An open erasure's resumed drop still finds the user's namespaces by the user's
-  rows in `loom.chunk_vectors`.
+  rows in `loom.chunk_vectors`;
+- under the Postgres authority, after a restore of either store, last, once every other
+  step completed: rebuilds ClickHouse's conversation thread projection from the thread
+  heads that show the titler's work, in a twin table it then exchanges in (the
+  `thread_projection` step), so no row of a thread the restore lost or rewound is left. A
+  rebuild after a failed erasure would copy a head it left. Until the copy of the thread
+  rows into Postgres has ended, it leaves the table as it is and starts that copy again,
+  which `loom migrate` or the next boot runs. Under `--allow-live` it does not rebuild and
+  exits 1, naming the step: run it again with every server and worker stopped.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an
@@ -706,7 +742,8 @@ the point is older than `LOOM_ERASURE_LEDGER_DAYS` (ClickHouse's ledger reads ke
 when a source worker row cannot be verified or read
 ([above](#connected-account-authority-after-a-restore)), after a Postgres restore when
 Postgres holds a write committed after an erasure it would run again completed, in that
-erasure's scope ([after a Postgres failover](#after-a-postgres-failover)), and for
+erasure's scope, or its journal dropped a memory write of that scope committed then
+([after a Postgres failover](#after-a-postgres-failover)), and for
 `--restored both`: erasures and redactions made after both restore points are in neither
 store, and must be issued again from the audit export. Both ledgers keep an erasure by when
 it was requested, so a point within the longest an erasure runs of that edge can miss one
@@ -786,8 +823,21 @@ run again and was committed after that erasure completed: running the erasure ag
 delete the write, which no writer asked for. The refusal names each such erasure. Then
 restore Postgres to the restore point from a backup instead ([restoring one
 store](#restoring-one-store)) and run the reconcile on that copy: what was written after the
-point is lost, as after any restore. A source worker approval keeps no write time, so the
-reconcile sees one given on the promoted node only through the worker's enrolment that
+point is lost, as after any restore. The count dates a memory revision by its oldest row in
+`loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
+that the journal copied after it (a drop's carry-forward, a late delivery's among them)
+keeps only that copy, dated then, once the partition of its commit hour has dropped, so it
+counts. Its `payload->'audit'->>'ts'`, the time it was written, tells it apart: check the
+counted rows before you restore. A revision `loom authority migrate` copied from ClickHouse
+has no `ts` (its `audit` in `loom.memory_revisions` is `{"migrated": true}`) and is never
+such a copy: its `committed_at` is its version's time, when it was written. The journal is
+the only dated record of a memory write, and its partitions drop past the
+[horizon](#the-postgres-journal-and-a-clickhouse-restore). Once it dropped a row of an
+erasure's scope dated after the erasure, of any namespace of the org for a user's erasure,
+those writes cannot be counted: the refusal names the erasure with
+`writes the journal dropped`. After a failover the deployment ran on for longer than the
+horizon, expect to restore from a backup. A source worker approval keeps no write time, so
+the reconcile sees one given on the promoted node only through the worker's enrolment that
 followed it, and an erasure run again can delete every approval of its namespaces. Before
 `--apply`, list on the promoted node the `loom.mcp_worker_approvals` rows (`org`,
 `namespace`, `worker_id`) of the namespaces of each `namespace` or `namespace_list` erasure
@@ -851,25 +901,22 @@ brings the scope back until `erasure.request` is sent again with the same scope.
 ## The Postgres journal and a ClickHouse restore
 
 Under the Postgres authority, the journal (`loom.memory_journal`) holds each revision for
-at least the horizon below after its commit, and every revision that still owes
-ClickHouse a delivery
+at least the horizon below after its commit, and every revision that still owes ClickHouse
+a delivery
 ([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
+A delivery more than 15 minutes after its commit, after a ClickHouse outage for one, stamps
+its revision's journal row, and the partition worker carries a stamped row forward while the
+stamp is within the horizon, so the horizon of that revision counts from its delivery.
 After a ClickHouse restore, the versions committed since the backup are in the journal
 and not in the restored `memory_versions`, and `loom reconcile` publishes them again from
 the journal. The journal's partition worker stops with the deployment at step 1 of
 [restoring one store](#restoring-one-store), so choose a backup that started less than the
 horizon minus 60 minutes before that stop. Older history is in ClickHouse alone.
 
-`loom.memory_revisions` holds every revision too, which no restore reads. With
-`LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the `pg_payload_clear` worker clears the payloads of the
-versions every usable backup holds
-([payload clearing](../architecture/storage-authority.md#payload-clearing)). Leave it off
-when ClickHouse is not backed up, or keeps only its newest backup (ClickHouse Cloud's
-default): when that backup fails, no backup holds the cleared versions.
-
-**The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse
-backup starts. The pass clears a version only once it was delivered to ClickHouse more
-than the horizon ago. The horizon is `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`:
+**The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse backup
+starts. The journal keeps a revision for the horizon after its commit, or after its
+delivery when that came more than 15 minutes later. The horizon is
+`LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`:
 
 - At 0 (the default), it is twice the interval plus 60. A restore can then fall back one
   backup when the newest one failed, if the one before started on schedule.
@@ -878,89 +925,32 @@ than the horizon ago. The horizon is `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`:
 - A value from the interval plus 60 to just under twice the interval plus 60 covers the
   newest backup only, if it started on schedule.
 
-Both settings are LIVE. A change takes effect at the first pass after the process
-re-reads the overrides (every `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`); a pass already
-running keeps the horizon it started with.
+Both settings are LIVE. A change takes effect at the partition worker's first pass after the
+process re-reads the overrides (every `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`). A
+ClickHouse that keeps only its newest backup (ClickHouse Cloud's default) has no backup left
+to restore from when that one fails.
 
-**Why the margin.** The 60 minutes cover what a backup's start time does not show:
+**Why the margin.** The 60 minutes cover what the horizon and a backup's start time do not
+show:
 
+- up to 15 minutes from a revision's commit to its delivery, since a delivery within 15
+  minutes leaves no stamp;
 - the replica a backup reads lagging the replica that took the insert;
 - clock skew between Postgres and the backup host.
 
-Every cleared version was delivered more than the horizon before clearing stopped, so a
-backup that started less than the horizon minus 60 minutes before that moment holds
-every cleared version while lag and skew together stay under 60 minutes. A backup that
-started late shows it in its own start time, which step 4 below checks: at the smallest
-horizon the newest backup passes when it started on schedule, and a late one may not.
-`BACKUP ... ON CLUSTER` takes every shard at once. With a per-node tool, count a
-backup's start as its earliest node's start.
+A backup that started less than the horizon minus 60 minutes before the deployment stopped
+holds every revision the journal no longer holds while lag and skew together stay under 45
+minutes. A backup that started late shows it in its own start time: at the smallest horizon
+the newest backup passes when it started on schedule, and a late one may not. If the horizon
+was lowered, use the smallest horizon that was in force at any time in the last horizon.
+`BACKUP ... ON CLUSTER` takes every shard at once. With a per-node tool, count a backup's
+start as its earliest node's start.
 
-**Before a restore, stop the clearing.** Do this before choosing the backup, while
-ClickHouse may still hold versions the backup lacks:
-
-1. Set `LOOM_PG_PAYLOAD_CLEAR_ENABLED=false` in the deployment's env. The setting is not
-   LIVE, and a restore of `loom.runtime_overrides` cannot turn it back on.
-2. Restart every Loom process with that env. Remove any stopped instance that could be
-   started again, or recreate it with the new env.
-3. Confirm from the orchestrator that every Loom process running or able to start has
-   the switch explicitly `false`. Left unset, the switch takes its value from a dotenv
-   file (`LOOM_ENV_FILE`, by default `.env` in the working directory) or a settings file
-   the environment or that dotenv names (`LOOM_SETTINGS_FILE`), either of which can turn
-   it on.
-4. Choose the backup only then, one that started less than the horizon minus 60 minutes
-   before the confirmation in step 3 above (the time the clearing stopped). If the
-   horizon was lowered, use the smallest horizon that was in force at any time in the
-   last horizon. With the default horizon that allows the newest backup or the one
-   before, if they started on schedule. An older backup may lack a version whose payload
-   is already cleared, and that version's content is then lost.
-5. Turn the switch back on when the deployment starts again at step 5 of
-   [restoring one store](#restoring-one-store), and not before: by then
-   `loom reconcile --apply` has published again every revision committed after the point
-   ([republication](#republication)). First check `LOOM_CH_BACKUP_INTERVAL_MINUTES` and
-   `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES` against the backup schedule: the restore
-   brought back their overrides from the backup's time, so re-apply any changed since. A
-   version ClickHouse still lacks after the restore keeps its payload, and each pass that
-   reaches it counts it in `missing_in_clickhouse`, which can stay above zero. When step 5
-   of [restoring one store](#restoring-one-store) starts a build that carries
-   `010_revision_delivered_at.sql` on a deployment that served one without it, the switch
-   stays off until one clearing horizon after that build serves alone
-   ([rule 43](../architecture/rolling-upgrades.md#the-rules)).
-
-On the [zero-downtime pair](./deployment.md#zero-downtime-pair):
-
-1. Edit `.env`.
-2. Run `./redeploy.sh --force` from a checkout that is not behind `origin/main`.
-3. Whether the redeploy succeeded or failed, stop and `docker rm` every
-   `loom-*-workers` container, running or exited, whose
-   `docker inspect -f '{{.Config.Env}}'` does not show
-   `LOOM_PG_PAYLOAD_CLEAR_ENABLED=false`. The web containers run no workers, and with the
-   previous colour's workers container gone, `--rollback` keeps the current workers.
-4. If that leaves no workers container, fix the cause and run step 2 again.
-
-On the Helm chart, where the settings file turns the switch on
-([payload clearing on a cell](clickhouse-cloud.md#payload-clearing-on-a-cell)), the
-environment ranks above it:
-
-1. Run `helm upgrade` with the release's values files and
-   `--set-string env.LOOM_PG_PAYLOAD_CLEAR_ENABLED=false`.
-2. Wait for `kubectl rollout status deploy/loom` and, with `workers.enabled`,
-   `kubectl rollout status statefulset/loom-workers`.
-3. Confirm that every pod of the release shows the variable `false`, hook Jobs and the
-   analytics export included (`loom-test-health` runs no Loom process):
-
-   ```bash
-   kubectl get pods -l app.kubernetes.io/instance=loom -o json | jq -r '.items[]
-     | .metadata.name + " " + ([.spec.containers[].env[]?
-       | select(.name == "LOOM_PG_PAYLOAD_CLEAR_ENABLED") | .value] | join(","))'
-   ```
-
-Every later `helm upgrade` of [restoring one store](#restoring-one-store) carries the same
-`--set-string` until the one that starts the deployment again: an upgrade renders the env
-from the values it is given, so one without it, and without `--reuse-values`, brings back
-the settings file's `pg_payload_clear_enabled: true` for any pod or hook Job it starts.
-
-A restore that skips these steps can lose the content of the versions committed between
-the backup and the restore; their metadata stays in the journal.
+When the deployment starts again at step 5 of [restoring one store](#restoring-one-store),
+check `LOOM_CH_BACKUP_INTERVAL_MINUTES` and `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`
+against the backup schedule: the restore brought back their overrides from the backup's
+time, so re-apply any changed since. A restore from an older backup loses the versions
+committed between the backup and the oldest revision the journal still holds.
 
 ## The rollback colour
 
@@ -1003,9 +993,9 @@ another time is a [one-store restore](#restoring-one-store). Carry these:
   name leaves every download and erasure pointed at the old one.
 
 Everything else comes back from the stores: from ClickHouse, document originals stored in
-it, signing keys, runtime overrides and revocations; the supervisor lease, sign-in attempt
-counts and graph-walk invalidation marks from ClickHouse, or from Postgres under the
-Postgres authority. Git mirrors re-clone from their recorded remotes on the next ingest
+it, runtime overrides and revocations; the supervisor lease, signing keys, sign-in
+attempt counts and graph-walk invalidation marks from ClickHouse, or from Postgres under
+the Postgres authority. Git mirrors re-clone from their recorded remotes on the next ingest
 pass, or on the first history read on the new host.
 
 Bounded exceptions:

@@ -135,11 +135,12 @@ class Batch:
     leased: bool = False
 
 
-# In the order the job walks them: the revisions first, whose deliveries go with them by
-# ON DELETE CASCADE, leaving their leases and audit rows behind (`delete_pg_batch`).
+# In the order the job walks them: the deliveries first, each one's lease and audit row left
+# behind (`delete_pg_batch`), then the revisions an older build wrote, which hold the audit
+# row of a delivery that points at no journal row.
 PG_ORG_BATCHES: tuple[Batch, ...] = (
-    Batch("loom.memory_revisions", (("namespace", "text"), ("seq", "bigint")), leased=True),
     Batch("loom.memory_deliveries", (("namespace", "text"), ("seq", "bigint")), leased=True),
+    Batch("loom.memory_revisions", (("namespace", "text"), ("seq", "bigint"))),
     Batch("loom.memory_unconfirmed", (("namespace", "text"), ("id", "bigint"))),
     Batch(
         "loom.memory_current",
@@ -167,6 +168,11 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch(
         "loom.knowledge_schema_checks",
         tuple((c, "text") for c in ("namespace", "target_kind", "target_key", "agent")),
+    ),
+    Batch("loom.document_catalog", (("namespace", "text"), ("sha256", "text"))),
+    Batch(
+        "loom.document_uploaders",
+        tuple((c, "text") for c in ("user_id", "namespace", "sha256", "location")),
     ),
     Batch(
         "loom.knowledge_datasets",
@@ -206,6 +212,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.idempotency", (("key_hash", "text"),)),
     Batch("loom.idempotency_fences", ()),
+    # A job's part hash rows first, in batches of their own: an upload job may hold
+    # hundreds, which the jobs batch would otherwise cascade in one transaction. No upload
+    # records a part meanwhile: the gate refuses the org's writes.
+    Batch("loom.job_part_hashes", (("job_id", "uuid"), ("seq", "integer"))),
     # A job's index rows go with it (ON DELETE CASCADE). A run in flight ends within the
     # stop wait: no claim takes a refused org's jobs.
     Batch("loom.jobs", (("id", "uuid"),)),
@@ -287,6 +297,13 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.chunk_vector_state", (("namespace", "text"), ("slot", "text"))),
     Batch("loom.conversation_threads", (("namespace", "text"), ("thread_id", "text"))),
     Batch("loom.content_deliveries", (("namespace", "text"), ("token", "uuid"))),
+    Batch(
+        "loom.working_memory",
+        tuple(
+            (c, "text")
+            for c in ("namespace", "agent", "user_id", "session_id", "run_id", "block_key")
+        ),
+    ),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )
@@ -412,10 +429,17 @@ def _owned(org: str) -> Any:
 
 
 async def delete_objects(org: str) -> None:
-    """Every original of `org` in the document bucket; none with no bucket."""
+    """Every original of `org` in the document bucket and, under the Postgres authority,
+    every part of its compiler-tier uploads there; none with no bucket."""
     if settings.document_s3_bucket:
         await object_store.delete_under(
             settings.document_s3_bucket, [bucket_prefix(org)], _owned(org)
+        )
+    if bucket := object_store.scip_bucket():
+        await object_store.delete_under(
+            bucket,
+            [object_store.scip_org_prefix(org)],
+            lambda key: object_store.in_scip_scope(key, org),
         )
 
 
@@ -428,45 +452,70 @@ async def object_residue(org: str) -> int:
     return sum(1 for o in page.objects if _owned(org)(o.key))
 
 
+async def part_residue(org: str) -> int:
+    """The compiler-tier upload parts of `org` on the first listing page under its prefix;
+    none outside the Postgres authority, which keeps them in ClickHouse."""
+    bucket = object_store.scip_bucket()
+    if not bucket:
+        return 0
+    page = await object_store.list_page(bucket, object_store.scip_org_prefix(org))
+    return sum(1 for o in page.objects if object_store.in_scip_scope(o.key, org))
+
+
+def _next_keys(batch: Batch, after: Sequence[str] | None) -> str:
+    """The query of the keys of the next rows of one org ($1, at most $2) in `batch`'s
+    table, past the key `after` ($3...), in key order. Postgres estimates a row comparison
+    by its first column alone, so past a cursor in the org's last namespace it expects
+    almost no row. On most tables that is harmless: the primary key gives the order, and
+    the low estimate keeps the delete's join to index lookups. The journal is partitioned
+    by time, and there the planner would sort every row of the org left, on each batch.
+    Its cursor is a subquery's row instead, past which the planner expects a third of the
+    rows and merges the partitions' keys from the cursor on."""
+    cols = ", ".join(k for k, _ in batch.keys)
+    past = ""
+    if after is not None:
+        cursor = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
+        if batch.table == "loom.memory_journal":
+            cursor = f"SELECT {cursor}"
+        past = f" AND ({cols}) > ({cursor})"
+    return f"SELECT {cols} FROM {batch.table} WHERE org = $1{past} ORDER BY org, {cols} LIMIT $2"
+
+
 def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
     """The statement that deletes the next rows of one org ($1, at most $2) in `batch`'s
     table, past the key `after` ($3...), and answers how many, the largest lease left of a
-    delivery among them, and the last key, as text. A memory revision's delivery owing its
-    audit row moves the row to the outbox ($B, the insert bound), as an erasure does."""
+    delivery among them, and the last key, as text. A memory delivery owing its audit row
+    moves the row, read from the journal row it points at or else the revision an older
+    build wrote, to the outbox ($B, the insert bound), as an erasure does."""
     keys = [k for k, _ in batch.keys]
     if not keys:
         return (
             f"WITH gone AS (DELETE FROM {batch.table} WHERE org = $1 AND $2 > 0 RETURNING 1) "
             "SELECT count(*) AS n, NULL::float8 AS left_s, NULL::text[] AS last FROM gone"
         )
-    cols = ", ".join(keys)
-    past = ""
-    if after is not None:
-        casts = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
-        past = f" AND ({cols}) > ({casts})"
     last = (
         f"(SELECT ARRAY[{', '.join(f'{k}::text' for k in keys)}] FROM batch "
         f"ORDER BY {', '.join(f'{k} DESC' for k in keys)} LIMIT 1)"
     )
-    pick = (
-        f"batch AS (SELECT {cols} FROM {batch.table} WHERE org = $1{past} "
-        f"ORDER BY org, {cols} LIMIT $2)"
-    )
+    pick = f"batch AS ({_next_keys(batch, after)})"
     joined = " AND ".join(f"d.{k} = b.{k}" for k in keys)
-    if batch.table == "loom.memory_revisions":
+    if batch.table == "loom.memory_deliveries":
         bound = f"${len(keys) + 3 if after is not None else 3}"
         return (
             f"WITH {pick}, "
-            f"gone AS (DELETE FROM loom.memory_revisions d USING batch b WHERE d.org = $1 "
-            f"AND {joined} RETURNING d.org, d.namespace, d.seq, d.audit), "
-            f"held AS (SELECT {pg.LEASE_LEFT_S} AS left_s, d.targets, gone.org, "
-            "gone.namespace, gone.audit FROM loom.memory_deliveries d "
-            "JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), "
+            f"gone AS (DELETE FROM loom.memory_deliveries d USING batch b WHERE d.org = $1 "
+            f"AND {joined} RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets, "
+            f"{pg.LEASE_LEFT_S} AS left_s), "
+            "held AS (SELECT gone.*, coalesce(j.payload->'audit', r.audit) AS audit FROM gone "
+            "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) "
+            "= (gone.org, gone.namespace, gone.seq, gone.committed_at) "
+            "LEFT JOIN loom.memory_revisions r "
+            "ON (r.org, r.namespace, r.seq) = (gone.org, gone.namespace, gone.seq)), "
             "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
             "SELECT org, namespace, audit->>'row_hash', audit, "
-            f"now() + make_interval(secs => greatest(left_s, 0) + {bound}) "
-            f"FROM held WHERE targets & {AUDIT_ROW} <> 0 ON CONFLICT DO NOTHING) "
-            "SELECT (SELECT count(*) FROM gone) AS n, (SELECT max(left_s) FROM held) AS left_s, "
+            f"now() + make_interval(secs => greatest(left_s, 0) + {bound}) FROM held "
+            f"WHERE targets & {AUDIT_ROW} <> 0 AND audit IS NOT NULL ON CONFLICT DO NOTHING) "
+            "SELECT (SELECT count(*) FROM gone) AS n, (SELECT max(left_s) FROM gone) AS left_s, "
             f"{last} AS last"
         )
     lease = pg.LEASE_LEFT_S if batch.leased else "NULL::float8"
@@ -491,7 +540,17 @@ async def delete_pg_batch(
     lease a removed delivery had left (None for none), and the last key deleted, the next
     batch's `after` (None once none was)."""
     args: list[Any] = [org, limit, *(after or [])]
-    if batch.table == "loom.memory_revisions":
+    if batch.table == "loom.memory_journal":
+        # A partition drop copies a late-stamped row of any org forward under a share lock
+        # on it, in key order (`pg_journal._lock_late`). The batch locks its own rows first,
+        # in that order: a copy under way commits before the delete reads, so it is in this
+        # batch or past it, and a later one waits for this commit and copies nothing. No
+        # marker lock is needed: the deliveries and unconfirmed batches ran before this one,
+        # so the drop's other copies find nothing of the org. The count keeps the keys on
+        # the server.
+        lock = f"SELECT count(*) FROM ({_next_keys(batch, after)} FOR UPDATE) k"
+        await conn.execute(lock, *args)
+    if batch.table == "loom.memory_deliveries":
         args.append(pg.insert_bound_s())
     row = await conn.fetchrow(_batch_sql(batch, after), *args)
     left = None if row["left_s"] is None else float(row["left_s"])

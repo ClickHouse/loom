@@ -250,16 +250,25 @@ async def _advisory_mentor(
     input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
 ) -> None:
     """The store names the plane this agent is not using, from its own ledger profile, at
-    session start. Cached per (org, namespace, agent); nothing rendered when no rule fires; a
-    failed read is an empty section, never an error. Nothing for a request narrowed to one
-    user or session: the profile counts every user's calls under the agent."""
+    session start. Cached per (org, namespace, agent) and calling token; nothing rendered
+    when no rule fires; a failed read is an empty section, never an error. Nothing for a
+    request narrowed to one user or session: the profile counts every user's calls under
+    the agent."""
+    from server.auth.context import current_auth
     from server.identity.app.request_scope import request_narrowed
     from server.insights.app import mentor as _mentor_svc
 
     if not wanted("mentor") or request_narrowed():
         return
-    profile = await _mentor_svc.mentor_profile(input.org, input.namespace, input.agent or "-")
-    body = _mentor_svc.render_pack_section(profile)
+    profile = await _mentor_svc.mentor_profile(
+        input.org, input.namespace, input.agent or "-", auth=current_auth()
+    )
+    # The section's budget, as `_PackState.put` reads it: a hint the budget has no room
+    # for is left out whole, so `shown` names the hints the pack's section holds.
+    budget = _section_budget(
+        input, "mentor", _DEFAULT_SECTION_TOKENS[input.mode].get("mentor", 300)
+    )
+    body, shown = _mentor_svc.pack_section(profile, cap=min(_mentor_svc.PACK_CHARS, budget))
     if body and profile is not None:
         put(
             "mentor",
@@ -267,7 +276,7 @@ async def _advisory_mentor(
             source_count=len(profile.hints),
             extra_meta={
                 "codes": [h.code for h in profile.hints],
-                "shown": [h.code for h in profile.hints[: _mentor_svc.PACK_MAX_HINTS]],
+                "shown": shown,
                 "sessions": profile.sessions,
             },
         )

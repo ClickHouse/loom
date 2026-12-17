@@ -466,7 +466,7 @@
           "default": 1440,
           "minimum": 1,
           "type": "integer",
-          "description": "Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is never under it plus 60."
+          "description": "Minutes between the starts of scheduled ClickHouse backups. The journal's horizon is never under it plus 60."
         },
         "ch_batched_insert_background_wait_max_ms": {
           "default": 200,
@@ -2193,6 +2193,12 @@
           "type": "string",
           "description": "Directory of the per-entry lock files the C/C++ code_scip_full and code_scip_delta passes on this host take (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry at once; different entries run side by side. `loom code entry-lock` takes the same lock."
         },
+        "code_scip_max_batch_bytes": {
+          "default": 268435456,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, max bytes of the parts one code.scip_ingest batch has recorded; a part that would take the batch past it is refused. The apply worker holds a batch whole while it parses it, about 20 times this in memory. The ClickHouse authority bounds a batch by `code_scip_max_part_bytes` times `code_scip_max_parts`."
+        },
         "code_scip_max_part_bytes": {
           "default": 8388608,
           "type": "integer",
@@ -3086,12 +3092,12 @@
             "s3"
           ],
           "type": "string",
-          "description": "Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says."
+          "description": "Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says. Under the Postgres authority it also places a new compiler-tier upload's parts."
         },
         "document_s3_bucket": {
           "default": "",
           "type": "string",
-          "description": "The S3-compatible bucket originals are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix."
+          "description": "The S3-compatible bucket originals are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix or the compiler-tier parts' root: an erasure of a namespace whose originals or parts lie elsewhere fails."
         },
         "document_s3_connect_timeout_s": {
           "default": 5.0,
@@ -3107,7 +3113,7 @@
         "document_s3_prefix": {
           "default": "loom/originals",
           "type": "string",
-          "description": "Key prefix inside document_s3_bucket; each object is `<prefix>/<org>/<namespace>/<sha256>/<write id>`."
+          "description": "Key prefix inside document_s3_bucket; each object is `<prefix>/<org>/<namespace>/<sha256>/<write id>`. Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days after they are written."
         },
         "document_s3_read_timeout_s": {
           "default": 30.0,
@@ -4688,7 +4694,7 @@
           "default": 1800,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds without a tool call after which the mcp_session_run_sweep worker closes an MCP session's implicit run (one per token and `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background workers anywhere, idle runs stay open. At least 60: each web process re-checks its cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window would close runs a process still treats as open."
+          "description": "Seconds without a tool call after which the mcp_session_run_sweep worker closes an MCP session's implicit run (one per token subject, pinned end user and `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background workers anywhere, idle runs stay open. At least 60: each web process re-checks its cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window would close runs a process still treats as open."
         },
         "mcp_session_run_sweep_interval_seconds": {
           "default": 60,
@@ -6483,7 +6489,7 @@
         "mentor_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds a per-process (org, namespace, agent) mentor profile is cached (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
+          "description": "Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
         },
         "migrate_mutation_wait_s": {
           "default": 600,
@@ -7130,7 +7136,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Deliveries one publication lane pass or security mirror sender pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
+          "description": "Deliveries one publication lane pass or security mirror sender pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, and the rows one retention sweep batch deletes."
         },
         "pg_delivery_enabled": {
           "default": true,
@@ -7198,22 +7204,11 @@
           "type": "number",
           "description": "Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a mirrored head waits for its row to land before answering 503 PUBLICATION_PENDING."
         },
-        "pg_payload_clear_enabled": {
-          "default": false,
-          "type": "boolean",
-          "description": "The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md)."
-        },
-        "pg_payload_clear_interval_seconds": {
-          "default": 60,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Seconds between payload clearing passes."
-        },
         "pg_payload_restore_horizon_minutes": {
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Minutes a delivered revision keeps its payload: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger."
+          "description": "Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger."
         },
         "pg_pool_max_size": {
           "default": 20,
@@ -7274,7 +7269,7 @@
           "default": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs; a search of a namespace with more waits for them."
+          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs; a search of a namespace with more waits for the publication of those not parked."
         },
         "pg_statement_timeout_ms": {
           "default": 5000,
@@ -7585,7 +7580,7 @@
         "retention_conversations_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.conversations` rows are kept; 0 = forever."
+          "description": "Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a thread's title, metadata and run_id are deleted too, once unchanged for this long with no turn of the thread left; ClickHouse-only keeps them."
         },
         "retention_documents_days": {
           "default": 0,
@@ -8850,7 +8845,7 @@
           "default": 1.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing."
+          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing. Under the Postgres authority a write waits on the block's row instead, as long as any commit waits for a lock (`pg_commit_lock_timeout_ms`)."
         },
         "workload_exchanges_per_agent": {
           "default": 300,

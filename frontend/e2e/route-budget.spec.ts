@@ -11,11 +11,19 @@ test.beforeAll(({ browser }, testInfo) => warmUp(browser, testInfo));
 
 const LCP_BUDGET_MS = 2000;
 const LONG_TASK_BUDGET_MS = 1500;
-// The most a route reads is 15 times, the sidebar's Auto-resolved probe, its count of the
-// skill drafts that wait and the Runs rail badge's read included: Library, Review queue,
-// Guardrails and Usage read that many. The budget is that ceiling, so one more read on any
-// of those routes fails here.
-const CALL_BUDGET = 15;
+// Every route makes 12 reads besides its own: the shell's health, whoami and namespace
+// list, the header's grants and task counts, and the sidebar's badges (the review count,
+// the skill and the document drafts that wait, the budget, the new agents, the upstream
+// dot and the Runs badge). The most a route reads is 16 times, four of them its own:
+// Guardrails and Usage read that many. The budget is that ceiling, so one more read on
+// either fails here.
+const CALL_BUDGET = 16;
+// The Review queue reads 18 times: its tabs' rows, counts and probes on load (the conflict
+// rows and their count, the restate flags, Learnings, Exceptions, Auto-resolved, Upstream
+// changes, Meetings and chat, and Skills), three of which the sidebar's badges take instead
+// of asking, and the reads of every page besides. An empty Library reads 17 times: it also
+// reads the kinds of file the server takes (`knowledge.formats`), which its text names.
+const ROUTE_CALL_BUDGET: Record<string, number> = { "/admin/review_queue": 18, "/library": 17 };
 
 // A read a route makes exactly once on load: none means the page did not read what it
 // shows, and a second is a duplicate read.
@@ -109,10 +117,10 @@ for (const [name, path] of ROUTES) {
     expect(lt, `${name}: ${Math.round(lt)} ms of long tasks over ${LONG_TASK_BUDGET_MS}`).toBeLessThanOrEqual(
       LONG_TASK_BUDGET_MS,
     );
-    expect(
-      calls.length,
-      `${name}: ${calls.length} reads (${calls.join(", ")}) over ${CALL_BUDGET}`,
-    ).toBeLessThanOrEqual(CALL_BUDGET);
+    const budget = ROUTE_CALL_BUDGET[path] ?? CALL_BUDGET;
+    expect(calls.length, `${name}: ${calls.length} reads (${calls.join(", ")}) over ${budget}`).toBeLessThanOrEqual(
+      budget,
+    );
     const once = ONE_READ[path];
     if (once)
       expect(

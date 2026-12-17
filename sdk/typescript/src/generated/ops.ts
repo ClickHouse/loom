@@ -5569,6 +5569,60 @@ export interface ErasureSuppressionsRemoveOutput {
   returns: string;
 }
 
+export interface TestedHypothesis {
+  key: string;
+  outcome: "supports" | "refutes" | "inconclusive";
+}
+
+export interface ExperimentRecordInput {
+  org: string;
+  namespace: string;
+  agent: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  memory_key?: string;
+  name: string;
+  depends_on?: string[];
+  tags?: string[];
+  sensitivity?: "" | "low" | "medium" | "high" | null;
+  tried: string;
+  conditions?: string;
+  result?: string;
+  status: "planned" | "done";
+  tests?: TestedHypothesis[];
+  evidence_refs?: string[];
+}
+
+export interface StatusSet {
+  memory_key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  status: string;
+  status_by?: string;
+  status_on?: string;
+}
+
+export interface ExperimentRecordOutput {
+  memory_key: string;
+  memory_id: string;
+  record_id: string;
+  superseded_prior?: boolean;
+  edges_written?: number;
+  depends_on_linked?: string[];
+  depends_on_unknown?: string[];
+  upstream_not_live?: NotLive[];
+  watches_upstream?: boolean;
+  notes_settled?: SettledNote[];
+  kind_state: KindState;
+  status_set?: StatusSet[];
+  ignored_args?: string[];
+  next?: string;
+  tests_missing?: string[];
+}
+
 export interface ExtractionPolicyClearInput {
   org: string;
   scope: "org" | "namespace";
@@ -6063,17 +6117,6 @@ export interface HypothesisRecordInput {
   refutation_criterion?: string;
   rationale?: string;
   status?: "open" | "supported" | "refuted" | null;
-}
-
-export interface StatusSet {
-  memory_key: string;
-  memory_id: string;
-  agent: string;
-  user_id: string;
-  session_id: string;
-  status: string;
-  status_by?: string;
-  status_on?: string;
 }
 
 export interface HypothesisRecordOutput {
@@ -12035,6 +12078,7 @@ export interface MemoryGetOutput {
   redaction_reason?: string | null;
   withheld?: "refused" | null;
   found: boolean;
+  next?: string;
   coverage?: Coverage | null;
   unchanged?: boolean;
   memory_id?: string;
@@ -12739,6 +12783,7 @@ export interface MemoryDeleteOutput {
   tombstoned: boolean;
   version: number;
   found?: boolean;
+  next?: string;
   dependents_tombstoned?: number;
   dependents_downgraded?: number;
 }
@@ -13180,7 +13225,7 @@ export interface MemoryForFileOutput {
 export interface MemoryGetInput {
   org: string;
   namespace: string;
-  agent: string;
+  agent?: string;
   user_id?: string;
   session_id?: string;
   run_id?: string;
@@ -13855,6 +13900,8 @@ export interface MemoryLinkOutput {
   upstream_unknown?: boolean;
   repointed_to?: string | null;
   kept_old_edge?: KeptOldEdge | null;
+  status_set?: StatusSet[];
+  status_deferred?: boolean;
 }
 
 export interface MemoryListInput {
@@ -14164,6 +14211,7 @@ export interface MemoryOwnerReportOutput {
 
 export interface MemorySetInput {
   org: string;
+  /** The namespace to write to; MCP fills your default one. */
   namespace: string;
   agent: string;
   user_id?: string;
@@ -14193,6 +14241,7 @@ export interface MemorySetInput {
   char_limit?: number | null;
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
+  /** Store as a proposal, searchable once an admin of the namespace accepts it; default false. */
   proposed?: boolean;
   /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
   citations?: Citation[];
@@ -16102,6 +16151,7 @@ export interface NamespaceListMineInput {
 export interface MineEntry {
   namespace: string;
   role: string;
+  token_role?: string | null;
   status?: string;
   pending_role?: string | null;
   pending_since?: string | null;
@@ -20429,6 +20479,8 @@ export interface OpSpec {
   readonly readOnly: boolean;
   /** The attempt timeout while the caller set none (`Operation.client_timeout_s`). */
   readonly clientTimeoutMs?: number;
+  /** The op's `agent` defaults to every agent's rows (`"*"`): `Agent.call` sends `"*"` there, not its own name, unless the caller names an agent. */
+  readonly everyAgent?: boolean;
   /** The request fields that ask the op for another time; set where the answer carries `coverageField`. */
   readonly timeFields?: readonly string[];
   /** The answer field that holds the coverage block of an answer for another time. */
@@ -20576,6 +20628,7 @@ export type OpName =
   | "erasure.status"
   | "erasure.suppressions_list"
   | "erasure.suppressions_remove"
+  | "experiment.record"
   | "extraction_policy.clear"
   | "extraction_policy.get"
   | "extraction_policy.set"
@@ -21123,6 +21176,7 @@ export interface OpMap {
   "erasure.status": { input: ErasureStatusInput; output: ErasureStatusOutput };
   "erasure.suppressions_list": { input: ErasureSuppressionsListInput; output: ErasureSuppressionsListOutput };
   "erasure.suppressions_remove": { input: ErasureSuppressionsRemoveInput; output: ErasureSuppressionsRemoveOutput };
+  "experiment.record": { input: ExperimentRecordInput; output: ExperimentRecordOutput };
   "extraction_policy.clear": { input: ExtractionPolicyClearInput; output: ExtractionPolicyOutput };
   "extraction_policy.get": { input: ExtractionPolicyGetInput; output: ExtractionPolicyOutput };
   "extraction_policy.set": { input: ExtractionPolicySetInput; output: ExtractionPolicyOutput };
@@ -21644,7 +21698,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "conversation.search", group: "conversation", method: "search", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "conversation.search_saved_messages", group: "conversation", method: "searchSavedMessages", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "conversation.set_logging", group: "conversation", method: "setLogging", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
-  { name: "conversation.threads", group: "conversation", method: "threads", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
+  { name: "conversation.threads", group: "conversation", method: "threads", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, everyAgent: true },
   { name: "conversation.undo_import", group: "conversation", method: "undoImport", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "conversation.unsave_message", group: "conversation", method: "unsaveMessage", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: false },
   { name: "conversation.update", group: "conversation", method: "update", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
@@ -21657,7 +21711,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
-  { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"namespaces": ""} },
+  { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"namespaces": ""} },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "supersedes": ""} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
@@ -21670,6 +21724,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "erasure.status", group: "erasure", method: "status", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 25, audit: false, readOnly: true },
   { name: "erasure.suppressions_list", group: "erasure", method: "suppressionsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "erasure.suppressions_remove", group: "erasure", method: "suppressionsRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "experiment.record", group: "experiment", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "extraction_policy.clear", group: "extraction_policy", method: "clear", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "extraction_policy.get", group: "extraction_policy", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "extraction_policy.set", group: "extraction_policy", method: "set", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
@@ -21813,7 +21868,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.append_batch", group: "memory", method: "appendBatch", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "memory.apply", group: "memory", method: "apply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "memory.apply_everywhere", group: "memory", method: "applyEverywhere", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: false },
-  { name: "memory.ask", group: "memory", method: "ask", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 8000, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
+  { name: "memory.ask", group: "memory", method: "ask", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 8000, audit: false, readOnly: true, everyAgent: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.assign_category", group: "memory", method: "assignCategory", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: true, readOnly: false },
   { name: "memory.auto_retirements", group: "memory", method: "autoRetirements", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.backlinks", group: "memory", method: "backlinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
@@ -21837,14 +21892,14 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.definitions.list", group: "memory", method: "definitionsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, timeFields: ["known_as_of"], coverageField: "coverage" },
   { name: "memory.delete", group: "memory", method: "delete", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false },
   { name: "memory.delete_version", group: "memory", method: "deleteVersion", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "memory.demonstrate", group: "memory", method: "demonstrate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
+  { name: "memory.demonstrate", group: "memory", method: "demonstrate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, everyAgent: true },
   { name: "memory.demote", group: "memory", method: "demote", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "memory.digests", group: "memory", method: "digests", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "memory.evidence", group: "memory", method: "evidence", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "memory.export_evidence", group: "memory", method: "exportEvidence", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "memory.exposure_summary", group: "memory", method: "exposureSummary", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "memory.extraction_retry_mine", group: "memory", method: "extractionRetryMine", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
-  { name: "memory.extraction_status", group: "memory", method: "extractionStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
+  { name: "memory.extraction_status", group: "memory", method: "extractionStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, everyAgent: true },
   { name: "memory.extraction_status_mine", group: "memory", method: "extractionStatusMine", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.for_file", group: "memory", method: "forFile", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"include_documents": ""} },
   { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage" },
@@ -21883,8 +21938,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.related", group: "memory", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "memory.resolve_orphan_duplicates", group: "memory", method: "resolveOrphanDuplicates", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "memory.restore", group: "memory", method: "restore", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "memory.search", group: "memory", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"since": "", "until": ""} },
-  { name: "memory.search_trace", group: "memory", method: "searchTrace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "memory.search", group: "memory", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"since": "", "until": ""} },
+  { name: "memory.search_trace", group: "memory", method: "searchTrace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true },
   { name: "memory.search_trace_log", group: "memory", method: "searchTraceLog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: false },
   { name: "memory.set_aside", group: "memory", method: "setAside", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 900, audit: true, readOnly: false },
@@ -21977,9 +22032,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "procedure.add", group: "procedure", method: "add", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "procedure.evolve", group: "procedure", method: "evolve", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "procedure.fork", group: "procedure", method: "fork", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "procedure.list", group: "procedure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true },
+  { name: "procedure.list", group: "procedure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true, everyAgent: true },
   { name: "procedure.locate", group: "procedure", method: "locate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
-  { name: "procedure.match", group: "procedure", method: "match", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "procedure.match", group: "procedure", method: "match", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, everyAgent: true },
   { name: "procedure.record_run", group: "procedure", method: "recordRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "procedure.revise", group: "procedure", method: "revise", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "profile.activity", group: "profile", method: "activity", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },

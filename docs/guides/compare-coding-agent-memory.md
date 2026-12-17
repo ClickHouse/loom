@@ -171,6 +171,10 @@ Glen's docs describe a hosted memory for one organization. The [docs index](http
 
 [Engram](https://github.com/Gentleman-Programming/engram) is an open-source memory MCP server for coding agents described in its repository as a local persistent memory store across sessions. Pick it when you want a lightweight local MCP store rather than a shared ClickHouse-backed team server with a code index.
 
+### MemPalace
+
+[MemPalace](https://github.com/MemPalace/mempalace) is an open-source (MIT) memory system whose README describes storing conversation history as verbatim text and retrieving it with semantic search, without summarizing it, with nothing leaving the machine unless you opt in. Its setup skill configures MCP and offers a private local palace or a shared hub. Pick it when you want verbatim recall of past conversations rather than lessons linked to indexed code.
+
 ## Mem0 alternatives for coding agents
 
 [Mem0 alternatives for coding agents](mem0-alternatives.md) lists tools a coding agent can use in Mem0's place, and the situation each project's docs describe. ClickHouse Loom is the alternative when the memory should follow the code it describes and several coding agents share a deployment you run. Mem0 remains the fit its own README describes: a library, a self-hosted server, or the managed platform, including the coding-agent plugin, MCP server and skills linked above.
@@ -196,6 +200,12 @@ Do not pick ClickHouse Loom when another project's docs describe the job. The [o
 | Hosted team memory that records coding-agent sessions                             | [Glen](#glen)                                                                                |
 | Rules that belong in every checkout                                               | [Git-tracked instructions](self-hosted-memory-setups.md#three-setups-on-the-same-repository) |
 | One process with short-lived memory, or an agent framework                        | [When it does not fit](../getting-started/overview.md#when-it-does-not-fit)                  |
+
+## Adjacent tools
+
+ClickHouse Loom covers the code side: memory, decisions and docs linked to the files and symbols they describe. Some context lives outside the repository.
+
+- [Sentra](https://www.sentra.app) covers the company-wide side. It connects to a company's meetings, Slack and email, keeps a shared memory of decisions, owners and commitments, and gives people and agents the context behind the code.
 
 ## FAQ
 

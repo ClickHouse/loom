@@ -693,7 +693,7 @@ def test_the_gate_refuses_a_restricted_namespace_the_claim_covers_in_the_generic
 
     with pytest.raises(PermissionError) as refused:
         asyncio.run(check())
-    assert str(refused.value) == f"principal 'bob' cannot access {ORG}/{HIDDEN}"
+    assert str(refused.value) == f"principal 'bob' cannot access '{ORG}/{HIDDEN}'"
 
 
 def _closed_shown(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:

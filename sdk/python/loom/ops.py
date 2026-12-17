@@ -41,6 +41,9 @@ class OpSpec:
     # How long, in seconds, a client waits for the op's answer while the caller
     # set no timeout (`Operation.client_timeout_s`); 0 keeps the transport's default.
     client_timeout_s: int = 0
+    # The op's `agent` defaults to every agent's rows ("*"): `Agent.call` sends
+    # "*" there, not its own name, unless the caller names an agent.
+    every_agent: bool = False
 
 
 OpName = Literal[
@@ -182,6 +185,7 @@ OpName = Literal[
     "erasure.status",
     "erasure.suppressions_list",
     "erasure.suppressions_remove",
+    "experiment.record",
     "extraction_policy.clear",
     "extraction_policy.get",
     "extraction_policy.set",
@@ -729,6 +733,7 @@ OP_NAMES: tuple[str, ...] = (
     "erasure.status",
     "erasure.suppressions_list",
     "erasure.suppressions_remove",
+    "experiment.record",
     "extraction_policy.clear",
     "extraction_policy.get",
     "extraction_policy.set",
@@ -2496,6 +2501,7 @@ OPS: dict[str, OpSpec] = {
         120,
         False,
         True,
+        every_agent=True,
     ),
     "conversation.undo_import": OpSpec(
         "conversation.undo_import",
@@ -2652,6 +2658,7 @@ OPS: dict[str, OpSpec] = {
         800,
         False,
         True,
+        every_agent=True,
     ),
     "decision.record": OpSpec(
         "decision.record",
@@ -2797,6 +2804,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         1000,
+        True,
+        False,
+    ),
+    "experiment.record": OpSpec(
+        "experiment.record",
+        "ExperimentRecordInput",
+        "ExperimentRecordBody",
+        "ExperimentRecordOutput",
+        True,
+        "writer",
+        "experimental",
+        3000,
         True,
         False,
     ),
@@ -4531,6 +4550,7 @@ OPS: dict[str, OpSpec] = {
         8000,
         False,
         True,
+        every_agent=True,
     ),
     "memory.assign_category": OpSpec(
         "memory.assign_category",
@@ -4819,6 +4839,7 @@ OPS: dict[str, OpSpec] = {
         400,
         False,
         True,
+        every_agent=True,
     ),
     "memory.demote": OpSpec(
         "memory.demote",
@@ -4903,6 +4924,7 @@ OPS: dict[str, OpSpec] = {
         80,
         False,
         True,
+        every_agent=True,
     ),
     "memory.extraction_status_mine": OpSpec(
         "memory.extraction_status_mine",
@@ -5372,6 +5394,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+        every_agent=True,
     ),
     "memory.search_trace": OpSpec(
         "memory.search_trace",
@@ -5384,6 +5407,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+        every_agent=True,
     ),
     "memory.search_trace_log": OpSpec(
         "memory.search_trace_log",
@@ -6500,6 +6524,7 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         True,
+        every_agent=True,
     ),
     "procedure.locate": OpSpec(
         "procedure.locate",
@@ -6524,6 +6549,7 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+        every_agent=True,
     ),
     "procedure.record_run": OpSpec(
         "procedure.record_run",
@@ -15567,6 +15593,80 @@ class ErasureSuppressionsRemoveOutput(TypedDict, total=False):
     returns: Required[str]
 
 
+class ExperimentRecordInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    name: Required[str]
+    depends_on: NotRequired[list[str]]
+    tags: NotRequired[list[str]]
+    sensitivity: NotRequired[Optional[Literal["", "low", "medium", "high"]]]
+    tried: Required[str]
+    conditions: NotRequired[str]
+    result: NotRequired[str]
+    status: Required[Literal["planned", "done"]]
+    tests: NotRequired[list["TestedHypothesis"]]
+    evidence_refs: NotRequired[list[str]]
+
+
+class TestedHypothesis(TypedDict, total=False):
+    key: Required[str]
+    outcome: Required[Literal["supports", "refutes", "inconclusive"]]
+
+
+class ExperimentRecordBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    name: Required[str]
+    depends_on: NotRequired[list[str]]
+    tags: NotRequired[list[str]]
+    sensitivity: NotRequired[Optional[Literal["", "low", "medium", "high"]]]
+    tried: Required[str]
+    conditions: NotRequired[str]
+    result: NotRequired[str]
+    status: Required[Literal["planned", "done"]]
+    tests: NotRequired[list["TestedHypothesis"]]
+    evidence_refs: NotRequired[list[str]]
+
+
+class ExperimentRecordOutput(TypedDict, total=False):
+    memory_key: Required[str]
+    memory_id: Required[str]
+    record_id: Required[str]
+    superseded_prior: NotRequired[bool]
+    edges_written: NotRequired[int]
+    depends_on_linked: NotRequired[list[str]]
+    depends_on_unknown: NotRequired[list[str]]
+    upstream_not_live: NotRequired[list["NotLive"]]
+    watches_upstream: NotRequired[bool]
+    notes_settled: NotRequired[list["SettledNote"]]
+    kind_state: Required["KindState"]
+    status_set: NotRequired[list["StatusSet"]]
+    ignored_args: NotRequired[list[str]]
+    next: NotRequired[str]
+    tests_missing: NotRequired[list[str]]
+
+
+class StatusSet(TypedDict, total=False):
+    memory_key: Required[str]
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    status: Required[str]
+    status_by: NotRequired[str]
+    status_on: NotRequired[str]
+
+
 class ExtractionPolicyClearInput(TypedDict, total=False):
     org: Required[str]
     scope: Required[Literal["org", "namespace"]]
@@ -16355,17 +16455,6 @@ class HypothesisRecordOutput(TypedDict, total=False):
     status_set: NotRequired[list["StatusSet"]]
     ignored_args: NotRequired[list[str]]
     next: NotRequired[str]
-
-
-class StatusSet(TypedDict, total=False):
-    memory_key: Required[str]
-    memory_id: Required[str]
-    agent: Required[str]
-    user_id: Required[str]
-    session_id: Required[str]
-    status: Required[str]
-    status_by: NotRequired[str]
-    status_on: NotRequired[str]
 
 
 class InboxListInput(TypedDict, total=False):
@@ -23881,6 +23970,7 @@ class MemoryGetOutput(TypedDict, total=False):
     redaction_reason: NotRequired[Optional[str]]
     withheld: NotRequired[Optional[Literal["refused"]]]
     found: Required[bool]
+    next: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
     memory_id: NotRequired[str]
@@ -24834,6 +24924,7 @@ class MemoryDeleteOutput(TypedDict, total=False):
     tombstoned: Required[bool]
     version: Required[int]
     found: NotRequired[bool]
+    next: NotRequired[str]
     dependents_tombstoned: NotRequired[int]
     dependents_downgraded: NotRequired[int]
 
@@ -25437,7 +25528,7 @@ class RepositoryDocumentsOut(TypedDict, total=False):
 class MemoryGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
-    agent: Required[str]
+    agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
@@ -26405,6 +26496,8 @@ class MemoryLinkOutput(TypedDict, total=False):
     upstream_unknown: NotRequired[bool]
     repointed_to: NotRequired[Optional[str]]
     kept_old_edge: NotRequired[Optional["KeptOldEdge"]]
+    status_set: NotRequired[list["StatusSet"]]
+    status_deferred: NotRequired[bool]
 
 
 class KeptOldEdge(TypedDict, total=False):
@@ -29794,6 +29887,7 @@ class NamespaceListMineOutput(TypedDict, total=False):
 class MineEntry(TypedDict, total=False):
     namespace: Required[str]
     role: Required[str]
+    token_role: NotRequired[Optional[str]]
     status: NotRequired[str]
     pending_role: NotRequired[Optional[str]]
     pending_since: NotRequired[Optional[str]]

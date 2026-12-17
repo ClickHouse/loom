@@ -629,7 +629,7 @@ def test_the_refused_decision_reply_is_the_servers_role_refusal() -> None:
     op = OPERATIONS_BY_NAME["decision.record"]
     prefix = f"role check failed for {op.name}: "
     assert refused["error"].startswith(prefix)
-    assert f"/{_TRUNK} " in refused["error"] and f"`{_TRUNK}`" in text
+    assert f"/{_TRUNK}' " in refused["error"] and f"`{_TRUNK}`" in text
     err = PermissionError(refused["error"].removeprefix(prefix))
     served = asyncio.run(forbidden_result(op, err, None, "eval-org", _TRUNK))
     assert served["isError"] and served["structuredContent"] == refused

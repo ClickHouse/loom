@@ -24,6 +24,7 @@ from server.core.errors import (
     classified,
     unverified_class,
 )
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, shown_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
 from server.memory.domain.request_repo import (
     set_request_branch,
@@ -33,12 +34,7 @@ from server.memory.domain.request_repo import (
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
-from server.transport.arg_check import (
-    NAME_NOT_SHOWN,
-    SEARCH_NAMESPACE_DROPPED,
-    quoted_name,
-    shown_name,
-)
+from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
 from server.transport.mcp_config import (
     _LOOM_SEARCH_TOOL_NAME,
     _TRANSPORT_ERROR_ID,

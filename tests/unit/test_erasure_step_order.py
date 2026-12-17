@@ -1,29 +1,91 @@
 """The erasure sagas' step order and what each step issues, pinned.
 
 Each saga runs end to end against a recording ClickHouse stub that reports
-one live row for every count, so every step reaches its mutation. The trace
-is the ordered step names with the statements each one submitted, reduced to
-(kind, table): `UPDATE` / `DELETE` / `DROP PARTITION` for an `ALTER TABLE`,
-`LIGHTWEIGHT` for a `DELETE FROM`. A refactor of how the steps are declared or submitted must
-leave the trace unchanged; a change to the trace is a change to what erasure
-does. Step names are stored in the ledger's `steps_completed`, so a rename is
-a resume break too. CH-free.
+one live row for every count, so every step reaches its mutation; the erased user's one
+experiment refuted another writer's hypothesis, so the step that sets its status again
+reaches its write. The trace is the ordered step names with the statements each one
+submitted, reduced to (kind, table): `UPDATE` / `DELETE` / `DROP PARTITION` for an
+`ALTER TABLE`, `LIGHTWEIGHT` for a `DELETE FROM`, `INSERT` for a row insert of memory
+versions. A refactor of how the steps are declared or submitted must leave the trace
+unchanged; a change to the trace is a change to what erasure does. Step names are
+stored in the ledger's `steps_completed`, so a rename is a resume break too. CH-free.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from server.erasure.store import census as erasure_census
+from server.memory.store.rows import _hydrate, identity_key
+from tests.unit import kinds_rows
 from tests.unit.erasure_saga_stub import ns_list as _ns_list
 from tests.unit.erasure_saga_stub import saga_runner
+from tests.unit.memory_rows import memory_head
+
+EXP, HYP = "exp:latency-run", "hyp:ledger-latency"
 
 
 @pytest.fixture
 def run(monkeypatch: pytest.MonkeyPatch) -> Any:
-    return saga_runner(monkeypatch)
+    run = saga_runner(monkeypatch)
+    _refuted_by_the_user(monkeypatch, run.ch)
+    return run
+
+
+def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
+    """The erased user's one experiment, in namespace `a`, refuted another writer's live
+    hypothesis there, which the step's reads answer at its newest version, the versions
+    the step inserts included. Every other read is the stub's."""
+    from server.memory.app import kind_records, kind_status
+    from server.memory.store import lifecycle, operator_edges, write_fence
+
+    first = memory_head(
+        org="o",
+        namespace="a",
+        agent="b",
+        memory_key=HYP,
+        memory_type="hypothesis",
+        tags=["kind-status:refuted", f"kind-status-by:{EXP}"],
+        version=1,
+    )
+
+    def newest() -> Any:
+        rows = [r for r in ch.versions if identity_key(r) == identity_key(first)]
+        return _hydrate(rows[-1]) if rows else first
+
+    async def experiment_keys_of_user(org: str, user_id: str) -> list[tuple[str, list[str]]]:
+        return [("a", [EXP])]
+
+    async def opened() -> bool:
+        return True
+
+    async def edge_rows_out(org: str, ns: str, keys: list[str], **_k: Any) -> list[Any]:
+        return [{"to_key": HYP, "relation": "refutes", "tombstoned_at": None}]
+
+    async def kind_heads(org: str, ns: str, keys: list[str], **_k: Any) -> list[Any]:
+        h = newest()
+        fields = {"namespace": "a", "agent": "b", "memory_id": h.memory_id}
+        return [replace(kinds_rows.head("hypothesis", h.tags, **fields), version=h.version)]
+
+    heads_by_ids, by_keys = lifecycle.heads_by_ids, write_fence.memory_rows_by_identity_keys
+
+    async def heads_by_ids_(org: str, ns: str, ids: list[str], **k: Any) -> dict[str, Any]:
+        h = newest()
+        return {h.memory_id: h} if ids == [h.memory_id] else await heads_by_ids(org, ns, ids, **k)
+
+    async def by_keys_(keys: list[Any], **k: Any) -> dict[Any, Any]:
+        h = newest()
+        return {identity_key(h): h} if keys == [identity_key(h)] else await by_keys(keys, **k)
+
+    monkeypatch.setattr(kind_status, "experiment_keys_of_user", experiment_keys_of_user)
+    monkeypatch.setattr(kind_records, "kinds_open", opened)
+    monkeypatch.setattr(operator_edges, "edge_rows_out", edge_rows_out)
+    monkeypatch.setattr(kind_status, "kind_heads", kind_heads)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_by_ids_)
+    monkeypatch.setattr(write_fence, "memory_rows_by_identity_keys", by_keys_)
 
 
 U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
@@ -86,10 +148,10 @@ _CODE_LINKS = (
 
 # The parse records, anchors and marks, lightweight deletes: a user's by whole key.
 # A namespace's anchor rules go with it; a user erasure rewrites the rules rows, then
-# the repository documents options, that name the user. The edges naming an erased
-# document are scrubbed first (a rewrite), so the stub counts no edge left in scope and
-# only the reverse rows are deleted: a user's by key and by owner, a namespace's by its
-# documents and its targets.
+# the repository documents options, that name the user. The edges other pages hold to
+# an erased document are scrubbed first (a rewrite of those edges only), then both link
+# tables' rows go: a user's by edge key and by the user's documents they name, a
+# namespace's by its documents and its targets.
 _LIVING_TABLES = (
     (L, "loom.document_parses"),
     (L, "loom.document_anchors"),
@@ -98,21 +160,35 @@ _LIVING_TABLES = (
     (L, "loom.document_mark_events"),
 )
 _LINKS_SCRUB = ("OTHER", "INSERT")
+_LINKS = (L, "loom.document_links")
 _LINK_TARGETS = (L, "loom.document_link_targets")
 _LIVING_DOCUMENTS_USER = (
     "living_documents.delete",
     (
         *_LIVING_TABLES,
         _LINKS_SCRUB,
+        _LINKS,
+        _LINKS,
         _LINK_TARGETS,
         _LINK_TARGETS,
         ("OTHER", "INSERT"),
         ("OTHER", "INSERT"),
     ),
 )
+# A namespace's step first rewrites its decisions' addresses in the decision marks of
+# other namespaces' pages resting on them, open-marks rows then episodes; its own mark
+# rows go with its other rows.
+_DECISION_SCRUB = (("OTHER", "INSERT"), ("OTHER", "INSERT"))
 _LIVING_DOCUMENTS_NS = (
     "living_documents.delete",
-    (_LINKS_SCRUB, *_LIVING_TABLES, _LINK_TARGETS, (L, "loom.document_rules")),
+    (
+        *_DECISION_SCRUB,
+        _LINKS_SCRUB,
+        *_LIVING_TABLES,
+        _LINKS,
+        _LINK_TARGETS,
+        (L, "loom.document_rules"),
+    ),
 )
 # Agents' held edits, lightweight in every mode: a user's drafts whole, every version.
 _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
@@ -385,6 +461,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_event_refs"),
         ),
     ),
+    # The status of the hypothesis the user's experiment refuted, set again: a new version,
+    # inserted, never an ALTER.
+    ("kinds.recompute", (("INSERT", "loom.memory"),)),
     # the user's search rows, the summaries' and the shared copies'
     ("memory_embeddings.tombstone", ((L, "loom.memory_embeddings"),) * 3),
     ("code_links.delete", _CODE_LINKS),

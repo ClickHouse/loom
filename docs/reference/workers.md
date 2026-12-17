@@ -203,6 +203,18 @@ when its freshest report is a stored pass, what that pass counted: `items_planne
 `loom workers status` prints the state, the counts that are not zero and the numbers of
 the pass's outcome; `--failing` also lists a worker the server answered no state for.
 
+Four fields hold text a pass wrote, which can name any org the pass ran for:
+`last_error` (the failed leg's label and the error's message), `namespace` (the last
+namespace the pass reached), and the strings of `last_outcome` and `detail`. The route
+serves them with auth off and to a caller that every org of the namespace directory
+admits. Any other caller, and every token caller while the orgs or one org's decision
+cannot be read, gets each row without `last_error` and `namespace`, with `last_outcome`
+and `detail` cut to their numbers and flags; the state, `last_error_kind` (the error's
+class) and the counts are served to every caller. The error's text is in the server
+log, and the outcome's strings and the namespace are in `loom.worker_status` for an
+operator with database access
+([worker status](../operations/monitoring.md#worker-status)).
+
 Every finished pass, idle ones included, writes one `loom.worker_status` row.
 A pass that spent LLM or embedder money, or failed, also writes one
 `loom.agent_events` row with operation `worker.<name>.pass`, so maintenance
@@ -274,6 +286,7 @@ adding its row.
 | `code_embed_recovery` | Embedding recovery for the code plane (mirror of the memory plane's embedding worker). | `LOOM_CODE_EMBED_RECOVERY_ENABLED` | False | `LOOM_CODE_EMBED_RECOVERY_INTERVAL_SECONDS` | 30 |
 | `code_graph_stats` | Weekly graph statistics: PageRank over the include graph, per-file degrees, and the test↔source map. | `LOOM_CODE_GRAPH_STATS_ENABLED` | False | `LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS` | 604800 |
 | `code_ingest` | Per-merge fast-tier ingest for the code plane. | `LOOM_CODE_INGEST_ENABLED` | True | `LOOM_CODE_INGEST_INTERVAL_SECONDS` | 120 |
+| `code_pg_retention_sweep` | Postgres retention worker for the code plane: deletes compiler-tier uploads 30 days after their enqueue, whatever their state. | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `code_pr_decisions` | Read-back: the decisions merged PR descriptions state, written as undecided decisions on the repository's trunk. | `LOOM_CODE_PR_HISTORY_ENABLED` | False | `LOOM_CODE_PR_DECISIONS_INTERVAL_SECONDS` | 300 |
 | `code_pr_history` | Merged-PR history sync from the GitHub REST API, a Forgejo host's, or for an entry with `forge: git` the mirror's first-parent history (cursor-resumable). | `LOOM_CODE_PR_HISTORY_ENABLED` | False | `LOOM_CODE_PR_HISTORY_INTERVAL_SECONDS` | 900 |
 | `code_scip_apply` | Apply staged SCIP deltas to the compiler-grade tier. | `LOOM_CODE_SCIP_APPLY_ENABLED` | False | `LOOM_CODE_SCIP_APPLY_INTERVAL_SECONDS` | 60 |
@@ -334,7 +347,6 @@ adding its row.
 | `orphan_vector_reconcile` | Orphan-vector reconcile worker. | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | True | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | 600 |
 | `pg_delivery` | Postgres delivery worker: publishes the audit outbox, runs the publish loop over the Postgres heads with a ClickHouse projection (`server.workers.pg_publish_jobs`, `PUBLISHERS`) until half a delivery… | `LOOM_PG_DELIVERY_ENABLED` under the Postgres memory authority | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `pg_journal_partitions` | pg_journal_partitions — keeps the memory journal's hourly partitions (`loom.memory_journal`) 48 hours ahead of the Postgres clock and drops those past the journal's horizon (storage-authority.md… | always on under the Postgres memory authority |  | fixed | 10 |
-| `pg_payload_clear` | Postgres payload clearing: drops the payload (`row`) of a memory revision once every ClickHouse backup a restore may use holds it. | `LOOM_PG_PAYLOAD_CLEAR_ENABLED` under the Postgres memory authority | False | `LOOM_PG_PAYLOAD_CLEAR_INTERVAL_SECONDS` | 60 |
 | `pg_retention_sweep` | Postgres retention worker for the memory plane: deletes idempotency keys past their retention, erased memories' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, settled deliveries past the insert bound… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `profile_consolidation` | Profile-consolidation worker. | `LOOM_PROFILE_CONSOLIDATION_ENABLED` | False | `LOOM_PROFILE_CONSOLIDATION_INTERVAL_SECONDS` | 21600 |
 | `projection_repair` | Projection repair worker. | `LOOM_PROJECTION_REPAIR_ENABLED` | True | `LOOM_PROJECTION_REPAIR_INTERVAL_SECONDS` | 300 |

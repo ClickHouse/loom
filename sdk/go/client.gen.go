@@ -1658,6 +1658,12 @@ type EvidenceDigest = wire.EvidenceDigest
 // EvidenceEdge is a model used by Loom operations.
 type EvidenceEdge = wire.EvidenceEdge
 
+// ExperimentRecordInput is the request to experiment.record.
+type ExperimentRecordInput = wire.ExperimentRecordInput
+
+// ExperimentRecordOutput is the response from experiment.record.
+type ExperimentRecordOutput = wire.ExperimentRecordOutput
+
 // ExposureSummaryInput is a model used by Loom operations.
 type ExposureSummaryInput = wire.ExposureSummaryInput
 
@@ -5333,6 +5339,9 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
 
+// TestedHypothesis is a model used by Loom operations.
+type TestedHypothesis = wire.TestedHypothesis
+
 // TextOwner is a model used by Loom operations.
 type TextOwner = wire.TextOwner
 
@@ -5825,6 +5834,7 @@ type Client struct {
 	Decision         DecisionService
 	Entity           EntityService
 	Erasure          ErasureService
+	Experiment       ExperimentService
 	ExtractionPolicy ExtractionPolicyService
 	Facts            FactsService
 	Grants           GrantsService
@@ -5882,6 +5892,7 @@ func (c *Client) initServices() {
 	c.Decision = DecisionService{client: c.clientTransport}
 	c.Entity = EntityService{client: c.clientTransport}
 	c.Erasure = ErasureService{client: c.clientTransport}
+	c.Experiment = ExperimentService{client: c.clientTransport}
 	c.ExtractionPolicy = ExtractionPolicyService{client: c.clientTransport}
 	c.Facts = FactsService{client: c.clientTransport}
 	c.Grants = GrantsService{client: c.clientTransport}
@@ -5971,6 +5982,9 @@ type EntityService struct{ client *clientTransport }
 
 // ErasureService provides the operations on Client.Erasure.
 type ErasureService struct{ client *clientTransport }
+
+// ExperimentService provides the operations on Client.Experiment.
+type ExperimentService struct{ client *clientTransport }
 
 // ExtractionPolicyService provides the operations on Client.ExtractionPolicy.
 type ExtractionPolicyService struct{ client *clientTransport }
@@ -8044,6 +8058,20 @@ func (s ErasureService) SuppressionsRemove(ctx context.Context, entryID string, 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ErasureSuppressionsRemoveOutput](s.client, ctx, "erasure.suppressions_remove", in)
+}
+
+// Record calls experiment.record.
+func (s ExperimentService) Record(ctx context.Context, in ExperimentRecordInput) (*ExperimentRecordOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ExperimentRecordOutput](s.client, ctx, "experiment.record", in)
 }
 
 // Clear calls extraction_policy.clear.
@@ -10323,8 +10351,8 @@ func (s MemoryService) ForFile(ctx context.Context, path string, opts ...Option[
 func (s MemoryService) Get(ctx context.Context, memoryKey string, opts ...Option[MemoryGetInput]) (*MemoryGetOutput, error) {
 	in := applyOptions(opts)
 	in.MemoryKey = memoryKey
-	if in.Agent == "" {
-		in.Agent = s.client.identity.Agent
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -13575,6 +13603,7 @@ var operationPolicies = map[string]operationPolicy{
 	"erasure.status":                         {idempotent: true, readOnly: true},
 	"erasure.suppressions_list":              {idempotent: true, readOnly: false},
 	"erasure.suppressions_remove":            {idempotent: true, readOnly: false},
+	"experiment.record":                      {idempotent: true, readOnly: false},
 	"extraction_policy.clear":                {idempotent: true, readOnly: false},
 	"extraction_policy.get":                  {idempotent: true, readOnly: true},
 	"extraction_policy.set":                  {idempotent: true, readOnly: false},
@@ -14006,6 +14035,7 @@ var sessionContentOperations = map[string]bool{
 	"conversation.update":       true,
 	"cost.record_turns":         true,
 	"decision.record":           true,
+	"experiment.record":         true,
 	"hypothesis.record":         true,
 	"knowledge.search":          true,
 	"memory.append_batch":       true,

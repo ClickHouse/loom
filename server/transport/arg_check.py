@@ -35,8 +35,7 @@ an answer nested deeper than the encoder writes is served cut and noted (`served
 from __future__ import annotations
 
 import difflib
-import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote
@@ -45,6 +44,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from server.core.errors import ValidationError
 from server.core.hashing import valid_unicode
+from server.core.listed_names import names_fit
 from server.core.nesting import ANSWER_CUT, ANSWER_WRAP, MAX_NESTING, cut_copy, nests_past
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 
@@ -98,65 +98,10 @@ def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
     return sorted(_unknown(model, args))
 
 
-# The bytes of names an answer lists. A response head then fits one 4,096-byte page for an
-# answer that lists 2,046 bytes of unread names after 900 of the op's own unapplied fields:
-# measured with the headers the app and the ASGI server set on every answer, the
-# `Content-Encoding` and `Vary` of a compressed answer, and the transport's own at their
-# largest (`tests/unit/test_argument_names_listed.py`).
-_LISTED_NAME_BYTES = 2048
 UNLISTED_NAMES_ERROR = (
     "The call holds argument names the operation does not read that are empty, not valid "
     "UTF-8 or too long to list; nothing ran"
 )
-
-
-def bounded_json_string_size(value: str, budget: int) -> int | None:
-    """The value's escaped JSON size, or None if it cannot be echoed."""
-    if len(value) > budget:
-        return None
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    size = len(json.dumps(value, ensure_ascii=True))
-    return size if size <= budget else None
-
-
-# The ", " between echoed names, counted for each name.
-_NAME_SEPARATOR_BYTES = 2
-
-
-def names_fit(names: Iterable[str]) -> bool:
-    """Whether `names` can be listed: none is empty, each encodes as UTF-8, and together
-    they stay within `_LISTED_NAME_BYTES`, a name counted as the longer of its escaped JSON
-    form and its percent-encoded header form. An empty name has no header form: a header
-    of it alone is no header. It reads no name after the first that does not fit."""
-    budget = _LISTED_NAME_BYTES
-    for name in names:
-        size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES) if name else None
-        if size is None:
-            return False
-        size = max(size, len(quote(name, safe="")))
-        if size > budget - _NAME_SEPARATOR_BYTES:
-            return False
-        budget -= size + _NAME_SEPARATOR_BYTES
-    return True
-
-
-# What an answer says where a name the caller chose cannot be listed.
-NAME_NOT_SHOWN = "(name not shown)"
-
-
-def shown_name(name: Any) -> str | None:
-    """`name` when an answer may repeat it: a string that can be listed (`names_fit`),
-    whole. None for any other value: a name is never cut."""
-    return name if isinstance(name, str) and names_fit((name,)) else None
-
-
-def quoted_name(name: Any) -> str:
-    """The name as an answer's sentence holds it: quoted, or `NAME_NOT_SHOWN`."""
-    shown = shown_name(name)
-    return NAME_NOT_SHOWN if shown is None else repr(shown)
 
 
 def unlisted_names_refusal(op: Any, args: Any) -> dict[str, Any] | None:

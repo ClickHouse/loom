@@ -105,6 +105,13 @@ def replayed_read_scope(stored: Any) -> ReadFilters:
     return scope
 
 
+def pinned_user(auth: Any) -> str:
+    """The end user a token is pinned to (`read_user_id`), stripped; "" for a token with
+    no pin or a blank one, and with no auth. The read scope gate and the keys that hold a
+    caller's pin read it here, so they agree on who the end user is."""
+    return (getattr(auth, "read_user_id", "") or "").strip() if auth is not None else ""
+
+
 def resolve_read_filters(
     *,
     requested: str | None,
@@ -127,7 +134,7 @@ def resolve_read_filters(
     uid = _clean(user_id)
     sid = _clean(session_id)
 
-    pinned = (getattr(auth, "read_user_id", "") or "").strip() if auth is not None else ""
+    pinned = pinned_user(auth)
     if pinned:
         if uid is not None and uid != pinned:
             raise AuthInsufficientError(
@@ -182,6 +189,18 @@ def session_where(scope: ReadFilters, params: dict[str, Any], alias: str = "") -
 def scope_and(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> str:
     """`scope_where` as one `AND …` clause to append to a WHERE ('' when unbounded)."""
     return "".join(f" AND {p}" for p in scope_where(scope, params, alias))
+
+
+def pg_scope_and(scope: ReadFilters, args: list[Any]) -> str:
+    """`scope_and` for a Postgres statement; its values go on the end of `args`."""
+    if not scope.narrowed:
+        return ""
+    args.append(scope.user_id)
+    sql = f" AND user_id = ${len(args)}"
+    if scope.scope == "own_session":
+        args.append(scope.session_id)
+        sql += f" AND session_id = ${len(args)}"
+    return sql
 
 
 def row_in_read_scope(scope: ReadFilters, user_id: Any, session_id: Any) -> bool:

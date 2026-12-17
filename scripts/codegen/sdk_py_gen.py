@@ -270,6 +270,9 @@ def build() -> str:
         "    # How long, in seconds, a client waits for the op's answer while the caller",
         "    # set no timeout (`Operation.client_timeout_s`); 0 keeps the transport's default.",
         "    client_timeout_s: int = 0",
+        "    # The op's `agent` defaults to every agent's rows (\"*\"): `Agent.call` sends",
+        '    # "*" there, not its own name, unless the caller names an agent.',
+        "    every_agent: bool = False",
         "",
         "",
         "OpName = Literal[",
@@ -292,6 +295,7 @@ def build() -> str:
             f"{json.dumps(out_name)}, {f.idempotent}, {json.dumps(f.role)}, "
             f"{json.dumps(f.maturity)}, {f.budget_p99_ms}, {f.audit}, {f.read_only}"
             + (f", client_timeout_s={f.client_timeout_s}" if f.client_timeout_s else "")
+            + (", every_agent=True" if f.every_agent else "")
             + "),"
         )
     out += [

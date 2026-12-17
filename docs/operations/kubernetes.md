@@ -247,7 +247,13 @@ once (state that moves between builds), add `--set strategy.rollingUpdate.maxSur
 and set it back on the next upgrade: `--reuse-values` keeps it.
 
 The upgrade to the first release after 1.4 does not roll: every pod stops before the new
-ones start ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)).
+ones start ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). It publishes
+nothing: leave `mustMatchChange.publish` and `LOOM_JWT_SECRET` as they are. Under the
+Postgres authority a pre-upgrade publish Job ([changing what cannot
+roll](#changing-what-cannot-roll)) that runs before the new build's `loom migrate` or first
+boot has copied the signing keys into Postgres fails: its `loom secrets reseal --dry-run`
+and `loom signing-key record-root` refuse until then. Publish a root change with a later
+upgrade, once the new build serves.
 
 A stopping pod answers not-ready and keeps serving for `shutdown.readyDelaySeconds`
 (15 s) while the Service and the balancer drop it. uvicorn then waits up to
@@ -330,6 +336,10 @@ the publish revision brings that strategy back too: follow it the same way. Then
   opens: they are not rewritten, and expire within minutes; the check names when the last
   one does. A value it lists as opening with neither root was lost before this rotation:
   enter it again. Without it, the stored credentials stop opening: enter them again.
+  Neither the reseal nor its check reaches a tracker feed's token or API key, which is
+  kept in the team's own record database: a successful `loom tracker-feed sync` turn
+  seals it again, so let one finish for every feed repository with a sealed credential
+  before removing the previous root.
   If the old root leaked, also rotate the signing keys and retire the old kids
   ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
 - **New embedding model:** run `loom reembed` in a pod

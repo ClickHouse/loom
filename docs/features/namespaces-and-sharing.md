@@ -19,7 +19,8 @@ refused unless the caller is already its admin ([what a new name may
 claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` on
 (default), a first write into a namespace with no row registers it, with the token subject as owner (no owner when
 the name is already in use or the token is of another org, as a platform administrator's is) and `retention_days = 0`.
-That owner may complete the registration while nobody else holds a live grant on the name.
+That owner may complete the registration while nobody else holds a live grant on the name; a token with a role map
+completes it only where it holds writer.
 
 Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
@@ -145,7 +146,7 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin). Each row carries the caller's standing; a delegated token's is its own grant or request, with the role its gate admits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. When the server sends mail, a new request that lands pending emails the namespace's admins. On a namespace with no admin, a request waits on the org's admins; on a restricted one with no admin, it is refused (409, `reason: "no_admin"`). |
 | `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark and takes the namespace up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`. A row for a namespace the token names with no grant has `role: "jwt"` and `token_role`, the highest role the token holds there; null when it holds none, or when the roles could not be read, and `degraded` then names `token_roles_unread`.                                                                                                                                                                                                                                                                                                                                                                         |
 | `namespace.list`                                                     | org admin          | Every namespace in the org but the collections and the restricted namespaces the caller cannot read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `insights.sql_access`                                                | viewer             | The SQL users whose `loom sql-access` grant covers the namespace, each with the views it holds and how the grant covers the namespace; their names only for an admin of the namespace ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -183,12 +184,38 @@ one and waits in the pending approvals of the org's admins
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
 the [tokens and grants guide](../guides/tokens-and-grants.md).
 
+## Share across namespaces
+
+A memory stays in the namespace it was written in. These are the ways to put it, or a
+document, in front of more agents:
+
+| To                                       | In the dashboard                                                    | Operation                                        | Reviewed                                                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Share a memory in this namespace         | the memory drawer's **Share with every agent here**                 | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
+| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                       | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
+| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                    | `memory.copy_to` (writer there)                  | No. The copy is live there at once.                                                                                                                                                             |
+| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page           | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
+| Share documents                          | a collection's **Share** in the [Library](dashboard.md#the-library) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
+
+**Propose to namespace…** lists the memory namespaces you can write, other than the
+memory's own: a repository and a collection take no proposals. The proposal keeps the key
+and the value, with the type, tags, entities, confidence, sensitivity and validity of the
+row the drawer shows. It records no source: the row's conversation or document belongs to
+its own namespace, and the review of the other one could not read it. The proposal is the
+namespace's (agent, user and session `-`), is declared `imported`, as a copy is, and names
+no source memory. A key the namespace already holds as an accepted memory refuses it (409
+`KEY_HOLDS_FACT`), as does a key whose namespace-wide row there is a proposal, a rejected
+one or a retired one. The message that says it waits has **Open proposals**, which
+switches to that namespace and opens its **Proposals** ([the Review
+queue](dashboard.md#the-review-queue)).
+
 ## Sharing facts across agents and namespaces
 
 For repository agents that share reviewed team rules, see the [repository sharing exercise](../use-cases/agent-memory.md#share-memory-across-repositories).
 
 Inside a namespace every writer's rows are visible to every reader by default
-(`agent="*"`). Crossing a boundary is always a copy with lineage, never a shared row:
+(`agent="*"`). Crossing a boundary is always a new row in the other namespace, never a
+shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 
 | Operation              | Role                 | Does                                                                                                                                                                                                                                                      |
 | ---------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -754,7 +781,8 @@ member's own namespace starts with the team's standing rules without asking for 
   counters and the read receipts. Take-up is resolved for each request, so the rows of a
   namespace stop once the caller's grant on it is revoked.
 - **What a pack adds when asked.** A `context.pack` with a `query` and
-  `namespace_scope: "taken_up"` prints those hits in a `taken_up_memories` section after
+  `namespace_scope: "taken_up"`, which the coding plugins' prompt recall and their
+  searched session primer send, prints those hits in a `taken_up_memories` section after
   `memories`, one line each: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
   The namespaces are the first three the caller took up, in the search's order, whether
   or not they have a guide or a pinned row, so they can differ from the three
@@ -1935,6 +1963,10 @@ namespace (`memory.verify`, `decision.review`, `audit.list`, `extraction_policy.
 `code.catch_up`, `code.draft_targets`, and
 `memory.copy_to`, `memory.cross_promote` and `code.draft_doc` for the namespace they write to), and `code.repos`
 carries none.
+A hint from the agent's profile that reached the agent in at least 5 sessions of the window, with no later call of any of its ops
+in those sessions, is muted: `context.pack`, the response hint and the MCP handshake line skip it, and `mentor.brief`
+still lists it with its adoption counts. The window is the memory, so a muted hint returns once the agent has been
+told it in fewer than 5 sessions of the window. Hints fired by one call's own arguments and result are not muted.
 A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
 one, can be told a code once in each and the cap applies in each.
 A hint from the agent's profile quotes counts from the calls every user made under the agent,
@@ -1947,7 +1979,8 @@ Of the hints its own arguments and result fire, a narrowed call is not told one 
 scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
 `set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and
 `memory.record.write`, and at `memory.link`. The next hint that applies takes its place.
-`loom mentor --org … --namespace … --agent …` prints the whole brief. See the
+`loom mentor --org … --namespace … --agent …` prints the whole brief; run on the server with the
+store's credentials, it counts every repository of the org. See the
 [mentor ops](../reference/operations/mentor.md).
 
 `planes` lists every plane the mentor knows: its name, the agent's calls to it in the window,
@@ -1958,9 +1991,20 @@ use it. The mentor has a rule for a plane with `mentored: true`. The others (`sk
 `conversations`, `profile`, `namespace` and `erasure`) are listed and counted, never reported as
 unused. `skills` counts the `skill.*` calls; `tasks` counts the `task.*` and `inbox.*` calls, among
 them the `task.counts` a coding-agent plugin sends at session start under the session's agent.
-`code index` is available when the org has an indexed repository that is the namespace's own,
-readable to the whole org, or granted to a subject the agent called under; its hint gives their
-number and names none, since `code.repos` lists to each caller the repositories it can read.
+`code index` is available when `code.repos` lists at least one of the org's repositories as
+readable to the calling token; its hint gives their number and names none.
+The number, the plane's `available` and `calls`, and the `code.*` counts of `usage` are the
+caller's: they count the repositories `code.repos` lists as readable to the token that asks, and
+the `code.*` calls the subjects the agent called under (at most eight of them, the first by
+name) made over MCP in those code namespaces. With authentication off no subject is recorded,
+and the `code.*` calls made over MCP in those code namespaces count as the caller's own.
+`adoption` lists the hints told only to a caller that reads a repository (`code_index_unused`,
+`search_abstain_code`, `search_identifier_query`) only for such a caller.
+A server process keeps them for each token, and for each host its requests come in on, for at
+most `LOOM_MENTOR_TTL_SECONDS`, so a grant given or ended, or a repository added, restricted or
+removed, shows within that time of `code.repos` showing it; when the mentor cannot tell what the
+token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
+told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
 `tracker` is available only in the org the tracker sources belong to (`LOOM_TRACKER_ORG`), and
 only there does a hint name a tracker source.
 
@@ -1985,7 +2029,10 @@ and the read key is not named. `evidence.key` is absent when the side the hint f
 under its count in that read, or when a read key's live value is not short (160 characters
 or more); `evidence.top_prefix` is absent when the shared prefix is empty or under its
 count; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A
-profile kept by a server process holds counts, never a key.
+profile kept by a server process holds counts, never a key. A process keeps a session's
+hint state for use during the six hours after the session's first call there: the hint
+codes told, how many, and how often each key was set, counted under a digest of the key
+and never under the key.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The

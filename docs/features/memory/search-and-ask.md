@@ -19,7 +19,7 @@ and conversations in one call. `memory.search` is not an MCP tool of its own. Se
 | `memory.ask`              | A synthesised, cited answer, or an abstain.                                                                                          |
 | `memory.search_trace`     | The vector leg of `memory.search`, with a per-hit scoring breakdown (no fusion, assembly or reranker).                               |
 | `memory.search_trace_log` | Past searches of the namespace: keys and scores returned, abstain, risk, latency.                                                    |
-| `memory.get`              | One row by exact key.                                                                                                                |
+| `memory.get`              | One row by exact key: `agent`'s row first, then the user's under any agent. A miss that names no user gets the key's user in `next`. |
 | `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict` and `code`); `missing` lists misses. |
 | `memory.list`             | Keys and types under the identity, by recency or score; at most 1,000 per call.                                                      |
 | `memory.timeline`         | Rows about an entity, tag set or key prefix, in time order.                                                                          |
@@ -773,8 +773,9 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   memory authority a search scores the writes the publication lanes have not sent, parked
   ones included, beside what ClickHouse holds, so it waits for none while its namespace has
   at most `LOOM_PG_SEARCH_OVERLAY_ROWS` of them; past that it waits for the publication of
-  those not parked. On self-managed replicas it still waits for a sent write that no confirm
-  has yet seen on every replica
+  those not parked. On self-managed replicas a sent write that no confirm has yet seen on
+  every replica is scored from Postgres too, and counts toward that cap; the search waits
+  for its confirm only when it cannot score it
   ([confirmed publication](../../architecture/storage-authority.md#confirmed-publication)).
   A write ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
   operations](../../operations/postgres.md#what-the-boot-checks)). A search reads without a

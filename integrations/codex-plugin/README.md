@@ -17,7 +17,10 @@ What you get once it is installed:
   pinned nor among the newest reaches the session only when that recall finds
   it. A resumed or compacted session, and any session with
   `LOOM_PROMPT_RECALL=off` or `LOOM_PROMPT_CONTEXT=off`, gets the decisions
-  and conventions a search for the repository finds instead. Off with
+  and conventions a search for the repository finds instead. Every primer
+  also carries the guide and pinned memories of the namespaces you took up (a
+  team namespace you joined or opened, or one your token names), and a search,
+  the prompt recall's included, also reads their matching rows. Off with
   `LOOM_INJECT_CONTEXT=false`.
 - **Ambient capture** — every tool call, every edit, every failed command
   becomes an episodic observation; the session's turns go to the
@@ -101,8 +104,14 @@ out the memories that the repository's `AGENTS.md` already carries.
 The helper and the hooks read the token from `LOOM_API_KEY`; then, for an
 agent (`LOOM_CLIENT_ID` with `LOOM_WORKLOAD_TOKEN` or
 `LOOM_WORKLOAD_TOKEN_FILE`), the token its workload token is exchanged for,
-and nothing else; otherwise `~/.loom/config.json`, then `~/.loom/token`. Org
-and namespace come from the token's own claims. Codex plugins have no install-time options, so the
+and nothing else; otherwise `~/.loom/config.json`, then `~/.loom/token`. The
+first source that holds a token decides, and a token goes on a header only when
+every character of it is printable ASCII: for any other, nothing is sent with
+it, no later source stands in, nobody is signed up, and one line on standard
+error and at session start names the source that holds it. Org
+and namespace come from `LOOM_ORG` and `LOOM_NAMESPACE`, then `~/.loom/config.json`
+(never for an agent), then the token's own claims: captures go to the namespace the token saves to
+(`saves_to`), else its first namespace other than `*`. Codex plugins have no install-time options, so the
 server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 (`http://localhost:7777`); for another server, see
 [Codex setup](https://loom.clickhouse.com/docs/features/integrations/codex/) (a `[mcp_servers.loom]` override in

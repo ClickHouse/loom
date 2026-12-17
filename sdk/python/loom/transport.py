@@ -8,11 +8,16 @@ an error without any `user:password@`, query or fragment
 (`loom._address.server_shown`), parses `Retry-After` as seconds or an HTTP-date,
 and hands back the response metadata (`CallResult`) when a caller asks for it.
 
-Before anything is sent it refuses a route that is not a path on its server
-(`ValueError`) and a header of a call or of a stream that a request cannot carry
-(`check_headers`): a name that is not an HTTP token, or a value that is not printable
-ASCII text with no space at either end. The HTTP library is never handed such a header,
-so the refusal is the same on every HTTP version.
+It is built only on an http(s) address with a host that holds no `@`, and no `%40` in
+its host part (`loom._address.sendable`). Before anything is sent it refuses a route
+that is not a path on its server (`ValueError`) and a header of a call or of a stream
+that a request cannot carry (`check_headers`): a name that is not an HTTP token, or a
+value that is not printable ASCII text with no space at either end. The HTTP library
+is never handed such a header, so the refusal is the same on every HTTP version.
+
+It follows no redirect, and an answer with a redirect status is raised as an error,
+never read as the op's answer (`_is_error`), whatever its `Location` holds
+(`drop_location`).
 """
 
 from __future__ import annotations
@@ -35,7 +40,7 @@ from typing import Any
 
 import httpx
 
-from loom._address import path_shown, sendable, server_shown
+from loom._address import SERVER_PLACEHOLDER, parses, path_shown, sendable, server_shown
 from loom._logging import is_header_name, logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
@@ -256,6 +261,37 @@ def _never_ran(status: int, code: str) -> bool:
     return status == 408 or code in _NEVER_RAN_CODES
 
 
+# The statuses an HTTP library answers with a second request, to the address the first
+# one's `Location` names. The client follows none: the credential and the body go only
+# to the address it was built on. No HTTP library follows a 300, 304, 305 or 306, so
+# each is read as an answer.
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+
+
+def drop_location(response: httpx.Response) -> None:
+    """Remove the `Location` header of an answer with a redirect status. The HTTP
+    library reads that header once the response hooks ran, to build the request the
+    redirect names, and raises for a `Location` it builds none from, with part of it in
+    the text. Without the header every redirect reaches `_is_error` as its status."""
+    if response.status_code in _REDIRECTS:
+        response.headers.pop("location", None)
+
+
+def _is_error(status: int) -> bool:
+    """Whether an answer with `status` is raised and never read as the op's answer: a
+    4xx, a 5xx, and a redirect, whose body is not the answer of the address asked."""
+    return status >= 400 or status in _REDIRECTS
+
+
+def _redirect_detail(status: int) -> str:
+    """What the error for a redirect says. It holds nothing of the `Location` header,
+    the reason phrase or the body, which can name another address."""
+    return (
+        f"the server answered a redirect (HTTP {status}), which the client does not follow: "
+        "set base_url to the address it redirects to"
+    )
+
+
 def _mark_maybe_applied(err: LoomError, *, idempotent: bool) -> None:
     """A 5xx whose body names no `retryable`, on an op that is not idempotent, may follow
     a write the call made (as the server's own rule says), unless its code proves the
@@ -351,6 +387,30 @@ def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
 SESSION_PROTECTION_HEADER = "X-Loom-Session-Protection"
 
 
+def _base_url_refusal(base_url: str) -> str:
+    """What refuses `base_url`, a value `sendable` does not take: an http(s) URL with a
+    host is refused for its `@`, or for the `%40` of its host part. The text holds no
+    part of the value."""
+    if not parses(base_url):
+        return "Transport: base_url must be an http(s) URL with a host"
+    escaped = (
+        "; an @ in its path is written %40" if server_shown(base_url) == SERVER_PLACEHOLDER else ""
+    )
+    return f"Transport: base_url must be an http(s) URL without user:password@{escaped}"
+
+
+def checked_base_url(base_url: str) -> str:
+    """`base_url` without its trailing slashes, as a transport is built on it. Raises
+    the `input` `LoomError`, not retryable, of `_base_url_refusal` for a value
+    `sendable` does not take."""
+    address = base_url.rstrip("/")
+    if not sendable(address):
+        bad = LoomError(_base_url_refusal(address))
+        _set_sdk_class(bad, "input", False)
+        raise bad
+    return address
+
+
 class Transport:
     """One Transport per Agent. Owns an httpx AsyncClient with HTTP/2 + pool.
 
@@ -389,12 +449,8 @@ class Transport:
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
-        if not sendable(self._base_url):
-            # Refused when built, not on the first call.
-            bad = LoomError("Transport: base_url must be an http(s) URL with a host")
-            _set_sdk_class(bad, "input", False)
-            raise bad
+        # Refused when built, not on the first call.
+        self._base_url = checked_base_url(base_url)
         if declare_session_protection and session_protection is None:
             # The declaration promises what only a capsule enforces.
             bad = LoomError(
@@ -476,11 +532,13 @@ class Transport:
             request.headers["Accept-Encoding"] = "identity"
 
     async def _before_response(self, response: httpx.Response) -> None:
+        # Before the HTTP library looks for the request a redirect names.
+        drop_location(response)
         roots = response_roots(self.session_protection)
         if not roots:
             return
         content_type = response.headers.get("content-type", "").lower()
-        if response.status_code >= 400 or "json" in content_type:
+        if _is_error(response.status_code) or "json" in content_type:
             with observation_scope(roots):
                 try:
                     await response.aread()
@@ -655,9 +713,9 @@ class Transport:
         given (`json`, or `content` as raw bytes), with no identity or consumer
         added. It is not retried, but for a 429, which the server answers before
         doing anything, it is resent after the server's hint as an op is (see
-        `Transport`). Raises the typed error for a 4xx/5xx; returns the response
-        for the caller to read. `path` is a path on this server: the credential goes
-        nowhere else."""
+        `Transport`). Raises the typed error for a 4xx/5xx and for a redirect, which
+        is not followed; returns the response for the caller to read. `path` is a path
+        on this server: the credential goes nowhere else."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
@@ -675,7 +733,7 @@ class Transport:
                     )
             except httpx.RequestError as e:
                 raise unreachable_error(self.base_url, e, request_id=request_id) from e
-            if resp.status_code < 400:
+            if not _is_error(resp.status_code):
                 return resp
             error = self._error_for(path, resp, resp.headers.get("X-Request-Id") or request_id)
             wait = (
@@ -718,12 +776,12 @@ class Transport:
         arrives. It is not resent after a 429 or a failure: a streamed answer runs
         once. A stored login's 401 is sent once more with a fresh token, as a call's
         is: the server refuses it before the answer starts.
-        Raises the typed error for a 4xx/5xx, and `unreachable_error` for a
-        connection that fails before or while the body is read. `read_timeout_s`
-        bounds each read (default: the transport's timeout). A `path` that is not a
-        path on this server raises `ValueError`, and a header of `headers` that a
-        request cannot carry raises the `input` `LoomError` of `check_headers`;
-        nothing is sent for either."""
+        Raises the typed error for a 4xx/5xx and for a redirect, which is not
+        followed, and `unreachable_error` for a connection that fails before or while
+        the body is read. `read_timeout_s` bounds each read (default: the transport's
+        timeout). A `path` that is not a path on this server raises `ValueError`, and a
+        header of `headers` that a request cannot carry raises the `input` `LoomError`
+        of `check_headers`; nothing is sent for either."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
@@ -747,7 +805,7 @@ class Transport:
                             "POST", path, json=dict(json), headers=sent, timeout=timeout
                         )
                     )
-                if resp.status_code >= 400:
+                if _is_error(resp.status_code):
                     await resp.aread()
                     raise self._error_for(
                         path, resp, resp.headers.get("X-Request-Id") or request_id
@@ -993,7 +1051,7 @@ class Transport:
             elapsed_ms = (time.monotonic() - t0) * 1000
             self._record_rate_state(op_path, resp)
             echoed = resp.headers.get("X-Request-Id") or request_id
-            if resp.status_code >= 400:
+            if _is_error(resp.status_code):
                 err = self._error_for(op_path, resp, echoed)
                 allowed = (
                     resp.status_code != 429
@@ -1134,12 +1192,17 @@ class Transport:
 
     @staticmethod
     def _error_for(op_path: str, resp: httpx.Response, request_id: str) -> LoomError:
-        """The exception for a non-2xx response (`from_response`), with the
-        request id and the server's bounded retry hint."""
-        try:
-            body: object = resp.json()
-        except ValueError:  # a text or HTML error page
-            body = resp.text
+        """The exception for an answer `_is_error` raises (`from_response`), with the
+        request id and the server's bounded retry hint. A redirect's is built from
+        `_redirect_detail` in place of its body."""
+        body: object
+        if resp.status_code in _REDIRECTS:
+            body = {"detail": _redirect_detail(resp.status_code)}
+        else:
+            try:
+                body = resp.json()
+            except ValueError:  # a text or HTML error page
+                body = resp.text
         err = from_response(body, resp.status_code, request_id=request_id)
         if hasattr(err, "retry_after_s"):
             err.retry_after_s = retry_after_from(resp, err.detail)

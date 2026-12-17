@@ -41,6 +41,7 @@ from server.auth.fail_closed import (
 from server.core import request_work
 from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.principals import USER, principal_id
@@ -606,7 +607,9 @@ async def _check_authorized_claims(
                 wielding_admits(auth),
                 auth,
             )
-        raise PermissionError(f"principal {auth.subject!r} cannot access {org}/{namespace}")
+        # A namespace with no org: there is no pair to name.
+        where = quoted_name(namespace)
+        raise PermissionError(f"principal {auth.subject!r} cannot access {where}")
 
     # A caller that already read the principal's
     # grants this request (a listing over many namespaces) hands the answer
@@ -638,7 +641,7 @@ async def _check_authorized_claims(
 
 def _denied_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
     """The generic refusal's words, which say nothing of why."""
-    return f"principal {auth.subject!r} cannot access {org}/{namespace}"
+    return f"principal {auth.subject!r} cannot access {quoted_scope(org, namespace)}"
 
 
 def _uncovered_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
@@ -717,8 +720,9 @@ def _claims_refusal(
         # raising the grant admits the call, where a token minted naming the namespace is
         # capped at the subject's own grant there.
         return _refusal(
-            f"principal {auth.subject!r} has {grant_role.name} on {org}/{namespace} "
-            f"through a grant, which does not allow {required_role.name}. {_RAISE_GRANT}",
+            f"principal {auth.subject!r} has {grant_role.name} on "
+            f"{quoted_scope(org, namespace)} through a grant, which does not allow "
+            f"{required_role.name}. {_RAISE_GRANT}",
             noted,
             auth,
         )
@@ -748,7 +752,8 @@ def _claims_refusal(
         f"role {required_role.name} required; "
         f"principal has {[r.name for r in auth.wielded_roles]} "
         f"(no per-namespace grant elevates). To hold it: a grant from an admin of "
-        f"{org}/{namespace}, or a token minted with {required_role.name} on it{capped_mint}.",
+        f"{quoted_scope(org, namespace)}, or a token minted with {required_role.name} on it"
+        f"{capped_mint}.",
         org,
         namespace,
         hint=join,
@@ -775,8 +780,7 @@ def _check_scoped_without_target(
         if best is not None and best.value >= required_role.value:
             return
         raise PermissionError(
-            f"scoped token: {required_role.name} required for a "
-            f"{'row' if row_scoped else 'deployment'}-scoped op; "
+            f"scoped token: {required_role.name} required on a namespace of the org; "
             f"token's best namespace role is {best.name if best else 'none'}"
         )
     from server.core.errors import IdentityIncompleteError
@@ -860,7 +864,10 @@ async def _check_delegated(
             return known_grant
         return await _creator_grant(org, namespace, auth.creator)
 
-    denied = _denied_message(auth, org, namespace)
+    def denied() -> str:
+        # Built where it is raised, so an admitted call does not build it.
+        return _denied_message(auth, org, namespace)
+
     is_read = required_role.value <= Role.VIEWER.value
     restricted = await may_be_restricted(org, namespace)
     if restricted:
@@ -881,19 +888,19 @@ async def _check_delegated(
                 and await _for_wording(_creator_join_admits_member(auth, org, namespace))
             ):
                 raise _refused(
-                    denied,
+                    denied(),
                     org,
                     namespace,
                     hint=_access_hint(auth, org, namespace, reader=True),
                     auth=auth,
                 )
-            raise PermissionError(denied)
+            raise PermissionError(denied())
     grant = await _grant()
     if grant is not None and grant.value >= required_role.value:
         return
     # A restricted namespace's refusal stays generic.
     if restricted:
-        raise PermissionError(denied)
+        raise PermissionError(denied())
     if grant is None:
         # The token is admitted through its creator's grant, so the creator is who joins: as
         # a reader where that admits the call (a read, or a member's write the member rule
@@ -904,7 +911,7 @@ async def _check_delegated(
             and await _for_wording(_creator_join_admits_member(auth, org, namespace))
         )
         raise _refused(
-            denied,
+            denied(),
             org,
             namespace,
             hint=_access_hint(auth, org, namespace, reader=reader),
@@ -912,8 +919,9 @@ async def _check_delegated(
         )
     # The creator is a member already: raising their grant is the remedy.
     raise PermissionError(
-        f"the account that created this token holds {grant.name} on {org}/{namespace}, "
-        f"which does not allow {required_role.name}. {_RAISE_GRANT}"
+        f"the account that created this token holds {grant.name} on "
+        f"{quoted_scope(org, namespace)}, which does not allow {required_role.name}. "
+        f"{_RAISE_GRANT}"
     )
 
 
@@ -1201,8 +1209,8 @@ def _scoped_refusal(
             else ""
         )
         return _refused(
-            f"scoped token: {required_role.name} required on {org}/{namespace}; token grants "
-            f"{held.name if held else 'no access'} there.{minted}",
+            f"scoped token: {required_role.name} required on {quoted_scope(org, namespace)}; "
+            f"token grants {held.name if held else 'no access'} there.{minted}",
             org,
             namespace,
             hint=_access_hint(auth, org, namespace, reader=True),
@@ -1234,8 +1242,8 @@ def _scoped_refusal(
     # which a token that does not name the namespace never reads.
     capped = " (capped at any grant its subject holds there)" if own is None else ""
     return PermissionError(
-        f"scoped token: {required_role.name} required on {org}/{namespace}; token grants "
-        f"{own.name if own else 'no access'} there. To hold it: a token minted with "
+        f"scoped token: {required_role.name} required on {quoted_scope(org, namespace)}; "
+        f"token grants {own.name if own else 'no access'} there. To hold it: a token minted with "
         f"{required_role.name} on that namespace{capped}; a grant does not raise a scoped "
         "token."
     )
@@ -1260,15 +1268,18 @@ def _write_claim_refusal(
     else:
         remedy = f", and a grant that allows {role}"
     return PermissionError(
-        f"scoped token: {role} required on {org}/{namespace}; token grants {held}. To hold "
-        f"it: a token minted with {role} on that namespace and in its write claim{remedy}."
+        f"scoped token: {role} required on {quoted_scope(org, namespace)}; token grants "
+        f"{held}. To hold it: a token minted with {role} on that namespace and in its write "
+        f"claim{remedy}."
     )
 
 
 def _capped_message(org: str, namespace: str, required_role: Role) -> str:
+    # No quote mark stands before the scope, so the ledger row's rule for quoted spans
+    # (`event_args.bounded_error`) takes the scope whole.
     return (
-        f"this token's claim on {org}/{namespace} goes no further than the grant held "
-        f"there, which does not allow {required_role.name}."
+        f"the reach of this token on {quoted_scope(org, namespace)} goes no further than "
+        f"the grant held there, which does not allow {required_role.name}."
     )
 
 
@@ -1460,10 +1471,10 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
         return await read_grant_role(org, namespace, await subject_aliases(org, subject))
     except Exception as e:  # noqa: BLE001 — CH glitch treated as no grant (closed)
         # Don't fail auth open on a CH glitch — treat as no grant.
+        # The scope is the request's: named as a refusal names it (`quoted_scope`).
         log.warning(
-            "namespace_grants lookup failed for %s/%s/%s: %s",
-            log_value(org),
-            log_value(namespace),
+            "namespace_grants lookup failed for %s, subject %s: %s",
+            quoted_scope(org, namespace),
             log_value(subject),
             log_value(e),
         )
@@ -1513,12 +1524,12 @@ _ASK_MAINTAINERS = (
 def _access_hint(auth: AuthorizationClaims, org: str, namespace: str, *, reader: bool) -> str:
     """A repository's join as a refusal's remedy: a reader's, or where only a maintainer's
     grant admits the call, a request for it. A delegated token is admitted through its
-    creator's grant, so its creator joins. A scoped token cannot call namespace.join, which
-    names no namespace for its per-namespace roles (`_check_scoped_without_target`), and its
-    subject is most often a bot's or an agent's, which holds no other token: a maintainer's
-    grant to the subject admits it, on a closed repository too. grants.create takes any
-    subject's spelling. A closed repository takes no join, and `namespace.join` and
-    `code.repos` answer it as a name that does not exist to a caller with no grant or
+    creator's grant, so its creator joins. A scoped token's join would widen nothing, its
+    map being its ceiling (`namespace.join` acts for it only on a namespace the map names),
+    and its subject is most often a bot's or an agent's, which holds no other token: a
+    maintainer's grant to the subject admits it, on a closed repository too. grants.create
+    takes any subject's spelling. A closed repository takes no join, and `namespace.join`
+    and `code.repos` answer it as a name that does not exist to a caller with no grant or
     request there: it gets no join hint, and the grant's only where the token's claim
     names it (`_closed_repository`)."""
     closed = _closed_repository(org, namespace)

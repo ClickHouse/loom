@@ -1506,10 +1506,10 @@ def test_a_refresh_that_fails_names_the_server_address_alone(
 
 async def test_a_retry_warning_names_the_server_address_alone(server, monkeypatch, caplog) -> None:
     """Fails when the warning logged for a call whose session could not get a token, or
-    the error the call ends with, holds the stored address's `user:password@`."""
+    the error the call ends with, holds the stored address's query or fragment."""
     import loom.transport as tmod
 
-    stored = "https://ci:made-up@loom.example/base"
+    stored = "https://loom.example/base?key=word#frag"
     credentials._save("default", stored, _EXPIRED, session="s")
 
     def unreachable(request: httpx.Request) -> httpx.Response:

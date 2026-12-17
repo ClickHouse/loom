@@ -97,11 +97,11 @@ class CodeReposMixin(CodeRepoBase):
         await self._ch.insert("loom.code_repos", [row])
 
     async def deactivate_code_repo(self, org: str, ns: str) -> bool:
-        """The active row → a new version with `active = false`, every column mirrored
-        (RMT); False when the namespace has no active row. The live row is filtered in a
-        subquery: a REPLACE alias is visible to the WHERE of its own SELECT, so
-        `... REPLACE (false AS active) ... WHERE active` would test `false` and write
-        nothing."""
+        """The active row → a new version with `active = false`, every column but the
+        fetch token mirrored (RMT); False when the namespace has no active row. The live
+        row is filtered in a subquery: a REPLACE alias is visible to the WHERE of its own
+        SELECT, so `... REPLACE (false AS active) ... WHERE active` would test `false` and
+        write nothing."""
         row = await self._ch.query_one(
             """
             SELECT count() AS n FROM loom.code_repos FINAL
@@ -111,10 +111,13 @@ class CodeReposMixin(CodeRepoBase):
         )
         if not row or not int(row.get("n") or 0):
             return False
+        # No read returns a removed row's fetch token, so the row keeps none: a sealed copy
+        # would outlive the repository.
         await self._ch.execute(
             """
             INSERT INTO loom.code_repos
-            SELECT * REPLACE (false AS active, now() AS updated_at, toUInt64({v:UInt64}) AS version)
+            SELECT * REPLACE (false AS active, '' AS github_token_enc, now() AS updated_at,
+                              toUInt64({v:UInt64}) AS version)
             FROM (
                 SELECT * FROM loom.code_repos FINAL
                 WHERE org = {org:String} AND namespace = {ns:String} AND active

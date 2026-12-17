@@ -39,14 +39,33 @@ Commands fall into three kinds:
   proxy that redirects `http` to `https`, ends the call with that status and a line that
   says the address answers a redirect, and the address to give is the one it redirects
   to. `loom doctor --client` reports such an address as a failed `client:server` check.
-  The address a command takes is an `http` or `https` address with a host, and the
-  command sends nothing to any other value: `ingest-transcript`, `workers status` and
-  the `knowledge source`, `knowledge vector-search`, `knowledge schema-checks` and
-  `knowledge query-history` commands say so in a line. For a value that holds no `@`,
-  `?` or `#` the line shows it as given, with a character that is not printable escaped
-  and, for all but `ingest-transcript`, the path of the request after it; for any other
-  value it shows `<server-url>`. `init` and `demo` say so for a value that holds none of
-  the three. A token from `--token`,
+  `reextract` follows none either: a call answered with any status outside 2xx is a
+  failed call, which the report counts and names by that status. The line of a redirect
+  holds nothing of its body and says to give `--base-url` the address it redirects to.
+  The address a command takes is an `http` or `https` address with a host that holds no
+  `@`, and no `%40` in its host part, where it would read as an `@`. The command sends
+  nothing to any other value: `ingest-transcript`, `workers status` and the
+  `knowledge source`, `knowledge vector-search`, `knowledge schema-checks` and
+  `knowledge query-history` commands say so in a line.
+  For a value that is no `http` or `https` address with a host, the line shows it as
+  given when it holds no `@`, `?` or `#` and no `%40` in its host part, with a character
+  that is not printable escaped and, for all but `ingest-transcript`, the path of the
+  request after it, and `<server-url>` otherwise; `init` and `demo` say so for a value
+  the line shows as given. For an `http` or `https` address with a host that holds an
+  `@`, the line shows the address without its `user:password@`, query or fragment,
+  followed for all but `ingest-transcript` by the path of the request when the address
+  holds no query or fragment, and says
+  `give the server's address alone, without user:password@`; where what stands before
+  the `@` cannot be told from a path, and for a `%40` in the host part, it shows
+  `<server-url>` and adds `an @ in its path is written %40`. The commands send no
+  credential to a proxy in front of the server, so such a proxy has to let the Loom
+  token through; a forward proxy is named by the `HTTPS_PROXY`, `HTTP_PROXY` and
+  `NO_PROXY` variables, which the commands read. `memory-search`, `export-okf`,
+  `import-okf` and `reextract`, and `import-recall` and `import-brain` with
+  `--base-url`, print the line of an address they do not take alone on standard error
+  and exit 1 before they send anything; a `--dry-run` of `reextract`, `import-recall` or
+  `import-brain`, which sends nothing, does not, and neither does an `import-recall`
+  that finds nothing to import. A token from `--token`,
   `LOOM_API_KEY`, a token file or the config file is sent without the white space at its
   ends. One that holds a character outside printable ASCII, such as a line break inside it,
   ends the command (exit 1) before a request is built or an entry is written, with a line
@@ -669,16 +688,16 @@ python scripts/codegen/docs_reference.py
 | `loom settings set` | Override a live setting for the whole deployment; outlives a restart. | `<name>`, `<value>`, `--expect` |
 | `loom settings reset` | Remove the override: back to the env or the default. | `<name>`, `--expect` |
 | `loom settings history` | Recorded changes, newest first: who, the value before and after. | `<name>`, `--limit`, `--json` |
-| `loom secrets` | Credentials and signing keys stored sealed in ClickHouse. |  |
+| `loom secrets` | Credentials and signing keys stored sealed in the deployment's stores. |  |
 | `loom secrets reseal` | Seal again under LOOM_JWT_SECRET what only LOOM_JWT_SECRET_PREVIOUS opens. | `--dry-run`, `--check` |
-| `loom signing-key` | The token signing keys beside LOOM_JWT_SECRET, kept in ClickHouse. |  |
+| `loom signing-key` | The token signing keys beside LOOM_JWT_SECRET, kept in ClickHouse (in Postgres under the Postgres authority). |  |
 | `loom signing-key rotate` | Add a key; it signs once every process has loaded it. | `--algorithm`, `--activate-in` |
 | `loom signing-key retire` | Stop a key (or 'default') verifying tokens. | `<kid>` |
 | `loom signing-key record-root` | Record this LOOM_JWT_SECRET as the deployment's root secret, after replacing it on purpose (keys sealed under the old one stay unusable). |  |
 | `loom signing-key list` | List the keys. |  |
 | `loom provider-lock` | The provider configuration lock. |  |
 | `loom provider-lock clear` | Free the provider configuration lock of a holder whose process stopped (refused while it renews, heartbeats or has a query running). | `--holder` |
-| `loom deliveries` | Memory deliveries in Postgres mode. |  |
+| `loom deliveries` | Memory and mirror deliveries in Postgres mode. |  |
 | `loom deliveries release` | Make parked deliveries due again with their attempts at 0, once what refused them is fixed. | `--org`, `--namespace`, `--apply`, `--dry-run` |
 | `loom export-analytics` | Write one UTC day of usage and a namespace snapshot to S3 as Parquet, names hashed under LOOM_ANALYTICS_EXPORT_NAME_KEY. | `--bucket`, `--prefix`, `--day`, `--role-arn`, `--region`, `--expected-bucket-owner` |
 | `loom sql-access` | Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations, request ledger and runs through the sql_v1_* views. |  |
@@ -933,6 +952,10 @@ python scripts/codegen/docs_reference.py
 | `loom docs deleted` | list the deleted documents a restore can still bring back | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<PREFIX>`, `--limit`, `--cursor` |
 | `loom agent-use` | Print how coding agents used the code index, one row per repository (`loom agent-use --help`). | `--namespace`, `--repo-group`, `--branch`, `--days`, `--client`, `--json`, `--org`, `--server`, `--profile` |
 | `loom rename-plan` | Print the code index's plan to rename a definition, or with `--patch` the whole diff for `git apply` (`loom rename-plan --help`). | `<NAME>`, `<NEW_NAME>`, `--namespace`, `--symbol-id`, `--patch`, `--offset`, `--include-mentions`, `--org`, `--server`, `--profile` |
+| `loom lookup` | Print where a name is defined, what calls it, or what a file declares, from the code index, one place a line (`loom lookup --help`). |  |
+| `loom lookup def` | print where NAME is defined | `<NAME>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom lookup callers` | print the call sites of NAME | `<NAME>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom lookup outline` | print the file's declarations | `<PATH>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom suites` | List and read a namespace's regression suites, publish one from a file, retire one, dismiss draft cases, and read or record the results of its cases (`loom suites --help`). |  |
 | `loom suites list` | the suites, one line each | `--namespace`, `--org`, `--server`, `--profile`, `--json` |
 | `loom suites show` | one suite: what it covers, its cases and its waiting drafts | `--namespace`, `--org`, `--server`, `--profile`, `<SUITE>`, `--revision`, `--out`, `--json` |

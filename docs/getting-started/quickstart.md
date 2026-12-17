@@ -569,11 +569,12 @@ With auth on, create a token in **Settings → Tokens** and choose **Claude Code
 **Connect**: the dialog shows the setup for the plugin and for a `claude mcp add` entry,
 with the token in it. Then:
 
-1. Overwrite `~/.loom/config.json` with the dialog's `config.json` block plus the
-   namespace the token saves to (`"namespace": "<namespace>"`): an `org` or `namespace` a
-   single-user session left in the file outranks the token, and without one the plugin
-   writes to the token's first namespace other than `*`, or `coding`. Add back any
-   `code_repo` or `agent` you had set.
+1. Overwrite `~/.loom/config.json` with the dialog's `config.json` block: an `org` or
+   `namespace` a single-user session left in the file outranks the token. Without one
+   the plugin writes where the token saves (its `saves_to`, else its first namespace
+   other than `*`), or to `coding` for a token that names none (`*` alone): add
+   `"namespace": "<namespace>"` to the block for that one. Add back any `code_repo` or
+   `agent` you had set.
 2. Leave `LOOM_API_KEY` (step 3 may have exported one: `unset LOOM_API_KEY`) and the
    plugin's `token` option empty, or set them to the new token: the plugin reads both
    before that file

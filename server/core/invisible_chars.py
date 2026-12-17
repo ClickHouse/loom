@@ -3,8 +3,9 @@
 One rule for every reader who cannot see such a character: a skill package's check
 refuses or reports it (`server/identity/domain/skill_format.py`), and the file hook writes
 it as `⟨U+XXXX⟩` before a coding agent reads a document's text, or as a JSON `\\uXXXX`
-escape inside a ready-to-run call or an MCP tool result's text block (`json_literal`). The
-ranges are written as code points, never as literal characters, and exported to
+escape inside a ready-to-run call or an MCP tool result's text block (`json_literal`), or
+as a backslash escape inside a quoted name (`backslash_escape_invisible`). The ranges are
+written as code points, never as literal characters, and exported to
 `tests/fixtures/invisible_chars.json` (`scripts/codegen/invisible_chars.py`) so the
 dashboard's and the SDK's ports test against the same table. Pure."""
 
@@ -120,6 +121,14 @@ def strip_invisible(text: str) -> str:
     return _INVISIBLE.sub("", text)
 
 
+def backslash_escape_invisible(text: str) -> str:
+    """`text` with each character that renders as nothing written as `repr` writes one
+    that does not print: `\\xXX`, `\\uXXXX`, or `\\UXXXXXXXX` past the basic plane. For a
+    quoted name (`server.core.listed_names`), where the escape is no longer than the
+    character's escaped JSON form."""
+    return _INVISIBLE.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), text)
+
+
 def json_literal(
     value: object,
     *,
@@ -155,6 +164,7 @@ def export_ranges() -> list[tuple[int, int, str]]:
 __all__ = [
     "FORMAT",
     "HIDDEN",
+    "backslash_escape_invisible",
     "escape_invisible",
     "export_ranges",
     "json_literal",
