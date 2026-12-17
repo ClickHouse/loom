@@ -449,16 +449,15 @@ def test_promotes_summary_is_its_whole_first_sentence() -> None:
 
 
 def test_a_summary_the_catalog_cuts_ends_at_a_word_and_says_so() -> None:
-    """Fails when the catalog's line for an op passes 140 characters, or ends inside a
-    word of the op's first sentence, or is cut short with no `…` that says so."""
+    """Fails when the catalog's line for an op passes 140 characters, ends inside a word
+    or a hyphenated compound of the op's first sentence, is cut to the `…` alone, or is
+    cut short with no `…` that says so."""
     from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 
     def wrong(op) -> bool:
         summary = mcp_op._purpose(op)
-        said = str(TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or "")
-        return (
-            len(summary) > 140
-            or f"{summary.removesuffix('…')} " not in f"{' '.join(said.split())} "
-        )
+        kept = summary.removesuffix("…")
+        said = " ".join(str(TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or "").split())
+        return len(summary) > 140 or summary == "…" or f"{kept} " not in f"{said} "
 
     assert [op.name for op in _listed() if wrong(op)] == []

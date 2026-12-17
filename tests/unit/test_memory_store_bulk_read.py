@@ -43,12 +43,14 @@ async def _keys(store: MemoryStore, **kw: Any) -> list[str]:
 
 
 async def test_the_bulk_read_keeps_the_bounds_the_statement_keeps(store: MemoryStore) -> None:
-    """Fails when the fake serves a 'high' row the statement leaves out, or ignores the
-    body budget."""
+    """Fails when the fake serves a 'high' row the statement leaves out, with a naive or an
+    aware expiry, or ignores the body budget."""
     _mark_high(store)
     assert await _keys(store) == ["plain", "high"]
     assert await _keys(store, exclude_high_sensitivity=True) == ["plain"]
     _mark_high(store, expires_at=datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1))
+    assert await _keys(store) == ["plain"]
+    _mark_high(store, expires_at=datetime.now(UTC) - timedelta(seconds=1))
     assert await _keys(store) == ["plain"]
     assert await _keys(store, strong=True) == ["plain", "high"]
     with pytest.raises(TimeoutError):

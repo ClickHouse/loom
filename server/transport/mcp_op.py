@@ -72,7 +72,7 @@ def _purpose(op: Any) -> str:
     text = re.sub(r"^(WHAT:|\*\*[^*]+\*\*\s*[—-]?)\s*", "", text)
     first = re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1)[0]
     # A sentence past 140 characters ends at its last whole word that fits, marked cut.
-    return textwrap.shorten(first, 140, placeholder="…")
+    return textwrap.shorten(first, 140, placeholder="…", break_on_hyphens=False)
 
 
 def _required(op: Any) -> list[str]:

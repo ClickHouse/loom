@@ -194,6 +194,20 @@ def test_the_sign_in_a_refusal_names_carries_the_server_and_profile_of_the_run(
     assert wire.seen[-1].url.host == "localhost" and len(wire.seen) == 1
 
 
+def test_the_sign_in_a_refusal_names_at_the_server_of_the_default_session_is_a_login(
+    wire, capsys
+) -> None:
+    """Fails when a run given `--server` at the server the default profile's session is
+    for is told that profile is signed in elsewhere: a sign-in there ends no other
+    session, so the line is the `loom login` of that server."""
+    hint = "loom connect: could not read your provider dashboard link. Check your server and "
+    wire.status = 403
+    assert cli.main(["connect", "google", "--server", "https://loom.test"]) == 1
+    err = capsys.readouterr().err
+    assert err == f"{hint}sign-in: run `loom login --server https://loom.test`.\n"
+    assert wire.seen[-1].url.host == "loom.test"
+
+
 def test_the_sign_in_a_refusal_names_keeps_the_server_of_the_profiles_session(
     wire, capsys, monkeypatch, tmp_path
 ) -> None:

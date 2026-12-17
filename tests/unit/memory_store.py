@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from server.core.datetimes import to_naive_utc
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
 from tests.unit.schema_ddl import ddl
@@ -200,7 +201,7 @@ class MemoryStore:
 
         def kept(r: dict[str, Any]) -> bool:
             high = r["sensitivity"] == "high"
-            lapsed = high and r["expires_at"] is not None and r["expires_at"] <= now
+            lapsed = high and r["expires_at"] is not None and to_naive_utc(r["expires_at"]) <= now
             return not (exclude_high_sensitivity and high) and (strong or not lapsed)
 
         match = [held("agent", identity.agent), held("user_id", identity.user_id)]
