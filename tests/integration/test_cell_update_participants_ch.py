@@ -1,6 +1,7 @@
 """Update reads a scratch participant census and waits for actual stored successors; the
 successor's instance row is in the cell's Postgres, and its cell row is served by the
-owner's connection."""
+owner's connection. `loom cell update` runs only under the Postgres authority, so the test
+needs LOOM_PG_DSN beside LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -30,7 +31,11 @@ pytestmark = pytest.mark.lite_differs(
 async def test_postcutoff_census_waits_for_certified_old_row_and_serving_successor(monkeypatch):
     if not os.environ.get("LOOM_CH_HOST"):
         pytest.skip("Set LOOM_CH_HOST to the owned disposable ClickHouse")
+    if not os.environ.get("LOOM_PG_DSN"):
+        pytest.skip("LOOM_PG_DSN not set: the successor's instance row is in Postgres")
     from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
 
     database = "update_" + uuid4().hex
     client = CHClient()

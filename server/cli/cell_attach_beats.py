@@ -8,9 +8,9 @@ stopped rows included (`instances.read_recent`), and their cell rows
 - `cell` first: a live process whose `LOOM_CELL` is unset or another cell refuses at once;
   a stopped one, or a row with no cell row that is no longer live, may still be writing
   for the widened window after its stop beat, and is refused, or waited on until it ages
-  out, as the caller's `stopped_unset` says. A process under the ClickHouse authority
-  writes no cell row: a live one started more than `instances.boot_allowance_s()` ago
-  refuses at once, and a younger one is waited on as booting;
+  out, as the caller's `stopped_unset` says. Of the live rows with no cell row, one
+  started more than `instances.boot_allowance_s()` ago refuses at once, and a younger one
+  is waited on as booting;
 - then the keys a current build reports (`serves`, `marked`, `router`): a cell row
   without them refuses, even while booting;
 - then booting: a live instance with no cell row yet, no tenancy mode yet, `marked` null,
@@ -68,7 +68,7 @@ class Beat:
     value: dict[str, Any] | None = None
 
 
-async def read_beats(ch: Any, *, since: datetime | None = None) -> list[Beat]:
+async def read_beats(*, since: datetime | None = None) -> list[Beat]:
     rows = await instances.read_recent(window_s=widened_window_s(), since=since)
     by_id = await instances.read_cell_rows([str(r["instance_id"]) for r in rows])
     out = []
@@ -361,13 +361,9 @@ class Watch:
     row and live at the last read is left to the final checks' judgment."""
 
     def __init__(
-        self,
-        ch: Any,
-        since: datetime | None,
-        name: str,
-        clock: Callable[[], float] = time.monotonic,
+        self, since: datetime | None, name: str, clock: Callable[[], float] = time.monotonic
     ) -> None:
-        self.ch, self.since, self.name = ch, since, name
+        self.since, self.name = since, name
         self._clock = clock
         self.cell_ids: set[str] = set()
         self.unset: dict[str, str] = {}
@@ -379,7 +375,7 @@ class Watch:
     async def read_once(self) -> list[Beat]:
         try:
             async with asyncio.timeout(_READ_TIMEOUT_S):
-                beats = await read_beats(self.ch, since=self.since)
+                beats = await read_beats(since=self.since)
         except Exception:  # A failed read still checks whether the heartbeat watch has a gap.
             self._check_gap()
             raise
@@ -391,7 +387,8 @@ class Watch:
             elif b.cell is not None:
                 self.unset[b.instance_id] = b.last_beat
             else:
-                # Booting, or under the ClickHouse authority, which writes no cell row.
+                # A beat writes both rows, so this is a row the upgrade's copy brought from
+                # the KeeperMap, or one whose cell row the leader swept.
                 self.no_cell[b.instance_id] = b.last_beat
         self.live = {b.instance_id for b in beats if b.live}
         return beats

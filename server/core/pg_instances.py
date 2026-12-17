@@ -6,52 +6,48 @@ stays as it was.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core import election_fence, pg
+from server.core.datetimes import as_aware_utc
 
-COLUMNS = (
-    "instance_id",
-    "deployment",
-    "label",
-    "host",
-    "pid",
-    "build_commit",
-    "schema_version",
-    "serving",
-    "workers_lease",
-    "settings_fp",
-    "keys_fp",
-    "config_fp",
-    "started_at",
-    "heartbeat_at",
-    "stopped",
+# Each column with its type, in the table's order.
+_COLUMNS = (
+    ("instance_id", "text"),
+    ("deployment", "smallint"),
+    ("label", "text"),
+    ("host", "text"),
+    ("pid", "integer"),
+    ("build_commit", "text"),
+    ("schema_version", "integer"),
+    ("serving", "boolean"),
+    ("workers_lease", "text"),
+    ("settings_fp", "text"),
+    ("keys_fp", "text"),
+    ("config_fp", "text"),
+    ("started_at", "timestamptz"),
+    ("heartbeat_at", "timestamptz"),
+    ("stopped", "boolean"),
 )
-_TYPES = (
-    "text",
-    "smallint",
-    "text",
-    "text",
-    "integer",
-    "text",
-    "integer",
-    "boolean",
-    "text",
-    "text",
-    "text",
-    "text",
-    "timestamptz",
-    "timestamptz",
-    "boolean",
-)
+COLUMNS = tuple(name for name, _ in _COLUMNS)
+# The beat writes every column but `heartbeat_at`, which is Postgres's clock at the beat.
+_BEAT_COLUMNS = tuple(c for c in _COLUMNS if c[0] != "heartbeat_at")
+# How a row's value becomes the parameter of its column. ClickHouse returns its times
+# naive, in UTC.
+_CAST: dict[str, Callable[[Any], Any]] = {
+    "text": str,
+    "smallint": int,
+    "integer": int,
+    "boolean": bool,
+    "timestamptz": as_aware_utc,
+}
 
-# Every column but `heartbeat_at`, which is Postgres's clock at the beat.
 _UPSERT = (
-    f"INSERT INTO loom.instances ({', '.join(COLUMNS)}) VALUES "
-    "($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, clock_timestamp(), $14) "
-    "ON CONFLICT (instance_id) DO UPDATE SET "
+    f"INSERT INTO loom.instances ({', '.join(c for c, _ in _BEAT_COLUMNS)}, heartbeat_at) "
+    f"VALUES ({', '.join(f'${n}' for n in range(1, len(_BEAT_COLUMNS) + 1))}, "
+    "clock_timestamp()) ON CONFLICT (instance_id) DO UPDATE SET "
     + ", ".join(f"{c} = excluded.{c}" for c in COLUMNS[1:])
 )
 _LIVE = (
@@ -77,42 +73,27 @@ _BELOW = (
     "FROM loom.instances WHERE schema_version < $2"
 )
 _PRUNE = (
-    "DELETE FROM loom.instances WHERE heartbeat_at < now() - make_interval(secs => $1) "
+    "DELETE FROM loom.instances "
+    "WHERE heartbeat_at < clock_timestamp() - make_interval(secs => $1) "
     "AND (schema_version, heartbeat_at) NOT IN "
     "(SELECT schema_version, max(heartbeat_at) FROM loom.instances GROUP BY schema_version) "
     f"AND {election_fence.fence(2, 3)}"
 )
 _COPY = (
     f"INSERT INTO loom.instances ({', '.join(COLUMNS)}) SELECT * FROM unnest("
-    + ", ".join(f"${n}::{t}[]" for n, t in enumerate(_TYPES, start=1))
+    + ", ".join(f"${n}::{t}[]" for n, (_, t) in enumerate(_COLUMNS, start=1))
     + ") ON CONFLICT (instance_id) DO NOTHING"
 )
 
 
-def _utc(at: datetime) -> datetime:
-    """A naive time as UTC: ClickHouse returns its times naive."""
-    return at if at.tzinfo else at.replace(tzinfo=UTC)
+def _values(row: Mapping[str, Any], columns: Sequence[tuple[str, str]]) -> list[Any]:
+    """`row`'s values of `columns`, in their order, as their parameters."""
+    return [_CAST[kind](row[name]) for name, kind in columns]
 
 
 async def upsert(conn: Any, row: Mapping[str, Any]) -> None:
     """Write this process's row (`instances.row`) on `conn`, inside the beat's transaction."""
-    await conn.execute(
-        _UPSERT,
-        str(row["instance_id"]),
-        int(row["deployment"]),
-        str(row["label"]),
-        str(row["host"]),
-        int(row["pid"]),
-        str(row["build_commit"]),
-        int(row["schema_version"]),
-        bool(row["serving"]),
-        str(row["workers_lease"]),
-        str(row["settings_fp"]),
-        str(row["keys_fp"]),
-        str(row["config_fp"]),
-        _utc(row["started_at"]),
-        bool(row["stopped"]),
-    )
+    await conn.execute(_UPSERT, *_values(row, _BEAT_COLUMNS))
 
 
 async def live(*, all_deployments: bool, deployment: int, window_s: float) -> list[dict[str, Any]]:
@@ -150,25 +131,6 @@ async def copy_rows(conn: Any, found: Sequence[Mapping[str, Any]]) -> int:
     yet; the rows it inserted."""
     if not found:
         return 0
-    rows = [
-        (
-            str(r["instance_id"]),
-            int(r["deployment"]),
-            str(r["label"]),
-            str(r["host"]),
-            int(r["pid"]),
-            str(r["build_commit"]),
-            int(r["schema_version"]),
-            bool(r["serving"]),
-            str(r["workers_lease"]),
-            str(r["settings_fp"]),
-            str(r["keys_fp"]),
-            str(r["config_fp"]),
-            _utc(r["started_at"]),
-            _utc(r["heartbeat_at"]),
-            bool(r["stopped"]),
-        )
-        for r in found
-    ]
+    rows = [_values(r, _COLUMNS) for r in found]
     status = await conn.execute(_COPY, *(list(c) for c in zip(*rows, strict=True)))
     return int(status.split()[-1])
