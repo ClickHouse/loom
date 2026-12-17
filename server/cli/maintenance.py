@@ -400,10 +400,8 @@ def _add_memory_repair_parsers(sub: Any) -> None:
         "--limit",
         type=int,
         default=5000,
-        help=(
-            "Max divergent identity rows per namespace (and max namespaces selected with "
-            "--all-namespaces)"
-        ),
+        help="Max divergent identity rows per namespace "
+        "(and max namespaces selected with --all-namespaces)",
     )
     add_apply_flags(p_rs, writes="re-emit the diverged rows")
     p_rs.set_defaults(func=_cmd_reconcile_status)

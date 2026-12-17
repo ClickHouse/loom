@@ -679,16 +679,22 @@ export const BY_EMAIL_NOT_READY = "Not every Loom replica can find erasures by e
  *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
-  opts: { limit?: number; status?: ErasureListRow["status"]; personEmail?: string } & RequestOpts = {},
-): Promise<{ rows: ErasureListRow[] }> {
+  opts: { limit?: number; status?: ErasureListRow["status"]; personEmail?: string; cursor?: string } & RequestOpts = {},
+): Promise<{ rows: ErasureListRow[]; next_cursor?: string | null }> {
   const body: Record<string, unknown> = {
     org: id.org,
     limit: opts.limit ?? 50,
   };
   if (opts.status) body["status"] = opts.status;
+  // The next page of the same list: `next_cursor` of the page before.
+  if (opts.cursor) body["cursor"] = opts.cursor;
   // The speaker erasures of the person with this email (admins; the server matches its hash).
   if (opts.personEmail) body["person_email"] = opts.personEmail;
-  const out = await post<{ rows: ErasureListRow[]; ignored_args?: string[] }>("/v1/erasure.list", body, opts.signal);
+  const out = await post<{ rows: ErasureListRow[]; next_cursor?: string | null; ignored_args?: string[] }>(
+    "/v1/erasure.list",
+    body,
+    opts.signal,
+  );
   if (opts.personEmail && out.ignored_args?.includes("person_email")) throw new Error(BY_EMAIL_NOT_READY);
   return out;
 }

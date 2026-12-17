@@ -7,6 +7,7 @@ leg's stages, the lexical union fallback, the key-match arm, graph / triple
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 from server.core.tag_sql import TagFilter
@@ -1043,6 +1044,35 @@ async def _revision_cursors(ch: RecordingCH, c: dict[str, Any]) -> None:
     await steps_memory._delete_namespace_cursors(ORG, {NS}, ch)  # type: ignore[arg-type]
 
 
+class _Runner:
+    """The migrate runner's clickhouse_connect client, recorded in `ch`. Each read counts
+    one, so the step reaches its drop."""
+
+    def __init__(self, ch: RecordingCH) -> None:
+        self.ch = ch
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        self.ch.calls.append(("query_all", sql, dict(parameters or {})))
+        return SimpleNamespace(result_rows=[(1,)])
+
+    def command(self, sql: str, settings: Any = None) -> None:
+        self.ch.calls.append(("command", sql, {}))
+
+    def close(self) -> None: ...
+
+
+async def _queue_view_drop(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Postgres mode's drop of the code-link queue's view, once the worker's marker is
+    written: the view and marker reads and the drop, on a client of its own."""
+    from unittest import mock
+
+    from server.core.schema import link_queue_view, migrate
+
+    runner = _Runner(ch)
+    with mock.patch.object(migrate, "client", lambda **_: runner):
+        link_queue_view.drop(runner)  # type: ignore[arg-type]
+
+
 # The scrub finds one rescan entry whose `after` names a memory of the erased namespace.
 _RESCAN_ROWS = rows_by_substring(
     {
@@ -1134,6 +1164,17 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await code_links.sweep_page(after, 5, table=event_refs.TABLE, ch=ch)
     row = event_refs.ref_row(_REF, written_at=datetime(2026, 1, 1))
     await event_refs.insert([row], ch=ch)
+
+
+async def _scope_ended_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The runs read behind a session memory's end: the whole namespace's, and the one a
+    request narrowed to one session sends."""
+    from server.memory.store import scope_ended
+
+    await scope_ended.session_runs(ORG, NS, {"s1": ["s1"]}, WHOLE_NAMESPACE, ch=ch)
+    if c["scoped"]:
+        own = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        await scope_ended.session_runs(ORG, NS, {"s1": ["s1"]}, own, ch=ch)
 
 
 async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1301,6 +1342,12 @@ def cases() -> list[Case]:
         Case("served.sums", "server.memory.store.served", _served_sums, {}),
         Case("me_routes.sharing_agents", "server.identity.app.me_routes", _sharing_agents, {}),
         Case(
+            "scope_ended.runs",
+            "server.memory.store.scope_ended",
+            _scope_ended_runs,
+            {"scoped": (False, True)},
+        ),
+        Case(
             "code_links.stale_of_served",
             "server.memory.store.code_links",
             _stale_links,
@@ -1318,6 +1365,11 @@ def cases() -> list[Case]:
             _revision_cursors,
             {},
             rows=_RESCAN_ROWS,
+        ),
+        Case(
+            "code_links.queue_view_drop",
+            "server.core.schema.link_queue_view",
+            _queue_view_drop,
         ),
         Case(
             "code_links.unlinked_reads",

@@ -597,6 +597,8 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
         "FROM loom.memory_current c WHERE",
         "loom.scope_generations",
         "FOR UPDATE OF d",
+        pg_followers.lock_markers_sql(pg_memory._pairs_where("r.")),
+        pg_followers.lock_late_sql(pg_memory._pairs_where("r.")),
         pg_followers.delete_followers_sql(pg_memory._pairs_where("r.")),
         "DELETE FROM loom.memory_usage_counters",
         "DELETE FROM loom.memory_revisions",

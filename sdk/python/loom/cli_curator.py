@@ -1017,8 +1017,9 @@ def _age_days(at: object, now: datetime) -> int | None:
 def _reports(reports: object, now: datetime, asked: int) -> list[str]:
     """The lines of the namespace's open problem reports, under the flagged facts: one
     per reported document, with the cut line when they are as many as the limit
-    `asked`, then the open reports by kind with the age of the oldest in
-    whole days at `now`, then how many reported items are not listed. With more reported
+    `asked`, then the open reports by kind, removal requests only when one is open, with
+    the age of the oldest in whole days at `now`, then how many reported items are not
+    listed. With more reported
     items than the server lists, the counts line says so. Reports that were not read
     print the code and no number. No line for a server that sends no reports, and none
     when no report is open."""
@@ -1031,8 +1032,9 @@ def _reports(reports: object, now: datetime, asked: int) -> list[str]:
     incorrect, outdated, missing = (
         _count(reports.get(kind)) for kind in ("incorrect", "outdated", "missing")
     )
+    removals = _count(reports.get("remove"))
     unlisted = _count(reports.get("not_listed"))
-    if not (code or incorrect or outdated or missing or documents or unlisted):
+    if not (code or incorrect or outdated or missing or removals or documents or unlisted):
         return []
     out = [
         f"  Reported document ({_count(d.get('count'))}): {_line(d.get('source_uri'))} "
@@ -1041,6 +1043,8 @@ def _reports(reports: object, now: datetime, asked: int) -> list[str]:
     ]
     out += _cut(len(documents), asked, what=" reported documents")
     said = f"reports: {incorrect} incorrect, {outdated} outdated, {missing} missing knowledge"
+    if removals:
+        said += f", {removals} removal request" + ("" if removals == 1 else "s")
     age = _age_days(reports.get("oldest_at"), now)
     if age is not None:
         said += f"; oldest {age} days"
