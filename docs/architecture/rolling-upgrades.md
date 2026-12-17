@@ -38,6 +38,12 @@ longer writes or has dropped. One short stop takes the place of those release bo
 rule below that names a step for a later release stays as written: for this one upgrade the
 full stop covers it.
 
+That release also moves tables from ClickHouse to Postgres under the Postgres authority
+without dual writes or a flip: its Postgres migrations create them, and a one-time step of
+the new build's first boot copies each one's live ClickHouse rows before the process serves
+or leads workers (rule 335, [how a table moves](storage-layout.md#how-a-table-moves)).
+ClickHouse-only reads and writes those tables in ClickHouse as before.
+
 ## The rules
 
 1. **Migrations are additive** and run at boot under the migration lock. N-1 keeps
@@ -6523,16 +6529,19 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names six steps:
-     `queue_carried:delete_version_checks`, which carries the owed delete_version checks
-     into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
-     (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
-     (rule 356), `learnings_copied`, which copies the learnings queue (rule 370),
-     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380), and
+     ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
+     the start runs them first. N names seven steps: `queue_carried:delete_version_checks`,
+     which carries the owed delete_version checks into Postgres jobs (rule 323),
+     `run_claims_copied`, which copies the run id claims (rule 343),
+     `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
+     `learnings_copied`, which copies the learnings queue (rule 370),
+     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
-     383). A step may be added only by a release whose upgrade is a full stop: a process of
-     the build before it would run sagas while the step copies. N is the first release after
-     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
+     383), and `table_copied:auth_attempts`, which copies the attempt counts each kind still
+     counts into Postgres `auth_attempts`. A step may be added only by a release whose
+     upgrade is a full stop: a process of the build before it would run sagas while the step
+     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7482,14 +7491,106 @@ full stop covers it.
      `tests/unit/test_namespace_health.py` and `tests/unit/test_mentor_narrowed_caller.py`
      check N's side; the mixed-version gate does not check this rule.
 
-388. **A Go module the tier moved past without building** (no migration): N's
+388. **A repository reference is read without the user info of its URL** (no migration):
+     N reads the `repo`, `repos`, `repo_name`, `document_repo` and `source.repo` an op
+     takes, and `--repo` of `loom decisions extract`, without the user info of a URL
+     with a scheme and without characters that render as nothing (`without_user_info`),
+     and stores, matches, answers and quotes the value read, in the example of a refused
+     MCP call too (rule 365). A replica of N-1 keeps the value as sent, so until every
+     replica runs N a caller that needs the rule sends a reference without user info, as
+     the `loom` commands do. A request whose reference the rule changes, retried under
+     one idempotency key on the other build, is refused `IDEMPOTENT_CONFLICT` (409 over
+     HTTP) and writes nothing, because the key's hash is of the validated input; a
+     caller that sends a reference without user info is not affected. N answers a
+     skill's `origin.source.repo`, a session brief's `repo` and `repos` and an
+     instruction ref's `repo_name` by the rule whichever build stored the row. The
+     stored row keeps what was sent until a brief's next save, or a sync that writes the
+     ref's row (its state, content, path, decline or loader changed), stores the value
+     read, and `session.brief_list`'s `repo` filter matches what the row stores, so a
+     brief whose revision N-1 stored with user info is listed without the filter until a
+     save stores the value read. The id N derives from a remote is the id of the remote
+     read by the rule (`remote_parts`). A configured entry whose stored remote holds a
+     login with an `@` in it has that id on N, the id a checkout of that remote sends,
+     and N-1 derives another id for it. N-1 also derives another id for an entry whose
+     stored remote holds a character that renders as nothing, and for one whose remote
+     is set in the configuration (`LOOM_CODE_GIT_REMOTE`, or `git_remote` of a
+     `LOOM_CODE_REPOS_JSON` entry), which is taken as written, and holds a password with
+     an `@`, a `:` that no port follows and a raw `/` before the next `@`, an empty user
+     info, or user info after a remote-helper prefix or a scheme with a digit, `.` or
+     `-`. `code.repo.add` refuses each of those four but the empty user info, which it
+     stores without the `@`; the one user info it stores is the login of an SSH URL.
+     With the `@` of the login written `%40` both builds derive one id; an entry
+     rewritten so on N-1 takes that id at the rewrite, and its rows keyed by the earlier
+     id behave as below. The documents the documents leg wrote follow the id (rule 379):
+     the head row records the id they were brought under, so the next pass of N compares
+     again whatever the head, writes the selected files under the new id and then
+     retires the documents under the earlier one. A pass its budget cut leaves the head
+     row naming no id, so the next pass repeats the comparison, and until a pass ends a
+     file can have a document under both ids or under the earlier one alone. While N-1
+     and N serve side by side, each pass writes the files under the id its replica
+     derives; a pass of N retires the copies under the other id and a pass of N-1
+     retires none, so a file can be served twice, or written again at each pass, until
+     every replica runs N. The other rows keyed by the earlier id stay as stored: a
+     `Loom-Run:` trailer marker is written under the new id when the PR history worker
+     ingests the pull request again, a pending run link is not resolved, a run keeps the
+     `repo_id` its begin stored and is found by that id, a namespace's `document_repo`
+     names the repository again once an administrator sets it, a source on the entry's
+     trunk brings its documents to the new `repo:<id>` tag over its next turns, and a
+     document `code.draft_doc` wrote outside the trunk keeps its address while a draft
+     on N is written at the address the remote read by the rule gives. A memory an MCP
+     `memory.set` tagged with the entry's earlier `repo:<id>` keeps that tag and is not
+     linked to the entry's trunk until the tag is written again. A decision
+     `loom decisions extract` tagged with it keeps the tag, and no run of the extractor
+     writes it again: `loom decisions extract` with `--repo` over a document whose
+     decisions carry the earlier tag is refused before any model call until they are
+     deleted, and a decision a person deleted is not written again while the document
+     states it in the same words. A PR read-back row queued under the earlier id keeps
+     it: the read-back worker selects a trunk's queued rows by namespace, so N reads the
+     row as any other, and the decisions read from it carry the earlier tag. A later
+     description of a PR whose decisions were read under the earlier id is queued under
+     the new id and is not read: each read is refused over those decisions, and 7 days
+     after it was queued the row is skipped `retries_over`, so the trunk keeps the
+     decisions of the earlier description. A rollback changes no stored row, and N-1
+     derives the earlier id for such an entry again. `tests/unit/test_checkout.py`,
+     `tests/unit/test_repo_reference_fields.py`, `tests/unit/test_arg_feedback.py` and
+     `tests/unit/test_decision_extract.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+389. **A namespace's release and the bots registered on it** (no migration): N's
+     release of a namespace removes it from every bot registered on it, a disabled one
+     included, and leaves each bot's state and `updated_by` as they were. A release is
+     run by the build that runs it, the replica `POST /v1/admin/claim_release` reaches
+     or the install that runs `loom claim-release`, so this holds for every release
+     once each of them runs N. N rewrites no bot row at the upgrade: a bot that names
+     a namespace released before it keeps the namespace until that namespace's release
+     is run again on N, or until the bot is replaced. Run again on a namespace still
+     released, the release removes it from each bot that still names it and ends no
+     token; it also rewrites the directory row's description and revokes every grant
+     made on the name since, so on a name adopted since, replace the bot
+     (`loom bot create --replace`). The rows N writes are ordinary bot rows, which N-1
+     reads as it reads any other, and a rollback needs no step.
+     `tests/unit/test_namespace_release_bot_registry.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+390. **Words kept out after speaker erasures** (no migration): N serves
+     `erasure.suppressions_list` and `erasure.suppressions_remove`; N-1 answers both as an
+     unknown operation, which the SDKs, the CLI and the dashboard show in the server's
+     words. A removal writes the entry's next version with `state` `removed`, a value the
+     column already holds; N-1's suppressor and gate read only `state = 'active'` entries
+     under `FINAL`, so an entry N removed lets the person's turns back in on both builds,
+     and N-1's release of a hold still reads the entry in any state. Nothing new is
+     stored, so a rollback needs no step: entries N removed stay removed.
+     `tests/unit/test_erasure_suppressions.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+391. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 389), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 392), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -7498,7 +7599,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 389)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 392)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -7568,7 +7669,7 @@ full stop covers it.
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
      deletions; the mixed-version gate does not check this rule.
 
-389. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+392. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -7583,7 +7684,7 @@ full stop covers it.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 388). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 391). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM one, which reads no row, takes and gives up that fence after it

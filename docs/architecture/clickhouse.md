@@ -68,17 +68,18 @@ originals are rows of `document_blobs`, addressed per namespace by SHA-256
 the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 ([knowledge](../features/knowledge.md#where-originals-are-stored)). The token signing
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
-settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
-marks (`graph_projections`: the projections in flight and each namespace's last graph
-write, kept in Postgres instead under the Postgres authority), the write keys
-(`namespace_write_keys`: when a namespace's identity decisions last changed, and on
-ClickHouse alone its last write) and, on ClickHouse alone, the supervisor lease are in
-ClickHouse too, so a new Loom pointed at this ClickHouse (and its Postgres, under the
-Postgres memory authority), and the document bucket while rows name objects in it, gets
-every feature back. On the filesystem: the code plane's git mirrors under
-`var/code_repos`, a cache of the remotes ClickHouse records that a host without them
-re-clones. The root secret `LOOM_JWT_SECRET`, which seals the signing keys and stored
-credentials, is in the env. Process caches and file locks are listed in
+settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`, kept in
+Postgres instead under the Postgres authority), graph-walk marks (`graph_projections`:
+the projections in flight and each namespace's last graph write, kept in Postgres
+instead under the Postgres authority), the write keys (`namespace_write_keys`: when a
+namespace's identity decisions last changed, and on ClickHouse alone its last write) and,
+on ClickHouse alone, the supervisor lease are in ClickHouse too, so a new Loom pointed at
+this ClickHouse (and its Postgres, under the Postgres memory authority), and the document
+bucket while rows name objects in it, gets every feature back. On the filesystem: the
+code plane's git mirrors under `var/code_repos`, a cache of the remotes ClickHouse
+records that a host without them re-clones. The root secret `LOOM_JWT_SECRET`, which
+seals the signing keys and stored credentials, is in the env. Process caches and file
+locks are listed in
 [system overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
@@ -1040,15 +1041,15 @@ declares the index for the active width.
 `(org, namespace, slot)`) holds at most seven rows per namespace, five for the vector
 index and two for the [postings](#postings):
 
-| Slot          | Says                                                                                                                                                                                                | Written by                                                                                               |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `method`      | `brute_force` or `hnsw`                                                                                                                                                                             | `knowledge.vector_search_set`                                                                            |
-| `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
-| `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                               |
-| `purge`       | the index must be built again at its next audit: a writer deleted chunks whose vector copies it holds                                                                                               | the document purge, when its caller asks for the copies to go now                                        |
-| `purge_due`   | the index must be built again at the first audit after the purge window's close, `due_at`                                                                                                           | the document purge, which joins the window                                                               |
-| `terms`       | whether the namespace's postings are complete (`filling` or `complete`), with the reset it answered, the sweep's cursor, the start of its last fill statement, and its last check's time and counts | the postings fill (`knowledge_chunk_terms`)                                                              |
-| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | `loom lexical-postings-reset`; the postings fill reads it                                                |
+| Slot          | Says                                                                                                                                                                                                | Written by                                                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `method`      | `brute_force` or `hnsw`                                                                                                                                                                             | `knowledge.vector_search_set`                                                                                              |
+| `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication, `loom reconcile` |
+| `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                                                 |
+| `purge`       | the index must be built again at its next audit: a writer deleted chunks whose vector copies it holds                                                                                               | the document purge, when its caller asks for the copies to go now                                                          |
+| `purge_due`   | the index must be built again at the first audit after the purge window's close, `due_at`                                                                                                           | the document purge, which joins the window                                                                                 |
+| `terms`       | whether the namespace's postings are complete (`filling` or `complete`), with the reset it answered, the sweep's cursor, the start of its last fill statement, and its last check's time and counts | the postings fill (`knowledge_chunk_terms`)                                                                                |
+| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | `loom lexical-postings-reset`; the postings fill reads it                                                                  |
 
 Each slot has one kind of writer, so no writer overwrites another's fact, and
 `tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is the
@@ -1097,6 +1098,16 @@ keep 30 s holds each row's namespace, slot and value alone. A state Postgres can
 is a state that cannot be read: no index, never a read of the ClickHouse table. The memory
 index's state, `memory_vector_state`, stays in ClickHouse in both modes.
 
+The state then sits in one store and the partitions it describes in the other, and a restore
+rewinds only one of them. So after a restore of either store, once the erasures ran again,
+`loom reconcile` resets every document index in one statement, with the reason `restore`: no
+restored `ready` row vouches for partitions that changed after the point, and searches scan
+until each index is built again. The reset is written over an erasure's `drop: pending`
+reset too, which a Postgres restore between a user erasure's two resets brings back while
+ClickHouse records the step as done. Every server and worker is stopped, and the build
+drops every partition of the namespace before it copies the chunks again, as that drop
+would ([backup and recovery](../operations/backup-and-recovery.md)).
+
 **Setting the method.** `knowledge.vector_search_set`
 (`server/knowledge/app/vector_search_option.py`) writes the `method` row, for a
 namespace admin. For `hnsw` it first checks that the deployment can serve the index and
@@ -1142,17 +1153,17 @@ fill statement that commits after the drop holds no vector of the user, and a bu
 overlapped the drop names an older `reset` than the newest, so it starts again from an
 empty partition. The first `reset` says the drop is to come and
 the second that it is done: a saga that stopped between them finds the namespace by the
-first when it resumes. No other request is written over a drop that is to come: the
-statement leaves the namespace out, since the erasure's second `reset` is later than
-any it would have written. A namespace erasure waits what is left of 120 s since the
-last fill start of its own namespaces, drops their partitions and then
-deletes the namespace's state rows. A write, a move or a restore that an erasure
-overtook deletes or retires its chunks and then reads the state again, not from its
-cache, because its index rows went in first. Where the namespace's method is `hnsw` it
-writes a `reset`. Where the namespace has no index, because the erasure deleted its
-state rows or its method was turned off and the build has written `off`, it drops the
-namespace's partitions of `chunk_vectors`, which no search reads and no build would
-empty. It then
+first when it resumes. No other request but `loom reconcile`'s restore reset (above) is
+written over a drop that is to come: the others leave the namespace out, since the
+erasure's second `reset` is later than any they would have written. A namespace erasure
+waits what is left of 120 s since the last fill start of its own namespaces, drops their
+partitions and then deletes the namespace's state rows. A write, a move or a restore
+that an erasure overtook deletes or retires its chunks and then reads the state again,
+not from its cache, because its index rows went in first. Where the namespace's method
+is `hnsw` it writes a `reset`. Where the namespace has no index, because the erasure
+deleted its state rows or its method was turned off and the build has written `off`, it
+drops the namespace's partitions of `chunk_vectors`, which no search reads and no build
+would empty. It then
 reads the state once more and writes a `reset` when the method was turned on while the
 drop ran, or when the state cannot be read: the drop removed rows of that index. Where
 the method was turned off and the build has not written `off` yet, it drops nothing: a
@@ -2845,10 +2856,9 @@ the originals sweep's ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)). They hold
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
-`loom.auth_attempts`, `loom.signing_keys`, `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
-`loom.chunk_vector_state` (under the ClickHouse authority) or `loom.audit_log` has more
-than one.
+`loom.signing_keys`, `loom.tasks`, `loom.task_events`, `loom.document_blobs`,
+`loom.blob_uploads`, `loom.documents`, `loom.skills` or `loom.audit_log`, and under the
+ClickHouse authority `loom.auth_attempts` or `loom.chunk_vector_state`, has more than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own

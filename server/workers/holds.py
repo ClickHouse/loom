@@ -18,9 +18,9 @@ from typing import Any
 
 from server.core.errors import ModelCallRefused
 
-# How long work is left when what names its identity could not be read, or its org was
-# switched off since the job picked it: the next pass may well find it readable.
-UNREAD_HOLD_S = 30.0  # not a setting: the identity reads retry within a minute anyway
+# How long work waits when its identity is unread, its org was switched off, or the
+# embedding provider did not answer (a call, or a text alone after a probe it answered).
+UNREAD_HOLD_S = 30.0  # not a setting: none of these says when it ends
 _MAX = 10_000  # not a setting: bounds memory; work dropped from it is only tried again
 
 # Every registry, for the test suite to empty between tests.

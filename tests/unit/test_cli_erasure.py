@@ -707,3 +707,139 @@ def test_list_prints_two_lines_a_row_and_sends_the_email(
         "    a person (2 emails, 1 name) · PRIV-4411 · 22 documents, 312 turns, 9 decisions · "
         "by dana@acme.com"
     )
+
+
+# ============================================================
+# loom erasure suppressions list and remove
+# ============================================================
+
+ENTRY = {
+    "entry_id": "sx_41a2c9e0b7d1",
+    "identifiers": {"emails": 2, "slack_user_ids": 0, "speaker_names": 1},
+    "erasure_id": "3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11",
+    "reference": "PRIV-4411",
+    "created_at": "2026-12-03T10:12:00Z",
+    "requester": "human:dana@acme.com",
+    "turns_dropped": 14,
+    "documents_dropped": 3,
+    "last_dropped_at": "2026-12-09T08:00:00Z",
+    "retitle_later": True,
+}
+RETURNS = (
+    "Documents already rewritten stay as they are. Later syncs of meetings and threads "
+    "that Zoom, Google Drive or Slack still has, and new uploads, will include this "
+    "person's turns again."
+)
+
+
+def _suppressions(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
+    code = cli.main(["erasure", "suppressions", *argv])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_suppressions_list_prints_two_lines_an_entry_and_sends_the_email(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    quiet = {**ENTRY, "entry_id": "sx_0b7d141a2c9e", "requester": "", "reference": ""}
+    quiet |= {"turns_dropped": 1, "documents_dropped": 1, "last_dropped_at": None}
+    wire = wired((200, {"entries": [ENTRY, quiet], "next_cursor": None}))
+    code, out, _ = _suppressions(
+        capsys, "list", "--namespace", "eng", "--email", "ana@acme.com", "--limit", "20"
+    )
+    assert code == 0
+    [(op, body)] = wire.calls
+    assert op == "erasure.suppressions_list"
+    assert (body["namespace"], body["person_email"], body["limit"]) == ("eng", "ana@acme.com", 20)
+    assert out.splitlines() == [
+        "sx_41a2c9e0b7d1  2026-12-03  14 turns kept out of 3 documents, last 2026-12-09",
+        "    a person (2 emails, 1 name) · PRIV-4411 · erasure "
+        "3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11 · requested by dana@acme.com",
+        "sx_0b7d141a2c9e  2026-12-03  1 turn kept out of 1 document",
+        "    a person (2 emails, 1 name) · erasure 3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11",
+    ]
+
+
+def test_suppressions_list_says_when_nothing_is_kept_out(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(
+        (200, {"entries": [], "next_cursor": None}),
+        (200, {"entries": [], "next_cursor": None}),
+        (200, {"entries": [], "next_cursor": None}),
+    )
+    assert _suppressions(capsys, "list", "--namespace", "eng")[1] == (
+        "No words are kept out in eng.\n"
+    )
+    assert _suppressions(capsys, "list", "--namespace", "eng", "--email", "ana@acme.com")[1] == (
+        "No entry in eng matches this email.\n"
+    )
+    # A page after the last: its entries were removed since the cursor was printed.
+    assert _suppressions(capsys, "list", "--namespace", "eng", "--cursor", "c1")[1] == (
+        "No more entries.\n"
+    )
+
+
+def test_suppressions_list_prints_the_command_for_the_next_page(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired(
+        # A cursor that starts with '-' is printed joined to its flag.
+        (200, {"entries": [ENTRY], "next_cursor": "-c 1"}),
+        (200, {"entries": [ENTRY], "next_cursor": None}),
+    )
+    argv = ("list", "--namespace", "eng", "--email", "ana@acme.com", "--limit", "1")
+    out = _suppressions(capsys, *argv, "--org", "acme")[1]
+    assert out.splitlines()[-1] == (
+        "More: loom erasure suppressions list --namespace eng --email ana@acme.com --limit 1"
+        " --org acme '--cursor=-c 1'"
+    )
+    out = _suppressions(capsys, *argv, "--cursor=-c 1")[1]
+    assert not out.splitlines()[-1].startswith("More:")
+    assert [body.get("cursor") for _, body in wire.calls] == [None, "-c 1"]
+
+
+def test_suppressions_list_refuses_a_limit_out_of_range(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired()
+    code, _, err = _suppressions(capsys, "list", "--namespace", "eng", "--limit", "500")
+    assert (code, err, wire.calls) == (2, "loom erasure: --limit takes 1 to 200\n", [])
+
+
+def test_suppressions_remove_needs_confirm_off_a_terminal(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    wire = wired()
+    code, _, err = _suppressions(capsys, "remove", ENTRY["entry_id"], "--namespace", "eng")
+    assert (code, err, wire.calls) == (2, "loom erasure: remove needs --confirm ID\n", [])
+
+
+def test_suppressions_remove_sends_the_confirm_and_prints_what_returns(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry_id = str(ENTRY["entry_id"])
+    wire = wired(
+        (200, {"removed": True, "returns": RETURNS}),
+        (200, {"removed": False, "returns": RETURNS}),
+    )
+    argv = ("remove", entry_id, "--namespace", "eng", "--confirm", entry_id)
+    assert _suppressions(capsys, *argv)[:2] == (0, RETURNS + "\n")
+    op, body = wire.calls[0]
+    assert op == "erasure.suppressions_remove"
+    assert (body["namespace"], body["entry_id"], body["confirm"]) == ("eng", entry_id, entry_id)
+    assert _suppressions(capsys, *argv)[:2] == (0, f"Entry {entry_id} was already removed.\n")
+
+
+def test_suppressions_remove_of_an_unknown_entry_exits_1(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "entry not found"}}
+    wired((404, missing))
+    code, out, err = _suppressions(
+        capsys, "remove", "sx_000000000000", "--namespace", "eng", "--confirm", "sx_000000000000"
+    )
+    assert (code, out, err) == (1, "", "loom erasure: no entry sx_000000000000 in eng\n")

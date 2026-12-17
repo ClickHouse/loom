@@ -1385,8 +1385,12 @@ async def _record_manual_pass(
         log.debug("worker_status manual row not written: %s", e)
 
 
+def _chunk_key(row: dict[str, Any]) -> tuple[str, str]:
+    return str(row["path"]), str(row["chunk_id"])
+
+
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
-    from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, _embed_rows
+    from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, OrgCalls, _embed_rows
     from server.core import org_registry
     from server.embedding.embedder import get_embedder
     from server.settings import settings
@@ -1395,6 +1399,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     total = 0
     started = time.monotonic()
     result = CodeEmbedRecoveryResult()
+    calls = OrgCalls()
     declared = False
 
     async def _finish(code: int) -> int:
@@ -1406,6 +1411,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             poisoned=result.poisoned,
             switched_off=result.switched_off,
             credentials_refused=result.credentials_refused,
+            provider_unavailable=result.provider_unavailable,
         )
         await _compact_after_bulk(total, embedder.model_name)
         if declared:
@@ -1417,13 +1423,14 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             started=started,
             done=total,
             rows_written=total,
-            errors=result.failed + result.credentials_refused,
+            errors=result.failed + result.credentials_refused + result.provider_unavailable,
             counters={
                 "embedded": total,
                 "embed_reused": result.reused,
                 "failed": result.failed,
                 "poisoned": result.poisoned,
                 "credentials_refused": result.credentials_refused,
+                "provider_unavailable": result.provider_unavailable,
             },
             phase="embed",
         )
@@ -1447,6 +1454,9 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     # pending rows nor chunks, so a `recording` cell records nothing, and the pass's
     # status row, keyed by namespace, needs no org.
     rows = await _pending()
+    # The stubs the provider did not answer after a probe it answered: left as they are,
+    # they would lead every later page, each page sending its batch per text.
+    unanswered: set[tuple[str, str]] = set()
     declared = bool(rows) or await repo.published_chunks_behind(org, ns)
     if declared:
         from server.core.ch import get_client
@@ -1458,7 +1468,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         if refused is None or not org_registry.takes_work(org, refused):
             print(f"  {org} is not active on this cell — stopping", file=sys.stderr)
             return await _finish(1)
-        n = await _embed_rows(
+        n, left = await _embed_rows(
             repo,
             "code_chunks",
             rows,
@@ -1466,6 +1476,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             text_of=lambda r: str(r.get("context_text") or r.get("content") or ""),
             max_attempts=settings.code_embed_max_attempts,
             result=result,
+            calls=calls,
             refused=refused,
         )
         total += n
@@ -1486,9 +1497,23 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
                 file=sys.stderr,
             )
             return await _finish(1)
+        if calls.aside:
+            # Its rows stay as they are, so the next page would be the same one. Loom's own
+            # text: the provider, the model and the last failure's status, never its answer.
+            print(f"  {calls.outage.error} — stopping; re-run once it answers", file=sys.stderr)
+            return await _finish(1)
         if n == 0 and result.failed:
             print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)
             return await _finish(1)
-        rows = await _pending()
+        unanswered.update(_chunk_key(r) for r in left)
+        page = await _pending()
+        rows = [r for r in page if _chunk_key(r) not in unanswered]
+        if page and not rows:
+            print(
+                "  stalling on texts the embedding provider does not answer — "
+                "stopping; re-run to retry",
+                file=sys.stderr,
+            )
+            return await _finish(1)
     print(f"embed phase complete: {total} chunks embedded")
     return await _finish(0)

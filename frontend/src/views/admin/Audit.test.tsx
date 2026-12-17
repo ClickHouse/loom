@@ -116,6 +116,12 @@ describe("Audit rows", () => {
       "Kept 3 turns of an erased person out of a document",
     );
     expect(summarize("knowledge.document.rewritten", {})).toBe("Document rewritten by a speaker erasure");
+    expect(summarize("erasure.suppressions_remove", { entry_id: "sx_41a2c9e0b7d1", removed: true })).toBe(
+      "Words-kept-out entry removed",
+    );
+    expect(summarize("erasure.suppressions_remove", { entry_id: "sx_41a2c9e0b7d1", removed: false })).toBe(
+      "Words-kept-out entry already removed",
+    );
     expect(summarize("code.scip_ingest", { namespace: "code-acme", seq: 0, total_parts: 3 })).toBe(
       "Received part 1 of 3 of exact cross-file calls for code-acme",
     );

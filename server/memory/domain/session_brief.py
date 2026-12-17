@@ -51,6 +51,8 @@ from urllib.parse import quote, unquote
 
 from pydantic import BaseModel, Field
 
+from server.code.domain.index.remote import without_user_info
+
 PROMPT_VERSION = "sb-5"
 
 # Address of a brief inside a namespace: "loom@feat/x", "auto/loom/main",
@@ -279,13 +281,14 @@ def branch_history(
     """The branches and repositories one brief's revisions were saved from, first reached
     first, from `branch_rows` (which reads only the revisions since the head's
     `created_at`, so a re-created name starts fresh) in its order. The head's own are
-    added: revisions saved before the columns existed name none."""
+    added: revisions saved before the columns existed name none. A repository is named as
+    `without_user_info` reads the stored value, so two revisions whose values differ only
+    in the user info of a URL name it once."""
     branches = dict.fromkeys(r["branch"] for r in rows)
-    repos = dict.fromkeys(r["repo"] for r in rows if r["repo"])
+    read = (without_user_info(str(r["repo"])) for r in (*rows, head))
+    repos = dict.fromkeys(repo for repo in read if repo)
     if head["branch"] not in _NO_BRANCH:
         branches.setdefault(head["branch"])
-    if head["repo"]:
-        repos.setdefault(head["repo"])
     return list(branches), list(repos)
 
 

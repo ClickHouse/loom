@@ -269,6 +269,42 @@ class ErasureClient:
                 payload[key] = {ns: dict(by_uri) for ns, by_uri in value.items()}
         return await self._agent.transport.post("/v1/erasure.speaker_preview", payload)
 
+    async def suppressions_list(
+        self,
+        *,
+        namespace: str,
+        person_email: str = "",
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """The words speaker erasures keep out of `namespace`'s later syncs: one entry per
+        erased person, newest first, with its erasure, date, reference and counts, never
+        an identifier. `person_email` lists only that person's entry (Loom matches the
+        email's hash). Pass the answer's `next_cursor` as `cursor` for the next page."""
+        payload: dict[str, Any] = {"org": self._agent.org, "namespace": namespace, "limit": limit}
+        if person_email:
+            payload["person_email"] = person_email
+        if cursor:
+            payload["cursor"] = cursor
+        return await self._agent.transport.post("/v1/erasure.suppressions_list", payload)
+
+    async def suppressions_remove(
+        self, *, namespace: str, entry_id: str, confirm: str
+    ) -> dict[str, Any]:
+        """Stop keeping one erased person's words out of `namespace`'s later syncs.
+        `confirm` is the entry id again. Documents already rewritten stay as they are;
+        the answer's `returns` says what comes back. `removed` is False for an entry
+        already removed."""
+        return await self._agent.transport.post(
+            "/v1/erasure.suppressions_remove",
+            {
+                "org": self._agent.org,
+                "namespace": namespace,
+                "entry_id": entry_id,
+                "confirm": confirm,
+            },
+        )
+
     # Last in the class: below it `list` names this method in annotations.
     async def list(
         self,
