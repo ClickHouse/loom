@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 from pathlib import Path
 from typing import Any
@@ -591,7 +592,9 @@ def test_erase_warns_of_unchecked_namespaces_and_name_only_documents_first(
         )
         for i in range(60)
     ]
-    path = _saved(tmp_path, _answer(_block(documents=many), unchecked_namespaces=["a", "b"]))
+    spaced = tmp_path / "saved previews"
+    spaced.mkdir()
+    path = _saved(spaced, _answer(_block(documents=many), unchecked_namespaces=["a", "b"]))
     erase_spy({"erasure_id": "x"})
     code, out, _ = _erase(
         capsys,
@@ -602,6 +605,8 @@ def test_erase_warns_of_unchecked_namespaces_and_name_only_documents_first(
         "--confirm",
         "erase",
         "--keep-preview",
+        "--org",
+        "acme",
     )
     lines = out.splitlines()
     assert code == 0
@@ -611,9 +616,8 @@ def test_erase_warns_of_unchecked_namespaces_and_name_only_documents_first(
     )
     assert lines[1].startswith("These match by name only and can be other people")
     assert sum(1 for line in lines if "eng/zoom://n/" in line) == 50
-    assert lines[52] == (
-        f"10 more name-only documents; see loom erasure speaker preview --from-preview {path} --json"
-    )
+    see = ["loom", "erasure", "speaker", "preview", "--from-preview", str(path), "--json"]
+    assert lines[52] == f"10 more name-only documents; see {shlex.join([*see, '--org', 'acme'])}"
     assert path.exists()
 
 
@@ -636,18 +640,29 @@ def test_a_stale_preview_keeps_the_file_and_says_to_preview_again(
 ) -> None:
     from loom.errors import LoomError
 
-    path = _saved(tmp_path, _answer(FULL))
+    spaced = tmp_path / "saved previews"
+    spaced.mkdir()
+    path = _saved(spaced, _answer(FULL))
     stale = LoomError("stale")
     stale.code = "PRECONDITION_FAILED"
     stale.detail = {"code": "PRECONDITION_FAILED", "reason": "preview_stale", "message": "x"}
     erase_spy(stale)
     code, _, err = _erase(
-        capsys, "--preview-file", str(path), "--requester", "r", "--confirm", "erase"
+        capsys,
+        "--preview-file",
+        str(path),
+        "--requester",
+        "r",
+        "--confirm",
+        "erase",
+        "--org",
+        "acme",
     )
+    again = ["loom", "erasure", "speaker", "preview", "--from-preview", str(path)]
     assert code == 1
     assert err.strip() == (
         "This person's words in a selected document changed since the preview. Preview again: "
-        f"loom erasure speaker preview --from-preview {path} --save {path}"
+        + shlex.join([*again, "--save", str(path), "--org", "acme"])
     )
     assert path.exists()
 
