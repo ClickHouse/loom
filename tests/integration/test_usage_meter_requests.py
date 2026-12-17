@@ -97,7 +97,7 @@ def _in_progress(org: str, client_key: str, send: Any) -> Any:
         await ch.connect()
         try:
             key = idempotency.scope(
-                client_key, org=org, subject="test-suite", operation="memory.set"
+                client_key, org=org, subject="test-suite", operation="memory.set", pinned_user=""
             ).key
             claim = await leases.take(f"idem:{key}", ttl_s=60, ch=ch, expect_free=True)
             assert claim is not None

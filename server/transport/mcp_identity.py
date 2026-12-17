@@ -1,7 +1,8 @@
 """MCP transport — caller identity / provenance resolution.
 
 Leaf module: client-name slugification, the agent kept for a caller's session (the
-token's org and subject and the session id together, `mcp_runs.CallerSession`), the org
+token's org, subject and pinned end user and the session id together,
+`mcp_runs.CallerSession`), the org
 the defaults fill into a call (`filled_org`, which the fill writes) and the org a call acts
 in (`acting_org`, read by the pre-dispatch screen and the cell pre-check), and the caller's
 default workspace (its namespace from `server.identity.app.caller_home`, which the token

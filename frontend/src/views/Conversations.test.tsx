@@ -822,7 +822,7 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     render(<Conversations />);
     expect(screen.queryByRole("group", { name: "Search by" })).toBeNull();
     expect(screen.getByLabelText("Search conversation transcripts")).toHaveAccessibleDescription(
-      'Put words in "quotes" to match them exactly.',
+      'Put a phrase in "quotes" to match it exactly.',
     );
     // Ticked with no search on screen, Only mine says it narrows the search, not the threads.
     const mine = screen.getByRole("checkbox", { name: "Only mine" });
@@ -852,10 +852,40 @@ describe("Conversations: one search box, a phrase in quotes, and Only mine", () 
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(4));
     expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget", mine: true }) });
 
-    // Empty quotes are no phrase.
+    // Empty quotes are no phrase, and their marks are no words.
     search('"  " retry');
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(5));
     expect(lastSearch().opts.phrase).toBeUndefined();
+
+    // A blank quoted part before a real one leaves the real one the phrase.
+    search('"" "retry budget"');
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(6));
+    expect(lastSearch()).toEqual({ query: "", opts: expect.objectContaining({ phrase: "retry budget" }) });
+  });
+
+  // Fails when a hit line bolds the box's text with its quote marks, which match no word, or
+  // the empty search's line quotes a quoted search again.
+  it("bolds a quoted phrase's words in the hits, and names a quoted search as typed", async () => {
+    searchConversations.mockResolvedValueOnce({ hits: [hit("thread-a", "the retry budget ran out at the timeout")] });
+    render(<Conversations />);
+    search('"retry budget" timeout');
+    await screen.findAllByText(/ran out at the/);
+    const bold = Array.from(document.querySelectorAll("strong")).map((b) => b.textContent);
+    expect(bold).toEqual(expect.arrayContaining(["retry", "budget", "timeout"]));
+
+    searchConversations.mockResolvedValueOnce({ hits: [] });
+    search("\u201cretry budget\u201d");
+    await waitFor(() =>
+      expect(screen.getByText(/No conversations match/).textContent).toBe(
+        "No conversations match \u201cretry budget\u201d",
+      ),
+    );
+
+    searchConversations.mockResolvedValueOnce({ hits: [] });
+    search("retry budget");
+    await waitFor(() =>
+      expect(screen.getByText(/No conversations match/).textContent).toBe('No conversations match "retry budget"'),
+    );
   });
 
   it("cuts a quoted phrase longer than the server takes after its last whole word", async () => {
