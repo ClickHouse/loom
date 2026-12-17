@@ -175,6 +175,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_org_usage_instruments(meter)
         _init_org_delete_instruments(meter)
         _init_org_identity_instruments(meter)
+        _init_task_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -1089,9 +1090,10 @@ def record_cost(
 
 def _tracker_instruments(meter: Any) -> tuple[Any, Any]:
     """One tracker-source read per planned section of tracker.answer: served | empty |
-    tracker_unavailable | restricted_required, by template — the rate of
+    tracker_unavailable | restricted_required | not_provided, by template — the rate of
     `tracker_unavailable` per template is what says a budget is wrong; `empty` per template
-    says a statement is wrong — and the read's wall time by template."""
+    says a statement is wrong — and the read's wall time by template (a section that
+    read nothing has none)."""
     sections = meter.create_counter(
         name="loom.tracker.sections",
         description="tracker.answer sections by template and status",
@@ -1119,7 +1121,8 @@ def record_tracker_section(*, template: str, status: str, ms: float, restricted:
             "loom.tracker.restricted": "1" if restricted else "0",
         }
         _tracker_sections.add(1, attributes=attrs)
-        if _tracker_section_ms is not None and status not in ("restricted_required", "planned"):
+        unread = ("restricted_required", "not_provided", "planned")
+        if _tracker_section_ms is not None and status not in unread:
             _tracker_section_ms.record(float(ms), attributes={"loom.tracker.template": template})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
@@ -1670,6 +1673,30 @@ def _init_org_usage_instruments(meter: Any) -> None:
         description="Org recounts stopped at org_usage_recount_timeout_s, by unit",
         unit="1",
     )
+
+
+_task_late_commits: Any = None
+
+
+# Under the Postgres authority, task writes whose commit became visible past the cursor
+# lag after their stamp (server/tasks/store/pg_tasks.py); each is named in a log line.
+def _init_task_instruments(meter: Any) -> None:
+    global _task_late_commits
+    _task_late_commits = meter.create_counter(
+        name="loom.task_events.late_commits_total",
+        description=(
+            "Task events whose commit became visible more than the cursor lag after their"
+            " stamp, so a cursor may have passed them; each is named in a log line"
+        ),
+        unit="1",
+    )
+    # A zero, so the first increase after a start moves increase().
+    _task_late_commits.add(0)
+
+
+def record_task_event_late_commit() -> None:
+    if _task_late_commits is not None:
+        _task_late_commits.add(1)
 
 
 _org_delete_waiting: Any = None

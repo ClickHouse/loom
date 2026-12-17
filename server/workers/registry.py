@@ -1451,6 +1451,11 @@ NOT_PICKS: dict[str, str] = {
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
     "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
+    "server.tasks.store.pg_tasks._DELETE_ENDED": "deletes tasks ended past their retention",
+    "server.tasks.store.pg_tasks._PULL": "claims an inbox's tasks for a request's pull",
+    "server.tasks.store.pg_tasks._RESUME": (
+        "the resume sweep's batch, which leaves out the refused orgs; no worker sends it yet"
+    ),
 }
 
 _MEMORY_RETENTION = ("server.memory.workers.pg_retention_sweep",)
@@ -1548,4 +1553,9 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "once skips the drops, and a later one finds each partition gone"
     ),
     "server.core.scan_slots.CLAIM_SQL": "no leader write: a search's scan slot",
+    "server.tasks.store.pg_tasks._PULL": "no leader write: a request's pull",
+    "server.tasks.store.pg_tasks._RESUME": "(b) each row's lock and its 'deferred' guard",
+    "server.tasks.store.pg_tasks._DELETE_ENDED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
 }

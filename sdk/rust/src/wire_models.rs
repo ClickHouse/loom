@@ -1380,6 +1380,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("erasure.export", true, false, &["org"], &[]),
     ("erasure.list", true, true, &["org"], &[]),
     ("erasure.speaker_preview", true, false, &["org"], &[]),
+    (
+        "erasure.suppressions_list",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "erasure.suppressions_remove",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("cost.summary", true, true, &["org"], &[]),
     ("cost.budget_status", true, true, &["org"], &[]),
     (
@@ -33703,6 +33717,185 @@ impl ErasureStatusInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<ErasureStatusOutput>, crate::CallFailure> {
         client.call("erasure.status", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuppressionIdentifierCounts {
+    pub emails: Integer,
+    pub slack_user_ids: Integer,
+    pub speaker_names: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuppressionEntryOut {
+    pub entry_id: String,
+    pub identifiers: SuppressionIdentifierCounts,
+    pub erasure_id: String,
+    pub reference: String,
+    pub created_at: String,
+    #[serde(default = "default_suppression_entry_out_requester")]
+    pub requester: String,
+    pub turns_dropped: Integer,
+    pub documents_dropped: Integer,
+    #[serde(default = "default_suppression_entry_out_last_dropped_at")]
+    pub last_dropped_at: Option<String>,
+    pub retitle_later: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ErasureSuppressionsListOutput {
+    pub entries: Vec<SuppressionEntryOut>,
+    #[serde(default = "default_erasure_suppressions_list_output_next_cursor")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ErasureSuppressionsListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub person_email: Option<String>,
+}
+impl Default for ErasureSuppressionsListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ErasureSuppressionsListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            limit: None,
+            cursor: None,
+            person_email: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub fn person_email(mut self, person_email: impl Into<String>) -> Self {
+        self.person_email = Some(person_email.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ErasureSuppressionsListOutput>, crate::CallFailure> {
+        client
+            .call("erasure.suppressions_list", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ErasureSuppressionsRemoveOutput {
+    pub removed: bool,
+    pub returns: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ErasureSuppressionsRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub entry_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub confirm: Option<String>,
+}
+impl ErasureSuppressionsRemoveInput {
+    pub fn new(entry_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            entry_id: entry_id.into(),
+            confirm: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn confirm(mut self, confirm: impl Into<String>) -> Self {
+        self.confirm = Some(confirm.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ErasureSuppressionsRemoveOutput>, crate::CallFailure> {
+        client
+            .call("erasure.suppressions_remove", &self, options)
+            .await
     }
 }
 
@@ -105521,6 +105714,15 @@ fn default_erasure_status_output_name_only_not_erased() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_deleted_documents_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_suppression_entry_out_requester() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suppression_entry_out_last_dropped_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_suppressions_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_extraction_policy_output_namespace() -> String {
