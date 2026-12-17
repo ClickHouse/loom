@@ -249,9 +249,10 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
     ]
     assert mover.overlong(("o", "n"), rows) == named
     then = (
-        "to keep the document, add it first at another address with a key that fits; then "
-        "change or remove a source that writes it there, and delete it under the ClickHouse "
-        "authority once no legal hold keeps it"
+        "to keep the document, add it first at another address with a key that fits, as "
+        "another user where its user id is named; then change or remove a source that "
+        "writes it there, and delete it under the ClickHouse authority once no legal hold "
+        "keeps it"
     )
     error = 'index row size 2720 exceeds btree version 4 maximum 2704 for index "k"'
     key = "a document's key is longer than a Postgres index entry holds"
