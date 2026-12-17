@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Iterable
 from typing import Any, Protocol
 
 from server.core.errors import caller_text
@@ -95,19 +96,29 @@ class SourceBase:
     def known(self) -> bool:
         return self.cfg is not None
 
-    def _has_optional(self, table: str) -> bool:
-        """Whether the source's last contract check found optional `table`.
-        A mapping source names its tables, so it has it. An unchecked source
-        (the first read after a boot) is taken not to: an optional table is
-        optional, and assuming it would fail the whole read."""
-        if self.cfg is None:
-            return False
+    async def lacking(self, needs: Iterable[str], *, unknown_lacks: bool = False) -> list[str]:
+        """Which of `needs` (`table` or `table.column`) the source does not hold:
+        a table it does not provide, or a column it lacks or reads as a default.
+        Admission runs first, as before a read, so an unchecked source is
+        checked before the verdict; with no report cached nothing is lacking. A
+        table the check was refused is lacking; one it left unknown is not, so
+        the read runs, unless `unknown_lacks` — for a part of a larger read,
+        which an absent table would fail as a whole. Raises `TrackerUnavailable`
+        as a read would."""
+        await self._admit()
+        assert self.cfg is not None
         rep = contract_reports.cached(self.cfg.credential)
         if rep is None:
-            return False
-        if rep.mode == "mapping":
-            return True
-        return table in rep.optional_present
+            return []
+        out: list[str] = []
+        for need in needs:
+            table, _, column = need.partition(".")
+            if table in rep.undescribed:
+                if unknown_lacks:
+                    out.append(need)
+            elif not rep.provides(table) or (column and not rep.has_column(table, column)):
+                out.append(need)
+        return out
 
     async def _admit(self) -> None:
         """Every read passes here first: kill switch, configuration, and the

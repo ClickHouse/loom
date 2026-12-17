@@ -98,7 +98,14 @@ from server.tasks.store import repo as task_repo
 from server.tasks.store import run_checks as checks_store
 from server.tasks.store import run_intents as intent_store
 from server.tasks.store import run_state as state_store
-from server.tasks.store.rows import OpenCountRow, RunCheckRow, RunLedgerRow, RunStateRow
+from server.tasks.store.rows import (
+    OpenCountRow,
+    RunCheckRow,
+    RunLedgerRow,
+    RunStateRow,
+    canonical_task_id,
+    is_uuid,
+)
 
 log = logging.getLogger(__name__)
 
@@ -556,7 +563,7 @@ async def record_close_links(
 async def task_inbox_of(org: str, task_id: str) -> str:
     """The inbox of the Loom task `task_id` names, when the caller may read it; '' for any
     other id, a task the caller may not read, and a failed read."""
-    if not task_repo.is_uuid(task_id):
+    if not is_uuid(task_id):
         return ""
     try:
         task = await task_repo.fetch_task(org, task_id)
@@ -592,7 +599,7 @@ async def run_waits(
     tasks = {
         (str(r["namespace"]), str(r["run_id"])): (
             str(r.get("task_inbox") or ""),
-            task_repo.canonical_task_id(r.get("task_id")),
+            canonical_task_id(r.get("task_id")),
         )
         for r in rows
     }
