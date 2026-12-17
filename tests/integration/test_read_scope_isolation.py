@@ -63,7 +63,8 @@ _OK = {200, 404}
 # text hash and type, a report's evidence references, a change list's earlier bound,
 # a schema check's declared columns, an amended period's two ends, a consolidation's
 # previewed clusters, a tune's selected drafts, a comparison's two versions, a plan's
-# repository, an import's batch id, a hook's events, an offer's id).
+# repository, an import's batch id, a hook's events, an offer's id, a legal hold's id,
+# a suppression entry's id).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -110,6 +111,11 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # answer is the gate's (the period is over, which only the handler checks).
     "valid_from": {datetime: "2020-01-01T00:00:00+00:00"},
     "valid_to": {datetime: "2020-01-02T00:00:00+00:00"},
+    # knowledge.legal_hold.get, update and release: a hold id in the shape the server
+    # issues, so its model accepts the body and the answer is the gate's.
+    "hold_id": {str: "H-1"},
+    # erasure.suppressions_remove: an entry id in the shape the server issues.
+    "entry_id": {str: "sx_" + "0" * 12},
     # memory.consolidate_apply: one cluster of two members in the shape a preview answers,
     # so its model accepts the body and the answer is the gate's.
     "clusters": {
@@ -341,7 +347,8 @@ def seed(control_plane_url: str) -> _Seed:
         nonce_u=f"NONCEU{uuid.uuid4().hex[:10]}",
         nonce_v=f"NONCEV{uuid.uuid4().hex[:10]}",
         entity=f"Zorblax{uuid.uuid4().hex[:6]}",
-        brief_key=f"brief-{uuid.uuid4().hex[:6]}",
+        # A workstream brief, so session.brief_close takes it as well as the other brief ops
+        brief_key=f"work/brief-{uuid.uuid4().hex[:6]}",
         conversation_id=f"conv-{uuid.uuid4().hex[:8]}",
     )
     writer = _mint(org, s.ns)

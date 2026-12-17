@@ -261,6 +261,7 @@ _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "code.repo.add": "adding a repository is closed to a token scoped to namespaces",
     "code.repo.remote_branches": "the read that prepares code.repo.add",
     "erasure.export": "names a scope, not a namespace, so the gate has none to check",
+    "erasure.speaker_preview": "names a list of namespaces, which its handler checks one by one",
 }
 # blacklist / erasure / grants: each is seeded with a canary and probed as
 # tenant B. The id-addressed ops (blacklist.remove / sweep, erasure.status)
