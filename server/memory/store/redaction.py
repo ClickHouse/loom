@@ -118,7 +118,8 @@ from server.memory.store.rows import IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
 
 # The tags a scrub keeps: every one but a set-aside note, free text a person wrote.
-_NOTE_DROPPED = f"tags = arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
+_WITHOUT_NOTE = f"arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
+_NOTE_DROPPED = f"tags = {_WITHOUT_NOTE}"
 # Each rewrite is spelled out per table, so the mutation inventory test sees it.
 _MEMORY_SCRUB = f"""ALTER TABLE loom.memory UPDATE
     value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
@@ -127,21 +128,24 @@ _VERSIONS_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
     value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
     entities = [], concepts = [], {_NOTE_DROPPED}"""
 # What those clear beside the value, for a version whose value stays (`scrub_beside_value`),
-# in two parts: its quotes (the evidence and a reviewer's rejection reason, which may quote
-# another text than the value) and the terms extracted with it. Each part is cleared when
-# its flag is set, on a row that still holds some of it; with the digest of each part,
-# which equal values need not share.
-_MEMORY_BESIDE_SCRUB = """ALTER TABLE loom.memory UPDATE
-    evidence = if({quotes:Bool}, '', evidence),
-    rejection_reason = if({quotes:Bool}, '', rejection_reason),
-    entities = if({terms:Bool}, [], entities), concepts = if({terms:Bool}, [], concepts)"""
-_VERSIONS_BESIDE_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
-    evidence = if({quotes:Bool}, '', evidence),
-    rejection_reason = if({quotes:Bool}, '', rejection_reason),
-    entities = if({terms:Bool}, [], entities), concepts = if({terms:Bool}, [], concepts)"""
-HOLDS_QUOTES = "(evidence != '' OR rejection_reason != '')"
+# in two parts: its quotes (the evidence, a reviewer's rejection reason and a set-aside
+# note, which may quote another text than the value) and the terms extracted with it. Each
+# part is cleared when its flag is set, on a row that still holds some of it; with the
+# digest of each part, which equal values need not share.
+_MEMORY_BESIDE_SCRUB = f"""ALTER TABLE loom.memory UPDATE
+    evidence = if({{quotes:Bool}}, '', evidence),
+    rejection_reason = if({{quotes:Bool}}, '', rejection_reason),
+    tags = if({{quotes:Bool}}, {_WITHOUT_NOTE}, tags),
+    entities = if({{terms:Bool}}, [], entities), concepts = if({{terms:Bool}}, [], concepts)"""
+_VERSIONS_BESIDE_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
+    evidence = if({{quotes:Bool}}, '', evidence),
+    rejection_reason = if({{quotes:Bool}}, '', rejection_reason),
+    tags = if({{quotes:Bool}}, {_WITHOUT_NOTE}, tags),
+    entities = if({{terms:Bool}}, [], entities), concepts = if({{terms:Bool}}, [], concepts)"""
+_NOTES = f"arrayFilter(t -> startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
+HOLDS_QUOTES = f"(evidence != '' OR rejection_reason != '' OR notEmpty({_NOTES}))"
 HOLDS_TERMS = "(notEmpty(entities) OR notEmpty(concepts))"
-QUOTES_DIGEST = "lower(hex(SHA256(toJSONString((evidence, rejection_reason)))))"
+QUOTES_DIGEST = f"lower(hex(SHA256(toJSONString((evidence, rejection_reason, {_NOTES})))))"
 TERMS_DIGEST = "lower(hex(SHA256(toJSONString((entities, concepts)))))"
 # The derived rows that do not serve the live head are deleted, not rewritten:
 # an UPDATE of memory_embeddings leaves patch parts that switch the fact leg's
@@ -328,14 +332,15 @@ async def scrub_beside_value(
     ch: _CHClient | None = None,
 ) -> int:
     """Clear on the named (memory_id, version) of `key` what a redaction clears beside the
-    value, which stays: with `quotes` its evidence and rejection reason, which may quote
-    another text than the value, and with `terms` the entities and concepts extracted with
-    it. `loom restore-carry apply`, which refuses under the Postgres authority, runs it on
-    a restored copy whose head is a version the store redacted while its own head serves
-    the same value, which a redaction leaves. The key's live search rows copy the head's
-    terms: with `terms` they are re-emitted without them first. loom.memory, whose head
-    tells a run again whether it still holds what is cleared, is rewritten last. Returns
-    the version rows rewritten; a second run finds none."""
+    value, which stays: with `quotes` its evidence, rejection reason and set-aside note,
+    which may quote another text than the value, and with `terms` the entities and
+    concepts extracted with it. `loom restore-carry apply`, which refuses under the
+    Postgres authority, runs it on a restored copy whose head is a version the store
+    redacted while its own head serves the same value, which a redaction leaves. The key's
+    live search rows copy the head's terms: with `terms` they are re-emitted without them
+    first. loom.memory, whose head tells a run again whether it still holds what is
+    cleared, is rewritten last. Returns the version rows rewritten; a second run finds
+    none."""
     from server.memory.store.embeddings import reemit_embedding_rows_for_key
 
     ch = ch or _default_client()

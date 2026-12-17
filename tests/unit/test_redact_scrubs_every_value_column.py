@@ -131,9 +131,9 @@ async def test_the_beside_value_scrub_clears_the_rest_of_what_the_scrub_clears(
     monkeypatch: pytest.MonkeyPatch, quotes: bool, terms: bool
 ) -> None:
     """`scrub_beside_value`, for a restored head whose value the store's head serves: the
-    text columns the scrub clears but the value's two, its quotes or its terms as asked,
-    on the named version of the key alone, in both version tables, once a count finds it
-    holds some of them. The key's search rows, which copy the head's terms, are
+    text columns the scrub clears but the value's two, and the set-aside note it drops,
+    its quotes or its terms as asked, on the named version of the key alone, in both
+    version tables, once a count finds it holds some of them. The key's search rows, which copy the head's terms, are
     re-emitted without them first when the terms go, and loom.memory, whose head tells a
     run again it is not done, is rewritten last."""
     reemits = _recorded_reemits(monkeypatch)
@@ -146,7 +146,7 @@ async def test_the_beside_value_scrub_clears_the_rest_of_what_the_scrub_clears(
     for sql, params in ch.statements:
         name = _table(sql).removeprefix("loom.")
         assigned = _assignments(sql)
-        assert set(assigned) == _stored_text_columns(name) - {"value", "value_json"}
+        assert set(assigned) == _stored_text_columns(name) - {"value", "value_json"} | {"tags"}
         for col, expr in assigned.items():
             flag = "{terms:Bool}" if col in ("entities", "concepts") else "{quotes:Bool}"
             assert expr.startswith(f"if({flag}, ") and expr.endswith(f", {col})"), expr
@@ -196,15 +196,15 @@ async def test_the_beside_value_scrub_keeps_the_value_and_clears_what_it_is_aske
         return (
             f"INSERT INTO loom.{table} (org, namespace, agent, user_id, session_id, "
             "memory_key, memory_type, value, memory_id, content_sha256, version, evidence, "
-            "rejection_reason, entities, concepts) VALUES "
+            "rejection_reason, entities, concepts, tags) VALUES "
             f"('{org}', '{namespace}', '{agent}', '{user_id}', '{session_id}', '{key}', "
             f"'semantic', '\"approved\"', '{_MID}', '{_TEXT_SHA}', {version}, '{evidence}', "
-            f"'{_REASON}', ['078-05-1120'], ['ssn'])"
+            f"'{_REASON}', ['078-05-1120'], ['ssn'], {_TAGS!r})"
         )
 
     async def stored(ch: Any, table: str) -> dict[int, Any]:
         got = await ch.query_all(
-            "SELECT version, value, evidence, rejection_reason, entities, concepts "
+            "SELECT version, value, evidence, rejection_reason, entities, concepts, tags "
             f"FROM loom.{table} ORDER BY version"
         )
         return {int(r["version"]): r for r in got}
@@ -234,9 +234,11 @@ async def test_the_beside_value_scrub_keeps_the_value_and_clears_what_it_is_aske
             "evidence": "",
             "rejection_reason": "",
             **kept,
+            "tags": _KEPT,
         }, table
         if table == "memory_versions":
             assert (held[1]["evidence"], held[1]["rejection_reason"]) == ("an older quote", _REASON)
+            assert held[1]["tags"] == _TAGS
     terms = {"quotes": False, "terms": True}
     assert await redaction.scrub_beside_value(_KEY, _MID, 2, **terms, ch=ch) == 2
     assert await redaction.scrub_beside_value(_KEY, _MID, 2, **terms, ch=ch) == 0

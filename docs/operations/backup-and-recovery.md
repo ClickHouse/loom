@@ -974,7 +974,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
   of the value the head of a redacted version's key, or the live head a move of that key
   leads to, serves when the version's row or the head has no hash, and of the evidence,
-  rejection reason and extracted terms that head
+  rejection reason, set-aside note and extracted terms that head
   holds when it may serve the version's value, which give away a short or guessable value
   to anyone who hashes the candidates, and in clear the keys, the ids of the typed
   records the store holds of such a key, user ids, erasure scopes and the reference
@@ -1069,8 +1069,8 @@ audit row), scrubs again a version the copy holds
 unredacted, or holds scrubbed by a redaction that may not have reached its derived rows
 and no apply has ended since, in place when it is the copy's head (the write that
 replaced it was lost with the restore) unless the store's head still serves its text,
-which a redaction leaves: that head keeps its value, and loses its evidence and
-rejection reason, and its extracted terms, each where the store's head holds others,
+which a redaction leaves: that head keeps its value, and loses its evidence, rejection
+reason and set-aside note, and its extracted terms, each where the store's head holds others,
 since equal values need not share them, and the typed records of the version (a
 decision's, requirement's, hypothesis's or experiment's) the store holds none of, since
 equal text need not name the same maker. The cached answers and precedents of its key
