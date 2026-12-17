@@ -26,7 +26,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
-from server.core.naming import SENTINEL
+from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
 from server.embedding import get_embedder
 from server.identity.app.policy_gate import gate_row
@@ -419,14 +419,18 @@ async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
     return MemoryGetOutput(found=False, next=why)
 
 
-def _nothing_deleted(user_id: str, held: str = "") -> MemoryDeleteOutput:
+def _nothing_deleted(
+    user_id: str, held: str = "", session: str | None = None
+) -> MemoryDeleteOutput:
     """memory.delete's answer when it deleted nothing: no row of the key for `user_id`, or,
-    for a call that named no user, the user_id `held` the key is live under."""
+    for a call that named no user, the user_id `held` the key is live under. `session`: the
+    one session a delete under the `*` agent read, when it named one."""
     whose = "without a user_id" if user_id == SENTINEL else f"for user_id {user_id!r}"
+    where = f"in session_id {session!r}" if session else "or session"
     why = (
         _held_elsewhere(held)
         if held
-        else f"No live row of this key {whose}, under any agent or session "
+        else f"No live row of this key {whose}, under any agent {where} "
         "(deleted already, or never written)."
     )
     return MemoryDeleteOutput(
@@ -977,7 +981,8 @@ async def handle_memory_delete(
             if expected_version is not None
             else await _held_by_another_user(identity, input.memory_key)
         )
-        return _nothing_deleted(input.user_id, held)
+        session = named(input.session_id, wildcard=True) if identity.agent == "*" else None
+        return _nothing_deleted(input.user_id, held, session)
     if expected_version is not None:
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")

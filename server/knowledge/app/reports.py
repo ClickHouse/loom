@@ -180,7 +180,8 @@ async def _target_now(
             ),
             exact=exact,
         )
-        # Agent "*" reads the key across users: a report keeps its user, as `same_user` does.
+        # Agent "*" with no user reads the key across users: a report keeps its user, as
+        # `same_user` does.
         if found is None or found.user_id != row["user_id"]:
             return None
         return _Target(

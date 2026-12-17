@@ -10,7 +10,6 @@ from datetime import datetime
 from typing import Any
 
 from server.core import pg
-from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app import thread_heads
@@ -80,7 +79,7 @@ def evidence_scope(support_type: str, char_start: int, char_end: int, n_links: i
 
 
 async def _belief_links(
-    ch: Any, input: MemoryEvidenceInput, memory_id: str, scope: ReadFilters
+    ch: Any, input: MemoryEvidenceInput, memory_id: str
 ) -> list[dict[str, Any]]:
     """The belief-source links of the row the read resolved. Versioned, not FINAL: one
     row per link, latest wins. Keyed on the key, which another user's row can share, so
@@ -121,20 +120,18 @@ async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str) -> N
 async def _key_head(
     ch: Any, input: MemoryEvidenceInput, scope: ReadFilters
 ) -> dict[str, Any] | None:
-    """The live row of the key under a wildcard identity, as memory.list accepts, with the
-    axes `get_by_key` keeps: under the `*` agent a named user or session, under a concrete
-    agent every axis but a `*` one, '-' matched as written. Extracted memories carry the
-    extraction's session_id, which a caller auditing a namespace does not know. Still
-    inside the read scope."""
+    """The live row of the key under a concrete agent with a `*` user or session, as
+    memory.list accepts: every axis but a `*` one, '-' matched as written. Extracted
+    memories carry the extraction's session_id, which a caller auditing a namespace does
+    not know. Still inside the read scope."""
     params: dict[str, Any] = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     axes = ""
-    wildcard = input.agent == "*"
     for column, value in (
         ("agent", input.agent),
         ("user_id", input.user_id),
         ("session_id", input.session_id),
     ):
-        if named(value, wildcard=True) if wildcard else value != "*":
+        if value != "*":
             axes += f" AND {column} = {{{column}:String}}"
             params[column] = value
     hit = await ch.query_all(
@@ -182,14 +179,15 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     trust_row: Any = row
     value: Any = row.value if row is not None else None
     sensitivity = row.sensitivity if row is not None else ""
-    if row is None and (input.agent == "*" or input.session_id == "*" or input.user_id == "*"):
+    # Under the `*` agent, get_by_key already read the key with these axes.
+    if row is None and input.agent != "*" and "*" in (input.session_id, input.user_id):
         hit = await _key_head(ch, input, scope)
         if hit is not None:
             memory_id, value, trust_row = hit["memory_id"], hit.get("value"), hit
             sensitivity = str(hit.get("sensitivity") or "")
     if row is None and not memory_id:
         return MemoryEvidenceOutput(found=False)
-    links = await _belief_links(ch, input, memory_id, scope)
+    links = await _belief_links(ch, input, memory_id)
     n_links = len(links)
     counts = {"cited": 0, "lexical": 0, "window": 0, "derived": 0}
     scoped: list[tuple[dict[str, Any], str]] = []
@@ -333,17 +331,9 @@ async def handle_memory_provenance(
     source = classify_trace(source_trace)
     thread_id = source.refs[0] if source.kind == "conversation" and source.refs else ""
 
-    # The thread check and the two key reads are independent: read side by side.
+    # The thread check and the edge read are independent: read side by side.
     ch2 = _get_client()
-    emb_params: dict[str, Any] = {
-        "o": input.org,
-        "n": input.namespace,
-        "a": row.agent,
-        "u": row.user_id,
-        "s": row.session_id,
-        "k": input.memory_key,
-    }
-    (thread_exists, thread_title), edge_rows, emb = await asyncio.gather(
+    (thread_exists, thread_title), edge_rows = await asyncio.gather(
         _live_thread(input, thread_id, scope),
         # Authored derivation edges (memory.link → loom.operator_edges), both ways.
         ch2.query_all(
@@ -354,17 +344,6 @@ async def handle_memory_provenance(
             "AND tombstoned_at IS NULL "
             "ORDER BY created_at DESC LIMIT 50",
             {"o": input.org, "n": input.namespace, "k": input.memory_key},
-        ),
-        # source_resource_id lives on the embedding row (bloom-indexed), not on
-        # loom.memory: the latest non-empty one of the row read, inside the read scope.
-        ch2.query_one(
-            "SELECT source_resource_id FROM loom.memory_embeddings FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} AND agent = {a:String} "
-            "AND user_id = {u:String} AND session_id = {s:String} "
-            "AND memory_key = {k:String} AND source_resource_id != '' "
-            "AND tombstoned_at IS NULL" + scope_and(scope, emb_params) + " "
-            "ORDER BY version DESC LIMIT 1",
-            emb_params,
         ),
     )
     links = [
@@ -388,11 +367,9 @@ async def handle_memory_provenance(
         for r in edge_rows
     ]
 
-    source_resource_id = (emb or {}).get("source_resource_id", "") or ""
-
     return MemoryProvenanceOutput(
         found=True,
-        source_resource_id=source_resource_id,
+        source_resource_id=row.source_resource_id,
         links=links,
         source_trace=source_trace,
         source_kind=source.kind,

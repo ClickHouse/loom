@@ -33,6 +33,7 @@ class MemoryMoveInput(_Identity):
     redirect answers 409 `ALREADY_REDIRECTED`. A requirement, hypothesis, experiment or
     decision source that holds a kind status or set-aside tag answers 503 `OVERLOADED`
     (`retry_after_s` 30, nothing written) while a replica runs a build that drops them.
+    An `agent` of `*` answers 422: name the agent the source row was written under.
 
     The source's `depends_on` and `derived_from` edges, and an experiment's `supports`,
     `validates`, `refutes` and `tests` edges, are copied to `to_key` with their write times

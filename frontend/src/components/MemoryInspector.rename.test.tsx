@@ -157,6 +157,7 @@ describe("MemoryInspector rename with redirect", () => {
 
   it("previews with dry_run first, then moves for real, toasts and re-reads the row", async () => {
     seed("writer");
+    vi.mocked(getMemory).mockResolvedValue({ ...LIVE, user_id: "ada", session_id: "s-7" });
     const onChanged = vi.fn();
     await open(onChanged);
 
@@ -176,8 +177,14 @@ describe("MemoryInspector rename with redirect", () => {
     await userEvent.click(within(form).getByRole("button", { name: "Preview" }));
 
     await waitFor(() => expect(moveMemory).toHaveBeenCalledTimes(1));
-    // The row's own writer, not the identity the inspector was opened under (`*` from a list).
-    expect(vi.mocked(moveMemory).mock.calls[0][0]).toMatchObject({ agent: "claude-desktop" });
+    // The row's own identity, not the inspector's (loom-ui here; `*` when opened from a list).
+    expect(vi.mocked(moveMemory).mock.calls[0][0]).toEqual({
+      org: "dev",
+      namespace: "team-alerts",
+      agent: "claude-desktop",
+      user_id: "ada",
+      session_id: "s-7",
+    });
     expect(vi.mocked(moveMemory).mock.calls[0].slice(1)).toEqual([
       "coffee_pref",
       "prefs/coffee",

@@ -59,6 +59,7 @@ def table() -> MemoryStore:
                     "memory_key": "k",
                     "memory_type": "semantic",
                     "value": f"{user}'s note",
+                    "source_resource_id": f"res-{user}",
                     "version": version,
                     "requires_review": 0,
                 }
@@ -252,26 +253,21 @@ async def test_a_get_or_delete_under_another_agent_and_session_reaches_the_users
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("user_id", "session_id", "holder"),
-    [
-        ("carol", "-", None),
-        ("alice", "-", "alice"),
-        ("-", "s1", "alice"),
-        ("-", "-", "bob"),
-        ("*", "*", "bob"),
-    ],
-)
-async def test_the_evidence_fallback_under_any_agent_keeps_a_named_user_and_session(
-    table: MemoryStore, user_id: str, session_id: str, holder: str | None
+@pytest.mark.parametrize(("user_id", "holder"), [("alice", ("a", "alice")), ("-", None)])
+async def test_the_evidence_fallback_under_one_agent_reads_no_other_agents_row(
+    table: MemoryStore, user_id: str, holder: tuple[str, str] | None
 ) -> None:
-    """memory.evidence reads the key's head by key when its read under a wildcard misses:
-    a user who holds no row of the key is answered no other user's."""
+    """memory.evidence under a concrete agent and session `*` reads the key's head under
+    that agent and user, `-` as written: agent b's newer rows, one alice's and one with no
+    user, are never served."""
+    for version, (user, session) in enumerate([("alice", "s3"), ("-", "s4")], start=3):
+        row = {**table.head(memory_key="k", user_id="bob"), "user_id": user}
+        table.insert("memory", [{**row, "session_id": session, "version": version}])
     asked = MemoryEvidenceInput(
-        org="o", namespace="A", agent="*", user_id=user_id, session_id=session_id, memory_key="k"
+        org="o", namespace="A", agent="a", user_id=user_id, session_id="*", memory_key="k"
     )
     hit = await evidence_reads._key_head(_CH(table), asked, WHOLE_NAMESPACE)
-    assert (hit["user_id"] if hit is not None else None) == holder
+    assert ((hit["agent"], hit["user_id"]) if hit is not None else None) == holder
 
 
 class _Versions:
@@ -340,27 +336,12 @@ async def test_an_evidence_read_under_any_agent_lists_the_named_users_links(
 async def test_provenance_reads_the_source_resource_of_the_row_it_resolved(
     monkeypatch: pytest.MonkeyPatch, table: MemoryStore
 ) -> None:
-    """The source resource lives on the embedding rows, keyed on the identity: a token
-    kept to alice reads her row's, not bob's newer one."""
-    embeddings = [
-        {"agent": "a", "user_id": "alice", "session_id": "s1", "id": "res-alice", "version": 1},
-        {"agent": "b", "user_id": "bob", "session_id": "s2", "id": "res-bob", "version": 2},
-    ]
+    """The source resource is the resolved row's own: a token kept to alice reads hers,
+    not bob's newer one, with no read of the key beside it."""
 
-    class _Embeddings:
+    class _Edges:
         async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
             return []  # no authored edges
-
-        async def query_one(self, sql: str, params: dict[str, Any], **_: Any) -> Any:
-            assert "memory_embeddings" in sql
-            binds = set(re.findall(r"(\w+) = \{(\w+):String\}", sql)) - {
-                ("org", "o"),
-                ("namespace", "n"),
-                ("memory_key", "k"),
-            }
-            hits = [e for e in embeddings if all(e[c] == params[p] for c, p in binds)]
-            newest = max(hits, key=lambda e: e["version"], default=None)
-            return None if newest is None else {"source_resource_id": newest["id"]}
 
     async def _get(identity: Identity, memory_key: str, **kw: Any) -> MemoryRow | None:
         return await table.get_by_key(identity, memory_key, scope=kw["scope"])
@@ -368,7 +349,7 @@ async def test_provenance_reads_the_source_resource_of_the_row_it_resolved(
     alice_only = ReadFilters(scope="own_user", user_id="alice", session_id=None)
     monkeypatch.setattr(evidence_reads, "request_scope", lambda: alice_only)
     monkeypatch.setattr(memory_repo, "get_by_key", _get)
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _Embeddings())
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Edges())
     out = await evidence_reads.handle_memory_provenance(
         MemoryProvenanceInput(**_ALICE, memory_key="k")
     )
@@ -411,3 +392,23 @@ async def test_a_restore_or_move_under_any_agent_is_refused(
     """Both write under the row they read, whoever wrote it: each names one agent."""
     with pytest.raises(ValidationError, match=re.escape(f"{op} needs a concrete agent, not '*'")):
         await call()
+
+
+@pytest.mark.asyncio
+async def test_a_delete_under_any_agent_in_a_named_session_names_that_session(
+    monkeypatch: pytest.MonkeyPatch, table: MemoryStore
+) -> None:
+    """Under the `*` agent a named session narrows the delete's read, and the answer says
+    which session held no row; alice's row in another session stays live."""
+    from server.memory.api.models_crud import MemoryDeleteInput
+    from tests.unit.memory_store import wire_memory_store
+
+    wire_memory_store(monkeypatch, table)
+    out = await handlers.handle_memory_delete(
+        MemoryDeleteInput(**_ALICE, session_id="s9", memory_key="k")
+    )
+    assert not out.found and out.next == (
+        "Nothing deleted. No live row of this key for user_id 'alice', under any agent in "
+        "session_id 's9' (deleted already, or never written)."
+    )
+    assert table.head(memory_key="k", user_id="alice")["tombstoned_at"] is None
