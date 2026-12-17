@@ -1450,8 +1450,9 @@ rules, or after a build tool appears on the host, rebuilds every root: it clears
 `scip_commit_jvm`, with the detail `note inputs changed`, and runs as a full run, which
 downloads the entry's dependencies again. The cleared `scip_commit_jvm` row keeps the
 time of the pass that wrote the note, and a cleared watermark is no run, so every Java,
-Kotlin and Scala file reads as stale until the full pass moves it. A failed pass leaves the `scip_commit_jvm_note` row as it was, so a failed pass
-after the note (a broken root, a git error) does not stop that rebuild; while the build
+Kotlin and Scala file reads as stale until the full pass moves it. A failed pass leaves
+the `scip_commit_jvm_note` row as it was, so a failed pass after the note (a broken root,
+a git error) does not stop that rebuild; while the build
 stays broken, each pass runs in full. A set `scip_commit_jvm` gets the same full pass,
 whatever the entry's roots, when the `scip_commit_jvm_note` row does not read: it is
 missing, empty or unreadable, it names another commit than `scip_commit_jvm`, or it says
@@ -2687,9 +2688,10 @@ version, and a later pass moves it. The Python and C++ workers, and `code_scip_a
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
 mark (below), so on those tiers a file the fast tier writes while a build runs can read
 current against that build when its row was indexed at a commit the build contains. One
-written after that stamp reads stale by its age until a later Python or C++ pass that
-finds the tier current moves the stamp forward, as above, also on a branch that does not
-move again. A JVM
+written after that stamp reads stale by its age until a later native pass of the tier
+that finds it current moves the stamp forward, as above, also on a branch that does not
+move again; on an entry no native worker of the tier runs, until the tier's next move. A
+JVM
 batch is stamped when the fast tier reached the commit it built (its delta's
 `indexed_at`), and its `.java` and `.scala` rows read current when written before that
 second or indexed at that commit: it reads and marks no row, and takes no fence.

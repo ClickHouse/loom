@@ -238,13 +238,15 @@ def hubs_at(checkout: Path, commit: str, paths: Iterable[str]) -> set[str]:
         return set()
     tree = _tree_at(checkout, commit, wanted)
     links = {name: oid for name, oid in tree.links.items() if name in wanted}
-    texts = _blobs_at(checkout, [*tree.configs, *links.values()])
+    sizes = _sizes_at(checkout, list(tree.asked))
+    configs = {o: names for o, names in tree.asked.items() if sizes[o] <= _BASE_CONFIG_LIMIT}
+    texts = _blobs_at(checkout, [*configs, *links.values()])
     held = {
         name
         for name, oid in links.items()
         if name.endswith(".json") or not _leads_to_a_file(name, texts[oid], tree)
     }
-    for oid, names in tree.configs.items():
+    for oid, names in configs.items():
         try:
             config = load_tsconfig(Path(names[0]), texts[oid])
         except ValueError:  # not JSON, or not an object: no config TypeScript loads
@@ -257,33 +259,51 @@ def hubs_at(checkout: Path, commit: str, paths: Iterable[str]) -> set[str]:
 class _Tree(NamedTuple):
     """A commit's tree as `hubs_at` reads it."""
 
-    files: frozenset[str]  # every regular file
+    files: frozenset[str]  # every regular file, read only when an asked name is a link
     links: dict[str, bytes]  # every link, by name: its blob, the name it holds
-    configs: dict[bytes, list[str]]  # a blob within the read limit -> the asked names of it
+    asked: dict[bytes, list[str]]  # the blob of an asked regular file -> its asked names
 
 
 def _tree_at(checkout: Path, commit: str, asked: set[str]) -> _Tree:
-    """`commit`'s files and links (`git ls-tree`), and the blobs of the `asked` files a
-    config could be read from. A name that is not UTF-8 is left out: no window lists it
+    """`commit`'s links and the blobs of its `asked` regular files (`git ls-tree`), and its
+    regular files when an asked name is a link, the one case that reads them
+    (`_leads_to_a_file`). A name that is not UTF-8 is left out: no window lists it
     (`_read_lines`)."""
-    listed = _git_out(checkout, "ls-tree", "-r", "-l", "-z", "--full-tree", commit)
-    files: set[str] = set()
+    listed = _git_out(checkout, "ls-tree", "-r", "-z", "--full-tree", commit)
     links: dict[str, bytes] = {}
-    configs: dict[bytes, list[str]] = {}
+    found: dict[bytes, list[str]] = {}
+    for mode, kind, oid, name in _entries(listed):
+        if mode == b"120000":
+            links[name] = oid
+        elif kind == b"blob" and name in asked:
+            found.setdefault(oid, []).append(name)
+    files: frozenset[str] = frozenset()
+    if asked & links.keys():
+        regular = (
+            n for mode, kind, _, n in _entries(listed) if kind == b"blob" and mode != b"120000"
+        )
+        files = frozenset(regular)
+    return _Tree(files, links, found)
+
+
+def _entries(listed: bytes) -> Iterator[tuple[bytes, bytes, bytes, str]]:
+    """(mode, type, object id, name) of each `git ls-tree -z` record whose name is UTF-8."""
     for record in filter(None, listed.split(b"\0")):
         meta, _, raw = record.partition(b"\t")
         try:
             name = raw.decode()
         except UnicodeDecodeError:
             continue
-        mode, kind, oid, size = meta.split()
-        if mode == b"120000":
-            links[name] = oid
-        elif kind == b"blob":
-            files.add(name)
-            if name in asked and int(size) <= _BASE_CONFIG_LIMIT:
-                configs.setdefault(oid, []).append(name)
-    return _Tree(frozenset(files), links, configs)
+        mode, kind, oid = meta.split()
+        yield mode, kind, oid, name
+
+
+def _sizes_at(checkout: Path, oids: list[bytes]) -> dict[bytes, int]:
+    """Each blob's size, through one `git cat-file --batch-check`, which reads no blob."""
+    if not oids:
+        return {}
+    out = _git_out(checkout, "cat-file", "--batch-check", stdin=b"".join(o + b"\n" for o in oids))
+    return {oid: int(line.split()[2]) for oid, line in zip(oids, out.splitlines(), strict=True)}
 
 
 def _blobs_at(checkout: Path, oids: list[bytes]) -> dict[bytes, bytes]:
@@ -395,8 +415,7 @@ def _expand_references(
             continue
         if rel_proj in (".", ""):
             continue
-        if rel_proj not in out:
-            out.append(rel_proj)
+        out.append(rel_proj)  # once per member: `discover_umbrella_projects`
     return out
 
 

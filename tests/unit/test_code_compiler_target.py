@@ -252,15 +252,16 @@ def test_the_stamp_is_the_margin_before_this_second(monkeypatch: pytest.MonkeyPa
 async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
     monkeypatch: pytest.MonkeyPatch, worker: str, result: str, fence_first: bool, held: bool
 ) -> None:
-    """A file row the fast tier writes while the build runs is newer than the watermark,
-    so it reads stale against the build instead of current with its edges; a pass that
-    finds the tier current re-stamps it (`restamp_current`). Between the stamp and the
-    target it takes and gives up the file-rows fence, so every row stamped before the
-    stamp is there for those reads; a held fence holds the pass before it reads
-    anything (`FileRowsHeld`). The Python and C++ passes stamp a build's watermark when
-    they move it (`move_watermark`), and a row the fast tier writes from the build's
+    """A file row the fast tier writes while a TypeScript or Go build runs is newer than
+    the watermark, so it reads stale against the build instead of current with its edges;
+    a pass that finds the tier current re-stamps it (`restamp_current`). Between the stamp
+    and the target such a pass takes and gives up the file-rows fence, so every row
+    stamped before the stamp is there for those reads; a held fence holds it before it
+    reads anything (`FileRowsHeld`). The Python and C++ passes stamp a build's watermark
+    when they move it (`move_watermark`), and a row the fast tier writes from the build's
     commit after that stamp reads stale too: a pass that finds the tier current takes the
-    stamp before it reads its target and the fence after, before the restamp reads."""
+    stamp before it reads its target, and the fence after it read the target and the
+    watermark, before the restamp reads; a held fence holds it there."""
     import importlib
 
     from server.code.store.index import base as store_base
