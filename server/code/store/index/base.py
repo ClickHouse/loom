@@ -121,6 +121,24 @@ class CodeRepoBase:
         )
         return str(row["state_value"] or "") if row else None
 
+    async def get_state_row(self, org: str, ns: str, key: str) -> tuple[str, int]:
+        """The `key` row's value AND its version, `("", 0)` when the namespace has no
+        such row. A conditional write pins on this version when the caller must tell a
+        row it read from a row that was rewritten with the same value since: a resumed
+        build from the same base legitimately carries identical values, and a value
+        match alone would clear what it just wrote."""
+        row = await self._ch.query_one(
+            """
+            SELECT state_value, version FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key = {key:String}
+            """,
+            {"org": org, "ns": ns, "key": key},
+        )
+        if not row:
+            return ("", 0)
+        return (str(row["state_value"] or ""), int(row["version"]))
+
     async def state_generation(self, org: str, ns: str) -> int:
         """The sum of the versions of the namespace's live state rows, one per key, 0
         when it has none. Each `set_state` writes past its key's newest row
@@ -456,7 +474,14 @@ class CodeRepoBase:
                 )
 
     async def set_state_if(
-        self, org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        expect: str,
+        value: str,
+        detail: str = "",
+        expect_version: int | None = None,
     ) -> bool:
         """Write the `key` row only while it still reads `expect`, at a version past its
         newest row; True when this write's row landed. The filter is the INSERT's own
@@ -465,9 +490,12 @@ class CodeRepoBase:
         overwritten, and the publication's watermark write is a compare-and-set like the
         clears, not a read followed by a separate write. A missing row reads as the empty
         value: writing over a cleared or never-written watermark expects the empty
-        string. The read-back only reports whether the row landed (its own version, its
-        own detail: a lagging same-value row of another detail is not read as ours); the
-        write's own filter never reads."""
+        string. With `expect_version` (from `get_state_row`) the filter also pins the
+        row's version: a row rewritten with the same value since the read no longer
+        matches, so a same-value write by a resumed pass cannot clear what another pass
+        legitimately wrote. The read-back only reports whether the row landed (its own
+        version, its own detail: a lagging same-value row of another detail is not read
+        as ours); the write's own filter never reads."""
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
@@ -479,7 +507,13 @@ class CodeRepoBase:
                 f"SELECT {{org:String}}, {{ns:String}}, {{key:String}}, {{value:String}}, "
                 f"{{detail:String}}, now64(9), {{v:UInt64}} "
                 f"WHERE ifNull((SELECT state_value FROM loom.code_index_state FINAL "
-                f"WHERE {key_where} LIMIT 1), '') = {{expect:String}}",
+                f"WHERE {key_where} LIMIT 1), '') = {{expect:String}}"
+                + (
+                    f" AND ifNull((SELECT version FROM loom.code_index_state FINAL "
+                    f"WHERE {key_where} LIMIT 1), 0) = {{expect_version:UInt64}}"
+                    if expect_version is not None
+                    else ""
+                ),
                 params={
                     "org": org,
                     "ns": ns,
@@ -488,6 +522,7 @@ class CodeRepoBase:
                     "detail": detail,
                     "v": version,
                     "expect": expect,
+                    **({"expect_version": expect_version} if expect_version is not None else {}),
                 },
             )
             row = await self._ch.query_one(

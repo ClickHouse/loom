@@ -69,9 +69,18 @@ class _Repo:
         row = self.state.get(ns, {}).get(key) or {}
         return str(row.get("value") or "")
 
+    async def get_state_row(self, org: str, ns: str, key: str) -> tuple[str, int]:
+        row = self.state.get(ns, {}).get(key) or {}
+        return (str(row.get("value") or ""), int(row.get("version") or 0))
+
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         self.written.append((ns, key, value, detail))
-        self.state.setdefault(ns, {})[key] = {"value": value, "detail": detail}
+        prior = self.state.setdefault(ns, {})
+        version = 1 + max(
+            (int(r.get("version") or 0) for r in prior.values() if isinstance(r, dict)),
+            default=0,
+        )
+        prior[key] = {"value": value, "detail": detail, "version": version}
 
     async def rewrite_state(self, *args: Any, **kwargs: Any) -> None:
         await self.set_state(*args, **kwargs)
@@ -85,11 +94,21 @@ class _Repo:
         await self.set_state_if(org, ns, key, expect, "")
 
     async def set_state_if(
-        self, org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        expect: str,
+        value: str,
+        detail: str = "",
+        expect_version: int | None = None,
     ) -> bool:
-        """The conditional write: the row moves only while it still reads `expect`."""
+        """The conditional write: the row moves only while it still reads `expect`
+        (and, when pinned, still carries the version the caller read)."""
         row = self.state.get(ns, {}).get(key) or {}
         if str(row.get("value") or "") != expect:
+            return False
+        if expect_version is not None and int(row.get("version") or 0) != expect_version:
             return False
         await self.set_state(org, ns, key, value, detail)
         return True
@@ -691,11 +710,11 @@ async def test_a_give_up_drop_clears_no_rows_of_a_new_build() -> None:
         original = repo.set_state_if
 
         async def dropping_write(
-            org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+            org: str, ns: str, key: str, expect: str, value: str, detail: str = "", **kw: Any
         ) -> bool:
             if key == "dependents_pending":
                 await second_pass()  # the new row lands while this clear is in flight
-            return await original(org, ns, key, expect, value, detail)
+            return await original(org, ns, key, expect, value, detail, **kw)
 
         repo.set_state_if = dropping_write  # type: ignore[method-assign]
     else:  # the unowned write: the pause lands inside the drop's first row write
@@ -740,13 +759,13 @@ async def test_a_give_up_marker_clear_survives_a_note_that_only_moves_the_revisi
     original = repo.set_state_if
 
     async def noting_write(
-        org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+        org: str, ns: str, key: str, expect: str, value: str, detail: str = "", **kw: Any
     ) -> bool:
         if key == "dependents_pending" and not state["moved"]:
             state["moved"] = True
             # a second pass notes a verdict: same epoch, still giving_up, newer revision
             await seed_state.note(_ORG, "code-feat", payload_empty={"a.rb": True})
-        return await original(org, ns, key, expect, value, detail)
+        return await original(org, ns, key, expect, value, detail, **kw)
 
     repo.set_state_if = noting_write  # type: ignore[method-assign]
     await seed._give_up(repo, _cfg(), "a full build is under way", expect=(seed.HEAL,))
@@ -784,21 +803,154 @@ async def test_a_give_up_drop_rechecks_ownership_after_reading_a_row() -> None:
         await seed_state.note(_ORG, "code-feat", carried_from="code-main")
         await repo.set_state(_ORG, "code-feat", "dependents_pending", '["new.rb"]')
 
-    original = repo.get_state
+    original = repo.get_state_row
 
-    async def pausing_read(org: str, ns: str, key: str) -> str:
-        value = await original(org, ns, key)
+    async def pausing_read(org: str, ns: str, key: str) -> tuple[str, int]:
+        row = await original(org, ns, key)
         if key == "dependents_pending":
             await second_pass()  # the row is read; the reservation ends during the pause
-        return value
+        return row
 
-    repo.get_state = pausing_read  # type: ignore[method-assign]
+    repo.get_state_row = pausing_read  # type: ignore[method-assign]
     with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
         await seed._give_up(repo, _cfg(), "a full build is under way", expect=(seed.HEAL,))
     assert await repo.get_state(_ORG, "code-feat", "dependents_pending") == '["new.rb"]', (
         "the stale drop clears no row of the resumed build"
     )
     assert _doc().get("carried_from") == "code-main"
+
+
+async def test_a_same_value_row_survives_the_give_ups_drop() -> None:
+    """QA D6: the drop's compare-and-set pins the row's VERSION, not only its value. A
+    resumed build from the same base legitimately carries the same values; pause the
+    stale drop inside its CAS — the row the resumed build just wrote has a newer version
+    than the row this pass read, and a value match alone is not ownership."""
+    h1, h2 = "c" * 40, "e" * 40
+    _hold(seed.HEAL, base="code-main", carried_from="code-main")
+    repo = _Repo(
+        {
+            "code-feat": {
+                "git_head": {"value": h1, "detail": "seeded"},
+                "dependents_pending": {"value": '["a.rb"]'},
+            }
+        }
+    )
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+        await seed_state.advance(
+            _ORG, "code-feat", seed.HEAL, expect=("done",), head=h2, base="code-main"
+        )
+        await seed_state.note(_ORG, "code-feat", carried_from="code-main")
+        await repo.set_state(_ORG, "code-feat", "dependents_pending", '["a.rb"]')
+
+    original = repo.set_state_if
+
+    async def pausing_write(
+        org: str, ns: str, key: str, expect: str, value: str, detail: str = "", **kw: Any
+    ) -> bool:
+        if key == "dependents_pending":
+            await second_pass()  # the same value lands while this CAS is in flight
+        return await original(org, ns, key, expect, value, detail, **kw)
+
+    repo.set_state_if = pausing_write  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="lost the row it read"):
+        await seed._give_up(repo, _cfg(), "a full build is under way", expect=(seed.HEAL,))
+    assert await repo.get_state(_ORG, "code-feat", "dependents_pending") == '["a.rb"]', (
+        "a same-value row the resumed build carried stands"
+    )
+
+
+async def test_a_same_value_cursor_survives_the_give_ups_blank() -> None:
+    """QA D6, the cursor arm: a resumed build that re-enters at the same progress writes
+    the same cursor value; the give-up's blank must not match it by value alone."""
+    from server.code.app.index import bootstrap
+
+    h1, h2 = "c" * 40, "e" * 40
+    _hold(seed.HEAL, base="code-main")
+    repo = _Repo(
+        {
+            "code-feat": {
+                "git_head": {"value": h1, "detail": "seeded"},
+                bootstrap.CURSOR_KEY: {"value": "slice:3"},
+            }
+        }
+    )
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+        await seed_state.advance(
+            _ORG, "code-feat", seed.HEAL, expect=("done",), head=h2, base="code-main"
+        )
+        await repo.set_state(_ORG, "code-feat", bootstrap.CURSOR_KEY, "slice:3")
+
+    original = repo.set_state_if
+
+    async def pausing_write(
+        org: str, ns: str, key: str, expect: str, value: str, detail: str = "", **kw: Any
+    ) -> bool:
+        if key == bootstrap.CURSOR_KEY:
+            await second_pass()  # the same progress value lands while the blank waits
+        return await original(org, ns, key, expect, value, detail, **kw)
+
+    repo.set_state_if = pausing_write  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="lost the cursor it read"):
+        await seed._give_up(repo, _cfg(), "a full build is under way", expect=(seed.HEAL,))
+    assert await repo.get_state(_ORG, "code-feat", bootstrap.CURSOR_KEY) == "slice:3", (
+        "the resumed build's cursor stands at its own progress"
+    )
+
+
+async def test_a_finish_blanks_only_the_cursor_it_read() -> None:
+    """QA D7: the head CAS landing does not make the slice cursor the finish's to blank.
+    Pause inside the blank's CAS; a second pass rewinds (clearing the head), settles and
+    writes its own cursor; the resumed blank is refused — the new build's cursor stands."""
+    from server.code.app.index import bootstrap
+
+    h1, h2 = "c" * 40, "e" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+
+    class _Publishing(_StateRepo):
+        async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+            return (4, 4)
+
+    repo = _Publishing({"code-feat": {bootstrap.CURSOR_KEY: {"value": "slice:3"}}})
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        # the crash-recovery shape: a rewind clears the head, the new build re-enters
+        await seed_state.advance(_ORG, "code-feat", seed.HEAL, expect=(seed.FINISH,), head=h2)
+        await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
+        await repo.clear_state_if(_ORG, "code-feat", "git_head", h1)
+        await repo.set_state(_ORG, "code-feat", bootstrap.CURSOR_KEY, "slice:7")
+
+    original = repo.set_state_if
+
+    async def pausing_blank(
+        org: str, ns: str, key: str, expect: str, value: str, detail: str = "", **kw: Any
+    ) -> bool:
+        if key == bootstrap.CURSOR_KEY and value == "":
+            await second_pass()  # the rewind and the new cursor land inside the blank
+        return await original(org, ns, key, expect, value, detail, **kw)
+
+    repo.set_state_if = pausing_blank  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="lost the cursor it read"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    assert await repo.get_state(_ORG, "code-feat", bootstrap.CURSOR_KEY) == "slice:7", (
+        "a landed head CAS blanks no other build's cursor"
+    )
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == "", "the rewind stands"
 
 
 async def test_a_give_up_cursor_clear_blanks_no_new_builds_cursor() -> None:
@@ -836,11 +988,11 @@ async def test_a_give_up_cursor_clear_blanks_no_new_builds_cursor() -> None:
         original = repo.set_state_if
 
         async def blanking_write(
-            org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+            org: str, ns: str, key: str, expect: str, value: str, detail: str = "", **kw: Any
         ) -> bool:
             if key == bootstrap.CURSOR_KEY:
                 await second_pass()
-            return await original(org, ns, key, expect, value, detail)
+            return await original(org, ns, key, expect, value, detail, **kw)
 
         repo.set_state_if = blanking_write  # type: ignore[method-assign]
         match = "lost the cursor it read"

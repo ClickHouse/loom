@@ -715,6 +715,42 @@ async def test_set_state_if_is_one_conditional_insert_whose_filter_pins_the_valu
 
 
 @pytest.mark.asyncio
+async def test_a_version_pinned_conditional_write_pins_the_row_version_too() -> None:
+    """QA D6: with `expect_version` the filter also pins the row's version — a row
+    rewritten with the SAME value since the caller's read no longer matches, so a
+    resumed build's legitimately identical row survives the stale pass's write."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.executed: list[tuple[str, Any]] = []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            self.executed.append((" ".join(sql.split()), params))
+            return {"v": 5} if "greatest(" in sql else None
+
+        async def query_all(self, *_: Any, **__: Any) -> Any:
+            raise AssertionError("set_state_if must not read before the write")
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            self.executed.append((" ".join(sql.split()), params))
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    assert (
+        await repo.set_state_if("o", "code-a", "git_head", "h", "", "seeded", expect_version=7)
+        is False
+    )
+    sql, params = ch.executed[1]
+    assert sql.startswith("INSERT INTO loom.code_index_state")
+    assert "= {expect:String}" in sql, "the value stays pinned"
+    assert "AND ifNull((SELECT version FROM loom.code_index_state FINAL" in sql, (
+        "the version joins the filter"
+    )
+    assert "), 0) = {expect_version:UInt64}" in sql
+    assert params["expect_version"] == 7
+
+
+@pytest.mark.asyncio
 async def test_clear_state_if_is_a_tombstone_through_the_conditional_write() -> None:
     """The watermark's conditional clear writes the empty value through `set_state_if`:
     one newest row per key (no lightweight delete awaiting a merge), the filter pinning
