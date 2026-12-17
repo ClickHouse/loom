@@ -26,7 +26,7 @@ class CodeCrossrefResult:
 
 
 async def run_pass() -> CodeCrossrefResult:
-    from server.code.app.index.producer_inference import worker_owns
+    from server.code.app.index.producer_inference import HEAD_KEYS, worker_owns
     from server.code.domain.extract.crossref import run_crossref_pass
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
@@ -37,14 +37,16 @@ async def run_pass() -> CodeCrossrefResult:
         refused = await org_registry.work_refused()
         for cfg in org_registry.taken(configured_repos(), refused, lambda c: c.org):
             try:
-                # in the try: a failed read of one entry's tree fails that entry only
-                if not await worker_owns(repo, cfg, "clang", at_head=True):
+                # one read: the head, the tree published with it and the watermark, so the
+                # tier is judged on the head the pass records; a failed read fails this entry
+                rows = await repo.get_states(cfg.org, cfg.namespace, [*HEAD_KEYS, WATERMARK])
+                if not await worker_owns(repo, cfg, "clang", at_head=True, rows=rows):
                     continue
                 result.repos_checked += 1
                 pass_context.set_namespace(cfg.namespace)
                 pass_context.check_stop()
-                head = await repo.get_state(cfg.org, cfg.namespace, "git_head")
-                if not head or head == await repo.get_state(cfg.org, cfg.namespace, WATERMARK):
+                head = rows.get("git_head", "")
+                if not head or head == rows.get(WATERMARK, ""):
                     continue
                 res = await run_crossref_pass(repo, cfg.org, cfg.namespace)
                 await repo.set_state(cfg.org, cfg.namespace, WATERMARK, head)
