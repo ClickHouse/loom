@@ -537,6 +537,18 @@ def _code_scip_batches(ch: Any, unfinished: Unfinished) -> Step:
     return scip_boot.mode_step(ch, unfinished)
 
 
+def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import blobs_boot
+
+    return blobs_boot.catalog_step(ch, unfinished)
+
+
+def _document_uploaders(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import blobs_boot
+
+    return blobs_boot.uploaders_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -565,6 +577,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "heads_copied:working_memory": _working_memory,
     # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
     "queue_carried:code_scip_batches": _code_scip_batches,
+    "heads_copied:document_catalog": _document_catalog,
+    "heads_copied:document_uploaders": _document_uploaders,
 }
 
 
