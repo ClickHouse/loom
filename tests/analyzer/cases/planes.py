@@ -2642,6 +2642,8 @@ async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.stored_copies(ORG, NS, tag, ["zoom://rec/1"], content_head=4096, **parts, ch=ch)
     await gov.turn_headers(ORG, NS, ["zoom://rec/1"], ch=ch)
     await gov.deferred_rule_removals(ORG, [NS, "n2"], ch=ch)
+
+
 async def _store_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a recording source's store check: its state rows read and
     written, the worker's deployment-wide discovery of following sources and of every

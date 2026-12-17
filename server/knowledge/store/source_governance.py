@@ -258,9 +258,9 @@ async def stored_items(
     with the first `content_head` characters of its content when asked (`part_head` for
     a row of one of `part_types`)."""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_copy_columns(content_head, part_types)} {_OWN} "
+        f"SELECT {_copy_columns(content_head, part_types)} {OWN_COPIES} "
         "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
-        params=_params(
+        params=own_params(
             org,
             namespace,
             tag,
@@ -290,9 +290,9 @@ async def stored_copies(
     out: dict[str, StoredItem] = {}
     for part in ch_params.chunks(sorted(set(uris))):
         rows = await client.query_all(
-            f"SELECT {_copy_columns(content_head, part_types)} {_OWN} "
+            f"SELECT {_copy_columns(content_head, part_types)} {OWN_COPIES} "
             "AND source_uri IN {uris:Array(String)} LIMIT {cap:UInt32}",
-            params=_params(
+            params=own_params(
                 org,
                 namespace,
                 tag,
