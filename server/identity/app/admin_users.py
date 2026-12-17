@@ -155,10 +155,9 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         counted = await ch.query_all(
             f"SELECT uniqExact(subject) AS n FROM ({everyone}) WHERE 1 {humans}", params=params
         )
-    page = [str(r["subject"]) for r in picked[: input.limit]]
-    rows: list[dict[str, Any]] = []
-    if page:
-        with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+        page = [str(r["subject"]) for r in picked[: input.limit]]
+        rows: list[dict[str, Any]] = []
+        if page:
             rows = await ch.query_all(
                 _memberships(
                     ns_filter + " AND subject IN {page:Array(String)}",
