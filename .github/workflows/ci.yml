@@ -1614,6 +1614,7 @@ jobs:
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py
           tests/integration/test_content_deliveries.py
+          tests/integration/test_auth_attempts_pg.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py
@@ -1804,6 +1805,7 @@ jobs:
           tests/integration/test_learnings_postgres.py
           tests/integration/test_chunk_vector_state_pg.py
           tests/integration/test_learnings_boot.py
+          tests/integration/test_vector_index_restore_pg.py
           tests/integration/test_vector_index_build.py
           tests/integration/test_vector_index_read.py
           tests/integration/test_vector_index_writes.py

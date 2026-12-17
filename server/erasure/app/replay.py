@@ -42,7 +42,10 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   erasure-re-verify` owns it.
 
 External backends are not restored, so their steps are never run again. Every step is
-idempotent, so a reconcile cut off is run again whole.
+idempotent, so a reconcile cut off is run again whole. A user erasure's
+`chunk_vectors.drop` is not run again after a Postgres restore, though its two resets of
+the document vector index are Postgres rows: the reconcile's reset of every index is
+written over the pending one the restore may bring back.
 """
 
 from __future__ import annotations
