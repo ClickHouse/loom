@@ -32,7 +32,7 @@ from pydantic import BaseModel
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.core import fail_open
-from server.core.ratelimit import CallerCharge, CheckResult
+from server.core.ratelimit import CallerCharge, CheckResult, Slot
 from server.identity.domain import read_scope
 from server.observability.traffic_class import DEFAULT_CLASS
 from server.operations import registry
@@ -376,11 +376,11 @@ class _Limiter:
 
     def __init__(self, answer: CheckResult | Exception) -> None:
         self.answer = answer
-        self.asked: list[tuple[str, str, str | None]] = []
+        self.asked: list[tuple[Slot, str, str | None]] = []
         self.classes: set[str] = set()
 
     def check(
-        self, namespace: str, op_name: str, *, org: str | None = None, traffic_class: str
+        self, namespace: Slot, op_name: str, *, org: str | None = None, traffic_class: str
     ) -> CheckResult:
         self.asked.append((namespace, op_name, org))
         self.classes.add(traffic_class)
@@ -436,7 +436,7 @@ def test_a_refused_initialize_answers_rate_limited_and_keeps_nothing(
     limiter = _drawing_from(monkeypatch, _ADMITS)
     assert sessions.initialize("alice", _CLIENT, "admitted") == "admitted"
     assert (handshakes, _kept()) == (["rendered", "alice"], 1)
-    slot = ("mcp-initialize:alice", "context.pack", "o")
+    slot = (Slot("mcp-initialize", "o", "alice"), "context.pack", "o")
     assert limiter.asked == [slot]
     limiter.answer = _REFUSES
 
@@ -459,18 +459,20 @@ def test_a_refused_initialize_answers_rate_limited_and_keeps_nothing(
 def test_a_handshake_draws_once_for_each_initialize_entry_in_the_org_its_caller_acts_in(
     sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The slot is the subject's, whatever the token's pin, and the org bucket is that of
-    the org the caller acts in: the token's own, or the sign-up org for a token of every
-    org. A token that names no traffic class draws the class of a call that names none. A
-    batch draws once for each `initialize` entry and not for its other entries."""
+    """The slot is its caller's, the token's org claim and subject, whatever the token's
+    pin, so a token of every org and a token of one org that carry one subject draw
+    separate slots. The org bucket is that of the org the caller acts in: the token's
+    own, or the sign-up org for a token of every org. A token that names no traffic class
+    draws the class of a call that names none. A batch draws once for each `initialize`
+    entry and not for its other entries."""
     limiter = _drawing_from(monkeypatch, _ADMITS)
     for bearer in ("bob", "alice-of-every-org", "alice-of-p", _U1):
         sessions.initialize(bearer, _CLIENT)
     assert limiter.asked == [
-        ("mcp-initialize:bob", "context.pack", "o"),
-        ("mcp-initialize:alice", "context.pack", "o"),
-        ("mcp-initialize:alice", "context.pack", "p"),
-        ("mcp-initialize:alice", "context.pack", "o"),
+        (Slot("mcp-initialize", "o", "bob"), "context.pack", "o"),
+        (Slot("mcp-initialize", "*", "alice"), "context.pack", "o"),
+        (Slot("mcp-initialize", "p", "alice"), "context.pack", "p"),
+        (Slot("mcp-initialize", "o", "alice"), "context.pack", "o"),
     ]
     assert limiter.classes == {DEFAULT_CLASS}
     del limiter.asked[:]
@@ -479,7 +481,7 @@ def test_a_handshake_draws_once_for_each_initialize_entry_in_the_org_its_caller_
     batch = sessions.client.post("/mcp", json=[frame, _PING, frame], headers=_headers("bob", None))
 
     assert [("result" in answer) for answer in batch.json()] == [True, True, True]
-    assert limiter.asked == [("mcp-initialize:bob", "context.pack", "o")] * 2
+    assert limiter.asked == [(Slot("mcp-initialize", "o", "bob"), "context.pack", "o")] * 2
 
 
 def test_a_limiter_that_fails_admits_the_handshake(
@@ -492,7 +494,7 @@ def test_a_limiter_that_fails_admits_the_handshake(
 
     session = _started(sessions, "alice", assigned=False)
 
-    assert limiter.asked == [("mcp-initialize:alice", "context.pack", "o")]
+    assert limiter.asked == [(Slot("mcp-initialize", "o", "alice"), "context.pack", "o")]
     assert fail_open.counts().get("rate_limit", 0) == noted + 1
     assert sessions.write("alice", session) == (_AGENT, _RESULT)
 
@@ -510,7 +512,7 @@ def test_a_handshake_with_no_token_draws_nothing(
 
     assert limiter.asked == [] and _kept_agent("", session) == _AGENT
     assert "error" in _initialize(sessions.client, "alice", _CLIENT, None).json()
-    assert limiter.asked == [("mcp-initialize:alice", "context.pack", "o")]
+    assert limiter.asked == [(Slot("mcp-initialize", "o", "alice"), "context.pack", "o")]
 
 
 def test_tools_call_and_session_end_are_charged_as_before(

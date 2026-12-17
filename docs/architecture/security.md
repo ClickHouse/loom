@@ -391,7 +391,7 @@ readable (`repos.readable_namespaces`), never one it lists request-only or leave
 The directory is read for that org's entries alone: no statement of the lookup names
 another org's. A call that names no namespace draws no rate-limit bucket, so the lookup
 draws `code.repos`' buckets itself before it reads anything, from a slot of its own per
-token subject and in that org (`gates.code_names_rate_limit`). With those empty, or the
+caller and in that org (`gates.code_names_rate_limit`). With those empty, or the
 limiter failing, nothing is read: the refusal points to `code.repos` and carries no
 `namespaces`, where an empty list says the caller reads none.
 
@@ -2109,7 +2109,9 @@ downloads everything else, PDF and SVG included.
 
 `server/core/ratelimit.py` keeps token buckets per (namespace, op class), per (org, op
 class) and per (org, credential, op class), plus an optional per-actor tier
-(`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket refuses, none is decremented. The org and
+(`LOOM_RATELIMIT_ACTOR_FRACTION`) and, for a draw that names no namespace, a slot per
+(org, kind of call, the token's org and subject, op class), which no call that names
+a namespace draws. If any bucket refuses, none is decremented. The org and
 credential buckets are drawn from the verified token before authorization reads anything,
 so a caller that earns only refusals still spends its own credential's budget. For the two
 worker classes an agent's call (`sa:<trust>:<agent>`, a service account's token) also draws

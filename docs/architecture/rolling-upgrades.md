@@ -8380,6 +8380,30 @@ those tables in ClickHouse as before.
      subject field. `tests/unit/test_sdk_skill_review_commands.py` checks the command.
      The mixed-version gate does not check this rule.
 
+430. **A rate limit draw that names no namespace is keyed by its caller on N** (no
+     migration, no stored form): N draws the session end of `DELETE /mcp`, an MCP
+     `initialize` sent with a verified token, the lookup of the code namespaces a
+     refusal names and the poll of a worker subject that has no namespace of its own
+     from a slot keyed on the kind of call and on the token's org and subject, in the
+     org the call acts in; the callers with no token share one slot a kind, and the
+     capacity observation draws one fixed slot and no org's bucket. N sizes a slot at
+     the namespace limit of its op class, with no actor share, and draws the org's
+     bucket with it. A namespace limit stored with `admin/ratelimit.set` applies on N
+     to calls that name that namespace and sizes no slot; the org's limit bounds the
+     slots of the org. Each process, or each host whose web workers share one table,
+     holds its own buckets, so a call is charged by the build of the replica it
+     reaches, and this holds for every call once every replica runs N. The table's
+     layout and version are unchanged and no key of an existing tier changes, so
+     processes of both builds on one host keep opening one table. Nothing is stored:
+     no fleet gate, and a rollback needs no step.
+     `tests/unit/test_ratelimit_per_org_namespace.py`,
+     `tests/unit/test_mcp_session_runs.py`,
+     `tests/unit/test_mcp_session_state_by_caller.py`,
+     `tests/unit/test_code_unnamed_namespace_refusal.py`,
+     `tests/unit/test_source_worker_ops.py` and
+     `tests/unit/test_capacity_observations.py` check N's side. The mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

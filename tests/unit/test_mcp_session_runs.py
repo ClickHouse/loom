@@ -1483,6 +1483,7 @@ def test_a_loop_of_deletes_is_rate_limited_before_it_reads_the_ledger(monkeypatc
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from server.core import ratelimit
     from server.core.ratelimit import Limit, get_limiter
     from server.settings import settings
     from server.transport import mcp as mcp_mod
@@ -1491,6 +1492,8 @@ def test_a_loop_of_deletes_is_rate_limited_before_it_reads_the_ledger(monkeypatc
     monkeypatch.setattr(settings, "mcp_auth_mode", "open")
     monkeypatch.setattr(settings, "web_workers", 1)
     monkeypatch.setattr(settings, "ratelimit_shared", "off")
+    # A slot holds the namespace default of its op class: one DELETE here.
+    monkeypatch.setitem(ratelimit.DEFAULT_LIMITS, "default", Limit(capacity=1, rate=0.0))
     closes: list[str] = []
 
     async def close_session(session_id: Any, org: str, subject: str, pinned_user: str) -> bool:
@@ -1500,7 +1503,6 @@ def test_a_loop_of_deletes_is_rate_limited_before_it_reads_the_ledger(monkeypatc
     monkeypatch.setattr(mcp_runs, "close_session", close_session)
     limiter = get_limiter()
     limiter.reset_all()
-    limiter.set_namespace_limit("mcp-session-end:", "default", Limit(capacity=1, rate=0.0))
     app = FastAPI()
     mcp_mod.attach(app)
     try:
@@ -1516,12 +1518,14 @@ def test_a_loop_of_deletes_is_rate_limited_before_it_reads_the_ledger(monkeypatc
 
 def test_one_subjects_deletes_do_not_spend_anothers(monkeypatch) -> None:
     from server.auth.jwt import AuthInfo
+    from server.core import ratelimit
     from server.core.ratelimit import Limit, get_limiter
     from server.settings import settings
     from server.transport import gates
 
     monkeypatch.setattr(settings, "web_workers", 1)
     monkeypatch.setattr(settings, "ratelimit_shared", "off")
+    monkeypatch.setitem(ratelimit.DEFAULT_LIMITS, "default", Limit(capacity=1, rate=0.0))
 
     def token(subject: str) -> AuthInfo:
         return AuthInfo(
@@ -1530,7 +1534,6 @@ def test_one_subjects_deletes_do_not_spend_anothers(monkeypatch) -> None:
 
     limiter = get_limiter()
     limiter.reset_all()
-    limiter.set_namespace_limit("mcp-session-end:alice", "default", Limit(capacity=1, rate=0.0))
     try:
         assert gates.session_end_rate_limit(token("alice"), "acme").allowed
         assert not gates.session_end_rate_limit(token("alice"), "acme").allowed
@@ -1540,7 +1543,7 @@ def test_one_subjects_deletes_do_not_spend_anothers(monkeypatch) -> None:
 
 
 def test_initialize_draws_a_slot_per_subject_and_the_orgs_bucket(monkeypatch) -> None:
-    """A handshake sent with a token draws a slot of its subject's own in the `default`
+    """A handshake sent with a token draws a slot of its caller's own in the `default`
     class and the bucket of the org it is given: one subject's burst ends in a refusal
     while another subject of the org is admitted, the org's bucket refuses a third, and a
     subject of another org is admitted. With no token the limiter is not asked."""
@@ -1559,7 +1562,7 @@ def test_initialize_draws_a_slot_per_subject_and_the_orgs_bucket(monkeypatch) ->
     assert ratelimit.op_class_for("context.pack") == "default"
     limiter = get_limiter()
     limiter.reset_all()
-    limiter.set_namespace_limit("mcp-initialize:alice", "default", Limit(capacity=2, rate=0.0))
+    monkeypatch.setitem(ratelimit.DEFAULT_LIMITS, "default", Limit(capacity=2, rate=0.0))
     limiter.set_org_limit("acme", "default", Limit(capacity=3, rate=0.0))
     try:
         burst = [gates.initialize_rate_limit(token("alice"), "acme") for _ in range(3)]
@@ -1576,9 +1579,10 @@ def test_initialize_draws_a_slot_per_subject_and_the_orgs_bucket(monkeypatch) ->
 
 def test_initialize_draws_the_buckets_of_its_tokens_traffic_class(monkeypatch) -> None:
     """A handshake draws the buckets of the traffic class its token names, as a tool call
-    does: a `bench` token's handshakes draw the subject's bench slot and leave its base
+    does: a `bench` token's handshakes draw the caller's bench slot and leave its base
     slot whole, which a token that names no class draws."""
     from server.auth.jwt import AuthInfo
+    from server.core import ratelimit
     from server.core.ratelimit import Limit, get_limiter
     from server.settings import settings
     from server.transport import gates
@@ -1599,9 +1603,84 @@ def test_initialize_draws_the_buckets_of_its_tokens_traffic_class(monkeypatch) -
 
     limiter = get_limiter()
     limiter.reset_all()
-    limiter.set_namespace_limit("mcp-initialize:alice", "default", Limit(capacity=1, rate=0.0))
+    monkeypatch.setitem(ratelimit.DEFAULT_LIMITS, "default", Limit(capacity=1, rate=0.0))
     try:
         assert [admitted("bench"), admitted("bench")] == [True, False]
         assert [admitted(), admitted()] == [True, False]
     finally:
         limiter.reset_all()
+
+
+def _limiter_on_a_fixed_clock(monkeypatch) -> Any:
+    """A limiter of the process's kind in its place, on a clock that does not move: a
+    bucket a case empties stays empty."""
+    from server.core import ratelimit
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(settings, "ratelimit_shared", "off")
+    limiter = ratelimit.Limiter(clock=lambda: 0.0)
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda: limiter)
+    return limiter
+
+
+def _spend_namespace(limiter: Any, name: str, org: str | None) -> None:
+    """Empty the `default` bucket of the namespace `name`, as fifty calls that name it
+    do. `org_tier=False`, as the transport draws a named call whose early charge took the
+    org's token: the org's bucket stays whole for the draw under test."""
+    for _ in range(50):
+        assert limiter.check(name, "agents.connected", org=org, org_tier=False).allowed
+    assert not limiter.check(name, "agents.connected", org=org, org_tier=False).allowed
+
+
+@pytest.mark.parametrize("name", ["mcp-session-end:alice", "mcp-session-end", "alice"])
+def test_calls_that_name_a_namespace_spend_no_callers_session_end_slot(
+    monkeypatch, name: str
+) -> None:
+    """A call that names a namespace draws that namespace's bucket, whatever the name,
+    and a `DELETE /mcp` draws its caller's slot: with the namespace's bucket empty the
+    caller's DELETE is admitted."""
+    from server.auth.jwt import AuthInfo
+    from server.transport import gates
+
+    limiter = _limiter_on_a_fixed_clock(monkeypatch)
+    alice = AuthInfo(subject="alice", org="acme", namespaces=(), roles=(), is_service_account=False)
+    _spend_namespace(limiter, name, "acme")
+    assert gates.session_end_rate_limit(alice, "acme").allowed
+
+
+def test_calls_that_name_a_namespace_spend_no_session_end_slot_with_no_token(monkeypatch) -> None:
+    """The callers with no token share one session end slot, and no namespace's name
+    reaches it: with that namespace's bucket empty a DELETE is answered 200."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth.context import caller_org
+    from server.settings import settings
+    from server.transport import mcp as mcp_mod
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "mcp_auth_mode", "open")
+
+    async def close_session(session_id: Any, org: str, subject: str, pinned_user: str) -> bool:
+        return False
+
+    monkeypatch.setattr(mcp_runs, "close_session", close_session)
+    limiter = _limiter_on_a_fixed_clock(monkeypatch)
+    # In the org a DELETE with no token is charged in.
+    _spend_namespace(limiter, "mcp-session-end:", caller_org(None))
+    app = FastAPI()
+    mcp_mod.attach(app)
+    assert TestClient(app).delete("/mcp", headers={"Mcp-Session-Id": "a"}).status_code == 200
+
+
+def test_calls_that_name_a_namespace_spend_no_callers_initialize_slot(monkeypatch) -> None:
+    """An MCP `initialize` draws its caller's slot, which no namespace's name reaches:
+    with the namespace's bucket empty the caller's handshake is admitted."""
+    from server.auth.jwt import AuthInfo
+    from server.transport import gates
+
+    limiter = _limiter_on_a_fixed_clock(monkeypatch)
+    alice = AuthInfo(subject="alice", org="acme", namespaces=(), roles=(), is_service_account=False)
+    _spend_namespace(limiter, "mcp-initialize:alice", "acme")
+    assert gates.initialize_rate_limit(alice, "acme").allowed
