@@ -479,6 +479,39 @@ func TestAssistantFramesCountCRLFBytes(t *testing.T) {
 	}
 }
 
+func TestAssistantFramesAcceptBareCRAtByteLimit(t *testing.T) {
+	t.Run("frame", func(t *testing.T) {
+		const tail = "\rdata: event\r\r"
+		wire := ":" + strings.Repeat("x", maxAssistantFrameBytes-1-len(tail)) + tail + "data: next\n\n"
+		frames := newAssistantFrames(strings.NewReader(wire))
+		for _, want := range []string{"event", "next"} {
+			data, err := frames.next()
+			if string(data) != want || err != nil {
+				t.Fatalf("expected %q, got %q, %v", want, data, err)
+			}
+		}
+	})
+	t.Run("stream", func(t *testing.T) {
+		const done = "data: [DONE]\r\r"
+		comment := ":" + strings.Repeat("x", maxAssistantFrameBytes-3) + "\n\n"
+		lastComment := comment[:len(comment)-len(done)-2] + "\n\n"
+		for _, ending := range []string{"", "\n"} {
+			wire := io.MultiReader(
+				strings.NewReader(comment), strings.NewReader(comment), strings.NewReader(comment),
+				strings.NewReader(lastComment), strings.NewReader(done+ending),
+			)
+			frames := newAssistantFrames(wire)
+			data, err := frames.next()
+			if ending == "" && (string(data) != "[DONE]" || err != nil) {
+				t.Fatalf("exact stream limit: %q, %v", data, err)
+			}
+			if ending != "" && (data != nil || !errors.Is(err, errResponseTooLarge)) {
+				t.Fatalf("exceeded stream limit: %q, %v", data, err)
+			}
+		}
+	})
+}
+
 func TestAssistantStreamReportsHTTPClientTimeout(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeAssistantEvent(w, assistantDelta)

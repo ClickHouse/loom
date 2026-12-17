@@ -72,9 +72,15 @@ func (r *assistantFrames) next() ([]byte, error) {
 			return nil, errAssistantEncoding
 		}
 		if len(line) == 0 {
-			// Reserve room for the optional LF without waiting for it on a live stream.
+			// Check for a delimiter LF only when it would exceed a byte limit.
 			if r.skipLF && (frameBytes == maxAssistantFrameBytes || r.remaining == 0) {
-				return nil, errResponseTooLarge
+				next, err := r.reader.Peek(1)
+				if err != nil && err != io.EOF {
+					return nil, err
+				}
+				if err == nil && next[0] == '\n' {
+					return nil, errResponseTooLarge
+				}
 			}
 			if haveData {
 				return r.data, nil
