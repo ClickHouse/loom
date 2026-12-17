@@ -6489,7 +6489,7 @@
         "mentor_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds a per-process (org, namespace, agent) mentor profile is cached (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
+          "description": "Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
         },
         "migrate_mutation_wait_s": {
           "default": 600,
@@ -7580,7 +7580,7 @@
         "retention_conversations_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.conversations` rows are kept; 0 = forever."
+          "description": "Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a thread's title, metadata and run_id are deleted too, once unchanged for this long with no turn of the thread left; ClickHouse-only keeps them."
         },
         "retention_documents_days": {
           "default": 0,

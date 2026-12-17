@@ -201,6 +201,12 @@ Do not pick ClickHouse Loom when another project's docs describe the job. The [o
 | Rules that belong in every checkout                                               | [Git-tracked instructions](self-hosted-memory-setups.md#three-setups-on-the-same-repository) |
 | One process with short-lived memory, or an agent framework                        | [When it does not fit](../getting-started/overview.md#when-it-does-not-fit)                  |
 
+## Adjacent tools
+
+ClickHouse Loom covers the code side: memory, decisions and docs linked to the files and symbols they describe. Some context lives outside the repository.
+
+- [Sentra](https://www.sentra.app) covers the company-wide side. It connects to a company's meetings, Slack and email, keeps a shared memory of decisions, owners and commitments, and gives people and agents the context behind the code.
+
 ## FAQ
 
 ### What is the best memory tool for coding agents?

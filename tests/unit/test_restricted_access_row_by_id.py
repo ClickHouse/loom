@@ -2,19 +2,20 @@
 the restricted namespace that holds the row, once its handler's check has admitted the
 caller there: the row a call by key naming that namespace writes, under the op's own name.
 An op that names a namespace the role gate does not check writes it for the namespace its
-handler's check admitted the caller on. One call leaves one row for each of these
-namespaces, never two for one.
+handler's check admitted the caller on, and `blacklist.sweep` with a namespace's pattern
+for the pattern's namespace where the call names another. One call leaves one row for
+each of these namespaces, never two for one.
 
 Probe ops with the real ops' input models run behind the real router and MCP dispatch
 (`tests.unit.nesting_transports`) with the real role gate and `gates.admitted`, and their
 handlers call the real `namespace_for_id`, `authz.row_in_scope` and
 `repo_scope.readable_repository`; `memory.get_by_id`, `memory.verify`,
-`memory.apply_everywhere`, `audit.list` and `extraction_policy.get` run there with their
-own handlers over stand-in stores, `namespace.register` with its own as far as its admin
-check, and the three code reads with their own handlers as far as the read check. The
-token names `n`, `sealed` and `home` of org `o`; `n`, `sealed` and `vault` are restricted.
-The classification snapshot is empty before every call and filled by the call's own check
-from a stand-in client."""
+`memory.apply_everywhere`, `audit.list`, `extraction_policy.get` and `blacklist.sweep` run
+there with their own handlers over stand-in stores, `namespace.register` with its own as
+far as its admin check, and the three code reads with their own handlers as far as the
+read check. The token names `n`, `sealed` and `home` of org `o`; `n`, `sealed` and `vault`
+are restricted. The classification snapshot is empty before every call and filled by the
+call's own check from a stand-in client."""
 
 from __future__ import annotations
 
@@ -50,6 +51,8 @@ from server.insights.app import mentor
 from server.insights.store import audit as audit_repo
 from server.memory.api.models_crud import MemoryApplyEverywhereInput, MemoryVerifyInput
 from server.memory.app import apply_everywhere, extraction_policy
+from server.memory.app import blacklist as blacklist_app
+from server.memory.app.blacklist_sweep import SweepResult
 from server.memory.app.id_namespace import namespace_for_id
 from server.memory.domain.trust import actor_for
 from server.memory.store import past_time as past_time_store
@@ -86,6 +89,7 @@ _AUDIT_LIST = OPERATIONS_BY_NAME["audit.list"]
 _DRAFT_DOC = dataclasses.replace(OPERATIONS_BY_NAME["code.draft_doc"], audit=False)
 _GET_RULES = OPERATIONS_BY_NAME["extraction_policy.get"]
 _REGISTER = dataclasses.replace(OPERATIONS_BY_NAME["namespace.register"], audit=False)
+_SWEEP = dataclasses.replace(OPERATIONS_BY_NAME["blacklist.sweep"], audit=False)
 
 # `_MID` is held by `n`, which is restricted; no namespace holds `_UNHELD`.
 _PLAIN = "44444444-4444-4444-4444-444444444444"  # held by `home`, which is not restricted
@@ -322,6 +326,7 @@ def _serve(
         _DRAFT_DOC,
         _GET_RULES,
         _REGISTER,
+        _SWEEP,
         *also,
     ]
     wired = wire(monkeypatch, served_ops, rows)
@@ -506,6 +511,42 @@ def test_a_call_by_id_naming_another_restricted_namespace_leaves_a_row_for_each(
     rows = _left(env, env.applies, {**_BY_ID, "namespace": "sealed"}, transport)
     holder = {**_by_key_row(env, transport), "op": env.applies.name}
     assert rows == [{**holder, "namespace": "sealed"}, holder]
+
+
+def test_a_sweep_that_names_another_namespace_leaves_one_row_for_its_patterns_namespace(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `blacklist.sweep` with a pattern of the restricted namespace, sent
+    naming another namespace the caller writes, which is not restricted, leaves another
+    number of rows for the pattern's namespace than one, or another row than a call by
+    key naming that namespace leaves under the op's own name: when the sweep is served,
+    and when a history rule of the pattern's namespace refuses it once its handler has
+    admitted the caller there. Fails also when a sweep that names the pattern's own
+    namespace leaves a second row beside the one the gate wrote. The op is served over
+    HTTP alone."""
+    swept: list[str] = []
+
+    async def _pattern(pattern_id: str, **_: Any) -> dict[str, Any] | None:
+        held = {"org": "o", "namespace": "n", "scope": "namespace"}
+        return {**held, "pattern": "text", "pattern_type": "substring"} if pattern_id else None
+
+    async def _sweep(*, namespace: str, pattern_id: str, **_: Any) -> SweepResult:
+        swept.append(namespace)
+        return SweepResult(pattern_id, 1, 1, False)
+
+    monkeypatch.setattr(blacklist_app.blacklist_repo, "find_active_pattern", _pattern)
+    monkeypatch.setattr("server.memory.app.blacklist_sweep.sweep_pattern", _sweep)
+    _sign_in(env, monkeypatch, _token(role=Role.WRITER))
+    expected = {**_by_key_row(env, "http"), "op": _SWEEP.name}
+    assert expected["roles"] == ["writer"]
+    elsewhere = {"org": "o", "namespace": "home", "pattern_id": "p1"}
+    assert _left(env, _SWEEP, elsewhere, "http") == [expected]
+    assert _left(env, _SWEEP, {**elsewhere, "namespace": "n"}, "http") == [expected]
+    assert swept == ["n", "n"]
+    asked = _a_rule_that_denies_in(monkeypatch, "o", "n")
+    assert _left_refused(env, _SWEEP, elsewhere, "http") == [expected]
+    assert asked == [(_SWEEP.name, "home"), (_SWEEP.name, "n")]
+    assert swept == ["n", "n"]
 
 
 def test_each_entry_of_a_batch_leaves_its_own_row(env: _Env) -> None:

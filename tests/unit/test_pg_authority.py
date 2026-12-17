@@ -4500,7 +4500,7 @@ async def test_a_search_caps_its_barrier_wait_on_a_reentrant_pass_only(
         return False
 
     async def _gap(*_: Any, **__: Any) -> pg_memory.Gap:
-        return pg_memory.Gap({}, {"n": 9}, [], 0)
+        return pg_memory.Gap({}, {"n": 9}, [])
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "gap", _gap)
