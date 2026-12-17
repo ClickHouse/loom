@@ -1304,17 +1304,23 @@ after they were written or last confirmed. A memory rests on another through a
 upstream; a run's reflection links do not count. The upstream changed when one of its
 rows was revised, superseded, retired or expired after the resting row last stood behind
 it: when the link was written, when the row's current text was first written, or when the
-row was verified, whichever is latest.
+row was verified, whichever is latest. A requirement, hypothesis, experiment or decision
+upstream also changed when it was refuted or set aside, whenever the link was written,
+unless the resting row's own writer linked it after that
+([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 
 Each note is an entry: one resting row on one link. Its `target_key` and `ref` are the
 row's key and id, `agent`, `user_id` and `session_id` its writer identity, `state` the
-newest change (`revised`, `superseded`, `retired` or `expired`), `waiting_since` when it
-happened, and `upstream` that change as `memory.get` lists it in `upstream_changes`: the
-upstream row, the link's relation, who changed it, the row that replaced it, and
+newest change (`revised`, `superseded`, `retired`, `expired`, `refuted` or `set_aside`),
+`waiting_since` when it happened, and `upstream` that change as `memory.get` lists it in
+`upstream_changes`: the upstream row, the link's relation, who changed it, the row that
+replaced it, what refuted it or why it was set aside (`cause`), and
 `also_settles_other_writers`, the live rows at the resting key that someone other than
 the caller wrote with an open note on the same link. `upstream_changed_rows` counts the
 upstream rows that changed on the link, and `upstream_dependents_flagged` the notes the
-upstream key raised in the read. A row resting on two changed upstreams, or on one by two
+upstream key raised in the read. When the resting row is a requirement, hypothesis,
+experiment or decision, `dependent_kind` names its kind, and `dependent_state` says
+`refuted` or `set_aside` when it is; both are left out otherwise. A row resting on two changed upstreams, or on one by two
 relations, is two entries, and two users' copies at one key are an entry each.
 
 Entries come grouped by upstream key: the keys by their newest change, newest first, and

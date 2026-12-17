@@ -2,14 +2,15 @@
 
 `notes_for_rows` works per namespace of the rows, and reads each namespace only for its
 own rows: the watched edges out of the rows' keys (one statement; with none the read
-ends there), the versions of the rows' keys and of the upstream keys (one statement),
-under the Postgres authority the heads those versions must hold, and, rarely, the keys
-moved rows came from or went to, the values of versions whose hashes differ and the
-successors of rows that left. Every statement reads plainly, inside a caller's sequential
-scope too: a note can show for the replica lag after a settle, where sequential statements
-would make every read that serves a row wait. Only a namespace read again once its writes
-are published reads sequentially, to see what the wait published. The reader's read scope
-bounds every row counted or named.
+ends there), the versions of the rows' keys and of the upstream keys (one statement, and
+one more for the state of the requirement, hypothesis, experiment and set-aside decision
+versions among them), under the Postgres authority the heads those versions must hold,
+and, rarely, the keys moved rows came from or went to, the values of versions whose
+hashes differ and the successors of rows that left. Every statement reads plainly, inside
+a caller's sequential scope too: a note can show for the replica lag after a settle,
+where sequential statements would make every read that serves a row wait. Only a
+namespace read again once its writes are published reads sequentially, to see what the
+wait published. The reader's read scope bounds every row counted or named.
 
 `notes_for_rows` never raises: a read that fails or outruns its slice (`SLICE_S` times
 `latency_budget_multiplier`), a history cut below the reference time, or a Postgres head
@@ -40,11 +41,13 @@ from server.memory.api.models_upstream import (
     KeepCallArguments,
     Relation,
     SuccessorRef,
+    UpstreamCause,
     UpstreamChange,
     UpstreamFlag,
 )
 from server.memory.app.provenance import others_writer
 from server.memory.domain.upstream import (
+    EPOCH,
     LINEAGE_HOPS,
     Change,
     Edge,
@@ -63,6 +66,9 @@ from server.memory.domain.upstream import (
     moved_out,
     reference_time,
     rows_at,
+    state_changes,
+    state_reference,
+    state_run_start,
 )
 from server.memory.store import operator_edges, upstream_reads
 from server.memory.store.past_time import KeyId, version_rows
@@ -488,28 +494,25 @@ def _row_notes(
     mine = [vs for vs in states.get(ref.memory_key, {}).values() if vs[-1].identity == identity]
     if not mine or identity in lagging:
         return _UNKNOWN
-    own = max(mine, key=lambda vs: vs[-1].version)
-    run = content_run(lineage(own, states), same, dependent=True, cut=identity in cut)
+    own = lineage(max(mine, key=lambda vs: vs[-1].version), states)
+    run = content_run(own, same, dependent=True, cut=identity in cut)
     if run is None:
         return _UNKNOWN
+    # Setting the row aside, or its refutation, starts a state run that settles its notes.
+    started = state_run_start(own)
+    own_start = started.at if started else EPOCH
     lagging_keys = {key_id[3] for key_id in lagging}
     notes = []
     for edge in edges:
         rows = rows_at(edge.to_key, states)
         if lagging_keys & {edge.to_key, *(vs[-1].memory_key for vs in rows.values())}:
             return _UNKNOWN
-        since = reference_time(edge, run)
-        found = changes(
-            edge,
-            since,
-            rows,
-            same,
-            now,
-            corrections=corrections,
-            cut={mid for mid, vs in rows.items() if vs[-1].identity in cut},
-        )
+        since = reference_time(edge, run, own_start)
+        cut_rows = {mid for mid, vs in rows.items() if vs[-1].identity in cut}
+        found = changes(edge, since, rows, same, now, corrections=corrections, cut=cut_rows)
         if found is None:
             return _UNKNOWN
+        found += state_changes(edge, rows, state_reference(edge, run, own_start), now, cut=cut_rows)
         if found:
             notes.append(Note(run[0], edge, since, tuple(found)))
     return RowNotes("changed" if notes else "unchanged", tuple(notes), held=run[0].held)
@@ -656,6 +659,7 @@ def change_entry(
         change=c.kind,
         changed_at=c.changed_at,
         changed_by=c.changed_by or None,
+        cause=UpstreamCause.model_validate(c.cause, from_attributes=True) if c.cause else None,
         successor=SuccessorRef(
             key=successor.memory_key,
             memory_id=successor.memory_id,
@@ -665,7 +669,7 @@ def change_entry(
         )
         if successor
         else None,
-        since=note.since,
+        since=note.since if c.since is None else c.since,
         version_then=str(c.then.version) if c.then else None,
         version_then_at=c.then.stamped_at if c.then else None,
         version_then_by=(c.then.actor or None) if c.then else None,

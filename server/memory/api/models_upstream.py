@@ -4,12 +4,14 @@ after the row was written or last confirmed (`server.memory.domain.upstream`).""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
+
+from server.memory.domain.record_kinds import SetAsideReason
 
 Relation = Literal["depends_on", "derived_from"]
-ChangeKind = Literal["revised", "superseded", "retired", "expired"]
+ChangeKind = Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]
 
 
 class SuccessorRef(BaseModel):
@@ -47,6 +49,20 @@ class KeepCall(BaseModel):
     arguments: KeepCallArguments
 
 
+class UpstreamCause(BaseModel):
+    """What made an upstream row refuted or set aside."""
+
+    # experiment: an experiment's evidence refuted it; writer: its writer stated it refuted;
+    # set_aside: it was set aside.
+    kind: Literal["experiment", "writer", "set_aside"]
+    # The experiment's key, for kind experiment; '' otherwise.
+    experiment_key: str = ""
+    # Why it was set aside, for kind set_aside: priority, constraint, scope, premise or other.
+    reason: SetAsideReason | None = None
+    # The note it was set aside with; '' for none.
+    note: str = ""
+
+
 class UpstreamChange(BaseModel):
     """One changed upstream row on one edge of the row a read served."""
 
@@ -59,14 +75,19 @@ class UpstreamChange(BaseModel):
     # The edge's relation, from the served row to `key`.
     relation: Relation
     # revised: the row now holds another claim; superseded or retired: it left, naming its
-    # successor when one is live and readable; expired: its expiry or stated end passed.
+    # successor when one is live and readable; expired: its expiry or stated end passed;
+    # refuted: the hypothesis was refuted; set_aside: the row was set aside.
     change: ChangeKind
     changed_at: datetime
     # Who made the change; null for retired and expired, which name no writer.
     changed_by: str | None = None
+    # Under refuted and set_aside, what refuted the row or why it was set aside; absent
+    # under every other change.
+    cause: UpstreamCause | None = None
     successor: SuccessorRef | None = None
     # The note's reference time: when the served row last stood behind its upstream (the
-    # edge's write, the first write of its current text, or its attestation).
+    # edge's write or declaration, the first write of its current text, its attestation,
+    # or when it was set aside).
     since: datetime
     # The upstream version the served row stood behind, its write time and writer; null
     # for a row that was not live then. For a history read, never to print.
@@ -82,6 +103,14 @@ class UpstreamChange(BaseModel):
     # The call that keeps the served row resting on this upstream, on the newest change of
     # each edge; null on the edge's other changes, which the one call settles too.
     keep_call: KeepCall | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_cause(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A change with no cause answers the JSON a server without causes answers.
+        data: dict[str, Any] = handler(self)
+        if self.cause is None:
+            data.pop("cause", None)
+        return data
 
 
 class SettledRow(BaseModel):

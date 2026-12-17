@@ -1652,6 +1652,7 @@ jobs:
           tests/integration/test_kind_op_budgets.py
           tests/integration/test_set_aside.py
           tests/integration/test_suggestion_decide.py::test_accept_under_postgres_authority
+          tests/integration/test_kind_notes.py
           tests/integration/test_experiment_status.py
           tests/integration/test_memory_chain.py
           tests/integration/test_redact_kind_records.py

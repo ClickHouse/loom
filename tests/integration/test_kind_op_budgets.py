@@ -9,7 +9,7 @@ base's median, a case without one the median itself, and no call may run more th
 median and the namespace's cached reads (more is a retry or a path the case did not
 mean). A repeated call is not the priced path, since a status already set writes
 nothing, so every call changes its rationale, a hypothesis call alternates its stated
-status, and a set-aside call alternates with a restore. Under the Postgres authority
+status, and a set-aside call alternates its reason. Under the Postgres authority
 only p99 is asserted: the Postgres commit is not in `query_log`. Needs LOOM_BASE_URL
 (skips otherwise).
 """
@@ -67,14 +67,16 @@ ADDED = {
 SEEDED = WARM_UP + MEASURED  # one key a timed call
 # requirement.record with one depends_on and one derived_from, on ClickHouse: the kinds
 # gate's fleet read (1); the writer's head (1); the edge check's reads of the edges out
-# of the key and of the upstream keys' history and live rows (3); the kind schema check
-# (1); the memory write, as memory.set's (31); the record write: the schema and its
-# fields, the writer's active record, the record, its fields and conflicts, and the
-# supersede (8); the two edge inserts (2); the read-back (1); the audit row (1).
+# of the key and of the upstream keys' history and live rows (3), and of the state of the
+# requirement versions that history holds (1); the kind schema check (1); the memory
+# write, as memory.set's (31); the record write: the schema and its fields, the writer's
+# active record, the record, its fields and conflicts, and the supersede (8); the two edge
+# inserts (2); the read-back (1); the audit row (1).
 # memory.set_aside of a hypothesis, on ClickHouse: the kinds gate's fleet read (1); the
-# key's kind heads (1); the version write of the set-aside tags and its vector-row mirror,
-# as in a writing recompute (20); the audit row (1).
-STATEMENTS = {("requirement.record", ""): 49, ("memory.set_aside", ""): 23}
+# key's kind heads (1); the upstream notes it settles: the watched edges out of the key,
+# none here (1); the version write of the set-aside tags and its vector-row mirror, as in
+# a writing recompute (20); the audit row (1).
+STATEMENTS = {("requirement.record", ""): 50, ("memory.set_aside", ""): 24}
 # Registries a process reads again once its copy is older than a period, by whichever
 # request comes first after it: no statement of the op.
 REFRESH_READS = (
@@ -212,16 +214,11 @@ async def test_set_aside_meets_its_budget(writer: _Writer, ch_client: Any) -> No
     op = "memory.set_aside"
     recorded = await writer.call("hypothesis.record", name="warm cache", claim=CLAIM)
     key = recorded.json()["memory_key"]
-    # Each call writes: a set-aside follows a restore and a restore a set-aside.
+    # Each call writes: the reason alternates, so each call sets the row aside anew.
     timing = await writer.timed(
-        op,
-        lambda n: (
-            {"memory_key": key, "restore": True}
-            if n % 2
-            else {"memory_key": key, "reason": "priority"}
-        ),
+        op, lambda n: {"memory_key": key, "reason": "scope" if n % 2 else "priority"}
     )
-    # The timed run's last call restored the row; this one sets it aside again.
+    # The timed run's last call set it aside for `scope`; this one for `priority`.
     last = (await writer.call(op, memory_key=key, reason="priority")).json()
     assert [r["changed"] for r in last["rows"]] == [True], last
     _checked(writer, ch_client, op, "", timing, None)

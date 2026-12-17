@@ -1163,7 +1163,17 @@ with what it holds now:
 | Rejected, marked a duplicate or deleted                                                                        | `retired`, naming the row that replaced it when one did |
 | `expires_at` or `valid_to` passed (an expiry that demotes the row serves the same text and raises none)        | `expired`                                               |
 | Restored to the claim it held then                                                                             | clears the note                                         |
-| Whitespace, tags, pins, locks, verification, redaction, a move without a new value                             | none                                                    |
+| A requirement, hypothesis, experiment or decision row refuted or set aside                                     | `refuted` or `set_aside`, with its `cause`              |
+| Returned to open or supported, or restored after a set-aside                                                   | clears a `refuted` or `set_aside` note                  |
+| Whitespace, tags that keep a row's state, pins, locks, verification, redaction, a move without a new value     | none                                                    |
+
+A `refuted` or `set_aside` note follows the upstream row's state, not its text. Its `cause`
+says why: `experiment` with the `experiment_key` of the experiment that refuted a
+hypothesis, `writer` for a status its writer stated, or `set_aside` with the `reason` and
+`note` given to `memory.set_aside`. The order of the edge and the state does not matter: an
+edge written to a row already refuted or set aside raises the note too, unless the resting
+row's own writer declared it, since that writer chose to rest on the row as it was. A decision
+counts as set aside only through `memory.set_aside`.
 
 One hop counts: a change two links away raises nothing. An edge belongs to a key pair, so
 every writer's row at the resting key rests on it. A read that cannot check in time serves
@@ -1177,7 +1187,9 @@ change, when and by whom, the row that replaced it as `successor`, and `keep_cal
 that settles it), as `upstream_changed` and `upstream_change` on a search hit, which ranks
 it below the next few results as a code change does, and as an `(upstream changed: …)`
 label on printed lines. `namespace.worklist` lists the notes under the kind
-`upstream_changed`, one group per changed upstream.
+`upstream_changed`, one group per changed upstream; an entry whose resting row is a
+requirement, hypothesis, experiment or decision names its kind in `dependent_kind`, and its
+own state in `dependent_state` when it is refuted or set aside.
 
 ### Settling a note
 
@@ -1192,9 +1204,14 @@ A note is settled per edge or per row:
   the old key is live, the old edge stays too (`kept_old_edge`). Re-linking the edge, or
   removing it (`tombstone: true`), settles it as well; a re-link of a live edge keeps its
   `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.
-- **Per row.** Revising the resting row or verifying it (`memory.verify`) settles every
-  note on that row and moves no edge, so an edge whose upstream was replaced at another key
-  is re-pointed first. A change in whitespace only settles nothing.
+- **Per row.** Revising the resting row or verifying it (`memory.verify`, or a confirm
+  through `decision.review` on a decision) settles every note on that row and moves no
+  edge, so an edge whose upstream was replaced at another key is re-pointed first. A change
+  in whitespace only settles nothing. Setting a requirement, hypothesis, experiment or
+  decision aside (`memory.set_aside`) settles every note on it and lists them in its
+  `notes_settled`; its own dependents then get a `set_aside` note, so the change moves one
+  hop each time a row is set aside. Restoring the row brings back the notes the set-aside
+  settled.
 
 Every edge write that settles a note lists it in `notes_settled`, with each row it cleared.
 A read in the next few seconds may still show the note while replicas catch up:

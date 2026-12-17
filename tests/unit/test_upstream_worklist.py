@@ -94,6 +94,9 @@ class Store:
         self.reads.append("any_counted_edge")
         return any(counted(e) for e in self.edges)
 
+    async def holds_state_rows(self, *_: Any, **__: Any) -> bool:
+        return False
+
     async def changed_upstreams(
         self, org: str, namespace: str, since: dict[str, datetime], *, limit: int, **_: Any
     ):
@@ -125,7 +128,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
     s = Store()
     for name in ("window_end", "counted_edge_window", "edges_into", "any_counted_edge"):
         monkeypatch.setattr(operator_edges, name, getattr(s, name))
-    for name in ("changed_upstreams", "ladder_versions", "pg_head_versions"):
+    for name in ("holds_state_rows", "changed_upstreams", "ladder_versions", "pg_head_versions"):
         monkeypatch.setattr(upstream_reads, name, getattr(s, name))
     monkeypatch.setattr(upstream, "version_rows", s.version_rows)
     monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: 1.0)

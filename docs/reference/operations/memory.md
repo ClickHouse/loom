@@ -2714,7 +2714,7 @@ Set aside a requirement, hypothesis, experiment or decision the team no longer p
 | `memory_key` | `str` | The key sent. |
 | `rows` | `list[SetAsideRow]` | Every row at the key this call wrote or found already as asked: the team's rows and the caller's own. |
 | `kind_state` | `KindState` | The state of the caller's own row at the key as this call left it, else the first team row's. |
-| `notes_settled` | `list[SettledNote]` | Upstream notes on these rows that setting aside or restoring cleared. |
+| `notes_settled` | `list[SettledNote]` | Upstream notes on these rows that setting them aside cleared; a restore clears none, and the notes the set-aside cleared show again. |
 
 ## `memory.set_from_messages`
 

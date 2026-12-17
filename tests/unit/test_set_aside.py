@@ -20,7 +20,9 @@ from server.core.errors import AuthInsufficientError, OverloadedError, Validatio
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.app import kind_records
+from server.memory.app.upstream import RowNotes, RowRef
 from server.memory.domain.record_kinds import KindHead
+from server.memory.domain.upstream import Change, Edge, Note, Version
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit._fake_credentials import AWS_KEY_ID
@@ -43,6 +45,7 @@ class _World:
         self.blacklisted = False
         self.contended = 0  # writes that answer ADMISSION_CONTENDED before one lands
         self.written: list[dict[str, Any]] = []
+        self.notes: dict[RowRef, RowNotes] = {}  # each row's open upstream notes
 
     def add(self, memory_id: str, *, tags: tuple[str, ...] = STATUS, **over: Any) -> KindHead:
         row = replace(
@@ -83,6 +86,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             if h.memory_key in keys and row_in_read_scope(scope, h.user_id, h.session_id)
         ]
 
+    async def notes_for_rows(org: str, rows: list[RowRef], *, scope: ReadFilters, op: str):
+        w.events.append("notes")
+        assert op == "memory.set_aside"
+        return {r: w.notes[r] for r in rows if r in w.notes}
+
     async def write(
         org: str,
         ids: list[str],
@@ -120,6 +128,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
     monkeypatch.setattr(blacklist_guard, "enforce_on_insert", enforce_on_insert)
     monkeypatch.setattr(kind_records, "kind_heads", kind_heads)
+    monkeypatch.setattr(kind_records, "notes_for_rows", notes_for_rows)
     monkeypatch.setattr(kind_records, "write_versions_by_ids", write)
     monkeypatch.setattr(kind_records, "request_scope", lambda: w.scope)
     monkeypatch.setattr(kind_records, "writer_actor", lambda: "human:ana")
@@ -171,7 +180,7 @@ def test_a_blacklisted_note_is_refused_before_any_write(world: _World) -> None:
     # No note, nothing to check.
     world.events.clear()
     _set_aside(reason="constraint")
-    assert world.events == ["gate", "read", "write"]
+    assert world.events == ["gate", "read", "notes", "write"]
 
 
 def test_a_secret_note_is_refused(world: _World) -> None:
@@ -267,6 +276,34 @@ def test_a_repeat_writes_nothing(world: _World) -> None:
     world.written.clear()
     assert [r.changed for r in _set_aside(restore=True).rows] == [False]
     assert world.written == []
+
+
+def _note(memory_id: str, agent: str) -> tuple[RowRef, RowNotes]:
+    """A row at the key with an open `revised` note on its edge to `fact:sla`."""
+    e = Edge(KEY, "fact:sla", "depends_on", datetime(2026, 12, 1, tzinfo=UTC))
+    up = Version("fact:sla", "m-up", "a", "-", "-", 2, datetime(2026, 12, 10, tzinfo=UTC))
+    dependent = Version(KEY, memory_id, agent, "-", "-", 1, datetime(2026, 11, 1, tzinfo=UTC))
+    change = Change(e, up, "revised", up.stamped_at, "human:eli", None)
+    note = Note(dependent, e, e.written_at, (change,))
+    return RowRef("n", agent, "-", "-", KEY), RowNotes("changed", (note,))
+
+
+def test_setting_aside_answers_the_notes_it_settles(world: _World) -> None:
+    """Fails when the answer leaves out a note the set-aside settled, or lists one on a row
+    whose state it did not change (a refuted row stays refuted), or any on a restore."""
+    world.add("m-req", memory_type="requirement", tags=())
+    world.add("m-hyp", agent="b")
+    world.notes = dict([_note("m-req", "a"), _note("m-hyp", "b")])
+    out = _set_aside(reason="premise", note="fact:sla")
+    assert [r.changed for r in out.rows] == [True, True]
+    [settled] = out.notes_settled
+    assert (settled.upstream_key, settled.change) == ("fact:sla", "revised")
+    assert [r.memory_id for r in settled.rows] == ["m-req"]
+    # The same reason and note again write nothing and settle nothing.
+    assert _set_aside(reason="premise", note="fact:sla").notes_settled == []
+    world.events.clear()
+    assert _set_aside(restore=True).notes_settled == []
+    assert "notes" not in world.events
 
 
 def test_team_and_own_rows_are_both_written(world: _World) -> None:

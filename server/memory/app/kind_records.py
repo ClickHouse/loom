@@ -24,7 +24,8 @@ supports or refutes nothing.
 `memory.set_aside` writes the set-aside tags, or with `restore` removes them, on every live
 row at a key that the caller may change (`may_write`): a team row or one of the caller's
 own user. The row stays served with its status; only the set-aside family of its tags
-changes.
+changes. Setting a row aside settles its upstream notes, which the answer lists; a restore
+brings them back.
 
 An accepted kind suggestion retypes its row in one write for every row (`adopt_kinds`):
 the kind, and an experiment's status tag. It writes no record and states no status, so a
@@ -79,7 +80,7 @@ from server.memory.app.kind_edges import edge_input, edge_keys, link_structural,
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitivity_level import decoded_text, detect_level, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, count_write
-from server.memory.app.upstream import RowRef
+from server.memory.app.upstream import RowRef, notes_for_rows
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.record_kinds import (
@@ -104,6 +105,7 @@ from server.memory.domain.record_kinds import (
     record_key,
     row_text,
     state_of,
+    state_value,
     state_writer,
     tag_value,
     with_set_aside,
@@ -550,23 +552,11 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     `source_class`: the claim is unchanged. Refused before any read when the note is
     blacklisted or reads as high sensitivity; a key with no row the caller can read
     answers as missing, one with no kind row `not_a_kind`, and one whose kind rows are all
-    another person's `not_permitted`."""
+    another person's `not_permitted`. The answer lists the upstream notes on the rows it
+    set aside, which setting them aside settled."""
     await require_kinds_open()
     org, namespace, key = input.org, input.namespace, input.memory_key
-    reason, note = "", ""
-    if not input.restore:
-        if input.reason is None:
-            raise ValidationError(
-                "reason is required unless restore is true", reason="field_missing", field="reason"
-            )
-        reason, note = input.reason, clean_note(input.note)
-        if reason == "other" and not note:
-            # Its label words are the note's first words.
-            raise ValidationError(
-                "note is required when reason is other", reason="field_missing", field="note"
-            )
-        if note:
-            await _check_note(org, namespace, note)
+    reason, note = await _set_aside_reason(input)
     scope = request_scope()
     own_user = _acting_user(scope, input.user_id)
     caller = (input.agent, own_user, input.session_id)
@@ -587,10 +577,24 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         raise AuthInsufficientError(
             f"{key} belongs to another person; ask them to set it aside", reason="not_permitted"
         )
+    # Read before the write, which settles them: a row's new state run starts after each. A
+    # restore starts none.
+    notes = (
+        {}
+        if input.restore
+        else await notes_for_rows(
+            org,
+            [RowRef(namespace, h.agent, h.user_id, h.session_id, key) for h in permitted],
+            scope=scope,
+            op="memory.set_aside",
+        )
+    )
     actor, today = writer_actor(), utc_now().date()
     # Each row the write re-read, by memory id: its type and the tags asked of it.
     asked: dict[str, tuple[str, list[str]]] = {}
     written: set[str] = set()
+    # The rows whose write starts a state run (set aside, and neither so nor refuted before).
+    started: set[str] = set()
 
     def skip(row: MemoryRow) -> bool:
         if row.memory_type not in KIND_TYPES:  # retyped since the read
@@ -600,7 +604,11 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
             if input.restore
             else with_set_aside(row.tags, reason, note, today)
         )
-        asked[str(row.memory_id)] = (row.memory_type, tags)
+        mid = str(row.memory_id)
+        asked[mid] = (row.memory_type, tags)
+        state = state_value(row.memory_type, tags)
+        if state and state != state_value(row.memory_type, row.tags):
+            started.add(mid)
         return set(tags) == set(row.tags)
 
     def update(row: MemoryRow) -> dict[str, Any]:
@@ -615,6 +623,7 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     for tried in range(1, CONTENDED_TRIES + 1):
         asked.clear()
         written.clear()
+        started.clear()
         try:
             await write_versions_by_ids(
                 org,
@@ -654,6 +663,12 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
             for h in found
         ],
         kind_state=KindState.of(state),
+        notes_settled=upstream_settle.settled_notes(
+            n
+            for found in notes.values()
+            for n in found.notes
+            if n.dependent.memory_id in started & written
+        ),
     )
 
 
@@ -774,6 +789,26 @@ async def adopt_kinds(
             )
             out[mid] = Adopted(kind, status, changed=False) if same else None
     return out
+
+
+async def _set_aside_reason(input: MemorySetAsideInput) -> tuple[str, str]:
+    """The reason and cleaned note a set-aside writes ('' for a restore), refused when the
+    reason is missing, when `other` comes without a note, or when the note is refused."""
+    if input.restore:
+        return "", ""
+    if input.reason is None:
+        raise ValidationError(
+            "reason is required unless restore is true", reason="field_missing", field="reason"
+        )
+    reason, note = input.reason, clean_note(input.note)
+    if reason == "other" and not note:
+        # Its label words are the note's first words.
+        raise ValidationError(
+            "note is required when reason is other", reason="field_missing", field="note"
+        )
+    if note:
+        await _check_note(input.org, input.namespace, note)
+    return reason, note
 
 
 async def _check_note(org: str, namespace: str, note: str) -> None:

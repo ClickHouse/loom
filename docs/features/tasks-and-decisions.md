@@ -972,6 +972,14 @@ refuses the same outcome links from an experiment whose rows the caller can read
 `planned`; a link from one it cannot read is written and assesses nothing until the
 experiment is done.
 
+A row that rests on a hypothesis through `depends_on` or `derived_from` hears when the
+hypothesis is refuted: `upstream_changes` lists a `refuted` change whose `cause` names the
+experiment's key, or `writer` for a status its writer stated. A row resting on a
+requirement, hypothesis, experiment or decision that was set aside lists a `set_aside`
+change with the reason and note. Setting the resting row aside settles its notes, and its
+own dependents then hear of it, one link at a time
+([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+
 ### Extract decisions from a document
 
 `loom decisions extract` reads one [knowledge](knowledge.md) document and records the decisions it states. It runs

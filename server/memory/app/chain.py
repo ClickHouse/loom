@@ -20,7 +20,7 @@ import asyncio
 import functools
 import logging
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal, NamedTuple, Protocol
 
@@ -56,7 +56,7 @@ from server.memory.store import KindRecord, kind_record_history, operator_edges
 from server.memory.store.operator_edges import ChainEdgeRead
 from server.memory.store.past_time import KeyId
 from server.memory.store.reads import kind_heads
-from server.memory.store.upstream_reads import ladder_versions, version_states
+from server.memory.store.upstream_reads import ladder_versions
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -244,22 +244,17 @@ class _Facts(NamedTuple):
 async def _facts(
     org: str, namespace: str, rows: Mapping[str, list[KindHead]], scope: ReadFilters
 ) -> _Facts:
-    """The versions of every shown row, the kind states of those refuted or set aside, and
-    each shown hypothesis row's assessments, read at once."""
-    keys = list(rows)
+    """The versions of every shown row, each kind version with its state, and each shown
+    hypothesis row's assessments, read at once."""
     shown = [h for at_key in rows.values() for h in at_key]
-    held = sorted({h.memory_key for h in shown if record_kinds.state_value(h.memory_type, h.tags)})
     hypotheses = [h for h in shown if h.memory_type == "hypothesis"]
-    (ladder, cut), states, assessed = await asyncio.gather(
-        ladder_versions(org, namespace, keys, scope=scope),
-        version_states(org, namespace, held, scope=scope),
+    (ladder, cut), assessed = await asyncio.gather(
+        ladder_versions(org, namespace, list(rows), scope=scope),
         _assessments(org, namespace, hypotheses, scope),
     )
     by_id: dict[str, list[Version]] = {}
-    # Each row's states in version order; a refuted or set-aside version carries its state.
     for v in event_times([v for at_key in ladder.values() for v in at_key])[0]:
-        state = states.get((v.memory_id, v.version))
-        by_id.setdefault(v.memory_id, []).append(replace(v, state=state) if state else v)
+        by_id.setdefault(v.memory_id, []).append(v)
     return _Facts(by_id, cut, assessed)
 
 

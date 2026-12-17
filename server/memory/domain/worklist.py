@@ -112,14 +112,16 @@ KINDS: tuple[Kind, ...] = (
         kind=UPSTREAM_CHANGED,
         reason=(
             "The memory rests on another through a depends_on or derived_from edge, and that "
-            "memory was revised, superseded, retired or expired after this one was written "
-            "or last confirmed. Read the change first. A writer settles the note on the edge "
-            "by writing the edge again with memory.link, which settles it for every row at "
-            "the memory's key; when the upstream was replaced at another key, point the edge "
-            "at the replacement instead, since an edge left on the old key never raises a "
-            "note again. Revising the memory (memory.update_by_id) or verifying it "
-            "(memory.verify) also settles its note and leaves its edges where they are. The "
-            "settle applies to the memory that rests on the change, never to the upstream."
+            "memory was revised, superseded, retired, expired, refuted or set aside after "
+            "this one was written or last confirmed. Read the change first. A writer settles "
+            "the note on the edge by writing the edge again with memory.link, which settles "
+            "it for every row at the memory's key; when the upstream was replaced at another "
+            "key, point the edge at the replacement instead, since an edge left on the old "
+            "key never raises a note again. Revising the memory (memory.update_by_id), "
+            "verifying it (memory.verify) or, for a requirement, hypothesis, experiment or "
+            "decision, setting it aside (memory.set_aside) also settles its note and leaves "
+            "its edges where they are. The settle applies to the memory that rests on the "
+            "change, never to the upstream."
         ),
         settle_op="memory.link",
         settle_role="writer",
@@ -483,13 +485,16 @@ class Entry:
     steward_problem: str | None = ""
     # Under `UPSTREAM_CHANGED` the rest of the dependent row's writer identity, the
     # edge's newest change as the wire lists it, how many rows at the upstream key changed
-    # on the edge, and how many notes the upstream's change raises. None under every
-    # other kind.
+    # on the edge, how many notes the upstream's change raises, and the dependent row's
+    # kind (`record_kinds`) and its own state, refuted or set aside, each None unless it
+    # has one. None under every other kind.
     user_id: str | None = None
     session_id: str | None = None
     upstream: Mapping[str, Any] | None = None
     upstream_changed_rows: int | None = None
     upstream_dependents_flagged: int | None = None
+    dependent_kind: str | None = None
+    dependent_state: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None

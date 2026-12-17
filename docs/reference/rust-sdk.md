@@ -169,7 +169,11 @@ a value. A `<field>_null()` method sends null explicitly.
 Public wire structs and `Error` are non-exhaustive. Use constructors for
 requests and `..` when destructuring responses. Unknown response fields are
 ignored; missing required fields return `Error::Protocol`. Projected responses
-preserve omitted fields as `None`.
+preserve omitted fields as `None`. An open enum reads a value it does not know as
+`Unknown`. Versions 0.1.2 and earlier read an upstream change's kind as a
+closed enum: they return `Error::Protocol` for an answer that carries `refuted`
+or `set_aside`, which the server sends, so upgrade Rust SDK clients together
+with the server.
 
 The SDK also provides `Client::call<T>` for dotted operation names and JSON
 objects. Known operations retain generated identity and retry policies.

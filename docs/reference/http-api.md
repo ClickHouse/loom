@@ -596,7 +596,10 @@ removed, so an SDK from an earlier release that calls it gets that answer; call
 `User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`) for proxy logs; the
 server does not read them, so attribute calls with the [consumer tag](#the-consumer-tag).
 An op an SDK has no method for is still reachable by name (`call` in Python, `callRaw` in
-TypeScript). The Claude Code and Codex plugins run on the client machine, so a server deploy
+TypeScript). One exception: the Rust SDK `clickhouse-loom` 0.1.2 and earlier fails to read an
+answer carrying an upstream change of kind `refuted` or `set_aside`
+([rolling upgrades](../architecture/rolling-upgrades.md)), so upgrade Rust SDK clients
+together with the server. The Claude Code and Codex plugins run on the client machine, so a server deploy
 does not change them; update them through the client's plugin manager
 (`claude plugin update clickhouse-loom@loom`).
 
