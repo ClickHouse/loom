@@ -7745,6 +7745,26 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_read_scope_admission.py` check N's side; the mixed-version gate does
      not check this rule.
 
+399. **The namespace a stored answer records** (migrations
+     `263_idempotency_row_namespace.sql` and, under the Postgres authority,
+     `079_idempotency_row_namespace.sql`: one `row_namespace` column on
+     `loom.idempotency` in each store, `''` or null for none): N stores, with the answer
+     of a keyed call to an op addressed by a row's id, the namespace its handler admitted
+     the caller on as the one that holds the row, and serves an answer that records one
+     only to a caller who holds the op's role on it. N does not serve an answer of such
+     an op that records none, which is every such answer a build that does not know the
+     column stored: the call runs as one sent with no key, so for the 24 hours such an
+     answer is kept a retry of `memory.update_by_id`, `memory.apply_everywhere`,
+     `memory.verify`, `memory.redact`, `blacklist.remove` or `decision.review` whose
+     first call that build answered runs its handler again. A build that does not know
+     the column neither reads nor writes it, and the key and the request hash keep their
+     form, so a key sent to one build replays on the other for every op that names its
+     namespace. `memory.instructions_sync` keeps no stored answer on N. A call is
+     answered by the build of the replica it reaches, so this holds for every call once
+     every replica runs N. The column stays on a rollback, which needs no step.
+     `tests/unit/test_replay_by_id_row_namespace.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

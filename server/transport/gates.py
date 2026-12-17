@@ -46,6 +46,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `handled`: the dispatch, then the restricted-access audit row of the namespace the
   handler's own check admitted the caller on, where `admitted` wrote none for it: a call
   addressed by a row's id, and an op whose namespace only its handler checks.
+- `idempotency_check`: the stored answer of a key, read once the call is admitted. The
+  answer of a call addressed by a row's id is served to a caller who holds the op's role
+  on the namespace it records, and leaves that namespace's restricted-access audit row;
+  any other caller's call runs as one sent with no key.
 - `policy`: the history policy gate on the authorized identity (raises
   PolicyForbiddenError): the namespace the role gate checked, and none for an op that
   skips that check. It keeps the call for the handler that finds the namespace of the
@@ -88,7 +92,7 @@ from server.code.app.common import (
 from server.core import fail_open, request_work
 from server.core.errors import IdentityIncompleteError, ProviderRefusedError
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
+from server.core.naming import RESERVED_REFUSED, SENTINEL, is_reserved_name, present
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -600,6 +604,34 @@ async def _row_admitted(
         )
 
 
+async def _stored_answer_admitted(
+    op: Operation, auth: AuthInfo | None, target: Target, hit: CacheHit, *, transport: str
+) -> bool:
+    """Whether the stored answer `hit` is served to this caller. An op that names its
+    namespace: yes, the role gate checked it. An op addressed by a row's id
+    (`row_scoped`): on the namespace the answer records, the one its handler's check
+    admitted the first caller on as holding the row. "-" (that check admitted the caller
+    on no namespace) is served; an answer that records none is not; a name is served
+    once the caller holds the op's role on it in the org the call is admitted in, which
+    is the handler's own check (`authz.row_in_scope`), and then leaves what a handler's
+    admission leaves (`_row_admitted`) and files the call's ledger row there. The row
+    is not looked up again: where it is now, or that it is gone, changes nothing. The
+    check is a wait the op's budget does not price."""
+    if not op.row_scoped or hit.row_namespace == SENTINEL:
+        return True
+    if not hit.row_namespace or target.org is None:
+        return False
+    from server.auth import authz
+
+    with request_work.gate_wait():
+        held = await authz.row_in_scope(
+            target.org, hit.row_namespace, op.required_role, files_row=True
+        )
+    if held:
+        await _row_admitted(op, auth, target, transport=transport)
+    return held
+
+
 async def policy(
     op: Operation, target: Target, input_obj: Any, raw_args: dict[str, Any], *, request_id: str
 ) -> None:
@@ -888,6 +920,7 @@ async def idempotency_check(
     client_key: str,
     input_obj: Any,
     *,
+    transport: str,
     unset: tuple[str, ...] = (),
 ) -> Replay:
     """For an idempotent op sent with a key, once the call is admitted: the replay cache
@@ -899,7 +932,13 @@ async def idempotency_check(
     Under the ClickHouse authority the cache fails open (a failed read is a miss); under
     Postgres, `loom.idempotency` fails closed (503). The claim and the read are a wait the
     op's budget does not price (`request_work.gate_wait`): whether a call sends a key is the
-    client's choice."""
+    client's choice.
+
+    A stored answer of an op addressed by a row's id is served only to a caller who holds
+    the op's role on the namespace the answer records (`_stored_answer_admitted`). Any
+    other caller's call goes on as one sent with no key: its handler answers, as for an
+    id no namespace holds where the caller does not reach the row, and the stored answer
+    stays as it is."""
     from server.core import idempotency, pg
 
     idempotency.unbind()
@@ -918,6 +957,10 @@ async def idempotency_check(
             cached = await idempotency.check_owned(scope, op.name, body_hash)
         else:
             cached = await idempotency.check(scope.key, body_hash)
+    if cached.hit is not None and not await _stored_answer_admitted(
+        op, auth, target, cached.hit, transport=transport
+    ):
+        return Replay()
     return Replay(
         scope=scope,
         body_hash=body_hash,

@@ -301,8 +301,11 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   names the repository for any `code.*` call that names none, the `code.repo.*` writes
   included.
 - An idempotent replay is looked up only after authorization and policy admit
-  the call, so a stored answer never reaches another principal. A replayed call
-  judged in its handler is served from the stored answer and asks no rule.
+  the call, so a stored answer never reaches another principal. The stored answer
+  of a call addressed by a row's id is served once the caller holds the op's role on
+  the namespace that held the row; otherwise the call runs as one sent with no key
+  ([Idempotency](#idempotency)). A replayed call judged in its handler is served from
+  the stored answer and asks no rule.
 - The history policy step of this sequence judges a call by the rules of the
   namespace the role gate checked the caller's role on, and of no other. The
   history policy of a call addressed by a row's id, and of a copy into a
@@ -589,6 +592,14 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
   `409 IDEMPOTENT_CONFLICT`.
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
+- The stored answer of a call addressed by a row's id (`memory.update_by_id`,
+  `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
+  `decision.review`) records the namespace that held the row. A retry gets it once
+  its caller holds the op's role on that namespace, wherever the row is by then.
+  Otherwise the call runs as one sent with no key: the handler answers, as for an
+  id no namespace holds where the caller does not reach the row, with no
+  `X-Idempotent-Replay`, and the stored answer stays for a caller the namespace
+  admits.
 - The header is ignored on ops that are not idempotent.
 - A `read` op and an op of kind `idempotent, no replay` in the
   [operations reference](./operations.md#reading-the-table) store no answer: a call

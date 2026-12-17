@@ -1545,7 +1545,7 @@ Plan the rules from Loom for one instruction file of a repository.
 
 Record which memories a repository's instruction files carry at one default-branch commit, and the lines a reviewer declined or kept.
 
-`POST /v1/memory.instructions_sync` · MCP `loom_memory_instructions_sync` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/memory.instructions_sync` · MCP `loom_memory_instructions_sync` · role `viewer` · idempotent, no replay · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

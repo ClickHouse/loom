@@ -1399,7 +1399,8 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     by the five checks that note the namespace they admitted the caller on, once each.
     `files_row` is passed by the checks of the twelve functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
-    caller chose), and by no other check of those files. And
+    caller chose), and by no other check of those files. The transport passes it once,
+    for the namespace a stored answer of a call by a row's id records. And
     `request_work.drop_row_namespace` is called where a call by id answers that the row
     is not there. A site outside the list would file a ledger row in a namespace no check
     admitted its caller on, or in the namespace that holds an id the call answered as
@@ -1429,6 +1430,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
             "handle_extraction_policy_get",
         ): 1,
         ("files_row", "server/memory/app/verify.py", "handle_memory_verify"): 1,
+        ("files_row", "server/transport/gates.py", "_stored_answer_admitted"): 1,
         ("drop_row_namespace", "server/memory/app/apply_everywhere.py", "_not_found"): 1,
         ("drop_row_namespace", "server/memory/app/decision_review.py", "_not_found"): 1,
         ("drop_row_namespace", "server/memory/app/handlers.py", "_memory_get_by_id_at.missing"): 1,
@@ -1507,13 +1509,18 @@ _NOTES_NO_ROW = {
     "memory.instructions_plan",
     "memory.instructions_sync",
 }
+# The one function that checks the namespace a stored answer of a call by a row's id
+# records. It finds no row and asks no rule: the history rules of that namespace judged
+# the answer it serves when its call ran.
+_CHECKS_A_STORED_ANSWER = {("server/transport/gates.py", "_stored_answer_admitted")}
 
 
 def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules() -> None:
     """Fails when a function of `server/` finds the namespace of the row a call acts on
     (`namespace_for_id`, the past-time lookup, a check that passes `files_row`, or its
     own `note_row_namespace` call outside `server/auth`) and is
-    neither one of the functions of `_ASKS_THE_RULES` nor a finder of `_FINDS_IT_FOR`; or
+    neither one of the functions of `_ASKS_THE_RULES` nor a finder of `_FINDS_IT_FOR`,
+    nor the transport's check of the namespace a stored answer records; or
     when a function that calls such a finder, in the finder's file or in another, is not
     one the finder names, or is one that neither asks after the call nor is a finder
     itself: the history rules of that namespace would not judge its call. Or when the ops
@@ -1522,7 +1529,7 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
     whoever adds an op addressed by a row's id, or a handler that calls a finder, places
     it."""
     _, finders = _sites()
-    assert finders - set(_ASKS_THE_RULES) == set(_FINDS_IT_FOR)
+    assert finders - set(_ASKS_THE_RULES) - _CHECKS_A_STORED_ANSWER == set(_FINDS_IT_FOR)
     for finder, found_for in _FINDS_IT_FOR.items():
         assert _callers_of(finder) == found_for, finder
         for caller in sorted(found_for - set(_FINDS_IT_FOR)):

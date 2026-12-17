@@ -310,7 +310,8 @@ ledger row carries the wait as `out_provider_wait_ms`, absent when the request w
 provider. A gate's wait that depends on the caller or the namespace rather than on the op is
 added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
 the restricted-access audit row, the first-write namespace registration, the history
-policy's reads and, for a call that sends an idempotency key, the claim and the replay read.
+policy's reads and, for a call that sends an idempotency key, the claim, the replay read
+and the check of the namespace a stored answer of a call by a row's id records.
 A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
 `loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and
 `overage_ratio`, `loom_ms / budget_ms`. In an MCP batch the first `tools/call` or

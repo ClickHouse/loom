@@ -1081,6 +1081,7 @@ async def _idempotency_gate(
         call.target,
         client_key,
         call.input_obj,
+        transport="mcp",
         unset=("run_id",) if call.stamped_run else (),
     )
     if replay.conflict:

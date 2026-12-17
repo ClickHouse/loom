@@ -603,6 +603,13 @@ The handler authorizes the caller on the scope that holds the row, on one of two
 Every refusal on these two paths answers as a missing row does, except those two
 blacklist cases, which refuse with 403 since neither pattern belongs to another tenant.
 
+A stored idempotent answer skips the handler, so the transport makes the same check
+before it serves one. The answer of a row-scoped op records the namespace its handler
+admitted the caller on as the one that holds the row, and a repeat of the key is served
+it only once `authz.row_in_scope` admits the caller on that namespace at the op's role
+(`gates.idempotency_check`). Any other repeat runs its handler as a call with no key. An
+answer that records no namespace is not served for a row-scoped op.
+
 `extraction_policy.get` and `memory.verify` carry a `namespace` field the transport
 cannot authorize, because a transport may fill it from the caller's session. Both declare
 `skip_namespace_authz=True` and `row_scoped=True`, and the handler authorizes the
@@ -959,7 +966,9 @@ the new token (naming it as `granted_to`). The calls addressed by a row's id tha
 [tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
 lists write it for the namespace that holds the row, once their handler has admitted the
 caller there, and so do the calls it lists whose namespace only their handler checks; a
-call answered as for an id no namespace holds writes none.
+call answered as for an id no namespace holds writes none. A call by a row's id answered
+from a stored idempotent result writes it for the namespace that result records, once the
+caller is admitted there.
 Code search traces keep only the query digest. Neither the audit row nor the digest-only
 trace can be switched off.
 

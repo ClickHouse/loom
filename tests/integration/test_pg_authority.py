@@ -7860,6 +7860,42 @@ async def test_a_settled_delivery_is_neither_renewed_nor_parked_nor_released(
     assert (row["parked"], row["held"]) == (False, True)
 
 
+async def test_a_stored_answer_by_id_records_the_namespace_that_holds_the_row(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """Fails when the `done` row of a keyed `memory.update_by_id` does not record the
+    namespace that holds the row, or a repeat of the key is not answered from it; or when
+    a `done` row whose `row_namespace` is null, which records none, is served: its repeat
+    runs the handler and carries no replay marker."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    written = await call("memory.set", _set(ns, "k", "a fact to update"))
+    assert written.status_code == 200, written.text
+    body = {"memory_id": written.json()["memory_id"], "value": "the fact, updated"}
+    keyed = {"Idempotency-Key": uuid.uuid4().hex}
+    first = await call("memory.update_by_id", body, **keyed)
+    assert first.status_code == 200 and first.json()["updated"], first.text
+    assert "X-Idempotent-Replay" not in first.headers
+    stored = await pg_conn.fetchrow(
+        "SELECT state, row_namespace FROM loom.idempotency "
+        "WHERE org = $1 AND operation = 'memory.update_by_id'",
+        org,
+    )
+    assert (stored["state"], stored["row_namespace"]) == ("done", ns)
+    served = await call("memory.update_by_id", body, **keyed)
+    assert served.headers.get("X-Idempotent-Replay") == "true", served.text
+    assert served.json() == first.json()
+
+    recorded = await pg_conn.execute(
+        "UPDATE loom.idempotency SET row_namespace = NULL "
+        "WHERE org = $1 AND operation = 'memory.update_by_id'",
+        org,
+    )
+    assert recorded == "UPDATE 1"
+    ran = await call("memory.update_by_id", body, **keyed)
+    assert ran.status_code == 200 and ran.json()["updated"], ran.text
+    assert "X-Idempotent-Replay" not in ran.headers
+
+
 async def test_a_retry_that_took_over_a_fenced_claim_stores_no_residue(
     call: Any, pg_conn: Any, org: str
 ) -> None:

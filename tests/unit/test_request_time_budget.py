@@ -225,7 +225,8 @@ async def test_an_idempotency_claim_and_read_are_a_gate_wait(
     monkeypatch.setattr(idempotency, "check_owned" if postgres else "check", _slow)
     request_work.begin()  # in this test's own task, so the bag goes with it
     target = gates.Target(org="acme", namespace="n", named_namespace="n", register_namespace="n")
-    await gates.idempotency_check(OPERATIONS_BY_NAME["memory.delete"], None, target, "k", {})
+    op = OPERATIONS_BY_NAME["memory.delete"]
+    await gates.idempotency_check(op, None, target, "k", {}, transport="http")
     assert request_work.gate_wait_ms() >= _DELAY_S * 1000
 
 

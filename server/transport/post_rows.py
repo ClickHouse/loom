@@ -18,7 +18,8 @@ import logging
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
-from server.core import write_deadline
+from server.core import request_work, write_deadline
+from server.core.naming import SENTINEL, present
 from server.observability import audit
 
 if TYPE_CHECKING:
@@ -64,6 +65,26 @@ def _audit_subject(op: Operation, input_obj: Any, response_body: Any) -> dict[st
     except Exception:  # noqa: BLE001 — a subject that cannot be built still gets an audit row
         return {}
     return subject if isinstance(subject, dict) else {}
+
+
+def _recorded_namespace(op: Operation, org: str) -> str | None:
+    """What the stored answer of a served call to `op`, admitted in `org`, records for the
+    check a repeat of its key is served on (`gates.idempotency_check`). "" for an op that
+    names its namespace, which the role gate checks before the stored answer is read,
+    whatever a handler it calls noted. For an op addressed by a row's id: the namespace
+    its handler's check admitted the caller on as the one that holds the row
+    (`request_work.row_namespace`), or "-" where it admitted the caller on none; "" outside
+    a request, where no note can be read and "-" would be served with no check, and for
+    a noted name no gate admits as it is written (blank, padded or "-"); None, which
+    stores no answer, for a note of another org."""
+    if not op.row_scoped or not request_work.bound():
+        return ""
+    held = request_work.row_namespace()
+    if held is None:
+        return SENTINEL
+    if held[0] != org:
+        return None
+    return held[1] if present(held[1]) == held[1] else ""
 
 
 async def post_handler_rows(
@@ -133,7 +154,13 @@ async def post_handler_rows(
             )
         )
     idem_scope, idem_body_hash = idem
-    if op.idempotent and idem_scope is not None and idem_body_hash is not None:
+    recorded = _recorded_namespace(op, org)
+    if (
+        op.idempotent
+        and idem_scope is not None
+        and idem_body_hash is not None
+        and recorded is not None
+    ):
         from server.core import idempotency as _idempotency
 
         rows.append(
@@ -148,6 +175,7 @@ async def post_handler_rows(
                     status_code=200,
                     response_body=response_body,
                     response_headers=replay_headers,
+                    row_namespace=recorded,
                 ),
             )
         )

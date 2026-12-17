@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._eventually import eventually  # noqa: E402
+from tests.integration._eventually import acl_change_adopted_async, eventually  # noqa: E402
 
 # ch_client fixture comes from tests/conftest.py (env-aware so Cloud runs work)
 
@@ -274,3 +274,74 @@ async def test_loom_idempotency_uses_cloud_compatible_engine(ch_client) -> None:
         "ReplacingMergeTree",
         "SharedReplacingMergeTree",
     ), f"unexpected idempotency engine: {engine!r}"
+
+
+@pytest.mark.asyncio
+async def test_a_stored_answer_by_id_is_served_while_its_caller_holds_the_grant(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when `memory.update_by_id` sent again with one key is answered from the
+    stored answer after the caller's grant on the namespace that holds the row is
+    revoked, or is not answered from it once the grant is back; or when the stored row
+    does not record that namespace. Without the grant the repeat runs its handler, which
+    answers `updated: false` as for an id no namespace holds, with no replay marker, and
+    leaves the stored answer as it is."""
+    from loom import Agent
+
+    from tests.integration._resources import unique_org
+
+    org = unique_org("idem-by-id")
+    ns, own = f"team-{uuid.uuid4().hex[:6]}", f"own-{uuid.uuid4().hex[:6]}"
+    admin_tok = mint_test_token(
+        org=org, namespaces=[ns], roles=["admin", "writer"], subject="admin@x"
+    )
+    # A person whose token names another namespace: `ns` is reached through a grant alone.
+    writer_tok = mint_test_token(
+        org=org, namespaces=[own], roles=["writer"], subject="bob@x", is_service_account=False
+    )
+    key = str(uuid.uuid4())
+    headers = {"Authorization": f"Bearer {writer_tok}", "Idempotency-Key": key}
+
+    async def _update() -> httpx.Response:
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=10.0) as c:
+            return await c.post("/v1/memory.update_by_id", json=body, headers=headers)
+
+    async def _answered(replayed: bool, updated: bool) -> httpx.Response | None:
+        r = await _update()
+        assert r.status_code == 200, r.text
+        is_replay = r.headers.get("X-Idempotent-Replay") == "true"
+        return r if (is_replay, r.json()["updated"]) == (replayed, updated) else None
+
+    async with Agent(
+        org=org, namespace=ns, agent="adm", base_url=control_plane_url, api_key=admin_tok
+    ) as adm:
+        await adm.grants.create("bob@x", "writer", granted_by="admin@x")
+        written = await adm.memory.set("k", "v1", memory_type="semantic")
+        body = {"org": org, "memory_id": written["memory_id"], "value": "v2"}
+
+        await acl_change_adopted_async()  # the grant binds every server process
+        first = await _update()
+        assert first.status_code == 200, first.text
+        assert first.json()["updated"] is True and "X-Idempotent-Replay" not in first.headers
+        stored = ch_client.query(
+            "SELECT row_namespace FROM loom.idempotency FINAL "
+            "WHERE org = {org:String} AND operation = 'memory.update_by_id'",
+            parameters={"org": org},
+        ).result_rows
+        assert stored == [(ns,)]
+        replay = await eventually(
+            lambda: _answered(True, True), description="the stored answer to be served"
+        )
+        assert replay.json() == first.json()
+
+        assert (await adm.grants.revoke("bob@x"))["revoked"] is True
+        refused = await eventually(
+            lambda: _answered(False, False), description="the revoked grant to bind"
+        )
+        assert refused.json()["new_version"] == 0
+
+        await adm.grants.create("bob@x", "writer", granted_by="admin@x")
+        back = await eventually(
+            lambda: _answered(True, True), description="the grant to admit the repeat again"
+        )
+        assert back.json() == first.json()

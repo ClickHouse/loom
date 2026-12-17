@@ -690,8 +690,10 @@ classification cannot be read, access is denied.
   `extraction_policy.get`, `namespace.register`, `code.why`, `code.catch_up`,
   `code.draft_targets` and `code.draft_doc` that such a rule refuses write the row, as a
   call by a row's id does, and one its handler does
-  not admit is judged by no rule and writes none. A call answered from a stored
-  idempotent result runs no handler and writes none from a handler's check.
+  not admit is judged by no rule and writes none. A call by a row's id answered from a
+  stored idempotent result writes the row for the namespace that result records, once
+  the caller holds the op's role there; one the namespace does not admit runs its
+  handler, as a call sent with no key does.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller
   who passes the four checks at `admin`.

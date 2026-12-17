@@ -67,6 +67,7 @@ async def _store(
     *,
     org: str = "acme",
     subject: str = "alice",
+    row_namespace: str = "",
 ) -> None:
     await idem.store(
         key,
@@ -77,6 +78,7 @@ async def _store(
         {"X-Request-Id": "r1"},
         org=org,
         subject=subject,
+        row_namespace=row_namespace,
     )
 
 
@@ -108,6 +110,27 @@ async def test_the_same_caller_and_body_replay_the_stored_answer(table: _Table) 
         {"version": 1},
         {"X-Request-Id": "r1"},
     )
+
+
+@pytest.mark.parametrize("recorded", ["team", "-", ""])
+async def test_the_stored_answer_returns_the_namespace_it_records(
+    table: _Table, recorded: str
+) -> None:
+    """Fails when the namespace an answer is stored with is not the one its read returns:
+    a name, "-" for a call admitted on no namespace, or "" for a row that records none."""
+    await _store(_key(), row_namespace=recorded)
+    assert table.rows[_key()]["row_namespace"] == recorded
+    got = await idem.check(_key(), idem.hash_body(BODY))
+    assert got.hit is not None and got.hit.row_namespace == recorded
+
+
+async def test_a_row_without_the_column_records_no_namespace(table: _Table) -> None:
+    """Fails when a stored row that holds no `row_namespace` value reads as recording one:
+    such an answer of a call by a row's id is not served."""
+    await _store(_key(), row_namespace="team")
+    del table.rows[_key()]["row_namespace"]
+    got = await idem.check(_key(), idem.hash_body(BODY))
+    assert got.hit is not None and got.hit.row_namespace == ""
 
 
 @pytest.mark.parametrize(

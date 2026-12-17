@@ -58,7 +58,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
 
 def _decide(op: Operation, auth: AuthInfo | None, key: str, inp: _In, **kw: Any) -> gates.Replay:
-    return asyncio.run(gates.idempotency_check(op, auth, TARGET, key, inp, **kw))
+    return asyncio.run(gates.idempotency_check(op, auth, TARGET, key, inp, transport="http", **kw))
 
 
 def test_no_key_or_a_non_idempotent_op_reads_nothing(reads: list[Any]) -> None:
@@ -105,6 +105,21 @@ def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
     inp = ErasureSpeakerPreviewInput(
         org="acme", namespaces=["n"], identifiers={"emails": ["ana@acme.com"]}
     )
-    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp))
+    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
+
+
+def test_an_instructions_sync_never_replays(reads: list[Any]) -> None:
+    """Fails when `memory.instructions_sync` sent with a key reads the stored answer. Its
+    handler admits the caller on each namespace the call lists and notes no single one, so
+    a stored answer would record none to check its repeat on: the repeat runs."""
+    from server.memory.api.models_instructions import InstructionsSyncInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["memory.instructions_sync"]
+    assert op.replays is False
+    inp = InstructionsSyncInput(org="acme", repo="repo:0123456789")
+    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
     assert replay == gates.Replay()
     assert reads == []

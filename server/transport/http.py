@@ -366,7 +366,12 @@ async def _idempotency_gate(
     with its headers."""
     request_id, raw_body = call.request_id, call.raw_body
     replay = await gates.idempotency_check(
-        op, call.auth, target, request.headers.get("Idempotency-Key") or "", payload
+        op,
+        call.auth,
+        target,
+        request.headers.get("Idempotency-Key") or "",
+        payload,
+        transport="http",
     )
     if replay.conflict:
         # Each code a literal: the errors reference finds the codes the server answers by them.
