@@ -804,8 +804,8 @@ def test_warm_ups_in_flight_are_bounded(
         assert ch.reading == ch.peak == 8
         ch.release.set()
         await asyncio.gather(*started.values())
-        # A warm-up's reads run one after another, so the reads in flight never pass
-        # the warm-ups in flight.
+        # The agent's reads run one after another and the gate is a stand-in here, so the
+        # reads in flight never pass the warm-ups in flight.
         assert ch.peak == 8 and not m._inflight
 
     asyncio.run(_scenario())
