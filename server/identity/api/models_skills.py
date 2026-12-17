@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
 
@@ -319,8 +320,9 @@ class SkillFileEntry(BaseModel):
 
 
 class SkillSource(BaseModel):
-    # The repository's address; empty for a built-in, whose commit names the release.
-    repo: str = ""
+    # The repository's address, a URL read without its user info; empty for a built-in,
+    # whose commit names the release.
+    repo: RepoReference = ""
     # The folder's path in the repository.
     path: str = ""
     # The commit the files are from; for a built-in, the serving build's commit.

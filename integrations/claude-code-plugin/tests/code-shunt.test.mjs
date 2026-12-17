@@ -70,9 +70,9 @@ test("repoSlug reads a remote that ends in a slash as the repository it names wi
   for (const url of ["/", "///", "name/", "/name/", "name.git/"]) assert.equal(repoSlug(url), "", url);
 });
 
-// The same forms as the Python SDK's cases (tests/unit/test_checkout.py) and the server
-// package's (tests/unit/test_code_remote_spec.py): the three hold one rule. The server
-// package's cases hold the last row too, an empty user info.
+// Rows of the table that holds the Python SDK's rule and the server's (`TYPED` in
+// tests/unit/test_checkout.py), which read each form as the plugins do: the plugins cut
+// the user info of the authority of the remote git prints.
 const READ_WITHOUT_USER_INFO = [
   ["https://ci:made-up@git.example/acme/api.git", "https://git.example/acme/api.git"],
   ["https://made-up@git.example/api.git", "https://git.example/api.git"],

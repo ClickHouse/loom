@@ -67,9 +67,10 @@ _REPLACE = (
     "ON CONFLICT (org, namespace, slot) DO UPDATE SET value = EXCLUDED.value, "
     f"detail = EXCLUDED.detail, actor = EXCLUDED.actor, written_at = {_VERSION}"
 )
-# Only an erasure's own reset (it carries `drop`) is written over an erasure's reset whose
-# partition drop is still to come: its resume finds the namespace by that row. Neither side
-# is ever NULL: a missing key is simply not contained.
+# Only an erasure's own reset (it carries `drop`) and the restore reset
+# (`WRITE_RESTORE_RESET`, which says why) are written over an erasure's reset whose
+# partition drop is still to come: the erasure's resume finds the namespace by that row.
+# Neither side is ever NULL: a missing key is simply not contained.
 _PENDING = f"'{json.dumps(PENDING_DETAIL, sort_keys=True)}'::jsonb"
 _UNLESS_PENDING = f" WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> {_PENDING}"
 
@@ -83,14 +84,17 @@ WRITE_RESET = (
     + _REPLACE
     + _UNLESS_PENDING
 )
-WRITE_RESET_EVERY_INDEX = (
+# `loom reconcile`'s reset after a restore is written over a pending drop too. Every server
+# and worker is stopped, and the build it begins drops every partition of the namespace
+# before it copies the chunks again, which is what that drop was to do.
+WRITE_RESTORE_RESET = (
     _INSERT
     + f"SELECT m.org, m.namespace, '{RESET}', '', $1::jsonb, $2, {_NOW} "
     + f"FROM loom.chunk_vector_state m WHERE m.slot = '{METHOD}' AND m.value = '{HNSW}' "
     + 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C" '
     + _REPLACE
-    + _UNLESS_PENDING
 )
+WRITE_RESET_EVERY_INDEX = WRITE_RESTORE_RESET + _UNLESS_PENDING
 
 
 # A UTC time as text, in the form ClickHouse's `toString` gives a DateTime64(3), which
@@ -390,6 +394,12 @@ async def write_reset_every_index(*, detail: str, actor: str) -> None:
     """One `reset` row for every namespace of the deployment whose method is `hnsw`,
     under the same condition."""
     await pg.execute(WRITE_RESET_EVERY_INDEX, encoded(detail), _actor(actor))
+
+
+async def write_restore_reset(*, detail: str, actor: str) -> None:
+    """One `reset` row for every namespace of the deployment whose method is `hnsw`, over
+    an erasure's pending drop too."""
+    await pg.execute(WRITE_RESTORE_RESET, encoded(detail), _actor(actor))
 
 
 async def _write_layered(

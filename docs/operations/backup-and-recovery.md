@@ -666,7 +666,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite
-  ([storage authority](../architecture/storage-authority.md#erasure)).
+  ([storage authority](../architecture/storage-authority.md#erasure));
+- after a restore of either store, once the erasures ran: resets every document vector index
+  with the reason `restore`, in one Postgres statement; the listing, in the dry run too,
+  prints how many. The index's state is in Postgres and its partitions in ClickHouse, so a
+  restore of one leaves the other out of step; searches scan until each index is built
+  again ([the state table](../architecture/clickhouse.md#the-index-row-is-written-first)).
+  The reset is written over a user erasure's `drop: pending` reset too, which a Postgres
+  restore brings back when its point falls between the erasure's two resets: the build
+  drops every partition of the namespace before it copies the chunks again, as that drop
+  would. An open erasure's resumed drop still finds the user's namespaces by the user's
+  rows in `loom.chunk_vectors`.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

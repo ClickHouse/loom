@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -333,6 +334,36 @@ async def test_create_copies_the_parent_rules(
         CollectionCreateInput(org=ORG, namespace="col-top"), "col-top", "dana"
     )
     assert steps[3:] == ["copy ->col-top", "tree row", "insert loom.namespaces"]
+
+
+async def test_document_repo_is_stored_and_quoted_without_any_part_of_its_user_info(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `document_repo` sent as a URL whose user name holds an `@` is resolved
+    with its user info, stores a `document_repo_ref` that holds a part of it, or is
+    quoted with one in the refusal for a repository this server does not know."""
+    sent = "https://ci@corp.example:made-up@git.example/acme/api.git"
+    asked: list[str] = []
+    known: list[Any] = [SimpleNamespace(repo_id="f838eeb29e")]
+
+    async def readable(org: str, ref: str) -> Any:
+        asked.append(ref)
+        return known[0] if known else None
+
+    monkeypatch.setattr(document_rules, "readable_repo", readable)
+    await h.handle_collection_document_rules_set(_set(document_repo=sent))
+    stored = world.written[-1]
+    assert (stored["document_repo"], stored["document_repo_ref"]) == (
+        "f838eeb29e",
+        "git.example/acme/api",
+    )
+    known.clear()
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_collection_document_rules_set(_set(document_repo=sent))
+    assert refused.value.message == (
+        "document_repo: git.example/acme/api is unknown to this server, or you cannot read it"
+    )
+    assert asked == ["https://git.example/acme/api.git"] * 2
 
 
 async def test_fleet_gate(world: _World) -> None:
