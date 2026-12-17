@@ -193,7 +193,7 @@ document, in front of more agents:
 | ---------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Share a memory in this namespace         | the memory drawer's **Share with every agent here**                 | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
 | Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                       | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
-| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                    | `memory.copy_to` (writer there)                  | No. The copy is live there at once.                                                                                                                                                             |
+| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                    | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
 | Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page           | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
 | Share documents                          | a collection's **Share** in the [Library](dashboard.md#the-library) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
 
@@ -996,7 +996,8 @@ verifications, reviews,
 proposals, drafted answers, skill drafts, document drafts, suite drafts, questions,
 then corrections, so
 what is served wrong comes first, then what waits unserved. The
-conflict and proposal totals are the two counts of the Review queue badge. A kind carries
+conflict total counts conflicted rows, as the Review queue's `total` does (its badge shows
+`open_conflicts`), and the proposal total is the badge's. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
 by default, at most 100), why its rows wait (`reason`), the operation and role that
 settle one (`settle_op`, `settle_role`), the lowest role that may list it

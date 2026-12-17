@@ -25,14 +25,14 @@ test("the sidebar toggle keeps the focus when Enter collapses and expands the ra
   await expect(page.getByRole("button", { name: "Collapse sidebar" })).toHaveAttribute("aria-expanded", "true");
 });
 
-test("the collapsed rail reads the review-queue and agents counts in the link names", async ({ page }) => {
+test("the collapsed rail reads the review-queue and new-clients counts in the link names", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("loom_sidebar_collapsed", "1"));
   await installApi(page);
   await page.route("**/v1/conflicts.list", (r) => r.fulfill({ json: { rows: [], total: 3 } }));
   await page.route("**/v1/agents.connected", (r) => r.fulfill({ json: { new_count: 2 } }));
   await page.goto("/memories");
   await expect(page.getByRole("link", { name: "Review queue, 3" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Agents, 2" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Usage, 2 clients new in the last 24 hours" })).toBeVisible();
 });
 
 test("the account menu is named after who is signed in", async ({ page }) => {

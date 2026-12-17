@@ -1470,6 +1470,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     ("experiment.record", true, false, &["namespace", "org"], &[]),
     ("memory.set_aside", true, false, &["namespace", "org"], &[]),
+    ("memory.chain", true, true, &["namespace", "org"], &[]),
     ("memory.demonstrate", true, true, &["namespace", "org"], &[]),
     ("audit.list", true, true, &["org"], &[]),
     ("namespace.register", true, false, &["org"], &["namespace"]),
@@ -26126,6 +26127,8 @@ pub struct ConflictsListOutput {
     pub next_before_version: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_total")]
     pub total: Option<Integer>,
+    #[serde(default = "default_conflicts_list_output_open_conflicts")]
+    pub open_conflicts: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_proposals")]
     pub proposals: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_backlog")]
@@ -26380,6 +26383,8 @@ pub struct ConflictsResolveOutput {
     pub resolved_at: Option<String>,
     #[serde(default = "default_conflicts_resolve_output_total")]
     pub total: Option<Integer>,
+    #[serde(default = "default_conflicts_resolve_output_open_conflicts")]
+    pub open_conflicts: Option<Integer>,
     #[serde(default = "default_conflicts_resolve_output_ignored_args")]
     pub ignored_args: Vec<String>,
 }
@@ -43430,6 +43435,12 @@ pub struct KnowledgeListEntry {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub moved_to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub decisions_retired: Option<Integer>,
     #[serde(
         default,
@@ -46557,6 +46568,8 @@ pub enum KnowledgeRestoreOutputReason {
     Expired,
     #[serde(rename = "purged")]
     Purged,
+    #[serde(rename = "moved")]
+    Moved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46604,6 +46617,8 @@ pub struct KnowledgeRestoreOutput {
     pub restored: bool,
     #[serde(default = "default_knowledge_restore_output_reason")]
     pub reason: KnowledgeRestoreOutputReason,
+    #[serde(default = "default_knowledge_restore_output_moved_to")]
+    pub moved_to: String,
     #[serde(default = "default_knowledge_restore_output_purge_cause")]
     pub purge_cause: KnowledgeRestoreOutputPurgeCause,
     #[serde(default = "default_knowledge_restore_output_purged_at")]
@@ -59224,6 +59239,224 @@ impl MemoryBulkSetInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryBulkSetOutput>, crate::CallFailure> {
         client.call("memory.bulk_set", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ChainNodeDirection {
+    #[serde(rename = "seed")]
+    Seed,
+    #[serde(rename = "why")]
+    Why,
+    #[serde(rename = "impact")]
+    Impact,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KindAssessmentSource {
+    #[serde(rename = "experiment")]
+    Experiment,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KindAssessmentOutcome {
+    #[serde(rename = "supported")]
+    Supported,
+    #[serde(rename = "refuted")]
+    Refuted,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "none")]
+    None,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KindAssessment {
+    pub source: KindAssessmentSource,
+    #[serde(default = "default_kind_assessment_memory_key")]
+    pub memory_key: String,
+    #[serde(default = "default_kind_assessment_relation")]
+    pub relation: String,
+    pub outcome: KindAssessmentOutcome,
+    #[serde(default = "default_kind_assessment_by")]
+    pub by: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChainRow {
+    #[serde(default = "default_chain_row_kind_state")]
+    pub kind_state: Option<KindState>,
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub memory_type: String,
+    #[serde(default = "default_chain_row_label")]
+    pub label: String,
+    #[serde(default = "default_chain_row_excerpt")]
+    pub excerpt: String,
+    #[serde(default = "default_chain_row_written_by")]
+    pub written_by: String,
+    #[serde(default = "default_chain_row_written_at")]
+    pub written_at: Option<String>,
+    #[serde(default = "default_chain_row_state_by")]
+    pub state_by: String,
+    #[serde(default = "default_chain_row_state_at")]
+    pub state_at: Option<String>,
+    #[serde(default = "default_chain_row_assessments")]
+    pub assessments: Vec<KindAssessment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChainNode {
+    pub memory_key: String,
+    pub hop: Integer,
+    pub direction: ChainNodeDirection,
+    pub rows: Vec<ChainRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChainEdge {
+    pub from_key: String,
+    pub to_key: String,
+    pub relation: String,
+    #[serde(default = "default_chain_edge_author")]
+    pub author: String,
+    pub at: String,
+    pub sentence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ChainSuggestionWhat {
+    #[serde(rename = "link")]
+    Link,
+    #[serde(rename = "kind")]
+    Kind,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChainSuggestion {
+    pub suggestion_id: String,
+    pub what: ChainSuggestionWhat,
+    pub from_key: String,
+    #[serde(default = "default_chain_suggestion_to_key")]
+    pub to_key: String,
+    #[serde(default = "default_chain_suggestion_relation")]
+    pub relation: String,
+    #[serde(default = "default_chain_suggestion_suggested_kind")]
+    pub suggested_kind: String,
+    pub said_by: String,
+    pub sentence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryChainOutput {
+    pub seed: String,
+    #[serde(default = "default_memory_chain_output_seed_decision")]
+    pub seed_decision: Option<DecisionRow>,
+    pub nodes: Vec<ChainNode>,
+    pub edges: Vec<ChainEdge>,
+    #[serde(default = "default_memory_chain_output_suggested")]
+    pub suggested: Vec<ChainSuggestion>,
+    #[serde(default = "default_memory_chain_output_not_shown")]
+    pub not_shown: Integer,
+    #[serde(default = "default_memory_chain_output_cut")]
+    pub cut: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryChainInputDirection {
+    #[serde(rename = "why")]
+    Why,
+    #[serde(rename = "impact")]
+    Impact,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryChainInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub direction: Option<MemoryChainInputDirection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub depth: Option<Integer>,
+}
+impl MemoryChainInput {
+    pub fn new(memory_key: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_key: memory_key.into(),
+            direction: None,
+            depth: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn direction(mut self, direction: MemoryChainInputDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+    pub fn depth(mut self, depth: impl Into<Integer>) -> Self {
+        self.depth = Some(depth.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryChainOutput>, crate::CallFailure> {
+        client.call("memory.chain", &self, options).await
     }
 }
 
@@ -105180,6 +105413,9 @@ fn default_conflicts_list_output_next_before_version() -> Option<Integer> {
 fn default_conflicts_list_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_conflicts_list_output_open_conflicts() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_conflicts_list_output_proposals() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -105226,6 +105462,9 @@ fn default_conflicts_resolve_output_resolved_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conflicts_resolve_output_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conflicts_resolve_output_open_conflicts() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conflicts_resolve_output_ignored_args() -> Vec<String> {
@@ -108387,6 +108626,9 @@ fn default_knowledge_reports_list_output_truncated() -> bool {
 fn default_knowledge_restore_output_reason() -> KnowledgeRestoreOutputReason {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_restore_output_moved_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_restore_output_purge_cause() -> KnowledgeRestoreOutputPurgeCause {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -110557,6 +110799,63 @@ fn default_memory_bulk_get_output_missing() -> Vec<String> {
 }
 fn default_memory_bulk_get_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_chain_output_seed_decision() -> Option<DecisionRow> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_chain_row_kind_state() -> Option<KindState> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_chain_row_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_excerpt() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_written_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_written_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_chain_row_state_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_state_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_kind_assessment_memory_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_kind_assessment_relation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_kind_assessment_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_assessments() -> Vec<KindAssessment> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_chain_edge_author() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_suggestion_to_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_suggestion_relation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_suggestion_suggested_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_chain_output_suggested() -> Vec<ChainSuggestion> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_chain_output_not_shown() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_chain_output_cut() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_change_version_before() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

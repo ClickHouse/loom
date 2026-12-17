@@ -2782,7 +2782,7 @@ class MemoryClient:
         explain: bool | None = None,
         **extra: Any,
     ) -> MemorySearchResult:
-        """Search this agent's memory: ranked hits over the searchable types
+        """Search the namespace's memories: ranked hits over the searchable types
         (`semantic`, `procedural`, `preference`; episodic and profile rows are
         not embedded), each with cosine `distance` and `similarity`.
 
