@@ -673,6 +673,10 @@ settings:
   # shorter deadline (HyDE, search budgets). [restart]
   # llm_request_timeout_s: 300.0
 
+  # Seconds the assistant waits to read the start of a model server's HTTP error
+  # response. A stalled body cannot hold up the error beyond this deadline. [restart]
+  # llm_error_body_timeout_s: 5.0
+
   # Attempts an LLM call makes on a retryable failure (a 429, a 5xx, a dropped
   # connection) before the fallback model takes over. [live]
   # llm_retry_attempts: 4

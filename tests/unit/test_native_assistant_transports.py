@@ -394,7 +394,7 @@ def test_a_refusal_body_is_read_only_to_its_start_and_within_its_deadline(
 ):
     # The body only names the error: a stalled one never holds the failed answer for the
     # model timeout, and an endless one is cut at its first bytes.
-    monkeypatch.setattr(agent_http, "_ERROR_BODY_S", 0.05)
+    monkeypatch.setattr(settings, "llm_error_body_timeout_s", 0.05)
     body = _ErrorBody(stalled)
     with caplog.at_level("WARNING", logger=agent_http.__name__):
         _refused_by(monkeypatch, httpx.Response(400, stream=body))

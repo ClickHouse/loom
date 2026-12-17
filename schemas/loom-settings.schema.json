@@ -4463,6 +4463,12 @@
           "type": "string",
           "description": "Thinking effort sent to Claude models as `output_config.effort`: \"low\" | \"medium\" | \"high\"; \"\" = send none (the model's own default). A model that does not take it refuses it once and is not sent it again."
         },
+        "llm_error_body_timeout_s": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds the assistant waits to read the start of a model server's HTTP error response. A stalled body cannot hold up the error beyond this deadline."
+        },
         "llm_fallback_model": {
           "default": "",
           "type": "string",
