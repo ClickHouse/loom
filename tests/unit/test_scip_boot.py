@@ -187,7 +187,8 @@ async def test_the_clickhouse_only_boot_sends_nothing(monkeypatch: pytest.Monkey
 
 
 def _job() -> jobs.Job:
-    return jobs.Job("o", uuid.uuid4(), "code_scip", "a", {"batch_id": str(uuid.uuid4())}, 1, 1, 0.0)
+    batch = {"batch_id": str(uuid.uuid4())}
+    return jobs.Job("o", uuid.uuid4(), "code_scip", "a", batch, 1, 1, datetime.now(UTC), 0.0)
 
 
 class _Sizes:
