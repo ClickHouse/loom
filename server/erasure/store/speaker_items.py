@@ -21,8 +21,8 @@ from server.erasure.domain.scopes import SpeakerScopeTooLarge
 from server.memory.domain.lineage import MemoryKey
 
 TABLE = "loom.speaker_erasure_items"
-# The most items one saga records: documents and deleted documents 10,000, held 10,000,
-# decisions 20,000, kept titles 10,000. Not a setting.
+# A run records at most 10,000 documents, 10,000 holds, 20,000 decisions and 10,000 titles.
+# not a setting: the read must fit every item a run can write
 MAX_ITEMS = 50_000
 KINDS = ("document", "deleted", "held", "decision", "title_kept")
 # (kind, namespace, key, value)

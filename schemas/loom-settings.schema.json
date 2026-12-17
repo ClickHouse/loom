@@ -1215,6 +1215,13 @@
           "type": "string",
           "description": "code.draft_doc's Purpose paragraph, when no docstring or README states it. \"\" = the deployment's llm_model; with the fake provider or a provider without its key, no model writes a purpose and the document says it is not stated in the code."
         },
+        "code_draft_verify_concurrency": {
+          "default": 2,
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Groups of citation paths code.draft_doc verifies at once per request, from 1 to 4."
+        },
         "code_edit_context_diff_reads": {
           "default": 64,
           "maximum": 64,

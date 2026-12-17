@@ -1893,6 +1893,9 @@ class CodeSettings(BaseModel):
     # interpreter, so raising this barely shortens a heal (32 at once healed at
     # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
+    # --- Code drafts --------------------------------------------------------
+    # Groups of citation paths code.draft_doc verifies at once per request, from 1 to 4.
+    code_draft_verify_concurrency: int = Field(default=2, ge=1, le=4)
     # --- document anchors (the code_doc_anchors worker) -----------------------
     # Follow the code that documents' anchors name and mark the sections it changed. Off
     # stops both anchor passes; document writes still close and open the marks they cause.

@@ -73,18 +73,17 @@ from server.settings import settings
 CODE_DRAFT_GATE_MIGRATION: Final = max(
     DECISION_LINKS_MIGRATION, code_drafts.CODE_DRAFT_READER_MIGRATION
 )
-# Not a setting: the longest a tree call is expected to run (START_CUTOFF_S plus one
-# document); the SDK timeout is set from it.
+# not a setting: the SDK allows START_CUTOFF_S plus one final purpose call
 CALL_BUDGET_S: Final = 120
 START_CUTOFF_S: Final = 90  # not a setting: no document starts after it; one takes <= 30 s
 PURPOSE_TIMEOUT_S: Final = 30  # not a setting: the bound START_CUTOFF_S assumes
 DECISIONS_READ_MAX: Final = 200  # not a setting: the decided decisions one document reads
-VERIFY_PATHS_MAX: Final = 50  # the verifier reads 2,000 functions a call: 50 paths a group
-VERIFY_GROUPS_AT_ONCE: Final = 2
+# not a setting: each group shares the verifier's limit of 2,000 functions
+VERIFY_PATHS_MAX: Final = 50
 PROMPT_FACTS_MAX: Final = 150  # not a setting: the facts a purpose prompt sends
 PROMPT_CHARS_MAX: Final = 6_000  # not a setting: their text, in characters
-SCENARIO_CHARS_MAX: Final = 120
-OUTCOME_CHARS_MAX: Final = 200
+SCENARIO_CHARS_MAX: Final = 120  # not a setting: scenario width in the stored decision line
+OUTCOME_CHARS_MAX: Final = 200  # not a setting: outcome width in the stored decision line
 # A tree's modules read a call: one more than 2,000 says there are more.
 TREE_GROUPS_READ: Final = 2_001
 
@@ -427,8 +426,7 @@ def _plan(call: _Call, facts: dd.Facts, purpose: tuple[Fact, ...]) -> tuple[str,
 
 async def _verify(call: _Call, facts: Sequence[Fact]) -> set[Fact]:
     """The facts whose citation the index does not resolve at its head, as
-    code.verify_citations judges a location: groups of at most VERIFY_PATHS_MAX paths,
-    VERIFY_GROUPS_AT_ONCE at a time."""
+    code.verify_citations judges a location, grouped by path."""
     if not facts:
         return set()
     judged = [
@@ -452,7 +450,7 @@ async def _verify(call: _Call, facts: Sequence[Fact]) -> set[Fact]:
         for paths in batched(sorted(by_path), VERIFY_PATHS_MAX)
     ]
     await bounded_gather(
-        VERIFY_GROUPS_AT_ONCE,
+        settings.code_draft_verify_concurrency,
         (
             verify_index_citations(call.repo, call.org, [call.trunk], g, cfg=call.rr.cfg)
             for g in groups

@@ -82,7 +82,7 @@ _GENERIC_LABEL_WORDS: Final = frozenset({"speaker", "unknown", "guest", "host", 
 _SENTENCE_END: Final = (".", "!", "?", "\n")
 # A quote's leading speaker label (`Ben: `), skipped when it names a speaker.
 _LABEL: Final = re.compile(r"\s*([^:\n]{1,80}):\s")
-_OSA_CAP: Final = 3
+_OSA_CAP: Final = 3  # not a setting: near terms differ by at most three edits
 # Words of a flag's category, as a check line names them; a category this build does not
 # know (a later build's) reads as _OTHER_WORD.
 _CATEGORY_WORDS: Final = {"number": "number", "name": "name", "term": "term", "term_near": "term"}

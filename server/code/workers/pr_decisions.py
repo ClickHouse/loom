@@ -67,7 +67,9 @@ PER_PASS: Final = 20  # not a setting: reads started per trunk per pass, failed 
 DUE_READ: Final = 100  # not a setting: queued rows read per trunk per pass; skips call no model
 RETRY_DAYS: Final = 7  # not a setting: how long a queued PR waits or is retried
 READ_S: Final = 180.0  # not a setting: one PR's model reads; a PR is 1-3 windows
+# not a setting: half the lease must outlast one READ_S before ownership goes stale
 LEASE_TTL_S: Final = 600.0
+# not a setting: reserve the final quarter of the supervisor deadline for the last read
 _BUDGET_FRACTION: Final = 0.75
 # The server refusals of a retire step's write that every later read gets too: those of a
 # candidate's write, and the delete of a locked decision. Any other (a busy pool, a

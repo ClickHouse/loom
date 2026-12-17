@@ -45,11 +45,9 @@ WaitReason = Literal["daily_cap", "cost_cap", "no_model", "switch_off"]
 # Why read-back cannot take effect for a repository, in the order `read_back_causes` lists.
 ReadBackCause = Literal["forge_unsupported", "pr_history_off", "awaiting_first_index", "no_model"]
 
-# not a setting: the wait after a PR's first failed read, doubling per failed attempt up to
-# RETRY_MAX_S. A PR whose read fails the same way each time spends at most about 33 reads in
-# the 7 days it is retried, and a provider outage of hours is still waited out.
-RETRY_BASE_S: Final = 300
-RETRY_MAX_S: Final = 21_600
+# The seven-day retry schedule bounds the reads of a persistently failing PR.
+RETRY_BASE_S: Final = 300  # not a setting: the schedule starts at five minutes
+RETRY_MAX_S: Final = 21_600  # not a setting: doubling stops at six hours
 
 OFFERS_GH: Final = (
     "Coding agents with the Loom plugin are offered a decisions block for PRs opened in {repo}, "

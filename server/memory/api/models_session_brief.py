@@ -34,7 +34,7 @@ from server.memory.domain.session_brief import (
 from server.operations.base import MCP_HIDDEN
 
 MAX_EVENTS = 4000
-# Each prefix is one primary-key range of the list's read.
+# not a setting: the list input admits four primary-key ranges on the wire
 KEY_PREFIXES_MAX = 4
 _KEY_OR_EMPTY = r"^$|" + STORED_KEY_PATTERN
 
