@@ -8,6 +8,7 @@ values it did not serve as properties."""
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -154,7 +155,9 @@ async def test_the_list_statement_binds_the_pairs_and_reads_no_text() -> None:
     assert (call.params["parsed_org"], call.params["parsed_ns"]) == ("acme", ["docs"])
     assert call.sql.count("mapContains(properties") == 4  # two pairs, in each arm
     selected = call.sql.split("FROM loom.documents")[0]
-    assert "version, content_sha256" in selected and " content," not in selected
+    columns = {part.strip() for part in selected.split(",")}
+    assert {"version", "content_sha256"} <= columns
+    assert not re.search(r"\bcontent\b", selected)
     assert "content" not in call.sql.split("WHERE", 1)[1].replace("content_sha256", "")
 
 
