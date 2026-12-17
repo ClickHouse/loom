@@ -436,6 +436,10 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
     assert TELEMETRY_NOTICE in first.stdout
     assert "email domains of namespace contact addresses" in first.stdout
     assert "https://loom.clickhouse.com/adoption" in first.stdout
+    assert (
+        "To turn it off before the server starts, run the install command again with"
+        in first.stdout
+    )
     assert "LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`" in first.stdout
     assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
     # The opt-out given to a run stays in .env, and later runs say nothing more.
@@ -446,7 +450,7 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
     assert TELEMETRY_NOTICE not in run().stdout
     # A false value set in .env by hand, in any form the server reads as false, is off too.
     env_file = target / ".env"
-    for value in ("0", "No", "OFF", '"false"'):
+    for value in ("0", "No", "OFF", '"false"', "'off'", "false  # kept off"):
         text = re.sub(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", "", env_file.read_text())
         env_file.write_text(f"{text}LOOM_ADOPTION_TELEMETRY_ENABLED={value}\n")
         assert TELEMETRY_NOTICE not in run().stdout, value
@@ -476,6 +480,8 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
     result = run(LOOM_SKIP_START="0", LOOM_PORT="28977")
     assert result.returncode == 0, result.stderr
     assert 0 <= result.stdout.index(TELEMETRY_NOTICE) < result.stdout.index("compose up\n")
+    # The server reports once it runs: the way out is to stop this run.
+    assert "press Ctrl-C now and run the install command again with" in result.stdout
 
 
 @pytest.mark.parametrize(

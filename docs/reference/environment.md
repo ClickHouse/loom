@@ -95,8 +95,8 @@ Other `${LOOM_*}` references in the compose files are settings fields given a
 compose-level default and the uvicorn variables above. The installer keeps the two image
 repositories (`LOOM_IMAGE_REPOSITORY`, `LOOM_EXTRACTOR_IMAGE_REPOSITORY`), the tag, the
 port, the bind host, `LOOM_CLICKHOUSE_IMAGE` and `LOOM_ADOPTION_TELEMETRY_ENABLED` in
-`.env` when given; the
-[quickstart](../getting-started/quickstart.md) describes what the stock `.env` sets.
+`.env` when given; the [quickstart](../getting-started/quickstart.md) describes what the
+stock `.env` sets.
 
 ## `loom` CLI
 

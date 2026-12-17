@@ -67,6 +67,15 @@ main() {
     }'
   }
 
+  # bool_of VALUE: true or false for a value the server reads as a boolean, in any
+  # letter case; nothing for another value.
+  bool_of() {
+    case $(printf '%s' "$1" | tr '[:upper:]' '[:lower:]') in
+      1 | t | true | y | yes | on) printf true ;;
+      0 | f | false | n | no | off) printf false ;;
+    esac
+  }
+
   # Settings this run is given that .env keeps, so a later `docker compose` in the
   # install directory, which reads only .env, uses the same address, images and
   # adoption telemetry switch.
@@ -86,13 +95,13 @@ main() {
     *) [ "$LOOM_PORT" -ge 1 ] && [ "$LOOM_PORT" -le 65535 ] \
       || fail "LOOM_PORT must be between 1 and 65535: $LOOM_PORT" ;;
   esac
-  # The values the server reads as a boolean, kept in .env as true or false.
-  case $(printf '%s' "${LOOM_ADOPTION_TELEMETRY_ENABLED-}" | tr '[:upper:]' '[:lower:]') in
-    '') ;;
-    1 | t | true | y | yes | on) LOOM_ADOPTION_TELEMETRY_ENABLED=true ;;
-    0 | f | false | n | no | off) LOOM_ADOPTION_TELEMETRY_ENABLED=false ;;
-    *) fail "LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: $LOOM_ADOPTION_TELEMETRY_ENABLED" ;;
-  esac
+  # Any value the server reads as a boolean, kept in .env as true or false.
+  if [ -n "${LOOM_ADOPTION_TELEMETRY_ENABLED-}" ]; then
+    telemetry=$(bool_of "$LOOM_ADOPTION_TELEMETRY_ENABLED")
+    [ -n "$telemetry" ] \
+      || fail "LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: $LOOM_ADOPTION_TELEMETRY_ENABLED"
+    LOOM_ADOPTION_TELEMETRY_ENABLED=$telemetry
+  fi
 
   # LOOM_LOCAL_MODELS: ollama sets Loom's model jobs on the Ollama of this machine
   # without asking, off never offers it.
@@ -468,15 +477,17 @@ main() {
   chmod 600 "$INSTALL_DIR/.env"
   umask "$saved_umask"
 
-  # Adoption telemetry is on unless .env turns it off (the values the server reads
-  # as false): said before the server starts, and on every run while it is on.
-  case $(get_env LOOM_ADOPTION_TELEMETRY_ENABLED | tr '[:upper:]' '[:lower:]') in
-    0 | f | false | n | no | off) ;;
-    *)
-      printf '\nAdoption telemetry is on. The server sends ClickHouse a usage report every 12 hours and an activity snapshot every 30 minutes: an installation UUID, versions, request and active-user counts, and the email domains of namespace contact addresses with their activity, which the public adoption page lists (https://loom.clickhouse.com/adoption). No full email address, name, content or credential is sent.\n'
-      printf 'To turn it off, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`. What is sent: https://github.com/%s/blob/main/docs/features/observability/telemetry.md#self-hosted-adoption\n' "$REPOSITORY"
-      ;;
-  esac
+  # Adoption telemetry is on unless .env turns it off: said before the server starts,
+  # which sends its first report as soon as it runs, and on every run while it is on.
+  if [ "$(bool_of "$(get_env LOOM_ADOPTION_TELEMETRY_ENABLED)")" != false ]; then
+    printf '\nAdoption telemetry is on. The server sends ClickHouse a usage report every 12 hours and an activity snapshot every 30 minutes: an installation UUID, versions, request and active-user counts, and the email domains of namespace contact addresses with their activity, which the public adoption page lists (https://loom.clickhouse.com/adoption). No full email address, name, content or credential is sent.\n'
+    if [ "$SKIP_START" = 1 ]; then
+      printf 'To turn it off before the server starts, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
+    else
+      printf 'The server sends its first report once it starts. To turn it off, press Ctrl-C now and run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
+    fi
+    printf ' What is sent: https://github.com/%s/blob/main/docs/features/observability/telemetry.md#self-hosted-adoption\n' "$REPOSITORY"
+  fi
 
   if [ "$SKIP_START" = 1 ]; then
     printf 'Installed Loom %s stack files in %s\n' "$version" "$INSTALL_DIR"
