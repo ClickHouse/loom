@@ -162,7 +162,7 @@ def test_callers_of_a_few_definitions_names_the_one_each_line_calls_and_exits_3(
 def test_callers_of_a_registered_name_is_one_answer(wired, capsys) -> None:
     seeds = ["AggSum::add", "AggSum::merge"]
     wired(_edges([_edge("src/run.cpp", 5, "run", seeds[0])], seeds, resolved_by="registration"))
-    assert _run(capsys, "callers", "sum") == (0, "src/run.cpp:5  run\n", "")
+    assert _run(capsys, "callers", "sum") == (0, "src/run.cpp:5  run  -> AggSum::add\n", "")
 
 
 def test_callers_of_a_name_too_many_hold_names_the_choices_and_exits_3(wired, capsys) -> None:
@@ -181,7 +181,22 @@ def test_callers_of_a_path_and_line_is_one_answer(wired, capsys) -> None:
     # A line inside a nested function seeds the inner definition and the one around it.
     seeds = ["Parser::parse::inner", "Parser::parse"]
     wired(_edges([_edge("src/main.py", 12, "main")], seeds))
-    assert _run(capsys, "callers", "src/parser.py:44") == (0, "src/main.py:12  main\n", "")
+    line = "src/main.py:12  main  -> Parser::parse\n"
+    assert _run(capsys, "callers", "src/parser.py:44") == (0, line, "")
+
+
+def test_a_name_with_a_colon_and_digits_is_no_path_and_line(wired, capsys) -> None:
+    wired(_edges([_edge("src/main.py", 12, "main")], ["Parser::parse", "Lexer::parse"]))
+    assert _run(capsys, "callers", "parse:12")[0] == cli_lookup.AMBIGUOUS
+
+
+def test_a_signature_that_is_no_parameter_text_follows_the_name_after_a_space(
+    wired, capsys
+) -> None:
+    table = {**PARSE, "path": "schema.sql", "qualified_name": "db.events", "kind": "table"}
+    wired(_outline([{**table, "signature": "table db.events"}]))
+    out = _run(capsys, "outline", "schema.sql")[1]
+    assert out == "src/parser.py:40  table  db.events table db.events\n"
 
 
 def test_callers_names_a_definition_that_is_not_the_one_asked_for(wired, capsys) -> None:

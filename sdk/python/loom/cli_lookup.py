@@ -9,11 +9,12 @@ from the code index and printed one `path:line` a line.
 source, and prints each as `path:line  name(parameters)`. `callers NAME` asks
 `code.callers` for the calls one hop away and prints each call site as
 `path:line  caller`, followed by `-> definition` where the call binds to another
-definition than the one named: the base declaration an override stands for, or a member
-of a class. NAME is a bare or qualified name, or the `path:line` of a line inside the
-definition. `outline PATH` asks `code.outline` for the declarations of a file that the
-operation lists by default (functions, methods, classes and structs among them), by its
-path in the repository, and prints each as `path:line  kind  name(parameters)`.
+definition than the one named (the base declaration an override stands for, a member of
+a class) and where the walk started from more than one definition. NAME is a bare or
+qualified name, or the `path:line` of a line inside the definition. `outline PATH` asks
+`code.outline` for the declarations of a file that the operation lists by default
+(functions, methods, classes and structs among them), by its path in the repository, and
+prints each as `path:line  kind  name(parameters)`.
 
 `--namespace` names the repository's code namespace; without it the server reads its
 default one, and refuses the request when it has none. `--json` prints the server's
@@ -26,11 +27,14 @@ exits 3 when the server marks them ambiguous: they differ in name or parameters.
 `callers` exits 3 when definitions of more than one qualified name hold the name: it
 prints the call sites of all of them, each followed by the definition it calls, or, for
 a name too many hold to walk, only the qualified names to choose from on standard error.
-A `path:line` names one definition and is never ambiguous. Exit 4 when the index holds
-nothing to print: no definition of the name, no recorded caller, or none of those
-declarations in the file. Recorded callers are a floor: a call bound at run time is in
-no index. Exit 1 when the server refuses the request, an unknown branch or namespace
-included, and 2 for a usage error and for no stored session and no `--org`.
+A `path:line` is never ambiguous: for a line inside a nested function the walk starts
+from that function and the one around it, and each line names the one it calls. Exit 4
+when the index holds nothing to print, whatever the name: no definition of it, no
+recorded caller, or none of those declarations in the file. For a name no definition
+holds, `callers` prints the server's refusal on standard error, with `--json` too.
+Recorded callers are a floor: a call bound at run time is in no index. Exit 1 when the
+server refuses the request, an unknown branch included, and 2 for a usage error and for
+no stored session and no `--org`.
 """
 
 from __future__ import annotations
@@ -49,7 +53,8 @@ from loom.cli_repo_groups import _agent, _mappings
 from loom.errors import NotFound
 
 AMBIGUOUS, NOTHING = 3, 4
-_AT_LINE = re.compile(r".+:\d+")  # a `path:line` target
+# A `path:line` target, as the server reads one: the path ends in a file extension.
+_AT_LINE = re.compile(r"[\w./+@()\[\]-]+\.[A-Za-z0-9]+:\d+")
 # `def` prints places: the source, the examples, the history, the linked memories and
 # the lead block are not asked for.
 _PLACES_ONLY = {
@@ -59,7 +64,8 @@ _PLACES_ONLY = {
     "include_lessons": False,
     "lead": False,
 }
-# `callers` prints bound calls: no other edge kind, and no site the resolver declined.
+# `callers` prints the calls of the definition named: no other edge kind, and no walk
+# widened to the overrides of a base declaration.
 _CALLS_ONLY = {"edge_kinds": ["calls"], "include_ambiguous": False, "include_lessons": False}
 
 
@@ -86,8 +92,10 @@ def add_parser(sub: Any) -> None:
 
 
 def _named(name: object, signature: object) -> str:
-    """`name(parameters)`, joined as the server's `bundle.outline_line` joins them."""
-    return f"{name or '-'}{' '.join(str(signature or '').split())}"
+    """`name(parameters)`; a signature that is not parameter text (a SQL object's
+    `table db.events`) follows the name after a space."""
+    text = " ".join(str(signature or "").split())
+    return f"{name or '-'}{'' if text[:1] in ('', '(', '[', '<') else ' '}{text}"
 
 
 def _definitions(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[str], int]:
@@ -112,11 +120,7 @@ def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[st
     several = len(seeds) > 1 and not one
     lines = [
         f"{e.get('path')}:{e.get('line')}  {e.get('from_symbol') or '-'}"
-        + (
-            f"  -> {e.get('to_symbol') or '-'}"
-            if several or e.get("to_symbol") not in seeds
-            else ""
-        )
+        + (f"  -> {e.get('to_symbol') or '-'}" if seeds != [e.get("to_symbol")] else "")
         for e in _mappings(answer.get("edges"))
     ]
     notes = [str(answer["note"])] if answer.get("note") else []
