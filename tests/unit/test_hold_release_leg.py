@@ -507,6 +507,34 @@ def test_a_released_slack_channel_change_is_removed_unless_the_channel_was_read_
         assert leg.privacy == [] and SLACK_URI in leg.heads and result.cancelled == 1
 
 
+@pytest.mark.parametrize("cleared", [False, True], ids=["reaction-set", "reaction-cleared"])
+def test_a_held_opt_out_removal_still_runs_once_its_source_was_removed(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, cleared: bool
+) -> None:
+    """Fails when removing a Slack source without deleting its documents (its row left
+    inactive) lets an opted-out thread a hold kept stay readable after the hold ends,
+    whether or not the reaction was cleared first."""
+    from server.knowledge.domain.source_controls import Controls
+
+    reads: list[str] = []
+
+    async def controls_of(src: KnowledgeSource) -> Controls:
+        reads.append(src.name)
+        return Controls(src.source_id, optout_reaction="" if cleared else "no_entry_sign")
+
+    monkeypatch.setattr(slack_release.source_controls, "controls_of", controls_of)
+    item = {"type": "channel", "id": "C0123ABCD", "read_from": "2026-11-30T00:00:00+00:00"}
+    src = KnowledgeSource(ORG, NS, "eng-slack", "slack", "id-1", items=[item])
+    leg.sources["eng-slack"] = replace(src, active=False)  # what knowledge.source.remove leaves
+    leg.add(record(SLACK_URI, "optout", source="eng-slack"))
+    leg.head(SLACK_URI, "eng-slack")
+    _, result = run_ns(leg)
+    assert leg.state(SLACK_URI) == "removed" and result.released == 1
+    (call,) = leg.privacy
+    assert (call["uris"], call["cause"]) == ([SLACK_URI], "optout")
+    assert reads == []  # an inactive source removes: its controls decide nothing
+
+
 def test_a_short_page_wraps_round_to_the_first_key(leg: Leg) -> None:
     leg.add(record("u1"))
     run_ns(leg, start="8" * 64)

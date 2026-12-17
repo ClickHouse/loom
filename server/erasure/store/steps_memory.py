@@ -12,6 +12,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime
+from functools import partial
 from itertools import groupby
 from typing import Any, NamedTuple
 
@@ -72,7 +73,7 @@ from server.knowledge.domain.chunk_terms import CHUNK_ROWS, FENCE_SECONDS, TERM_
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.memory.domain import spelling_rollup_sql
-from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
+from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, rescan_key, seq_key
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
@@ -1469,16 +1470,18 @@ _LINK_ORG, _LINK_NS = (LINK_KEY.index(c) for c in ("org", "namespace"))
 _REF_ORG, _REF_NS = (REF_KEY.index(c) for c in ("org", "namespace"))
 
 
+def _names_erased(who: Sequence[str], org: str, namespaces: set[str], user_id: str) -> bool:
+    """Whether the identity `who` (`IDENTITY`) is of an erased memory: of `org`, and of an
+    erased namespace or of the erased user."""
+    return who[_ORG] == org and (who[_NS] in namespaces or bool(user_id) and who[_UID] == user_id)
+
+
 def _scrubbed(key: str, value: str, org: str, namespaces: set[str], user_id: str) -> str | None:
     """The link worker's cursor `key` without the erased memories' identity, None when it
     names none. The cursor stays where it was: the identity it drops only re-reads a
     few rows."""
     data = json.loads(value) if value else None
-
-    def names(who: Sequence[str]) -> bool:
-        return who[_ORG] == org and (
-            who[_NS] in namespaces or bool(user_id) and who[_UID] == user_id
-        )
+    names = partial(_names_erased, org=org, namespaces=namespaces, user_id=user_id)
 
     if key == "queue" and isinstance(data, list) and data and names(data[_QUEUED:]):
         return json.dumps(_position_scrubbed(data))
@@ -1527,39 +1530,102 @@ async def _scrub_link_cursors(
     does not. Of the per-repository checkpoints it reads `org`'s alone: another org's
     names no memory of this one, and every cursor read costs a synchronous delete."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
-        "WHERE org = '' AND namespace = {ns:String} "
-        "AND (state_key IN {keys:Array(String)} OR startsWith(state_key, {seen:String}))",
-        params={
-            "ns": _LINK_CURSOR_NS,
-            "keys": list(_LINK_CURSOR_KEYS),
-            "seen": f"{_SEEN_PREFIX}{org}/",
-        },
-    )
+    # The worker writes the `_LINK_CURSOR_KEYS` cursors under the lease this step holds, and
+    # only a sequential read is sure to see its last write of them: an older version read
+    # here would leave the newest one naming the erased memory.
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
+            "WHERE org = '' AND namespace = {ns:String} "
+            "AND (state_key IN {keys:Array(String)} OR startsWith(state_key, {seen:String}))",
+            params={
+                "ns": _LINK_CURSOR_NS,
+                "keys": list(_LINK_CURSOR_KEYS),
+                "seen": f"{_SEEN_PREFIX}{org}/",
+            },
+        )
     for r in rows:
         version = int(r["version"])
         value = _scrubbed(str(r["state_key"]), str(r["state_value"]), org, namespaces, user_id)
         if value is not None:
             version += 1
-            await ch.insert(
-                _CURSORS,
-                [
-                    {
-                        "org": "",
-                        "namespace": _LINK_CURSOR_NS,
-                        "state_key": r["state_key"],
-                        "state_value": value,
-                        "updated_at": naive_utc_now(),
-                        "version": version,
-                    }
-                ],
-            )
+            await ch.insert(_CURSORS, [_cursor_row(str(r["state_key"]), value, version)])
         await ch.execute(
             f"DELETE FROM {_CURSORS} WHERE org = '' AND namespace = {{ns:String}} "
             "AND state_key = {key:String} AND version < {v:UInt64} "
             "SETTINGS lightweight_deletes_sync = 2",
             params={"ns": _LINK_CURSOR_NS, "key": r["state_key"], "v": version},
+        )
+    if pg.enabled():
+        await _scrub_rescan_entries(org, namespaces, user_id, ch)
+
+
+async def _scrub_rescan_entries(
+    org: str, namespaces: set[str], user_id: str, ch: _CHClient
+) -> None:
+    """Under Postgres, the org's rescan entries (`code_link_keys.rescan_key`) whose `after`
+    names an erased memory read their range again from its start, and every older version of
+    the org's entries is deleted: one insert, and one delete for each group of entries a
+    parameter carries, however many entries the org has. An entry's key names a range, never
+    a memory."""
+    # The worker writes the entries under the lease this step holds, and a sequential read
+    # sees its last write, so each version read is the newest: the delete keeps it alone.
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
+            "WHERE org = '' AND namespace = {ns:String} "
+            "AND startsWith(state_key, {entries:String})",
+            params={"ns": _LINK_CURSOR_NS, "entries": rescan_key(org)},
+        )
+    current: list[tuple[str, int]] = []
+    rewritten: list[dict[str, Any]] = []
+    for r in rows:
+        key, version = str(r["state_key"]), int(r["version"])
+        after = json.loads(str(r["state_value"]) or "{}").get("after")
+        if after and _names_erased(after, org, namespaces, user_id):
+            version += 1
+            rewritten.append(_cursor_row(key, "{}", version))
+        current.append((key, version))
+    if rewritten:
+        await ch.insert(_CURSORS, rewritten)
+    for part in chunks_multi(sorted(current), widths=_entry_widths):
+        await ch.execute(
+            f"DELETE FROM {_CURSORS} WHERE org = '' AND namespace = {{ns:String}} "
+            "AND state_key IN {keys:Array(String)} "
+            "AND (state_key, version) NOT IN {current:Array(Tuple(String, UInt64))} "
+            "SETTINGS lightweight_deletes_sync = 2",
+            params={"ns": _LINK_CURSOR_NS, "keys": [k for k, _ in part], "current": part},
+        )
+
+
+def _cursor_row(key: str, value: str, version: int) -> dict[str, Any]:
+    """A row of the link worker's state (`_CURSORS`)."""
+    return {
+        "org": "",
+        "namespace": _LINK_CURSOR_NS,
+        "state_key": key,
+        "state_value": value,
+        "updated_at": naive_utc_now(),
+        "version": version,
+    }
+
+
+def _entry_widths(entry: tuple[str, int]) -> tuple[int, int]:
+    """What a rescan entry (key, version) adds to the `keys` and `current` parameters."""
+    return rendered_width(entry[0]), rendered_width(entry)
+
+
+async def _delete_namespace_cursors(org: str, namespaces: set[str], ch: _CHClient) -> None:
+    """Under Postgres, the erased namespaces' cursors over their revisions and their rescan
+    entries: the next pass reads each namespace from seq 0, past the erased seqs, which
+    read empty, and rescans it once its cursor passes a journal floor above zero, which
+    erasure keeps."""
+    keys = sorted(k for ns in namespaces for k in (seq_key(org, ns), rescan_key(org, ns)))
+    for part in chunks(keys):
+        await ch.execute(
+            f"DELETE FROM {_CURSORS} WHERE org = '' AND namespace = {{ns:String}} "
+            "AND state_key IN {keys:Array(String)} SETTINGS lightweight_deletes_sync = 2",
+            params={"ns": _LINK_CURSOR_NS, "keys": part},
         )
 
 
@@ -1583,6 +1649,8 @@ async def delete_code_links_by_namespace(
             ch=ch,
         )
     names = {namespace} if isinstance(namespace, str) else set(namespace)
+    if pg.enabled():
+        await _delete_namespace_cursors(org, names, ch or _default_client())
     await _scrub_link_cursors(org, names, "", ch)
     return n
 

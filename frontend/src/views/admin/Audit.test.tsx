@@ -1239,6 +1239,22 @@ describe("Slack rows", () => {
     // The check that wrote nothing carries no statement and has no Slack row.
     expect(slackAudit("knowledge.source.update", { ...subject, members_notified: false }, "ada")).toBeNull();
   });
+
+  it("words an opt-out reaction set and cleared", () => {
+    const set = { name: "eng-slack", optout_reaction: "no_entry_sign" };
+    expect(slackAudit("knowledge.source.update", set, "ada")).toEqual({
+      label: "Opt-out reaction set",
+      summary: "Set the opt-out reaction of eng-slack to :no_entry_sign:",
+    });
+    expect(summarize("knowledge.source.update", { ...set, optout_reaction: "" }, "ada")).toBe(
+      "Cleared the opt-out reaction of eng-slack",
+    );
+    expect(slackAudit("knowledge.source.update", { ...set, optout_reaction: "" }, "ada")?.label).toBe(
+      "Opt-out reaction cleared",
+    );
+    // An update that named no reaction has no such row.
+    expect(slackAudit("knowledge.source.update", { name: "eng-slack" }, "ada")).toBeNull();
+  });
 });
 
 describe("Audit previews and passes", () => {

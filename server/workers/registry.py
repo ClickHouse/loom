@@ -598,6 +598,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # Each repository's recheck reads its mirror, so in Postgres mode every workers pod
         # rechecks the repositories it owns; one at a time reads the queue (its lease).
         sharded=True,
+        behind_interval="memory_code_links_behind_interval_seconds",
     ),
     _Worker(
         "code_doc_anchors",

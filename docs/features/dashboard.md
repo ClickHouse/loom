@@ -420,16 +420,26 @@ who added it, when, and how many items it deleted, and under each what removing 
 again. **Add a rule** offers the kinds the source takes ("Never read meetings whose title
 contains…", "Never read meetings attended by…", "Never read this series…", "Never read
 one occurrence…" on Zoom; the title and attendee kinds on Drive; the title kind on Notion
-and Linear) and previews the matches with up to 20 samples, the items it cannot check
-and a warning for a name-only attendee or a rule that matches more than half the stored
-items. A rule that deletes stored items asks "Add this exclusion rule to _name_?" with
-the counts, and **Delete and add rule** stays off until the source's name is typed; one
-that matches nothing saves on **Add rule**. **Remove…** counts what comes back now
-before the typed confirm, and a `document` rule's asks to let its document back in. A
-rule's pending deletion on the source's row has **Cancel**, which removes the rule and
-deletes nothing, and a source blocked on rules Loom could not read offers **Save the
-exclusion rules again**, which opens the section to remove them. See
-[exclusion rules](knowledge.md#exclusion-rules).
+and Linear; "Never read threads whose first message contains…", "Never read threads with
+a message from…" and "Never read this thread…" on Slack) and previews the matches with up
+to 20 samples, the items it cannot check and a warning for a name-only attendee or a rule
+that matches more than half the stored items. A rule that deletes stored items asks "Add
+this exclusion rule to _name_?" with the counts, and **Delete and add rule** stays off
+until the source's name is typed; one that matches nothing saves on **Add rule**.
+**Remove…** counts what comes back now before the typed confirm, and a `document` rule's
+asks to let its document back in. A rule's pending deletion on the source's row has
+**Cancel**, which removes the rule and deletes nothing, and a source blocked on rules Loom
+could not read offers **Save the exclusion rules again**, which opens the section to
+remove them. See [exclusion rules](knowledge.md#exclusion-rules).
+
+On a Slack source the section ends with **Opt-out reaction (emoji name)**. Saving a new
+reaction asks "Set :no_entry_sign: as the opt-out reaction?" with the number of documents
+the source holds, and **Set reaction** stays off until the source's name is typed;
+emptying the field and saving clears it at once and says that removed threads come back.
+A token without `reactions:read` gets a line under the field. When a saved change (the
+reaction, the retention, or decision mining in **Edit items**) rewrites the source's
+notice, the dialog shows the new text once under "The notice changed. Post the new text
+in …", with **Copy notice** and **Done**.
 
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's
@@ -472,13 +482,15 @@ with "Deleted for good", the date and **Open the rule**, where **Remove…** let
 in. A document whose deletion waited on a legal hold reads "Deleted for good once no legal
 hold covers it" and the date the rule was added, which stays true after the hold is
 released. Anyone else reads how many rules there are ("3 exclusion rules"), never their values
-or notes. "No document is excluded." shows when there is nothing. Where the details list
-the source's documents, each has **Exclude**. An assigned source's details list none:
-opened from the Library they read "This source's documents are listed in the Library."
-and offer **Show its documents**, which closes the dialog and filters the Library to them,
-and opened from a repository's card they say that a worker source's documents are not
-shown. A mirrored source and a
-source worker's registration have no such section, and a server a release behind answers
+or notes. A Slack source's opt-out reaction is the last row for every reader ("Threads
+with the :no_entry_sign: reaction"), with **Open the setting** for an admin, which opens
+**Privacy and retention…** at the reaction field. "No document is excluded." shows when
+there is nothing. Where the details list the source's documents, each has **Exclude**. An
+assigned source's details list none: opened from the Library they read "This source's
+documents are listed in the Library." and offer **Show its documents**, which closes the
+dialog and filters the Library to them, and opened from a repository's card they say that
+a worker source's documents are not shown. A mirrored source and a source worker's
+registration have no such section, and a server a release behind answers
 no list, so none is drawn. **Exclude** asks first: the document leaves search at once
 and later syncs skip it, and the source itself is not changed. **Let back in** asks
 first and requests a full sync, which imports the document again if the source still
@@ -2571,7 +2583,7 @@ entry that would answer 403.
 | Observe    | **Flow**                | `/flow`              | Where memories flow — writes and recalls, cross-namespace reach, producer and consumer agents, memberships. Each memory namespace says whether it is in your sessions, with **Take it up** when it is not, the page's one action, and how many memories it served to agents in seven days, context packs included (**served: not recorded** when that read failed); collections and repositories are listed apart from the namespaces. The Tool activity table's **Pack size** column is the median size, in tokens, of the context packs an agent received in a namespace in seven days, and **Taken up** the largest size of the two pack sections served from taken-up namespaces (`other_namespaces` and `taken_up_memories`); either reads **not recorded** when no pack of that agent and namespace recorded a size. |
 | Observe    | **Usage**               | `/admin/usage`       | LLM and embedding cost by day, operation, agent or user, the namespace's daily cap, and on **Coding agents** the coding agents' own model spend.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Observe    | **Agents**              | `/admin/agents`      | Which clients connected in a window (`agents.connected`); confirms a new MCP connection works. A namespace admin can forget every memory one agent holds there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Access     | **Users**               | `/admin/users`       | Org and platform admins only: every subject with a grant or an owned namespace outside the restricted namespaces the admin cannot read, those grants (namespaces, collections and repositories) and roles, last activity, and releasing a namespace whose owner lost their password.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Access     | **Users**               | `/admin/users`       | Org and platform admins only: every subject with a grant or an owned namespace outside the restricted namespaces the admin cannot read, those grants (namespaces, collections and repositories) and roles, last activity, and releasing a namespace whose owner lost their password. When Loom cannot check which namespaces the admin can read, the page lists nobody, says so and offers **Retry**; **Load more accounts** answered that way adds nothing and says so; an answer that left something else out shows the "Part of this answer is missing:" notice of the Memories search above the list.                                                                                                                                                                                                                  |
 | Deployment | **Orgs**                | `/admin/orgs`        | Platform admins on a deployment that requires sign-in: every org, with its state, origin, cell (with a router) and owner claim, filtered by state and origin; create an org, edit its display name, issue a new owner claim (shown once), suspend or reactivate it, and delete a suspended one after typing its name. A Postgres deployment with no router, and a router cell other than the first, have no org directory, and the page says so ([the org directory](../architecture/cells.md#the-org-directory)).                                                                                                                                                                                                                                                                                                         |
 | Deployment | **Deployment settings** | `/admin/settings`    | Platform admins only: every setting the deployment runs with, where each value comes from, and the live ones to override or reset, with their history.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Deployment | **Instance transfers**  | `/admin/transfers`   | Platform admins only: exports of whole orgs, each stored bundle's download, an upload of a bundle exported elsewhere, and its import, planned first and applied as reviewed ([consolidation](../operations/consolidation.md#from-the-dashboard-the-api-or-the-sdk)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |

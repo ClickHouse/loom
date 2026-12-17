@@ -220,6 +220,10 @@ class ProbeResult:
     unreadable: dict[str, str] = field(default_factory=dict)
     # With `inspect`, the database's tables and their columns
     tables: list[dict[str, Any]] = field(default_factory=list)
+    # the optional tables a DESCRIBE was refused, and those a failed one left
+    # unknown (`contract.describe`)
+    refused: list[str] = field(default_factory=list)
+    undescribed: list[str] = field(default_factory=list)
 
 
 async def probe_credential(
@@ -294,6 +298,8 @@ async def probe_credential(
         tables: list[dict[str, Any]] = []
         if inspect:
             tables = await _inspect_tables(query, database, timeout_s)
+        refused: list[str] = []
+        undescribed: list[str] = []
         if mapping is not None:
             described = await contract.describe_mapped(
                 f"probe:{user}", database, mapping, budget_s=timeout_s, query=query
@@ -302,7 +308,7 @@ async def probe_credential(
                 query, database, mapping, described, timeout_s
             )
         else:
-            described = await contract.describe(
+            described, refused, undescribed = await contract.describe(
                 f"probe:{user}", database, budget_s=timeout_s, query=query
             )
             unreadable = await _read_one_row_each(query, database, described, timeout_s)
@@ -311,7 +317,14 @@ async def probe_credential(
             await client.close()
         except Exception:  # noqa: BLE001 — a failed close must not mask the probe's result
             pass
-    return ProbeResult(grants=grants, described=described, unreadable=unreadable, tables=tables)
+    return ProbeResult(
+        grants=grants,
+        described=described,
+        unreadable=unreadable,
+        tables=tables,
+        refused=refused,
+        undescribed=undescribed,
+    )
 
 
 _INSPECT_MAX_TABLES = 200

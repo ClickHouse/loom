@@ -581,6 +581,8 @@ P_KEPT: tuple[Kept, ...] = (
             ),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
             *_seq("erasure.store.steps_memory._delete_suggestion_versions", "memory_suggestions"),
+            *_seq("erasure.store.steps_memory._scrub_link_cursors", "code_index_state"),
+            *_seq("erasure.store.steps_memory._scrub_rescan_entries", "code_index_state"),
             *_seq(
                 "erasure.store.steps_memory.user_namespaces",
                 "memory",

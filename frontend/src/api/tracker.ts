@@ -35,7 +35,7 @@ export interface TrackerSection {
   access?: string;
   params: Record<string, unknown>;
   why?: string;
-  /** served | empty | restricted_required | tracker_unavailable | planned */
+  /** served | empty | restricted_required | not_provided | tracker_unavailable | planned */
   status: string;
   cites?: string;
   rows: Record<string, unknown>[];

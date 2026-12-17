@@ -1,6 +1,7 @@
 """knowledge.source.* for a `slack` source: its add options and attestation, the probe
-of its channels, the notice to their members, its config and channel answers, and
-`update`, which adds, removes and reads again channels.
+of its channels, the notice to their members, its config and channel answers, the
+scopes its exclusion rules need, and `update`, which adds, removes and reads again
+channels and sets the opt-out reaction.
 
 A slack source reads named public channels through an internal app's bot token. Each
 channel is read from when it was added (`read_from`, stamped here, never a caller's),
@@ -9,7 +10,9 @@ members were told (`members_notified`) after posting the notice `notice_for` bui
 without that, a call checks the channels and answers the notice, writing nothing.
 
 Every write of a slack source waits until each live process knows the kind
-(`require_fleet`): an older build's sync would run its folder turn on the row.
+(`require_fleet`): an older build's sync would run its folder turn on the row. The
+notice names the source's retention and opt-out reaction from its controls; when those
+cannot be read it is '', never a notice that leaves either out.
 """
 
 from __future__ import annotations
@@ -17,11 +20,12 @@ from __future__ import annotations
 import dataclasses
 import logging
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import machines
+from server.clients import slack
 from server.core import ch
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -29,6 +33,8 @@ from server.core.errors import (
     BackendUnavailableError,
     BadConfigError,
     OverloadedError,
+    PreconditionFailedError,
+    RuleUncheckableError,
     SourceReplacedError,
     ValidationError,
 )
@@ -40,10 +46,17 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import source_probes
+from server.knowledge.app import source_controls, source_probes
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.source_controls import (
+    RETENTION_UNREADABLE,
+    SOURCE_CONTROLS_MIGRATION,
+    Controls,
+    ControlsUnreadable,
+    StoredControls,
+)
 from server.knowledge.domain.sources import (
     DEFAULT_BACKFILL_DAYS,
     MAX_BACKFILL_DAYS,
@@ -52,12 +65,22 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
 )
 from server.knowledge.store import sources as store
+from server.memory.app.provenance import writer_actor
+
+if TYPE_CHECKING:
+    from server.knowledge.app.source_controls import GovernanceView
+    from server.knowledge.domain.source_rules import Rule
 
 log = logging.getLogger("loom.knowledge.sources")
 
 MEMBERS_NOT_NOTIFIED = (
     "members_notified: true is required: post the notice (detail.notice) in each channel, "
     "then try again with members_notified true"
+)
+OPTOUT_NAME = "optout_reaction: an emoji name, such as no_entry_sign"
+OPTOUT_SCOPE = (
+    "optout_reaction: the token lacks reactions:read; add the scope, reinstall the app and "
+    "rotate the credential"
 )
 # Why a channel cannot be added, by its status: what a refusal says of it.
 _REFUSED_WORDS = {
@@ -95,26 +118,64 @@ def require_add_fields(input: KnowledgeSourceAddInput, kind: str) -> int:
     return DEFAULT_BACKFILL_DAYS if input.backfill_days is None else input.backfill_days
 
 
-async def require_attested(input: KnowledgeSourceAddInput, kind: str, backfill_days: int) -> None:
+async def require_attested(
+    input: KnowledgeSourceAddInput, kind: str, backfill_days: int, *, retention_days: int = 0
+) -> None:
     """A slack add that writes needs `members_notified`: BAD_CONFIG
     `members_not_notified` with the notice to post, before any Slack request. A dry run
     passes: it answers the notice itself. Another kind takes no attestation."""
     if kind != "slack" or input.dry_run or input.members_notified:
         return
     notice = await notice_for(
-        input.org, input.namespace, backfill_days=backfill_days, mining=input.mine_decisions
+        input.org,
+        input.namespace,
+        backfill_days=backfill_days,
+        mining=input.mine_decisions,
+        retention_days=retention_days,
     )
     raise BadConfigError(MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice)
 
 
-async def require_fleet() -> None:
-    """503 until every live process knows the slack kind
-    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too."""
-    if not await machines.fleet_at(ch.get_client(), SLACK_SOURCE_MIGRATION):
+async def require_fleet(*, at: int = SLACK_SOURCE_MIGRATION) -> None:
+    """503 until every live process knows the slack kind, and with `at` the later
+    migration a change needs (docs/architecture/rolling-upgrades.md). An unread fleet
+    refuses too."""
+    if not await machines.fleet_at(ch.get_client(), at):
         raise OverloadedError(
             "not every Loom process reads a Slack source yet; retry once the rollout is done",
             retry_after_s=30,
         )
+
+
+async def require_rule_scopes(credential: str, rules: Sequence[Rule]) -> None:
+    """A participant rule by email needs users:read and users:read.email, one by name
+    users:read: RULE_UNCHECKABLE naming the first scope the token lacks, so no saved rule
+    counts every thread unchecked. One auth.test; none for rules by Slack id."""
+    need = slack_domain.rule_scopes(rules)
+    if not need:
+        return
+    auth = await _auth(credential)
+    if missing := [s for s in need if s not in auth.scopes]:
+        raise RuleUncheckableError(
+            f"This source cannot check people by {_by(rules)}: its Slack app lacks the "
+            f"{missing[0]} scope. Add the scope, reinstall the app, then rotate the credential.",
+            missing_scope=missing[0],
+        )
+
+
+def _by(rules: Sequence[Rule]) -> str:
+    keys = {k.partition(":")[0] for r in rules if r.kind == "participant" for k in r.match_keys}
+    return "email address" if "email" in keys else "name"
+
+
+async def _auth(credential: str) -> slack.SlackAuth:
+    """The token's auth.test, a refusal answered as a probe's (CREDENTIAL_REFUSED,
+    SOURCE_UNREACHABLE)."""
+    with source_ops._store_refusals():
+        try:
+            return await slack.auth_test(slack.parse_credential(credential))
+        except slack.VendorError as e:
+            raise source_probes._slack_refusal(e) from None
 
 
 async def _title(org: str, namespace: str) -> str | None:
@@ -129,19 +190,67 @@ async def _title(org: str, namespace: str) -> str | None:
         return None
 
 
-def _notice(title: str | None, *, backfill_days: int, mining: bool) -> str:
+def _notice(
+    title: str | None,
+    *,
+    backfill_days: int,
+    mining: bool,
+    retention_days: int = 0,
+    optout_reaction: str = "",
+) -> str:
     if title is None:
         return ""
     return slack_domain.notice_text(
-        backfill_days=backfill_days, namespace_title=title, mining=mining
+        backfill_days=backfill_days,
+        namespace_title=title,
+        retention_days=retention_days,
+        optout_reaction=optout_reaction,
+        mining=mining,
     )
 
 
-async def notice_for(org: str, namespace: str, *, backfill_days: int, mining: bool) -> str:
+async def notice_for(
+    org: str,
+    namespace: str,
+    *,
+    backfill_days: int,
+    mining: bool,
+    retention_days: int = 0,
+    optout_reaction: str = "",
+) -> str:
     """The notice the person adding channels posts in each, for a source of `namespace`
     with these options; '' when a read it needs failed, so a client offers no
     attestation of a notice it could not show."""
-    return _notice(await _title(org, namespace), backfill_days=backfill_days, mining=mining)
+    return _notice(
+        await _title(org, namespace),
+        backfill_days=backfill_days,
+        mining=mining,
+        retention_days=retention_days,
+        optout_reaction=optout_reaction,
+    )
+
+
+async def _controls(src: KnowledgeSource) -> Controls | None:
+    """The source's controls a notice names; None when they cannot be read."""
+    try:
+        return await source_controls.controls_of(src)
+    except ControlsUnreadable:
+        return None
+
+
+def _source_notice(
+    title: str | None, controls: Controls | None, *, backfill_days: int, mining: bool
+) -> str:
+    """A stored source's notice, with its retention and reaction; '' without its controls."""
+    if controls is None:
+        return ""
+    return _notice(
+        title,
+        backfill_days=backfill_days,
+        mining=mining,
+        retention_days=controls.retention_days,
+        optout_reaction=controls.optout_reaction,
+    )
 
 
 async def _attested_title(org: str, namespace: str, attested: bool) -> str | None:
@@ -204,14 +313,22 @@ async def add_answer(
     probe: KnowledgeSourceProbe,
     initial: dict[str, Any],
     backfill_days: int,
+    *,
+    retention_days: int = 0,
 ) -> dict[str, Any]:
     """What an add answers of a slack source beside every kind's fields: its channels
-    (a dry run's as probed), `backfill_days` and the notice; {} for another kind."""
+    (a dry run's as probed), `backfill_days` and the notice, with the retention the add
+    sets; {} for another kind."""
     if src.kind != "slack":
         return {}
     # A real add carries the attestation: `require_attested` refused one without it.
     title = await _attested_title(input.org, input.namespace, not input.dry_run)
-    notice = _notice(title, backfill_days=backfill_days, mining=input.mine_decisions)
+    notice = _notice(
+        title,
+        backfill_days=backfill_days,
+        mining=input.mine_decisions,
+        retention_days=retention_days,
+    )
     return {
         "channels": probe.channels if input.dry_run else channels_answer(src, initial),
         "backfill_days": backfill_days,
@@ -338,20 +455,31 @@ def check_summary(found: source_probes.Probe) -> str:
 
 
 async def listed(
-    src: KnowledgeSource, state: dict[str, str] | None, titles: dict[str, str | None]
+    src: KnowledgeSource,
+    state: dict[str, str] | None,
+    titles: dict[str, str | None],
+    view: GovernanceView | None,
 ) -> dict[str, Any]:
     """`channels`, `backfill_days` and `notice` of a slack source as list and inspect
     answer them to a caller shown its items; {} for another kind. `titles` keeps the
-    namespace titles one answer read, so a page reads each once."""
+    namespace titles one answer read, so a page reads each once; `view` is the source's
+    governance as the answer read it (its retention and reaction): the notice is ''
+    without it or when its controls did not decode."""
     if src.kind != "slack":
         return {}
     detail = domain.json_object((state or {}).get("detail", ""))
     config = config_of(src, detail)
     if src.namespace not in titles:
         titles[src.namespace] = await _title(src.org, src.namespace)
-    notice = _notice(
-        titles[src.namespace], backfill_days=config["backfill_days"], mining=domain.mines(src)
-    )
+    notice = ""
+    if view is not None and not view.controls_unreadable:
+        notice = _notice(
+            titles[src.namespace],
+            backfill_days=config["backfill_days"],
+            mining=domain.mines(src),
+            retention_days=view.retention_days,
+            optout_reaction=view.optout_reaction,
+        )
     return {
         "channels": channels_answer(src, detail),
         "backfill_days": config["backfill_days"],
@@ -399,8 +527,11 @@ async def _change(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> _C
         raise BadConfigError(f"read_again: {both[0]} is also removed by this call")
     # A held channel sent again changes nothing.
     new = [i for i in added if i["id"] not in held]
-    if not (new or removed or again) and input.mine_decisions is None and input.repo is None:
-        raise BadConfigError("name a channel to add, remove or read again, mine_decisions or repo")
+    switches = (input.mine_decisions, input.repo, input.optout_reaction)
+    if not (new or removed or again) and all(v is None for v in switches):
+        raise BadConfigError(
+            "name a channel to add, remove or read again, optout_reaction, mine_decisions or repo"
+        )
     await source_ops._require_source_namespace(src.org, src.namespace)
     await source_ops._require_no_erasure(src.org, src.namespace)
     repo = await source_ops._source_repo(src.org, input.repo) if input.repo is not None else None
@@ -434,8 +565,11 @@ async def _require_attested_update(
     if not change.adds or input.members_notified is True:
         return
     mining = domain.mines(src) if input.mine_decisions is None else input.mine_decisions
-    notice = await notice_for(
-        src.org, src.namespace, backfill_days=change.config["backfill_days"], mining=mining
+    notice = _source_notice(
+        await _title(src.org, src.namespace),
+        await _controls(src),
+        backfill_days=change.config["backfill_days"],
+        mining=mining,
     )
     raise BadConfigError(
         MEMBERS_NOT_NOTIFIED,
@@ -445,17 +579,87 @@ async def _require_attested_update(
     )
 
 
+def optout_asked(input: KnowledgeSourceUpdateInput) -> str | None:
+    """The opt-out reaction an update sets, as stored ('' clears it); None when it sends
+    none. BAD_CONFIG for a name that is not an emoji's."""
+    if input.optout_reaction is None:
+        return None
+    name = slack_domain.optout_name(input.optout_reaction)
+    if name and not slack_domain.valid_optout(name):
+        raise BadConfigError(OPTOUT_NAME, reason="optout_reaction")
+    return name
+
+
+async def _optout_change(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, name: str
+) -> bool:
+    """Whether the update writes `name`, refused before the lease: unreadable controls;
+    a new non-empty name without `confirm` = the source's name (CONFIRM_REQUIRED, with the
+    source's document count: Loom cannot count the threads that carry the reaction before
+    it reads Slack); a token without reactions:read. Clearing needs neither."""
+    stored = (await _stored_controls(src)).controls
+    if name == stored.optout_reaction:
+        return False
+    if not name:
+        return True
+    if domain.normalize_name(input.confirm) != domain.normalize_name(src.name):
+        documents = await store.count_documents(src.org, *domain.home(src))
+        raise ValidationError(
+            _optout_confirm_message(name, documents), code="CONFIRM_REQUIRED", documents=documents
+        )
+    auth = await _auth(source_ops._stored_credential(src))
+    if "reactions:read" not in auth.scopes:
+        raise BadConfigError(OPTOUT_SCOPE, reason="scope_missing", scope="reactions:read")
+    return True
+
+
+def _optout_confirm_message(name: str, documents: int) -> str:
+    return (
+        f"Setting an opt-out reaction removes from Loom every stored thread whose first "
+        f"message carries :{name}:, and every unthreaded message that carries it, the next "
+        f"time Loom reads its channel (within a day). This source holds {documents:,} "
+        "documents. Loom cannot count the ones that carry the reaction before it reads "
+        "Slack. Send confirm with the source name to set it."
+    )
+
+
+async def _stored_controls(src: KnowledgeSource) -> StoredControls:
+    """The source's stored controls; unreadable ones refuse the reaction, retryable."""
+    try:
+        return await source_controls.stored_controls(src)
+    except ControlsUnreadable:
+        raise PreconditionFailedError(
+            "Loom couldn't read this source's controls: save its retention again with "
+            "knowledge.source.set_retention, then set its opt-out reaction.",
+            reason=RETENTION_UNREADABLE,
+        ) from None
+
+
+async def _write_optout(fresh: KnowledgeSource, stored: StoredControls, name: str) -> None:
+    """Write the reaction into the source's controls as `stored` (read under the sources
+    lease the caller holds) has them, its retention and scope carried forward."""
+    if stored.controls.optout_reaction != name:
+        await source_controls.write_controls(
+            fresh,
+            dataclasses.replace(stored.controls, optout_reaction=name),
+            actor=writer_actor(),
+            raw_scope=stored.raw_scope,
+        )
+
+
 async def _write(
     src: KnowledgeSource,
     input: KnowledgeSourceUpdateInput,
     change: _Change,
     items: list[dict[str, Any]],
     stamped: list[dict[str, Any]],
+    optout: str | None,
 ) -> tuple[KnowledgeSource, dict[str, Any]]:
     """Store the change under the sources lease; the source as updated and its sync
     state's detail. Added channels start with their entries and a sync request; a
     channel read again keeps its entry, which its new `read_from` makes the next turn
-    start over (keeping when it was last seen stopped)."""
+    start over (keeping when it was last seen stopped). A new opt-out reaction (`optout`,
+    None when unchanged) asks for a turn too, so stored threads that carry it leave."""
     async with source_ops.sources_lease(src.org, src.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -470,6 +674,8 @@ async def _write(
             )
         if source_ops._moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
+        # Read before any write, so controls turned unreadable refuse with nothing written.
+        controls = await _stored_controls(fresh) if optout is not None else None
         # The config is written back whole: a row an older build rewrote lost it.
         updated = dataclasses.replace(fresh, items=items, config={**fresh.config, **change.config})
         if input.mine_decisions is not None:
@@ -480,20 +686,24 @@ async def _write(
         if any(getattr(updated, c) != getattr(fresh, c) for c in columns):
             # A slack source's credential never moves column: every other one is carried.
             await store.insert_source(updated)
+        if optout is not None and controls is not None:
+            await _write_optout(fresh, controls, optout)
         state = await source_ops._read_state(updated)
         detail = domain.json_object(state.get("detail", ""))
+        keys: dict[str, Any] = {}
         if change.found is not None:
             stored = detail.get("slack_channels")
             prior = stored if isinstance(stored, dict) else {}
             again = [i for i in items if i["id"] in change.again]
-            entries = {
+            keys["slack_channels"] = {
                 **prior,
                 **_entries(stamped, change.found),
                 **_read_again(again, change.found, prior),
             }
-            detail["slack_channels"] = entries
+            detail["slack_channels"] = keys["slack_channels"]
+        if change.found is not None or optout:
             await source_ops._update_state(
-                updated, state, {"slack_channels": entries, **source_ops._asked(full=False)}
+                updated, state, {**keys, **source_ops._asked(full=False)}
             )
             await source_ops.start_soon(updated, state)
     return updated, detail
@@ -502,22 +712,32 @@ async def _write(
 async def update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Add, remove and read again a slack source's channels, and set its switches. Every
-    refusal runs and every added or read-again channel is found readable before the
-    attestation is asked: without `members_notified` true, an update naming channels to
-    add or read again answers the notice and writes nothing."""
-    await require_fleet()
+    """Add, remove and read again a slack source's channels, set its switches and its
+    opt-out reaction. Every refusal runs and every added or read-again channel is found
+    readable before the attestation is asked: without `members_notified` true, an update
+    naming channels to add or read again answers the notice and writes nothing."""
+    name = optout_asked(input)
+    await require_fleet(
+        at=SLACK_SOURCE_MIGRATION
+        if name is None
+        else max(SLACK_SOURCE_MIGRATION, SOURCE_CONTROLS_MIGRATION)
+    )
     change = await _change(src, input)
     await _require_attested_update(src, input, change)
+    optout = name if name is not None and await _optout_change(src, input, name) else None
     title = await _attested_title(src.org, src.namespace, input.members_notified is True)
     now = utc_now()
     stamped = stamp(change.new, now)
     at = slack_domain.iso_second(now)
     items = [{**i, "read_from": at} if i["id"] in change.again else i for i in change.kept]
     items += stamped
-    updated, detail = await _write(src, input, change, items, stamped)
-    notice = _notice(
-        title, backfill_days=change.config["backfill_days"], mining=domain.mines(updated)
+    updated, detail = await _write(src, input, change, items, stamped, optout)
+    # The notice as it reads now, so a client can tell when the update changed it.
+    notice = _source_notice(
+        title,
+        await _controls(updated),
+        backfill_days=change.config["backfill_days"],
+        mining=domain.mines(updated),
     )
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
@@ -530,11 +750,14 @@ async def update(
         repo=updated.repo,
         channels=channels_answer(updated, detail),
         notice=notice,
+        optout_reaction=optout,
     )
 
 
 __all__ = [
     "MEMBERS_NOT_NOTIFIED",
+    "OPTOUT_NAME",
+    "OPTOUT_SCOPE",
     "add_answer",
     "channels_answer",
     "check_summary",
@@ -542,11 +765,13 @@ __all__ = [
     "initial_state",
     "listed",
     "notice_for",
+    "optout_asked",
     "probe_for_add",
     "require_add_fields",
     "require_attested",
     "require_channels_readable",
     "require_fleet",
+    "require_rule_scopes",
     "stamp",
     "update",
 ]
