@@ -33,6 +33,18 @@ _ELSEWHERE = {
         "http://api.provider.test/v1/messages",
         "https://api.provider.test/v1/messages",
     ),
+    "another host, with no scheme": (
+        "https://api.provider.test/v1/messages",
+        "//elsewhere.test/v1/messages",
+    ),
+    "another host, with the request's host as its user info": (
+        "https://api.provider.test/v1/messages",
+        "https://api.provider.test@elsewhere.test/v1/messages",
+    ),
+    "the request's host with a trailing dot": (
+        "https://api.provider.test/v1/messages",
+        "https://api.provider.test./v1/messages",
+    ),
 }
 _HEADERS = {"Authorization": "Bearer made-up", "x-api-key": "k1", "X-Made-Up": "v"}
 _BODY = b'{"input": "text"}'
@@ -95,16 +107,21 @@ async def test_a_stream_and_a_basic_credential_are_held_to_the_same_rule(status:
 
 @pytest.mark.parametrize(
     "location",
-    ["/v1/messages/", "https://api.provider.test/v1/messages/", "https://api.provider.test:443/x"],
+    [
+        "/v1/messages/",
+        "https://api.provider.test/v1/messages/",
+        "https://api.provider.test:443/x",
+        "https://API.PROVIDER.TEST/v1/messages/",
+    ],
 )
 @pytest.mark.parametrize("status", [307, 308])
 @pytest.mark.asyncio
-async def test_a_redirect_within_the_origin_sends_the_request_again_as_it_was(
+async def test_a_307_or_a_308_within_the_origin_sends_the_request_again_as_it_was(
     status: int, location: str
 ) -> None:
-    """Fails when a redirect to the same scheme, host and port, as a path, as an address
-    or with the default port written out, is not followed, or is followed without the
-    request's method, headers or body."""
+    """Fails when a 307 or a 308 to the same scheme, host and port, as a path, as an
+    address, with the default port written out or with the host in upper case, is not
+    followed, or is followed without the request's method, headers or body."""
     seen: list[httpx.Request] = []
     async with _answers(seen, status, location) as client:
         answer = await client.post(
@@ -117,12 +134,16 @@ async def test_a_redirect_within_the_origin_sends_the_request_again_as_it_was(
     assert seen[1].content == _BODY
 
 
+@pytest.mark.parametrize("status", [301, 302, 303])
 @pytest.mark.asyncio
-async def test_a_302_within_the_origin_is_read_with_a_get() -> None:
-    """Fails when a 302 within the origin is not followed, or is followed with the
-    method and the body of the request it answers."""
+async def test_a_post_answered_a_301_a_302_or_a_303_within_the_origin_is_read_with_a_get(
+    status: int,
+) -> None:
+    """Fails when a 301, a 302 or a 303 that answers a POST within the origin is not
+    followed, is followed with the method or the body of the request it answers, or is
+    followed without the request's headers."""
     seen: list[httpx.Request] = []
-    async with _answers(seen, 302, "/v1/elsewhere") as client:
+    async with _answers(seen, status, "/v1/elsewhere") as client:
         answer = await client.post(
             "https://api.provider.test/v1/messages", headers=_HEADERS, content=_BODY
         )
@@ -131,6 +152,7 @@ async def test_a_302_within_the_origin_is_read_with_a_get() -> None:
         ("POST", "/v1/messages", _BODY),
         ("GET", "/v1/elsewhere", b""),
     ]
+    assert {name: seen[1].headers[name] for name in _HEADERS} == _HEADERS
 
 
 @pytest.mark.asyncio
