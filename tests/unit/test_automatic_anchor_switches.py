@@ -1,7 +1,8 @@
 """The switches of automatic anchors as their setters store them: the document's sticky
 flag, a repository's options, a namespace's rules (written and focused only when they
-change, behind their lease), a source's retag, the body-marks reflag once a changed
-option has settled, and the focus items an erasure scrubs."""
+change, behind their lease; a default repository named again by another of its names is
+written and not focused), a source's retag, the body-marks reflag once a changed option
+has settled, and the focus items an erasure scrubs."""
 
 from __future__ import annotations
 
@@ -23,8 +24,14 @@ from server.knowledge.app.source_retag import retagged
 from server.knowledge.domain import marks
 from server.knowledge.store import document_marks, document_rules, documents
 from server.knowledge.store.document_marks import DocIdentity
+from tests.unit import code_registry_fake
 
 T0 = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
+# The code registry's one repository, read by the real `shown_reference`.
+BILLING = code_registry_fake.entry(
+    "acme-billing", "acme/billing", "https://github.com/acme/billing.git"
+)
+BILLING_ID = code_registry_fake.repo_id(BILLING)
 
 
 def _row(**fields: Any) -> documents.DocumentRow:
@@ -193,7 +200,8 @@ def test_an_erasure_drops_a_namespaces_focus_and_blanks_a_position_it_names() ->
 
 
 class _Rules:
-    """A namespace's stored rules row, the rules lease and the focus items asked for."""
+    """A namespace's stored rules row, the rules lease and the focus items asked for,
+    over a code registry that holds `BILLING`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from server.knowledge.app import anchor_reconcile, writes
@@ -222,6 +230,7 @@ class _Rules:
         async def readable_repo(org: str, ref: str) -> Any:
             return self.readable.get(ref)
 
+        code_registry_fake.configure(monkeypatch, BILLING)
         identity = {"agent": "-", "user_id": "bea", "session_id": "-"}
         monkeypatch.setattr(document_rules, "read", read)
         monkeypatch.setattr(document_rules, "write", write)
@@ -256,12 +265,54 @@ async def test_a_namespaces_rules_are_written_and_focused_only_when_they_change(
     assert rules.row["user_id"] == "bea" and rules.focused == ["docs"]
     await rules.set(document_auto_anchors=False)
     assert (len(rules.written), rules.focused) == (1, ["docs"])
-    rules.readable["acme/billing"] = Repository("0123456789", "acme/billing", "acme-billing")
+    rules.readable["acme/billing"] = Repository(BILLING_ID, "acme/billing", "acme-billing")
     out = await rules.set(document_repo="acme/billing")
-    assert (out.document_repo, out.document_repo_ref) == ("0123456789", "acme/billing")
+    assert (out.document_repo, out.document_repo_ref) == (BILLING_ID, "acme/billing")
     # the switch's setter stays the one who switched it
     assert rules.row["auto_anchors_set_at"] == off.auto_anchors_set_at
     assert (len(rules.written), rules.focused) == (2, ["docs", "docs"])
+
+
+async def test_a_default_repository_named_again_by_another_name_is_written_and_not_focused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a set that names the repository the row already holds leaves a stored
+    reference of another spelling in place, starts a reconcile wave or asks whether the
+    change may close marks: the repository did not change."""
+    from server.code.app.repo_scope import Repository
+    from server.knowledge.app import document_rules as app
+
+    judged: list[str] = []
+
+    async def judge_scope_change(org: str, *, act: str, **kw: Any) -> None:
+        judged.append(act)
+
+    rules = _Rules(monkeypatch)
+    monkeypatch.setattr(app, "judge_scope_change", judge_scope_change)
+    billing = Repository(BILLING_ID, "acme/billing", "acme-billing")
+    rules.readable = {"acme/billing": billing, "acme-billing": billing}
+    rules.row = document_rules.rules_row(
+        "acme",
+        "docs",
+        None,
+        document_repo=BILLING_ID,
+        document_repo_ref="ci/made-up@github.com/acme",
+        updated_at=T0,
+    )
+    out = await rules.set(document_repo="acme/billing")
+    assert (out.document_repo, out.document_repo_ref) == (BILLING_ID, "acme/billing")
+    [written] = rules.written
+    assert (written["document_repo"], written["document_repo_ref"]) == (BILLING_ID, "acme/billing")
+    assert (rules.focused, judged) == ([], [])
+    # the name the row already holds writes nothing; another name of the registry does
+    await rules.set(document_repo="acme/billing")
+    assert len(rules.written) == 1
+    await rules.set(document_repo="acme-billing")
+    assert [r["document_repo_ref"] for r in rules.written] == ["acme/billing", "acme-billing"]
+    assert (rules.focused, judged) == ([], [])
+    # another repository, or none, is a change of scope
+    await rules.set(document_repo="")
+    assert (rules.focused, judged) == (["docs"], ["document_repo"])
 
 
 async def test_the_rules_refuse_an_unreadable_repository_and_wait_on_a_busy_lease(

@@ -6756,6 +6756,56 @@ def test_a_namespace_or_source_naming_an_unreadable_repository_is_refused_as_an_
     assert [s["repo"] for s in listed if s["name"] == NAME] == [r.rid]
 
 
+def test_a_member_who_cannot_read_the_default_repository_is_served_a_name_of_the_registry(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """`namespace.get` serves `document_repo_ref` to every member of the namespace, also
+    to one who cannot read the repository: it is a name the code registry holds for the
+    repository (here its owner/name, which the reference sent ends in), never a reduction
+    of the text sent, and a rules row that stores a text which is no such name is
+    answered with none."""
+    from server.knowledge.store import document_rules as rules_store
+
+    r, base = anchored_repo, control_plane_url
+    ns = f"docs-{uuid.uuid4().hex[:6]}"
+    reader = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns], roles=["admin"], subject="reader"
+    )
+    admin = mint_test_token(org=r.org, namespaces=[ns], roles=["admin"], subject="admin")
+    at = {"org": r.org, "namespace": ns}
+    sent = f"ci:made/up@git.example/{r.name}"
+    register = {**at, "owner_email": "reader@example.com", "document_repo": sent}
+    out = _post(base, reader, "namespace.register", register)
+    assert out.status_code == 200, out.text[:300]
+    # Positive control: the reader is served the repository's name beside the reference.
+    set_rules = out.json()["document_rules"]
+    assert (set_rules["document_repo"], set_rules["document_repo_name"]) == (r.rid, r.name)
+
+    def served_to_the_admin() -> dict[str, Any]:
+        got = _post(base, admin, "namespace.get", at)
+        assert got.status_code == 200, got.text[:300]
+        assert "made" not in got.text
+        return got.json()["document_rules"]
+
+    rules = served_to_the_admin()
+    assert (rules["document_repo"], rules["document_repo_name"], rules["document_repo_ref"]) == (
+        r.rid,
+        "",
+        r.name,
+    )
+
+    async def store_a_reduced_text() -> None:
+        held = (await rules_store.read(r.org, [ns]))[ns]
+        assert (held["document_repo"], held["document_repo_ref"]) == (r.rid, r.name)
+        await rules_store.write(
+            rules_store.rules_row(r.org, ns, held, document_repo_ref="https/ci/made-up@git.example")
+        )
+
+    _in_process.run(store_a_reduced_text)
+    rules = served_to_the_admin()
+    assert (rules["document_repo"], rules["document_repo_ref"]) == (r.rid, "")
+
+
 def _checked_texts(base: str, token: str, org: str, ns: str, texts: list[Any]) -> list[Any]:
     r = _post(base, token, "knowledge.inspect", {"org": org, "namespace": ns, "check_texts": texts})
     assert r.status_code == 200, r.text[:300]

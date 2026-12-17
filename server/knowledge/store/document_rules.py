@@ -1,11 +1,12 @@
 """`loom.document_rules`: a namespace's rules for its documents.
 
 One row per namespace that holds rules: the repository its documents' names live in when
-nothing in a document says so (`document_repo`, with the reference as the admin wrote
-it), whether automatic anchors are on, and who last switched them; the address prefixes
-under which only a person may change a document; and whether agents' text writes are held
-as drafts for a person (`document_review`), with who set it. Every write holds the
-namespace's `RULES_LEASE` and rewrites the row whole from the one it read.
+nothing in a document says so (`document_repo`, with the name of the code registry the
+admin named it by, which a read answers only while the registry holds it for that
+repository), whether automatic anchors are on, and who last switched them; the address
+prefixes under which only a person may change a document; and whether agents' text
+writes are held as drafts for a person (`document_review`), with who set it. Every write
+holds the namespace's `RULES_LEASE` and rewrites the row whole from the one it read.
 """
 
 from __future__ import annotations

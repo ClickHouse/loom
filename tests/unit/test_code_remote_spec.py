@@ -155,10 +155,18 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
         ("https://ci:made/up@git.example/acme/api.git", "git.example/acme/api"),
         ("helper::https://ci:made-up@git.example/acme/api", "helper/:https/git.example"),
         ("\ufeffhttps://ci:made-up@git.example/acme/api.git", "git.example/acme/api"),
+        # a reduction with an `@` in any part names nothing: the text before it can be a
+        # part of a user info the reader does not cut
+        ("https:///ci:made-up@git.example/acme/api", ""),
+        ("ci:made/up@git.example/acme/api", ""),
+        ("ci:tok/en/more@git.example/acme/api", ""),
+        ("https://proxy.example/https://ci:made-up@git.example/acme/api.git", ""),
+        ("first.last@corp.example@git.example:acme/api.git", ""),
     ],
 )
 def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> None:
-    """Shown back in an answer, a reference keeps no credentials, also when it names no
+    """Named in a refusal, a reference keeps no credentials, also when it names no
     owner/name, when its user info holds an `@` or a raw `/`, behind a remote-helper
-    prefix, and after a character that renders as nothing."""
+    prefix, and after a character that renders as nothing; one whose reduction holds an
+    `@`, in a part it shows or past them, is not named."""
     assert written_ref(ref) == shown

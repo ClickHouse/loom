@@ -350,6 +350,18 @@ async def test_the_missing_repository_is_named_without_any_part_of_its_user_info
     )
 
 
+async def test_a_missing_repository_whose_reduction_holds_an_at_sign_is_not_named(
+    world: World,
+) -> None:
+    """Fails when the refusal names a reference by a reduction that holds an `@`: the
+    text before it can be a part of a user info."""
+    with pytest.raises(NotFoundError) as missing:
+        await handler.handle_code_draft_doc(
+            CodeDraftDocInput(org="acme", repo="ci:made/up@git.example/acme/nothing")
+        )
+    assert missing.value.message == "No repository of that name here, or you can't read it."
+
+
 async def test_a_branch_index_is_no_target(world: World) -> None:
     with pytest.raises(ValidationError, match="code-shop-feature is a branch index of acme/shop"):
         await _call(path="svc", namespace="code-shop-feature")

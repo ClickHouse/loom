@@ -99,8 +99,10 @@ one they cannot read is refused as an unknown one is, and `''` clears it.
 [automatic anchors](knowledge.md#automatic-anchors) of every document here; the anchors
 it removes close their open marks in the administrator's name. Each is kept when left
 out, and the answer carries the stored rules in `document_rules`, which `namespace.get`
-serves too: the repository's name only to a caller who reads it, and the reference as
-the administrator wrote it to every member.
+serves too: the repository's name only to a caller who reads it, and to every member
+the name of the code registry the administrator named it by (its id, its host and path,
+its `owner/name` or one of its code namespaces), or an empty text when the registry
+holds no such name for it.
 
 `protected_prefixes` lists the address prefixes under which agents may not change a
 document ([protected prefixes](living-documents.md#protected-prefixes)); only a person

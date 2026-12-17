@@ -8232,8 +8232,35 @@ those tables in ClickHouse as before.
      that names no repository. `tests/unit/test_repo_reference_fields.py` checks N's
      refusal, `tests/unit/test_cli_decisions.py` the command, and
      `tests/unit/test_session_brief.py`, `tests/unit/test_skill_save_refusals.py` and
-     `tests/unit/test_instructions_sync.py` the stored values. The mixed-version gate
-     does not check this rule.
+     `tests/unit/test_instructions_sync.py` the stored values.
+     A namespace's document rules name their repository by a name the code registry
+     holds for it. For a `document_repo` that resolves, N stores `document_repo_ref` as
+     the `repo:<id>` or id, the host and path, the `owner/name` or the code namespace
+     the value named, and `""` for a value that is none of them; N-1 stores the value
+     reduced to `host/owner/name`. N answers a stored `document_repo_ref`
+     (`namespace.get`, `namespace.register`, `collection.document_rules_set`), hands it
+     to a parse and copies it to a new collection only as such a name of the row's
+     repository, else as `""`, also while the registry is unread; N-1 answers and
+     copies the stored text. A set on N that names the repository a row already holds
+     by another name writes the row with that name and starts no reconcile pass. For a
+     caller who cannot read a namespace's default repository, N labels a document under
+     it by that name, else as `this namespace's default repository`; N-1 prints the
+     record's stored `scope_ref`. N stores the `repository_unknown` warning of a
+     default repository with an empty `declared` and reads a stored one the same way;
+     N-1 words the warning with a stored `declared` and reads an empty one as the
+     default's. N parses again a current record that holds such a warning when the
+     writer reads a repository of the record; N-1 does so only when the warning's
+     `declared` names a repository the writer reads, so on a replica of N-1 an
+     unchanged write by a reader does not parse again a record whose warning N stored,
+     and a write that changes the text does. N words the refusal of an unknown
+     repository (`document_repo`, a source's `repo`, `code.draft_doc`,
+     `code.draft_targets`) with no reference when the value's reduction to
+     `host/owner/name` holds an `@`. A parse record's rules digest holds no reference,
+     so neither build parses the other's records again, and no stored row is
+     rewritten. `tests/unit/test_collection_document_rules.py`,
+     `tests/unit/test_automatic_anchor_switches.py`, `tests/unit/test_marks_read.py`,
+     `tests/unit/test_anchoring.py` and `tests/unit/test_code_remote_spec.py` check
+     N's side. The mixed-version gate does not check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
      N, and a caller keeps a share of the kept agents** (`POST /mcp`; no migration, no

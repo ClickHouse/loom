@@ -692,8 +692,17 @@ and `user@host:path` keeps its login, which names an SSH account. In a URL whose
 not a number, an `@` after the port ends a user info: `https://host:x/owner/name@v2.git`
 is read as `https://v2.git`, which names no repository.
 
-What Loom stores, matches, answers and quotes in a refusal is the value read, and the
-repository id it derives from a remote is the id of that remote without its user info.
+What Loom stores, matches and answers is the value read, and the repository id it
+derives from a remote is the id of that remote without its user info. A namespace's
+document rules (`document_repo`) store and show their repository under a name the code
+registry holds for it, in the form the value takes: its `repo:<id>` or id, its host and
+path, its `owner/name` or one of its code namespaces. A value that resolves and is none
+of these is stored with the repository's id and no name, and a stored text that is no
+such name is shown as an empty text. A refusal for a repository this server does not
+know, or the caller cannot read, names a value that holds neither `://` nor an `@` as
+written and any other as `host/owner/name`, or as much of that as the value holds, and
+only when no part of that reduction holds an `@`: the text before one can be a part of a
+user info, so the refusal then names no reference.
 A reference of more than 1,024 characters is refused, and so is one that is not read as
 a URL and may hold user info. The second refusal reads
 `a repository reference that may hold user info is written as a URL that starts with its scheme, such as ssh://login@host/path`,
