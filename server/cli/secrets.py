@@ -80,6 +80,15 @@ PG_SEALED: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], str], ...] = 
 )
 # not a setting: rows per transaction of a one-off operator command
 _PG_BATCH = 500
+# What a reseal prints under the Postgres authority until the upgrade's copy of the model
+# provider configurations has passed: that upgrade's publish hook runs `--dry-run` while
+# the old build still serves, before any process of the new build copied them.
+PUBLISH_LATER = (
+    "the model provider configurations are not yet copied into Postgres, and the upgrade "
+    "that copies them publishes nothing: keep LOOM_JWT_SECRET as it is (on Helm, "
+    "mustMatchChange.publish too) and publish a root change with a later upgrade, once "
+    "this build serves"
+)
 # Each table's key, to name a row whose value opens with neither root.
 _KEYS = {
     "loom.signing_keys": ("kid",),
@@ -192,17 +201,9 @@ async def reseal_all(
     value opens with neither (lost before this rotation: re-enter them). The
     last item says whether the previous root was checked against the recorded
     one; without that, a value neither root opens may mean a wrong previous root."""
-    from server import boot
-    from server.core import mode_steps, pg
+    from server.core import pg
 
     checked = await _check_previous(ch)
-    if pg.enabled() and await mode_steps.open_steps([boot.COPY_PROVIDERS]):
-        # ClickHouse holds the only rows until then, which the loop below skips: the copy
-        # would bring them in sealed under the previous root alone.
-        raise RuntimeError(
-            "the model provider configurations are not copied into Postgres yet: start the "
-            "server once, which copies them, then reseal"
-        )
     await _refuse_pending_model_change(ch)
     counts: dict[str, int] = {}
     lost: dict[str, list[str]] = {}
@@ -395,6 +396,19 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
         return 2
 
     async def _go(ch: Any) -> int:
+        from server import boot
+        from server.core import mode_steps, pg
+
+        try:
+            uncopied = pg.enabled() and bool(await mode_steps.open_steps([boot.COPY_PROVIDERS]))
+        except Exception as e:  # noqa: BLE001 — reported with a failing exit
+            print(f"✗ reseal failed: {e}", file=sys.stderr)
+            return 1
+        if uncopied:
+            # Until the copy, ClickHouse holds the only provider rows, which the reseal
+            # skips. A publish hook runs `--dry-run` before any new process copied them.
+            print(f"✗ {PUBLISH_LATER}", file=sys.stderr)
+            return 1
         if not (args.dry_run or args.check):
             # A process on the old root seals under it until its next heartbeat
             # finds it drifted (then it refuses every write): let them all see it.

@@ -552,7 +552,7 @@ def _copy_overrides(ch: Any, unfinished: Unfinished) -> Step:
 
 # The model provider configurations into their Postgres table
 # (`server.insights.store.pg_provider_configuration`); the ClickHouse table stays as it was.
-# A migration fence that admits the files runs it before them (`_admitted`).
+# A migration fence that admits the files runs it before them (`_admit`).
 COPY_PROVIDERS = "table_copied:provider_configuration"
 
 
@@ -686,7 +686,7 @@ async def _fenced_boot_migrations(
     # stops the whole server (uvicorn).
     # ponytail: a change saved between the two checks still refuses after enrolling.
     if await _provider_configuration_exists(ch):
-        await _admitted(ch, discard_failed=False)
+        await _admit(ch, discard_failed=False)
     await enroll_before_migrations(ch)
     async with migrations_fence(
         ch, wait_s=settings.boot_migrate_lease_wait_s, on_wait=_boot_waits_on
@@ -744,13 +744,11 @@ async def _provider_configuration_exists(ch: Any) -> bool:
     return bool(exists["n"] == 1)
 
 
-async def _admitted(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
-    """Refuse while a model change is pending; with `discard_failed`, a change that
-    failed before publication is returned for the caller to discard instead. Under
-    Postgres, until `COPY_PROVIDERS` has passed, ClickHouse holds the rows: the check
-    reads them there, and only a fence that admits the files copies them, so the discard
-    that follows the files finds the change in Postgres, while a refused change stays in
-    ClickHouse for the build that started it to settle."""
+async def _admit(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
+    """Refuse the files while a model change is pending; with `discard_failed`, return one
+    that failed before publication for the caller to discard. Under Postgres, until
+    `COPY_PROVIDERS` has passed, admit on the ClickHouse rows and copy them only once
+    admitted."""
     from server.core import mode_steps, pg
     from server.core.ch import query_tag, sequential_reads
     from server.erasure.domain.scopes import Unfinished
@@ -797,7 +795,7 @@ async def migrations_fence(
     from server.insights.store.provider_lock import configuration_lock
 
     async with configuration_lock(wait_s=wait_s, on_wait=on_wait) as lock:
-        yield Fenced(lock, await _admitted(ch, discard_failed=discard_failed))
+        yield Fenced(lock, await _admit(ch, discard_failed=discard_failed))
 
 
 # Boot tasks and loops nobody awaits. The loop holds only a weak reference to

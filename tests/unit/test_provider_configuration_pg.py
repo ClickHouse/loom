@@ -444,7 +444,7 @@ async def test_the_fence_reads_clickhouse_and_copies_once_it_admits(
     db: _Postgres, steps: set[str]
 ) -> None:
     ch = _ClickHouseTable([_row()])
-    assert await boot._admitted(ch, discard_failed=False) is None
+    assert await boot._admit(ch, discard_failed=False) is None
     assert ch.sent[0] == _LIVE
     assert db.log[0] == ("open_steps", [boot.COPY_PROVIDERS])
     assert db.log[1] == ("run_once", boot.COPY_PROVIDERS)
@@ -452,7 +452,7 @@ async def test_the_fence_reads_clickhouse_and_copies_once_it_admits(
     # Once the step passed, the fence reads Postgres alone.
     db.log.clear()
     ch.sent.clear()
-    assert await boot._admitted(ch, discard_failed=False) is None
+    assert await boot._admit(ch, discard_failed=False) is None
     assert db.log == [("open_steps", [boot.COPY_PROVIDERS]), "rows"]
     assert ch.sent == []
 
@@ -466,11 +466,11 @@ async def test_a_refused_fence_copies_nothing_and_admits_once_clickhouse_settled
     active, failed = _failed_change()
     ch = _ClickHouseTable([active, {**failed, "state": "rebuilding"}])
     with pytest.raises(RuntimeError) as refused:
-        await boot._admitted(ch, discard_failed=True)
+        await boot._admit(ch, discard_failed=True)
     assert str(refused.value) == boot.MIGRATIONS_REFUSED
     assert db.rows == {} and db.generations == {} and steps == set()
     ch.settle({**failed, "state": "active", "progress": "{}", "version": 7})
-    assert await boot._admitted(ch, discard_failed=False) is None
+    assert await boot._admit(ch, discard_failed=False) is None
     assert db.rows[failed["config_id"]]["state"] == "active"
     assert db.rows[failed["config_id"]]["version"] == 7
     assert steps == {boot.COPY_PROVIDERS}
@@ -482,12 +482,12 @@ async def test_a_failed_change_refuses_and_the_discard_flag_copies_it_for_the_di
     active, failed = _failed_change()
     ch = _ClickHouseTable([active, failed])
     with pytest.raises(RuntimeError) as refused:
-        await boot._admitted(ch, discard_failed=False)
+        await boot._admit(ch, discard_failed=False)
     assert str(refused.value) == boot.MIGRATIONS_REFUSED + boot.DISCARDABLE
     assert db.rows == {}
     # `--discard-failed-model-change` lets it through and copies it, for the discard after
     # the files to find it in Postgres.
-    found = await boot._admitted(ch, discard_failed=True)
+    found = await boot._admit(ch, discard_failed=True)
     assert found is not None and found["config_id"] == failed["config_id"]
     assert db.rows[failed["config_id"]]["state"] == "failed"
     assert db.log.count(("run_once", boot.COPY_PROVIDERS)) == 1
@@ -525,7 +525,7 @@ async def test_clickhouse_only_fence_reads_clickhouse_and_sends_no_postgres(
     monkeypatch.setattr(mode_steps, "run_once", refused)
     active, failed = _failed_change()
     ch = _ClickHouseTable([active, failed])
-    found = await boot._admitted(ch, discard_failed=True)
+    found = await boot._admit(ch, discard_failed=True)
     assert found is not None and found["config_id"] == failed["config_id"]
     assert ch.sent == [_LIVE]
 
@@ -593,13 +593,12 @@ class _ResealClickHouse:
 
 
 async def test_the_reseal_reads_no_clickhouse_configuration_under_postgres(
-    db: _Postgres, steps: set[str], monkeypatch: pytest.MonkeyPatch
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Once copied, the ClickHouse rows are a copy nothing reads: resealing them would
     count values that no process opens."""
     in_postgres = {table for table, *_ in secrets.PG_SEALED}
     assert {table for table, *_ in secrets.SEALED} & in_postgres == {"loom.provider_configuration"}
-    steps.add(boot.COPY_PROVIDERS)
 
     async def skip(table: str, *args: Any, **kwargs: Any) -> tuple[int, list[str]] | None:
         return None
@@ -609,8 +608,8 @@ async def test_the_reseal_reads_no_clickhouse_configuration_under_postgres(
     ch = _ResealClickHouse()
     await secrets.reseal_all(ch, dry_run=True)
     assert ch.sent and not [sql for sql in ch.sent if "provider_configuration" in sql]
-    # The copy's check, then the pending-change check, read from Postgres.
-    assert db.log == [("open_steps", [boot.COPY_PROVIDERS]), "rows"]
+    # The pending-change check reads Postgres.
+    assert db.log == ["rows"]
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     db.log.clear()
@@ -624,13 +623,51 @@ async def test_the_reseal_reads_no_clickhouse_configuration_under_postgres(
     assert db.log == []
 
 
-@pytest.mark.parametrize("dry_run", [True, False])
-async def test_the_reseal_and_its_check_refuse_before_the_copy(
-    db: _Postgres, steps: set[str], dry_run: bool
+@pytest.mark.parametrize(("dry_run", "check"), [(True, False), (False, True), (False, False)])
+def test_the_reseal_and_its_check_refuse_before_the_copy_with_the_publish_advice(
+    db: _Postgres,
+    steps: set[str],
+    dry_run: bool,
+    check: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Until the copy passed, ClickHouse holds the only rows, which the reseal skips: the
-    copy would bring them in sealed under the previous root alone."""
-    ch = _ResealClickHouse()
-    with pytest.raises(RuntimeError, match="not copied into Postgres yet"):
-        await secrets.reseal_all(ch, dry_run=dry_run)
-    assert ch.sent == [] and db.log == [("open_steps", [boot.COPY_PROVIDERS])]
+    """Until the copy passed, ClickHouse holds the only rows, which the reseal skips. The
+    publish hook of the upgrade that copies runs `--dry-run` before any process of the new
+    build copied: it refuses at once, with no wait and no ClickHouse read, and says to
+    publish the root change with a later upgrade."""
+    import argparse
+    import asyncio
+
+    async def no_wait(seconds: float) -> None:
+        raise AssertionError("waited before refusing")
+
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(secrets.asyncio, "sleep", no_wait)
+    ch = _Refusing()
+    monkeypatch.setattr(secrets, "run_connected", lambda go, **_: asyncio.run(go(ch)))
+    assert secrets._cmd_reseal(argparse.Namespace(dry_run=dry_run, check=check)) == 1
+    assert capsys.readouterr().err == f"✗ {secrets.PUBLISH_LATER}\n"
+    assert db.log == [("open_steps", [boot.COPY_PROVIDERS])]
+
+
+def test_a_clickhouse_only_reseal_reads_no_copy_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    import argparse
+    import asyncio
+
+    async def refused(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a Postgres statement under ClickHouse-only")
+
+    async def nothing(*args: Any, **kwargs: Any) -> Any:
+        return {}, {}, True
+
+    async def none_in_flight(ch: Any) -> tuple[int, int]:
+        return 0, 0
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(mode_steps, "open_steps", refused)
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(secrets, "reseal_all", nothing)
+    monkeypatch.setattr(secrets, "in_flight", none_in_flight)
+    monkeypatch.setattr(secrets, "run_connected", lambda go, **_: asyncio.run(go(object())))
+    assert secrets._cmd_reseal(argparse.Namespace(dry_run=True, check=False)) == 0
