@@ -12,7 +12,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 from server.core import mode_steps, pg, pg_namespace_types
 from server.observability import degradations
@@ -33,9 +33,23 @@ class TypeConfig:
 _EMPTY = TypeConfig(retention_days=0, dedup_threshold=None, hot_quota=0, conflict_policy="")
 
 
-def type_row(org: str, namespace: str, cfg: Any, now: datetime) -> dict[str, Any]:
-    """The table's row for one declared type `cfg` (a register's `NamespaceTypeConfig` or a
-    snapshot's type), written at `now`."""
+class DeclaredType(Protocol):
+    """A type as a register's `NamespaceTypeConfig` or a snapshot's type declares it."""
+
+    @property
+    def memory_type(self) -> str: ...
+    @property
+    def retention_days(self) -> int: ...
+    @property
+    def dedup_threshold(self) -> float | None: ...
+    @property
+    def hot_quota(self) -> int: ...
+    @property
+    def conflict_policy(self) -> str | None: ...
+
+
+def declared_row(org: str, namespace: str, cfg: DeclaredType, now: datetime) -> dict[str, Any]:
+    """The table's row for one declared type `cfg`, written at `now`."""
     return {
         "org": org,
         "namespace": namespace,

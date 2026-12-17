@@ -105,6 +105,8 @@ async def add(rows: Sequence[Mapping[str, Any]]) -> int:
     return how many it inserted: an instance import leaves a type the target holds as it
     is, one registered during the import too. Text Postgres cannot store is refused (422)
     first."""
+    if not rows:
+        return 0
     _refuse_unstorable(rows)
     async with pg.transaction() as conn:
         return await _add(conn, rows)

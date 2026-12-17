@@ -412,6 +412,10 @@ async def test_an_import_carries_the_types_into_postgres(
     assert db.rows[("t", "team", "held")]["retention_days"] == 1
     fact = db.rows[("t", "team", "fact")]
     assert fact["created_at"] == fact["updated_at"] == _AT.replace(tzinfo=UTC)
+    # A namespace whose source declares no types opens no transaction.
+    db.log.clear()
+    await imp._carry(run, NsDecision("s", "bare", "t", "bare", "create"))
+    assert db.log == []
 
 
 # -- the upgrade's copy -----------------------------------------------------------------------

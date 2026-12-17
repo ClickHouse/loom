@@ -35,6 +35,7 @@ from server.memory.app import conflicts, namespace_types, write
 from server.memory.app.namespace_types import TypeConfig
 from server.memory.domain.conflicts import WriteConfig
 from server.settings import settings
+from tests.integration._in_process import stores
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
@@ -187,14 +188,12 @@ async def test_a_memory_set_whose_type_read_fails_answers_503_and_commits_no_row
         memory_type="fact",
         value="the deploy window is friday",
     )
-    process = ch.get_client()
-    await process.connect()
-    try:
-        with pytest.raises(pg.PgPoolBusyError) as e:
-            await handle_memory_set(written)
-    finally:
-        await after_write.drain(timeout_s=60)
-        await process.disconnect()
+    async with stores():
+        try:
+            with pytest.raises(pg.PgPoolBusyError) as e:
+                await handle_memory_set(written)
+        finally:
+            await after_write.drain(timeout_s=60)
     assert (e.value.status_code, e.value.code) == (503, "OVERLOADED")
     for table in ("memory_current", "memory_revisions"):
         assert not await _fetch(dsn, f"SELECT 1 FROM loom.{table} WHERE org = $1", org), table
