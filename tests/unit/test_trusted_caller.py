@@ -538,6 +538,32 @@ def test_knowledge_download_refuses_a_revoked_acted_for_subject(_bob_revoked: An
     assert "acts for is revoked" in r.json()["detail"]["message"]
 
 
+@pytest.mark.parametrize("route", ["upload", "download"])
+def test_a_document_route_refuses_a_header_that_names_no_caller(_trusted: Any, route: str) -> None:
+    """Fails when the document upload or download route acts for `-`, or serves the trusted
+    caller as itself: 403 AUTH_INSUFFICIENT with the subject rule's reason."""
+    headers = {"Authorization": "Bearer fake-token", "X-Loom-On-Behalf-Of": "-"}
+    scope = {"org": "clickhouse", "namespace": "ns"}
+    if route == "upload":
+        r = _trusted.post(
+            "/v1/knowledge.upload",
+            params={**scope, "filename": "a.txt"},
+            content=b"hello",
+            headers=headers,
+        )
+    else:
+        r = _trusted.get(
+            "/v1/knowledge.download", params={**scope, "source_uri": "a.txt"}, headers=headers
+        )
+    assert r.status_code == 403, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["message"]) == (
+        "AUTH_INSUFFICIENT",
+        "a trusted caller acts for a Loom subject: a token subject may not be '-', which "
+        "stands for no caller",
+    )
+
+
 def test_an_op_refuses_acting_for_a_tokens_own_subject(
     monkeypatch: pytest.MonkeyPatch, _trusted: Any
 ) -> None:

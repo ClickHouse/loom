@@ -3,7 +3,8 @@ between single quotes with each quote mark, backslash, control character, separa
 character that renders as nothing written as an escape, and as `(name not shown)` when the
 pair cannot be listed: on HTTP and MCP, in the role gate, the collection gate, the member
 claim refusal, the history policy refusal and the index refusal. The role gate and the
-collection gate write the token's subject by the same rule. The index refusal's
+collection gate write the token's subject by the same rule, and so does the MCP screen's
+refusal of a collection to a token its own claim caps. The index refusal's
 `namespace` field is present only for a namespace that can be listed. The ledger row of a
 refused call shows a placeholder where the scope stood. A refusal logs no name, and the
 warning of a grants read that failed names the scope as the refusal does."""
@@ -40,7 +41,7 @@ from server.identity.domain import policy_rules
 from server.observability.event_args import bounded_error
 from server.operations import registry
 from server.operations.base import Operation, Role
-from server.transport import gates
+from server.transport import gates, mcp_auth
 from server.transport import mcp as mcp_mod
 from tests.unit.nesting_transports import Transports, probe, wire
 
@@ -753,6 +754,8 @@ def test_a_member_claim_refusal_names_the_scope_quoted(
 
 # A token's name is free text, and it stands in the middle of the token's subject.
 _BOTH_MARKS_SUBJECT = 'sa:it\'s a "test"-c84b56'
+# A Hangul filler and a variation selector, which render as nothing.
+_INVISIBLE_SUBJECT = "sa:te\u3164am\ufe0f-c84b56"
 
 
 def _subject_refusals(monkeypatch: pytest.MonkeyPatch, subject: str) -> dict[str, str]:
@@ -780,23 +783,47 @@ def _subject_refusals(monkeypatch: pytest.MonkeyPatch, subject: str) -> dict[str
     return texts
 
 
+def _screen_refusal(subject: str) -> str:
+    """The MCP namespace screen's refusal of a collection to a token its own claim caps,
+    raised for a token under `subject`: it names the subject once, in the grant it asks
+    for."""
+    capped = dataclasses.replace(_token("scoped"), subject=subject)
+    collection = f"{sharing.COLLECTION_PREFIX}team-alpha"
+    result = mcp_auth._not_accessible_result("loom_memory_get", capped, collection, org=ORG)
+    assert result["isError"] is True
+    assert result["structuredContent"]["code"] == "NAMESPACE_NOT_ACCESSIBLE"
+    return str(result["structuredContent"]["error"])
+
+
+@pytest.mark.parametrize(
+    ("subject", "written"),
+    [
+        (_BOTH_MARKS_SUBJECT, r"'sa:it\x27s a \x22test\x22-c84b56'"),
+        (_INVISIBLE_SUBJECT, r"'sa:te\u3164am\ufe0f-c84b56'"),
+    ],
+    ids=["both-marks", "invisible"],
+)
 def test_a_gate_refusal_writes_the_subject_as_one_quoted_name(
-    plane: None, monkeypatch: pytest.MonkeyPatch
+    plane: None, monkeypatch: pytest.MonkeyPatch, subject: str, written: str
 ) -> None:
-    """Fails when a refusal of the role gate or the collection gate writes the token's
-    subject bare, or with a quote mark of it as itself: the subject stands between single
-    quotes with each quote mark an escape, so the quote marks before the scope pair and
-    the ledger row of the refused call keeps no part of the scope. A role refusal's row
-    keeps no part of the subject either."""
-    written = quoted_name(_BOTH_MARKS_SUBJECT)
-    assert written == r"'sa:it\x27s a \x22test\x22-c84b56'"
-    texts = _subject_refusals(monkeypatch, _BOTH_MARKS_SUBJECT)
+    """Fails when a refusal of the role gate or the collection gate, or the MCP screen's
+    refusal of a collection to a token its claim caps, writes the token's subject bare, or
+    with a quote mark or a character that renders as nothing of it as itself: the subject
+    stands between single quotes with each such character an escape, so the quote marks
+    before the scope pair and the ledger row of the refused call keeps no part of the
+    scope. A role refusal's row keeps no part of the subject either."""
+    assert quoted_name(subject) == written
+    texts = _subject_refusals(monkeypatch, subject)
     kept = {kind: bounded_error(PermissionError(text))[1] for kind, text in texts.items()}
     for kind, text in texts.items():
         assert text.count(written) == (2 if kind == "collection" else 1), text
-        assert _BOTH_MARKS_SUBJECT not in text and '"' not in text, text
+        assert subject not in text and '"' not in text, text
         assert _holds_nothing_unseen(text)
         assert "team-alpha" not in kept[kind] and '"' not in kept[kind], kept[kind]
+    screen = _screen_refusal(subject)
+    assert screen.count(written) == 1, screen
+    assert subject not in screen and '"' not in screen, screen
+    assert _holds_nothing_unseen(screen)
     for kind in ("no-org", "uncovered", "grant-below"):
         for part in ("c84b56", "test", "\\"):
             assert part not in kept[kind], kept[kind]
@@ -815,13 +842,18 @@ def test_a_gate_refusal_writes_the_subject_as_one_quoted_name(
 def test_a_gate_refusal_shows_no_subject_that_cannot_be_listed(
     plane: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a refusal of the role gate or the collection gate repeats any part of a
-    subject past the bound on listed names: it reads `(name not shown)`."""
+    """Fails when a refusal of the role gate or the collection gate, or the MCP screen's
+    refusal of a collection to a token its claim caps, repeats any part of a subject past
+    the bound on listed names: it reads `(name not shown)`."""
     subject = "sa:" + "x" * 5_000
     for kind, text in _subject_refusals(monkeypatch, subject).items():
         assert text.count(NAME_NOT_SHOWN) == (2 if kind == "collection" else 1), text
         assert _holds_no_run_of(text, subject, 32)
         assert len(text) < 2_000
+    screen = _screen_refusal(subject)
+    assert screen.count(NAME_NOT_SHOWN) == 1, screen
+    assert _holds_no_run_of(screen, subject, 32)
+    assert len(screen) < 2_000
 
 
 @pytest.mark.parametrize("subject", ["alice@acme.io", "sa:ci-1a2b3c"])
@@ -844,6 +876,11 @@ def test_a_gate_refusal_writes_a_plain_subject_as_it_stands(
         f"principal '{subject}' cannot access the collection 'o/col-team-alpha': this token's "
         f"claim must name it, and '{subject}' must hold a grant of at least viewer on it or a "
         "collection above it (directly, through a group or to everyone); "
+    )
+    assert _screen_refusal(subject) == (
+        "collection 'col-team-alpha' is not in your accessible list: this token's claim must "
+        f"name it, and '{subject}' must hold a grant of at least viewer on it or a collection "
+        "above it (directly, through a group or to everyone)."
     )
 
 

@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server.auth.jwt import mint_token
+from server.core import principals
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.claims_fake import MemoryClaims
@@ -273,6 +274,49 @@ def test_a_token_the_old_owner_made_is_listed_and_revoked_by_name(client: TestCl
     r = client.post("/v1/me/service_accounts.revoke", json={"name": "old", **old})
     assert r.status_code == 200, r.text
     rows = client.get("/v1/me/service_accounts", params=old).json()["rows"]
+    assert rows[0]["revoked_at"] is not None
+
+
+@pytest.mark.parametrize(
+    ("subject", "reason"),
+    [
+        ("-", principals.SENTINEL_SUBJECT),
+        ("everyone", principals.RESERVED_SUBJECT),
+        ("group:eng", principals.RESERVED_SUBJECT),
+        (" dev ", principals.BLANK_SUBJECT),
+    ],
+    ids=["sentinel", "everyone", "group", "padded"],
+)
+def test_with_auth_off_the_mint_refuses_an_owner_the_subject_rule_refuses(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, subject: str, reason: str
+) -> None:
+    """Fails when `service_accounts.create` signs or saves a token for a request `subject`
+    no token carries, or when the list and revoke routes do not reach a row saved under
+    such an owner: the mint answers 422 with the subject rule's reason and saves nothing."""
+    from server.auth.delegation import Delegated
+
+    def _no_mint(*args: Any, **kwargs: Any) -> str:
+        pytest.fail("a refused owner reached token minting")
+
+    store = client.app.state.token_store
+    owner = {"subject": subject, "org": "default"}
+    with monkeypatch.context() as unsigned:
+        unsigned.setattr(Delegated, "mint", _no_mint)
+        r = client.post("/v1/me/service_accounts.create", json={"name": "ci", **owner})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"code": "VALIDATION_FAILED", "message": reason}
+    assert store.writes == [] and store.rows == {}
+    # The name is not taken: a named owner mints under it.
+    named = {"name": "ci", "subject": "dev", "org": "default"}
+    r = client.post("/v1/me/service_accounts.create", json=named)
+    assert r.status_code == 200, r.text
+    # A row saved under such an owner is listed and revoked by naming that owner.
+    store.rows[("default", "ci")]["created_by"] = subject
+    rows = client.get("/v1/me/service_accounts", params=owner).json()["rows"]
+    assert [(row["name"], row["created_by"]) for row in rows] == [("ci", subject)]
+    r = client.post("/v1/me/service_accounts.revoke", json={"name": "ci", **owner})
+    assert r.status_code == 200, r.text
+    rows = client.get("/v1/me/service_accounts", params=owner).json()["rows"]
     assert rows[0]["revoked_at"] is not None
 
 

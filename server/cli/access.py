@@ -163,10 +163,10 @@ def _cmd_mint_token(args: argparse.Namespace) -> int:
     from server.auth import keyring
     from server.core.principals import subject_refusal
 
-    unsigned = subject_refusal(args.subject)
-    if unsigned:
+    reason = subject_refusal(args.subject)
+    if reason:
         # Before the keyring read: no such token can be minted, connected or not.
-        print(f"  ✗ {unsigned}: {args.subject!r}", file=sys.stderr)
+        print(f"  ✗ {reason}: {args.subject!r}", file=sys.stderr)
         return 2
     refused = _platform_admin_refusal(args) if args.platform_admin else None
     if refused:

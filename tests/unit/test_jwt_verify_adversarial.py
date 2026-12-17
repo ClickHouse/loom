@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from server.auth import keyring, revocation
-from server.auth.jwt import TokenError, mint_token, verify_token
+from server.auth.jwt import RevocationUnavailable, TokenError, mint_token, verify_token
 from server.core import principals
 from server.settings import settings
 
@@ -248,6 +248,8 @@ def test_a_refused_subject_and_a_refused_role_map_say_which_claim_is_refused() -
     assert _refused(_hs(_claims(sub=""))) == blank
     assert _refused(_hs(_claims(sub="  "))) == blank
     assert _refused(_hs(_claims(sub=" alice "))) == blank
+    nul = "claim 'sub': a token subject may not contain a NUL character"
+    assert _refused(_hs(_claims(sub="a\x00b"))) == nul
     no_entry = "claim 'ns_roles' must be an object with at least one entry"
     assert _refused(_hs(_claims(ns_roles={}))) == no_entry
     assert _refused(_hs(_claims(ns_roles=[["shop", "admin"]]))) == no_entry
@@ -295,8 +297,45 @@ def test_a_token_whose_subject_is_the_sentinel_is_refused_and_the_refusal_names_
     assert _refused(_hs(_claims(sub="-"))) == f"claim 'sub': {_NO_CALLER}"
 
 
+def test_a_refused_subject_is_refused_before_the_revocation_list_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when verification reads the revocation list before the subject rule: with the
+    list not loaded, a token whose `sub` is `-` is refused for its claim, which no retry
+    lifts, and a token under a subject the rule admits is told the list is unavailable."""
+    monkeypatch.setattr(revocation, "_loaded", False)
+    with pytest.raises(TokenError) as refused:
+        verify_token(_hs(_claims(sub="-")))
+    assert type(refused.value) is TokenError
+    assert str(refused.value) == f"claim 'sub': {_NO_CALLER}"
+    with pytest.raises(RevocationUnavailable):
+        verify_token(_hs(_claims(sub="alice")))
+
+
+def test_an_op_posted_with_a_token_whose_subject_is_the_sentinel_answers_401(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the op endpoint serves a token whose `sub` is `-`, or refuses it with
+    another status or code than 401 `AUTH_INVALID` and the claim's reason."""
+    from fastapi.testclient import TestClient
+
+    from server.main import app
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    assert settings.auth_actually_required()
+    answer = TestClient(app).post(
+        "/v1/memory.search",
+        json={"org": "acme", "namespace": "shop", "query": "q"},
+        headers={"Authorization": f"Bearer {_hs(_claims(sub='-'))}"},
+    )
+    assert answer.status_code == 401, answer.text
+    detail = answer.json()["detail"]
+    assert (detail["code"], detail["message"]) == ("AUTH_INVALID", f"claim 'sub': {_NO_CALLER}")
+
+
 def test_mint_signs_no_sentinel_subject() -> None:
-    """Fails when `mint_token` signs the subject verification reads as no caller."""
+    """Fails when `mint_token` signs `-`, which verification refuses."""
     with pytest.raises(ValueError) as refused:
         mint_token("-", "acme", ["shop"], ["viewer"])
     assert str(refused.value) == f"{_NO_CALLER}: '-'"

@@ -504,6 +504,11 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         )
         raise TokenError(f"untrusted issuer {decoded.get('iss')!r}")
 
+    sub = decoded["sub"]
+    # The mint's rule, held here too: a token signed elsewhere is read by it as well.
+    refused = subject_refusal(sub) if isinstance(sub, str) else BLANK_SUBJECT
+    if refused:
+        raise TokenError(f"claim 'sub': {refused}")
     _check_not_revoked(decoded)
 
     roles: list[Role] = []
@@ -517,11 +522,6 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     org = decoded.get("org", "")
     if not isinstance(org, str):
         raise TokenError("claim 'org' must be a string")
-    sub = decoded["sub"]
-    # The mint's rule, held here too: a token signed elsewhere is read by it as well.
-    refused = subject_refusal(sub) if isinstance(sub, str) else BLANK_SUBJECT
-    if refused:
-        raise TokenError(f"claim 'sub': {refused}")
     if Role.ORG_ADMIN in roles and org not in ("", "*"):
         _check_org_admin_kept(decoded, org)
     exp = decoded.get("exp")
