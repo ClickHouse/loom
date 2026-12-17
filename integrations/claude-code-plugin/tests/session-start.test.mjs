@@ -385,7 +385,8 @@ test("the pack asked again without the bookmark differs in that field alone", ()
 // The prompt recall searches with the prompt as its query: a session it is
 // still ahead of is not searched for at its start, with a query no prompt wrote.
 // With no query a startup pack lists the pinned and newest memories, so the
-// request keeps every section.
+// request keeps every section, the guides and pins of the namespaces the user
+// took up among them. A search also reads the rows of those namespaces.
 test("the pack of a session whose prompt recall is ahead sends no query and restricts no section", () => {
   const payload = { session_id: "s1", cwd: "/repo" };
   const searched = {
@@ -393,6 +394,7 @@ test("the pack of a session whose prompt recall is ahead sends no query and rest
     namespace: "coding",
     agent: "claude-code",
     query: "Resume work on loom. Recent decisions, conventions, open issues, recurring errors.",
+    namespace_scope: "taken_up",
     run_id: "cc-s1",
     mode: "startup",
     token_budget: 1200,
@@ -407,7 +409,7 @@ test("the pack of a session whose prompt recall is ahead sends no query and rest
   }
   const ahead = startPackBody(scope, payload, { runId: "cc-s1", env: {}, recallAhead: true });
   // Nothing else of the request differs.
-  const { query: _query, ...rest } = searched;
+  const { query: _query, namespace_scope: _scope, ...rest } = searched;
   assert.deepEqual(ahead, rest);
 });
 

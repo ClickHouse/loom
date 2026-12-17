@@ -1,6 +1,7 @@
 """`loom secrets reseal`: after a root-secret rotation, seal every stored
 credential and signing key again under the new LOOM_JWT_SECRET, so
-LOOM_JWT_SECRET_PREVIOUS can be removed.
+LOOM_JWT_SECRET_PREVIOUS can be removed. A removed repository's leftover fetch
+token is written empty instead, and never listed as one to enter again.
 """
 
 from __future__ import annotations
@@ -225,12 +226,17 @@ async def reseal_all(
             unopened: list[str] = []
             for row in rows:
                 new, opens = _resealed_value(str(row[column]), path, purpose)
-                if not opens:
+                # No build reads a removed repository's token (an N-1 removal still copies
+                # it): clear it, never ask for it again.
+                retired = table == "loom.code_repos" and not row["active"]
+                if not opens and not retired:
                     unopened.append("/".join(str(row[k]) for k in _KEYS[table]))
                 if new is not None:
                     # The lowest version above the one read: an edit written
                     # meanwhile (at the server's clock) stays the newer row.
-                    out.append({**row, column: new, "version": int(row["version"]) + 1})
+                    out.append(
+                        {**row, column: "" if retired else new, "version": int(row["version"]) + 1}
+                    )
             counts[f"{table}.{column}"] = len(out)
             if unopened:
                 lost[f"{table}.{column}"] = unopened

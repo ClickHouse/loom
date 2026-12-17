@@ -53,4 +53,21 @@ describe("CopyToNamespaceDialog", () => {
     expect(within(options).queryByText(/col-r|Research/)).toBeNull();
     expect(within(options).queryByText(/code-x/)).toBeNull();
   });
+
+  // Fails when the dialog does not say the copy skips review, or names no reviewed way.
+  it("says the copy is live in the other namespace with no review", () => {
+    render(
+      <CopyToNamespaceDialog
+        open
+        onOpenChange={() => {}}
+        source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
+        memoryKey="k"
+      />,
+    );
+    expect(screen.getByRole("dialog", { name: "Copy to namespace" })).toHaveTextContent(
+      "Copies k from team into another namespace, where it is live at once, with no review. " +
+        "It becomes searchable there once it is indexed, and keeps a link back to its source; the original stays where it is. " +
+        "For a review by an administrator of that namespace first, use Propose to namespace… instead.",
+    );
+  });
 });

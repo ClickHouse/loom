@@ -8,6 +8,13 @@ next. The [telemetry](../features/observability/telemetry.md) page lists the met
 read. [What to alert on](monitoring.md#what-to-alert-on) gives each rule's signal, and its
 [Watch](monitoring.md#watch) table the signals no rule reads, each with the reason.
 
+A step that reads a worker's last error or outcome from `/v1/admin/workers.status` or
+from `loom workers status` reads the error's text and the outcome's strings as a caller
+that every org admits, and with auth off. Any other caller reads the error's class and
+the outcome's numbers there: the error's text is in the server log, and the outcome's
+strings and the namespace are in `loom.worker_status` for an operator with database
+access ([worker status](monitoring.md#worker-status)).
+
 ## How the rules read Loom's metrics
 
 - **Series names.** The rules use the names Prometheus's OTLP receiver gives by default
@@ -680,7 +687,10 @@ about one `LOOM_PG_PUBLISH_INTERVAL_MS` and its insert, and takes what a stopped
 once its lease ends, so a backlog this old for a minute means ClickHouse refuses, hangs or
 does not answer the inserts, or no lane runs. Searches, and revisions (`memory.update`,
 `memory.update_by_id`) of searchable rows, in namespaces that owe rows answer 503
-`PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`; other writes keep committing.
+`PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`, and so do `memory.set` and
+`memory.bulk_set` to a namespace that owes more than `LOOM_PG_ADMISSION_GAP_ROWS`
+revisions, or past `LOOM_PG_ADMISSION_DEADLINE_MS` when another writer's unpublished
+revision is within a write's reach; other writes keep committing.
 
 First step: ClickHouse's health and its errors for `loom.memory` inserts, then `GET
 /v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse

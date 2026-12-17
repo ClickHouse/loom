@@ -191,6 +191,6 @@ def ledger_scope(
 ) -> LedgerScope:
     if env.get("LOOM_PROJECT_SCOPE", "").strip() == "namespace":
         return LedgerScope(target, env.get("LOOM_PROJECT_NAME", "").strip())
-    # LOOM_NAMESPACE, ~/.loom/config.json `namespace`, the token's first concrete
-    # namespace claim, else "coding": never "".
+    # LOOM_NAMESPACE, ~/.loom/config.json `namespace`, the token's `saves_to` claim,
+    # its first concrete namespace claim, else "coding": never "".
     return LedgerScope(target, intended_namespace(home, dict(env), dict(claims)))

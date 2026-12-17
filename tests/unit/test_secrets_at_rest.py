@@ -353,6 +353,59 @@ async def test_reseal_rewrites_only_what_the_previous_root_opens(
 
 
 @pytest.mark.asyncio
+async def test_reseal_clears_a_removed_repositorys_token_and_never_lists_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No build reads a removed repository's fetch token: one only the previous root opens
+    is written empty, not sealed again, and one neither root opens is not listed as a
+    credential to enter again. An active row's token is sealed again, or listed."""
+    from server.cli import secrets as cli
+
+    purpose = "code_repos.token"
+    monkeypatch.setattr(settings, "jwt_secret", "lost-root-secret")
+    unopenable = seal(purpose, "ghp-lost")
+    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    stale = seal(purpose, "ghp-stale")
+    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    stored = [
+        {"org": "acme", "namespace": ns, "active": active, "github_token_enc": enc, "version": 4}
+        for ns, active, enc in (
+            ("code-live", True, stale),
+            ("code-removed", False, stale),
+            ("code-live-lost", True, unopenable),
+            ("code-removed-lost", False, unopenable),
+        )
+    ]
+
+    class Ch:
+        inserted: list = []
+
+        async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+            return [dict(r) for r in stored] if "FROM loom.code_repos FINAL" in sql else []
+
+        async def insert(self, table: str, rows: list[dict], settings: dict) -> None:
+            self.inserted.append((table, rows))
+
+        async def query_one(self, sql: str) -> dict | None:
+            return None
+
+    ch = Ch()
+    counts, lost, _ = await cli.reseal_all(ch, dry_run=True)
+    assert counts["loom.code_repos.github_token_enc"] == 2 and ch.inserted == []
+    # The publish hook's dry run fails on a value to enter again: the active row's alone.
+    assert lost == {"loom.code_repos.github_token_enc": ["acme/code-live-lost"]}
+    await cli.reseal_all(ch, dry_run=False)
+    [(table, rows)] = ch.inserted
+    written = {r["namespace"]: r for r in rows}
+    assert table == "loom.code_repos" and set(written) == {"code-live", "code-removed"}
+    assert written["code-removed"] == {**stored[1], "github_token_enc": "", "version": 5}
+    assert written["code-live"]["version"] == 5
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    assert unseal(purpose, written["code-live"]["github_token_enc"]) == "ghp-stale"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("dry_run", [True, False])
 async def test_reseal_push_registry_uses_the_supplied_client(
     monkeypatch: pytest.MonkeyPatch, dry_run: bool
