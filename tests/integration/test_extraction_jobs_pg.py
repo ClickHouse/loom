@@ -433,9 +433,7 @@ async def test_a_failover_reconcile_counts_the_session_s_jobs_enqueued_after_its
     session enqueued after the erasure completed, so `loom reconcile` counts those jobs and
     refuses. An older job and another session's are not counted."""
     older = await _enqueue()
-    await pg.execute(
-        "UPDATE loom.jobs SET created_at = now() - interval '1 hour' WHERE id = $1", UUID(older)
-    )
+    await _age([older], "1 hour")
     await _enqueue(session_id="s2")
     completed = await pg.fetchval("SELECT date_trunc('second', now() - interval '1 minute')")
     entry = {
