@@ -2,14 +2,15 @@
 
 Its publisher (for memory a publication lane, or a writer that sends rows of its own; for
 knowledge the writer) sends nothing once the lease is about to end, and every insert it
-sends starts within the transit allowance of that end (`rmt_carry.under_lease`): an
-erasure that removed the delivery waits out the lease (`pg.wait_out`) and then finds
-every copy the publisher could land. A publish job's rows are sent one way, by the publish
-loop and by a writer that sends its own job (`send`).
-Past it, another holder publishes the committed rows, and a write still waiting for
-them answers PUBLICATION_PENDING (the memory writes that answer at their commit:
-docs/architecture/storage-authority.md, "Publication"). Shared by the memory and
+sends starts within the transit allowance of that end (`rmt_carry.under_lease`): an erasure
+that removed the delivery waits out the lease (`pg.wait_out`) and then finds every copy the
+publisher could land. Past it, another holder publishes the committed rows, and a write
+still waiting for them answers PUBLICATION_PENDING (the memory writes that answer at their
+commit: docs/architecture/storage-authority.md, "Publication"). Shared by the memory and
 knowledge authorities.
+
+A publish job's rows go through `send`, from the publish loop and from a writer that sends
+its own job alike.
 """
 
 from __future__ import annotations

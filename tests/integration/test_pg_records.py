@@ -471,7 +471,7 @@ async def test_the_record_locks_go_in_lock_key_order_whatever_the_order_given(
     org = unique_org("records")
     pairs = [("vendor", "a"), ("vendor", "b")]
     rows = await pg.fetch(
-        f"SELECT s, k, {pg_records.RECORD_LOCK_KEY} AS h "
+        f"SELECT s, k, {pg.RECORD_LOCK_KEY} AS h "
         "FROM unnest($2::text[], $3::text[], $4::text[]) AS t(n, s, k)",
         org,
         [NS] * len(pairs),

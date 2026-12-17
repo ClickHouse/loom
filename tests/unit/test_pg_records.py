@@ -307,7 +307,7 @@ async def test_a_redaction_deletes_the_heads_and_scrubs_the_jobs_then_waits_out(
 ) -> None:
     await pg_records.purge_records("acme", "team", "vendor:acme", [NEW, PRIOR, NEW], ["vendor"])
     lock, delete, scrub, commit, wait = postgres
-    assert lock[1] == pg_records._LOCK_KEYS and lock[2][2:] == (["vendor"], ["vendor:acme"])
+    assert lock[1] == pg.LOCK_RECORD_KEYS and lock[2][2:] == (["vendor"], ["vendor:acme"])
     assert delete[1].startswith("DELETE FROM loom.records")
     assert delete[2][-1] == [UUID(PRIOR), UUID(NEW)]
     assert scrub == ("scrub", "acme", [("team", UUID(PRIOR)), ("team", UUID(NEW))])
@@ -731,10 +731,12 @@ async def test_the_reconcile_closes_a_record_only_while_its_key_keeps_the_head_i
     class _Conn(_WriteConn):
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             self.log.append(("fetch", sql, args))
+            if "FROM loom.record_fields" in sql:
+                return []
             # Now: `a` still has the head the repair saw, `b` a head written since, `c` one
             # where the repair saw none, and `d` still none.
             heads = {"a": PRIOR, "b": NEW, "c": NEW}
-            return [{"schema_name": "vendor", "memory_key": k, "rid": r} for k, r in heads.items()]
+            return [_stored_head(r, memory_key=k) for k, r in heads.items()]
 
     conn = _Conn(written)
     _transaction(monkeypatch, conn)
@@ -746,7 +748,8 @@ async def test_the_reconcile_closes_a_record_only_while_its_key_keeps_the_head_i
     ]
     assert await pg_records.republish("acme", "team", [], closed) == (0, 2)
     lock, heads = _statements(written)[:2]
-    assert lock[1] == pg_records._LOCK_KEYS and heads[1].startswith("SELECT schema_name")
+    assert lock[1] == pg.LOCK_RECORD_KEYS and "FROM loom.records WHERE" in heads[1]
+    assert lock[2][3] == heads[2][3] == ["a", "b", "c", "d"]
     (job,) = [s for s in _statements(written) if "INSERT INTO loom.jobs" in s[1]]
     records, _, _ = pg_records.decode_payload(_jsonb(job[2][7]))
     assert sorted(r["memory_key"] for r in records) == ["a", "d"]

@@ -881,15 +881,6 @@ def test_the_erasure_locks_heads_in_the_commits_order() -> None:
     assert steps_pg._KEY_ORDER == pg_memory._KEY_ORDER.replace("c.", "")
 
 
-def test_the_record_erasure_takes_the_record_locks_the_writers_take() -> None:
-    """Another statement would let a page delete a head under a writer that read it, or
-    take the locks in another order and deadlock with a purge."""
-    from server.erasure.store import steps_pg
-    from server.memory.store import pg_records
-
-    assert steps_pg._LOCK_RECORD_KEYS == pg_records._LOCK_KEYS
-
-
 def test_the_knowledge_erasure_locks_heads_in_the_commits_order() -> None:
     """As for memory heads: a different order would let an erasure and a document
     commit deadlock on two heads."""

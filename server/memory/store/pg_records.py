@@ -3,10 +3,10 @@ rows in `loom.record_fields`), and the `record.publish` jobs that carry a record
 rows to the ClickHouse projection. The tables, the payload's layout and why a conflict row
 is split by side are in docs/architecture/storage-layout.md, "Other heads".
 
-Every writer of a key takes the key's record lock (`RECORD_LOCK_KEY`) for its transaction:
-a purge of a key's heads and an erasure's page take it too, so a write commits before them,
-and its job is deleted, scrubbed or fenced with the rest, or after them, and finds no head
-of the removed records to fold.
+Every writer of a key takes the key's record lock (`pg.RECORD_LOCK_KEY`) for its
+transaction: a purge of a key's heads and an erasure's page take it too, so a write commits
+before them, and its job is deleted, scrubbed or fenced with the rest, or after them, and
+finds no head of the removed records to fold.
 
 A record write holds its job from the commit that inserts it (`jobs.enqueue_held`) and sends
 it before it answers (`send`); a send that fails leaves the job to the publish loop.
@@ -38,20 +38,6 @@ FIELDS = "loom.memory_record_fields"
 CONFLICTS = "loom.memory_record_conflicts"
 # The writer of the decision records the extractor mines (agent, user_id, session_id).
 _EXTRACTOR = (EXTRACTOR_AGENT, "-", "-")
-
-# The advisory lock of one record key (`$1` the org, `n` the namespace, `s` the schema,
-# `k` the key): every writer of the key holds it for its transaction.
-RECORD_LOCK_KEY = "hashtextextended('records/' || $1::text || '/' || n || '/' || s || '/' || k, 0)"
-
-# The record locks of the (namespace, schema, key) triples `$2`, `$3`, `$4`, each once, in
-# ascending order of the lock key, so two holders of several never wait in a cycle: the
-# sorted subquery feeds the locks one row at a time. The erasure's page takes them with a
-# copy of this statement (`steps_pg._LOCK_RECORD_KEYS`, pinned equal in test_pg_authority).
-_LOCK_KEYS = (
-    "SELECT count(pg_advisory_xact_lock(k)) FROM ("
-    f"SELECT DISTINCT {RECORD_LOCK_KEY} AS k "
-    "FROM unnest($2::text[], $3::text[], $4::text[]) AS t(n, s, k) ORDER BY 1) AS keys"
-)
 
 # A float that is not finite, which jsonb refuses as a number, and a time, which jsonb has
 # no type for: each as text in an object under its tag, so any column decodes alone.
@@ -184,10 +170,12 @@ async def publish_rows(
 
 async def lock_keys(conn: Any, org: str, namespace: str, keys: Iterable[tuple[str, str]]) -> None:
     """The record locks of the namespace's (schema, key) pairs, to the end of `conn`'s
-    transaction, in the order `_LOCK_KEYS` takes them whatever the order given."""
+    transaction, in the order `pg.LOCK_RECORD_KEYS` takes them whatever the order given."""
     pairs = list(keys)
     names = [namespace] * len(pairs)
-    await conn.execute(_LOCK_KEYS, org, names, [s for s, _ in pairs], [k for _, k in pairs])
+    await conn.execute(
+        pg.LOCK_RECORD_KEYS, org, names, [s for s, _ in pairs], [k for _, k in pairs]
+    )
 
 
 def _storable(*values: Any) -> bool:
@@ -888,10 +876,12 @@ async def keys_written_since(after: datetime) -> list[tuple[str, str, str, str]]
 
 
 async def heads_of_keys(
-    org: str, namespace: str, keys: Sequence[tuple[str, str]]
+    org: str, namespace: str, keys: Sequence[tuple[str, str]], *, conn: Any = None
 ) -> dict[tuple[str, str], Prior]:
-    """The heads of the (schema_name, memory_key) pairs, with their field rows."""
-    rows = await pg.fetch(
+    """The heads of the (schema_name, memory_key) pairs, with their field rows; read in
+    `conn` when given."""
+    fetch = pg.fetch if conn is None else conn.fetch
+    rows = await fetch(
         f"SELECT {_SELECT_HEAD} FROM loom.records WHERE org = $1 AND namespace = $2 "
         "AND (schema_name, memory_key) IN (SELECT * FROM unnest($3::text[], $4::text[]))",
         org,
@@ -901,7 +891,7 @@ async def heads_of_keys(
     )
     fields: dict[str, list[dict[str, Any]]] = {}
     if rows:
-        found = await pg.fetch(
+        found = await fetch(
             f"SELECT record_id::text AS rid, {_SELECT_FIELD} FROM loom.record_fields "
             "WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
             "ORDER BY field_name",
@@ -930,15 +920,15 @@ async def republish(
     unless a write changed its key's head since the repair read it (each comes with the head
     record id the repair saw at its key, None for none), all in a ready `record.publish` job.
     Returns the heads sent again and the records closed."""
-    keys = [(p.record["schema_name"], p.record["memory_key"]) for p, _ in heads]
-    keys += [(r["schema_name"], r["memory_key"]) for r, _ in closed]
+    closed_keys = [_key_of(r) for r, _ in closed]
     records: list[Mapping[str, Any]] = []
     fields: list[dict[str, Any]] = []
     async with pg.transaction() as conn:
-        await lock_keys(conn, org, namespace, keys)
+        await lock_keys(conn, org, namespace, [_key_of(p.record) for p, _ in heads] + closed_keys)
         if closed:
-            now = await _head_ids(conn, org, namespace, keys[len(heads) :])
-            records += [r for r, seen in closed if now.get(_key_of(r)) == seen]
+            now = await heads_of_keys(org, namespace, closed_keys, conn=conn)
+            ids = {key: head.record["record_id"] for key, head in now.items()}
+            records += [r for r, seen in closed if ids.get(_key_of(r)) == seen]
         shut = len(records)
         for prior, above in heads:
             version = max(next_version(), above + 1)
@@ -975,19 +965,3 @@ async def republish(
 
 def _key_of(record: Mapping[str, Any]) -> tuple[str, str]:
     return str(record["schema_name"]), str(record["memory_key"])
-
-
-async def _head_ids(
-    conn: Any, org: str, namespace: str, keys: Sequence[tuple[str, str]]
-) -> dict[tuple[str, str], str]:
-    """The record id of each (schema_name, memory_key) pair's head, read in `conn`."""
-    rows = await conn.fetch(
-        "SELECT schema_name, memory_key, record_id::text AS rid FROM loom.records "
-        "WHERE org = $1 AND namespace = $2 "
-        "AND (schema_name, memory_key) IN (SELECT * FROM unnest($3::text[], $4::text[]))",
-        org,
-        namespace,
-        [s for s, _ in keys],
-        [k for _, k in keys],
-    )
-    return {(r["schema_name"], r["memory_key"]): r["rid"] for r in rows}

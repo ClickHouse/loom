@@ -141,7 +141,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `influenced_by` | `list[str]` | *(computed)* | What shaped the decision without causing it; never flagged. |
 | `depends_on` | `list[str]` | *(computed)* | Memory keys of facts that must stay true for this decision to hold: when one changes, the decision is flagged. |
 | `tags` | `list[str]` | *(computed)* | Extra tags on the memory row, beside `decision` and `decision:category:<category>`; a `decision:proposed` tag here is dropped (set it with `stage`). |
-| `valid_at` | `datetime \| None` | `None` | Real-world time the decision took effect; None = now. |
+| `valid_at` | `datetime \| None` | `None` | Real-world time the decision took effect, between 1970 and 2106; None = now. |
 | `files` | `list[str] \| None` | `None` | The repo files this decision governs (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `source_class` | `Literal['derived', 'external', 'imported'] \| None` | `None` | Declare that this decision was derived from other content (`derived`) or came from outside (`external`, `imported`). |
 | `source_resource_id` | `str` | `''` | The file path, document id or URL this decision was taken from, cited on its hits. |

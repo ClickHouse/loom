@@ -1,7 +1,8 @@
 """A record write's ids and times are refused at the wire when the record's columns cannot
 hold them: a field's evidence_id and the record's memory_id are a UUID or nothing, and
-valid_at and valid_to fall between 1970 and 2106. Not a serialization 500 at the
-ClickHouse insert, nor, under Postgres, a committed record whose job ClickHouse refuses."""
+valid_at and valid_to fall between 1970 and 2106, as does the valid_at of decision.record,
+which writes a record too. Not a serialization 500 at the ClickHouse insert, nor, under
+Postgres, a committed record whose job ClickHouse refuses."""
 
 from datetime import UTC, datetime
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
 
 U = "64368ddd-7f23-46a7-befb-36fea4438627"
@@ -64,3 +66,23 @@ def test_the_edges_of_the_range_are_accepted() -> None:
     first, last = datetime(1970, 1, 1, tzinfo=UTC), datetime(2106, 2, 7, 6, 28, 15)
     written = _write(valid_at=first, valid_to=last)
     assert (written.valid_at, written.valid_to) == (first, last)
+
+
+@pytest.mark.parametrize("at", [datetime(1900, 1, 1), datetime(2106, 2, 7, 6, 28, 16)])
+def test_a_decision_time_its_record_cannot_hold_is_refused(at: datetime) -> None:
+    """decision.record writes its memory row before its record, so the time is refused
+    before either."""
+    body = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "category": "c",
+        "scenario": "s",
+        "reasoning": "r",
+        "outcome": "x",
+    }
+    with pytest.raises(ValidationError, match="between 1970 and 2106"):
+        DecisionRecordInput.model_validate(body | {"valid_at": at})
+    first = datetime(1970, 1, 1, tzinfo=UTC)
+    assert DecisionRecordInput.model_validate(body | {"valid_at": first}).valid_at == first
+    assert DecisionRecordInput.model_validate(body).valid_at is None

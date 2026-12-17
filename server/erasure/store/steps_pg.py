@@ -906,14 +906,6 @@ async def delete_pg_cell_jobs_by_user(org: str, user_id: str) -> int:
 
 _RECORDS = "loom.records"
 _RECORD_FIELDS = "loom.record_fields"
-# The record locks of the (namespace, schema, key) triples $2, $3, $4 in the order every
-# writer of a record takes them: a copy of `pg_records._LOCK_KEYS`, which this layer cannot
-# import (pinned equal in test_pg_authority).
-_LOCK_RECORD_KEYS = (
-    "SELECT count(pg_advisory_xact_lock(k)) FROM (SELECT DISTINCT "
-    "hashtextextended('records/' || $1::text || '/' || n || '/' || s || '/' || k, 0) AS k "
-    "FROM unnest($2::text[], $3::text[], $4::text[]) AS t(n, s, k) ORDER BY 1) AS keys"
-)
 
 
 def _records_page(scope: str) -> str:
@@ -958,7 +950,7 @@ async def _erase_records(org: str, namespaces: list[str] | None, user_id: str | 
                     keys = [
                         [r[c] for r in page] for c in ("namespace", "schema_name", "memory_key")
                     ]
-                    await conn.execute(_LOCK_RECORD_KEYS, org, *keys)
+                    await conn.execute(pg.LOCK_RECORD_KEYS, org, *keys)
                     status = await conn.execute(_delete_records(scope), org, arg, *keys)
                     removed += int(status.split()[-1])
                 if len(page) < limit:
