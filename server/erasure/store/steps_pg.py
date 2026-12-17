@@ -2524,7 +2524,8 @@ async def pg_residue(
     brief names one of them and the questions addressed to one of them or posted by their
     token (the user id alone when there are none), as `pg_tasks.delete` matches them. The
     rows of `held_documents`, which a legal hold keeps, are not residue, nor are the
-    originals' rows of `held_namespaces`. A session scope counts its thread head alone."""
+    originals' rows of `held_namespaces`. A session scope counts its thread head and its
+    extraction jobs (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
