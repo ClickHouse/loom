@@ -406,14 +406,17 @@ def test_the_fan_out_refusal_lists_the_refused_namespaces_through_the_rule(name_
     )
 
 
-# Eight names of 84 apostrophes and a letter are 2,726 bytes as the list writes them, and
-# a name of 600 apostrophes is past the bound once quoted.
+# Eight names of 84 apostrophes and a letter are 2,726 bytes as the list writes them, a
+# name of 600 apostrophes is past the bound once quoted, and two names of 127 ideographs
+# and a letter are 770 bytes as the list writes them and past the bound as an answer
+# lists them (`names_fit`).
 _COUNTED = {
     "many": [f"{n:03d}" + "x" * 61 for n in range(200)],
     "escapes-past-the-bound": ["'" * 84 + letter for letter in "abcdefgh"],
     "one-unlistable": ["other", _NAMES["long"]],
     "one-past-the-bound-quoted": ["other", "'" * 600],
     "plain-past-the-bound": ["x" * 1_020, "y" * 1_021],
+    "past-the-bound-as-listed": [chr(0x4E2D) * 127 + letter for letter in "ab"],
 }
 
 
@@ -421,9 +424,9 @@ _COUNTED = {
 def test_the_fan_out_refusal_counts_namespaces_that_cannot_be_listed_together(
     refused_id: str,
 ) -> None:
-    """Fails when the code fan-out's refusal lists namespaces whose quoted forms are
-    together past the bound on listed names, or lists one that reads `(name not shown)`
-    beside the others: it gives their count."""
+    """Fails when the code fan-out's refusal lists namespaces that are together past the
+    bound on listed names, as the list writes them or as an answer lists them, or lists
+    one that reads `(name not shown)` beside the others: it gives their count."""
     refused = _COUNTED[refused_id]
     message = _raised(search_fanout.authorize(ORG, ["n", *refused]))
     assert message == (

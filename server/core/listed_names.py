@@ -103,11 +103,13 @@ def quoted_name(name: Any) -> str:
 
 def quoted_names(names: Iterable[Any]) -> str | None:
     """`names` as an answer's sentence lists them together: each as `quoted_name` writes
-    it, with `, ` between them. None when one of them is written `NAME_NOT_SHOWN` or the
-    list is past the bound `quoted_name` holds one name to: names are listed together or
-    not at all, and an answer that cannot list them counts them."""
-    quoted = [quoted_name(name) for name in names]
-    if NAME_NOT_SHOWN in quoted:
+    it, with `, ` between them. None when one of them is written `NAME_NOT_SHOWN`, when
+    they cannot be listed together (`names_fit`) or when the list as written is past the
+    bound `quoted_name` holds one name to: names are listed together or not at all, and
+    an answer that cannot list them counts them."""
+    named = list(names)
+    quoted = [quoted_name(name) for name in named]
+    if NAME_NOT_SHOWN in quoted or not names_fit(named):
         return None
     listed = ", ".join(quoted)
     fits = len(listed.encode()) <= _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES

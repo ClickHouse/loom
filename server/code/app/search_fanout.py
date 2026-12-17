@@ -137,7 +137,8 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
     refused = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if not ok]
     if refused:
         # Listed together or not at all: the answer counts them when one reads
-        # `(name not shown)` or the list as written is past the bound on a quoted name.
+        # `(name not shown)`, when they are past the bound on listed names together or
+        # when the list as written is past the bound on a quoted name.
         listed = quoted_names(refused)
         if listed is not None:
             named = f"namespace(s) [{listed}]"
