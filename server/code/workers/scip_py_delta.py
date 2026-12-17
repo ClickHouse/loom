@@ -106,9 +106,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
         return
     scip_commit, past, _ = await read_watermark(repo, cfg, WATERMARK)
     if target == scip_commit:
-        # a file the fast tier wrote from the target after the build's move reads stale by
-        # its age until a pass moves the stamp past it; the rows stamped before `stamp`
-        # have landed for its reads
+        # the stamp moves past rows of the target the fast tier wrote after the build's move
         await settle_file_rows(cfg.org, cfg.namespace)
         await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
         return  # compiler tier is current

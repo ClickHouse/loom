@@ -106,24 +106,30 @@ def test_the_umbrella_configs_are_the_root_and_each_nested_hub(tmp_path: Path) -
 def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pass(
     tmp_path: Path,
 ) -> None:
-    """Of the window's paths, those that held an umbrella config at the base, under any
-    name and with comments, or a link named as a config or one that does not lead to a
-    regular file there: to a directory, a missing path, another link or outside the tree.
-    A regular config, a JSON blob past the read limit, a file that is no JSON object, a
-    link to a regular file, a TypeScript file and a path the base lacks are none."""
+    """Of the window's paths, those that held an umbrella config at the base, with
+    comments, under a `.json` name or one a `.json` link leads to, or a link named as a
+    config or one that does not lead to a regular file there: to a directory, a missing
+    path or outside the tree. A regular config, a JSON blob past the read limit or nested
+    too deep for the parser, a file that is no JSON object, a hub's shape under another
+    name, a link to a regular file (through another link too), a TypeScript file and a
+    path the base lacks are none."""
     hub = '{"files": [], // a hub\n "references": [{"path": "../a"}]}'
     _write(tmp_path, "hubs/tsconfig.json", hub)
     _write(tmp_path, "hubs/one.json", hub)
     _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
     _write(tmp_path, "big.json", json.dumps({"files": [], "references": ["a"], "x": "y" * 2**20}))
     _write(tmp_path, "notes.txt", "[1, 2]")
+    _write(tmp_path, "hub.cfg", hub)  # a hub's shape, under a name tsc reads no config by
+    _write(tmp_path, "deep/one.cfg", hub)  # the same, read through `deep.json`
+    _write(tmp_path, "nested.json", "[" * 100_000 + "]" * 100_000)
     _write(tmp_path, "LICENSE", "text\n")
     _write(tmp_path, "a/x.ts", "export const x = 1;\n")
     for link, target in (
         ("linked", "hubs"),  # a directory
         ("cfg.json", "a/tsconfig.json"),  # named as a config
         ("gone", "missing"),
-        ("chained", "linked/one.json"),  # through another link
+        ("chained", "linked/one.json"),  # a regular file, through another link
+        ("deep.json", "deep/one.cfg"),  # named as a config
         ("up", "../elsewhere"),
         ("docs/LICENSE", "../LICENSE"),  # a regular file, by `..`
         ("docs/hubs", "../linked/x/../.."),  # back out of a link: where the link leads
@@ -137,15 +143,17 @@ def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pas
     _git(tmp_path, "commit", "-qm", "base")
     base = _git(tmp_path, "rev-parse", "HEAD").strip()
     paths = ["hubs/tsconfig.json", "./hubs/one.json", "a/tsconfig.json", "big.json"]
-    paths += ["notes.txt", "a/x.ts", "linked", "cfg.json", "gone", "chained", "up"]
+    paths += ["notes.txt", "hub.cfg", "deep/one.cfg", "nested.json", "a/x.ts", "linked"]
+    paths += ["cfg.json", "gone", "chained", "deep.json", "up"]
     paths += ["docs/LICENSE", "docs/hubs", "license", "a/y.ts", "deleted/tsconfig.json"]
     assert _MOD.hubs_at(tmp_path, base, paths) == {
         "hubs/tsconfig.json",
         "hubs/one.json",
         "linked",
+        "deep/one.cfg",
         "cfg.json",
         "gone",
-        "chained",
+        "deep.json",
         "up",
         "docs/hubs",
     }
@@ -344,6 +352,22 @@ def test_a_directory_link_loop_is_read_as_far_as_the_kernel_follows_it(tmp_path:
     assert {"hubs/sub", "hubs/tsconfig.json"} <= _MOD.umbrella_configs(tmp_path)
 
 
+def test_the_bound_on_hub_readings_counts_the_paths_to_one_hub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A solution layout with more hubs than the bound, and no link, reads each hub once:
+    discovery lists every member."""
+    monkeypatch.setattr(_MOD, "MAX_HUB_READINGS", 3)
+    projects = [f"p{i}" for i in range(5)]
+    references = [{"path": p} for p in projects]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    for project in projects:
+        hub = {"files": [], "include": [], "references": [{"path": "./tsconfig.lib.json"}]}
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps(hub))
+        _write(tmp_path, f"{project}/tsconfig.lib.json", json.dumps({"include": ["src"]}))
+    assert discover_umbrella_projects(tmp_path) == [f"{p}/tsconfig.lib.json" for p in projects]
+
+
 def test_a_discovery_past_its_bound_on_hub_readings_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -358,7 +382,7 @@ def test_a_discovery_past_its_bound_on_hub_readings_fails(
     for link in ("s1", "s2"):
         (tmp_path / "hubs" / link).symlink_to(".")
     monkeypatch.setattr(_MOD, "MAX_HUB_READINGS", 64)
-    with pytest.raises(_MOD.DiscoveryUnbounded, match="more than 64 readings"):
+    with pytest.raises(_MOD.DiscoveryUnbounded, match="more than 64 directory paths"):
         discover_umbrella_projects(tmp_path)
     assert _MOD.main(["discover", str(tmp_path)]) == 2
     _git(tmp_path, "init", "-q")

@@ -7556,7 +7556,8 @@ full stop covers it.
      window, for a file no member owns). N reads a nested umbrella once per path a
      reference reaches it by, as tsc 5.9.3 does, where N-1 reads it once per real
      directory and drops the members a second path's `../` names; N fails a pass whose
-     discovery needs more than 10,000 such readings, which N-1 indexes. When N's
+     discovery reads one umbrella config from more than 10,000 paths, which N-1 indexes.
+     When N's
      one indexer process, with no member list, skipped a project whose config does not
      load, N's harness lists each tracked file the index lacks as failed instead, so it
      keeps its rows, marked stale (`scip_stale:typescript:<path>`, the commit), where
@@ -7605,10 +7606,11 @@ full stop covers it.
      TypeScript, Go, Python or C++ pass that finds its tier current moves the watermark's
      stamp forward when every row of the tier's files newer than it was indexed at its
      target and no uploaded batch of the tier waits to move, keeping the entry's detail;
-     N-1 has no such pass. N-1 reads every TypeScript, Go and `.pyi` file against
-     `scip_commit`'s time, so while it serves reads, an N C++ pass that moves that stamp
-     forward makes N-1 read such a file written since the last C++ move as current, as
-     any C++ move does on N-1. That
+     N-1 has no such pass. N-1 reads every file against `scip_commit`'s time but a `.py`
+     file beside a `scip_commit_py` row and a Java, Kotlin or Scala file beside a
+     `scip_commit_jvm` row (so every TypeScript, Go and `.pyi` file), and while it serves
+     reads, an N C++ pass that moves that stamp forward makes N-1 read such a file
+     written since the last C++ move as current, as any C++ move does on N-1. That
      write, every N native pass's move after its build, and its clear of the watermark
      for a base it cannot diff, a Go module failure no retry key names or a JVM note whose
      inputs changed land one version past the watermark row the pass read (`set_state`'s

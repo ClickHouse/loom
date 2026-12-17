@@ -2147,7 +2147,7 @@ def test_a_discovery_that_fails_fails_the_pass(tmp_path: Path) -> None:
     head = _commit(repo, "two links back to the hub")
     proc, log = _run_status(tmp_path, repo, "--full", head)
     assert proc.returncode == 2, proc.stderr
-    assert "discover: more than" in proc.stderr
+    assert "discover: an umbrella config read from more than" in proc.stderr
     assert _runs(log) == []
     assert not (tmp_path / "delta.json").exists()
 

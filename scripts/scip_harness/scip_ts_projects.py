@@ -29,7 +29,6 @@ import argparse
 import contextlib
 import json
 import os
-import posixpath
 import re
 import subprocess
 import sys
@@ -164,16 +163,17 @@ def is_umbrella_tsconfig(data: dict) -> bool:
     return False
 
 
-# not a setting: the readings of umbrella configs one discovery makes before it fails. A
-# hub is read once per path it is reached by (`_expand_references`), and two directory
-# links back to its own directory give 2^40 paths before the kernel's link limit ends
-# them, which tsc 5.9.3 does not finish walking either.
+# not a setting: the directory paths one discovery reads one umbrella config from before
+# it fails. A hub is read once per path it is reached by (`_expand_references`), once in
+# a tree without links; a directory link back into its own directory reads it 41 times,
+# and two such links give 2^40 paths before the kernel's link limit ends them, which tsc
+# 5.9.3 does not finish walking either.
 MAX_HUB_READINGS = 10_000
 
 
 class DiscoveryUnbounded(RuntimeError):
-    """Discovery read more umbrella configs than `MAX_HUB_READINGS`: the pass fails
-    instead of indexing a member list cut short."""
+    """Discovery read one umbrella config from more directory paths than
+    `MAX_HUB_READINGS`: the pass fails instead of indexing a member list cut short."""
 
 
 def _reference_path(entry: object) -> str | None:
@@ -203,7 +203,7 @@ def discover_umbrella_projects(
         return []
     # one entry per member, the first reading's: hubs reached by several paths, or two
     # hubs, can name one member
-    return list(dict.fromkeys(_expand_references(checkout, root, data, seen=set(), hubs=hubs)))
+    return list(dict.fromkeys(_expand_references(checkout, root, data, seen={}, hubs=hubs)))
 
 
 def umbrella_configs(checkout: Path) -> frozenset[str]:
@@ -227,29 +227,37 @@ _BASE_CONFIG_LIMIT = 1 << 20
 def hubs_at(checkout: Path, commit: str, paths: Iterable[str]) -> set[str]:
     """Of `paths`, the names that held an umbrella config at `commit`, or a link a hub's
     path can pass through: one named as a config (`.json`), or one that does not lead to
-    a regular file there (`_leads_to_a_file`). A hub that turns into a project, by an
-    edit or a link's retarget, drops the members it named, and a member that does not run
-    can own their files then (one whose directory holds theirs); no hub at the head names
-    the change (`umbrella_configs`). A config of that shape no reference reached, and
-    such a link to anything else, count too: the full set rebuilds where a narrower one
-    would do."""
+    a regular file there (`_resolved`). A hub that turns into a project, by an edit or a
+    link's retarget, drops the members it named, and a member that does not run can own
+    their files then (one whose directory holds theirs); no hub at the head names the
+    change (`umbrella_configs`). A config of that shape no reference reached, and such a
+    link to anything else, count too: the full set rebuilds where a narrower one would
+    do. tsc reads a config by a name that ends in `.json`, so only a file named so, or one
+    a link of that name leads to, is read, one at a time and up to the read limit."""
     wanted = {posix_path(p) for p in paths if not is_typescript_path(p)}
     if not wanted:
         return set()
     tree = _tree_at(checkout, commit, wanted)
-    links = {name: oid for name, oid in tree.links.items() if name in wanted}
-    sizes = _sizes_at(checkout, list(tree.asked))
-    configs = {o: names for o, names in tree.asked.items() if sizes[o] <= _BASE_CONFIG_LIMIT}
-    texts = _blobs_at(checkout, [*configs, *links.values()])
+    targets = dict(_read_blobs(checkout, list(tree.links.values())))
+    links = {name: targets[oid].decode("utf-8", "replace") for name, oid in tree.links.items()}
     held = {
         name
-        for name, oid in links.items()
-        if name.endswith(".json") or not _leads_to_a_file(name, texts[oid], tree)
+        for name in links.keys() & wanted
+        if name.endswith(".json") or _resolved(name, links) not in tree.files
     }
-    for oid, names in configs.items():
+    linked = {_resolved(name, links) for name in links if name.endswith(".json")}
+    configs = {
+        oid: [n for n in names if n.endswith(".json") or n in linked]
+        for oid, names in tree.asked.items()
+    }
+    asked = {oid: names for oid, names in configs.items() if names}
+    sizes = _sizes_at(checkout, list(asked))
+    readable = [oid for oid in asked if sizes[oid] <= _BASE_CONFIG_LIMIT]
+    for oid, data in _read_blobs(checkout, readable):
+        names = asked[oid]
         try:
-            config = load_tsconfig(Path(names[0]), texts[oid])
-        except ValueError:  # not JSON, or not an object: no config TypeScript loads
+            config = load_tsconfig(Path(names[0]), data)
+        except (ValueError, RecursionError):  # no JSON object, or one nested too deep
             continue
         if is_umbrella_tsconfig(config):
             held.update(names)
@@ -266,9 +274,8 @@ class _Tree(NamedTuple):
 
 def _tree_at(checkout: Path, commit: str, asked: set[str]) -> _Tree:
     """`commit`'s links and the blobs of its `asked` regular files (`git ls-tree`), and its
-    regular files when an asked name is a link, the one case that reads them
-    (`_leads_to_a_file`). A name that is not UTF-8 is left out: no window lists it
-    (`_read_lines`)."""
+    regular files when an asked name is a link, the one case that reads them. A name that
+    is not UTF-8 is left out: no window lists it (`_read_lines`)."""
     listed = _git_out(checkout, "ls-tree", "-r", "-z", "--full-tree", commit)
     links: dict[str, bytes] = {}
     found: dict[bytes, list[str]] = {}
@@ -306,44 +313,56 @@ def _sizes_at(checkout: Path, oids: list[bytes]) -> dict[bytes, int]:
     return {oid: int(line.split()[2]) for oid, line in zip(oids, out.splitlines(), strict=True)}
 
 
-def _blobs_at(checkout: Path, oids: list[bytes]) -> dict[bytes, bytes]:
-    """Each blob's bytes, through one `git cat-file --batch`; `_tree_at` listed them."""
-    oids = list(dict.fromkeys(oids))
+def _read_blobs(checkout: Path, oids: list[bytes]) -> Iterator[tuple[bytes, bytes]]:
+    """(object id, bytes) of each blob, one at a time through one `git cat-file --batch`,
+    so a window's files are never held at once; `_tree_at` listed them. One git cannot
+    read raises `CalledProcessError`."""
     if not oids:
-        return {}
-    out = _git_out(checkout, "cat-file", "--batch", stdin=b"".join(o + b"\n" for o in oids))
-    found: dict[bytes, bytes] = {}
-    at = 0
-    for oid in oids:
-        end = out.index(b"\n", at)
-        size = int(out[at:end].split()[2])  # "<oid> blob <size>"
-        found[oid], at = out[end + 1 : end + 1 + size], end + 2 + size
-    return found
+        return
+    args = ["git", "-C", str(checkout), "cat-file", "--batch"]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as git:
+        assert git.stdin is not None and git.stdout is not None
+        for oid in dict.fromkeys(oids):
+            git.stdin.write(oid + b"\n")
+            git.stdin.flush()
+            header = git.stdout.readline().split()  # "<oid> blob <size>"
+            if len(header) != 3:
+                raise subprocess.CalledProcessError(1, args, stderr=b"no blob " + oid)
+            size = int(header[2])
+            data = git.stdout.read(size)
+            git.stdout.read(1)  # the newline after the body
+            yield oid, data
+        git.stdin.close()
 
 
-def _leads_to_a_file(name: str, target: bytes, tree: _Tree) -> bool:
-    """Whether the link `name`, which holds `target`, leads to a regular file of `tree`
-    through no other link: a reference names a directory or a `.json` config, so no
-    hub's path passes through it unless its own name is a config's. The walk starts in
-    the link's directory, which holds no link on its path (git tracks no file past one),
-    so a `..` leaves the directory walked into, as the kernel takes it. An absolute
-    target, or one that leaves the tree, does not."""
-    walked = posixpath.dirname(name).split("/") if "/" in name else []
-    text = target.decode("utf-8", "replace")
-    if text.startswith("/"):
-        return False
-    for part in text.split("/"):
+def _resolved(name: str, links: dict[str, str]) -> str | None:
+    """The tree path the link `name` leads to, as the kernel resolves it from the link's
+    directory: each link on the way is followed from its own directory, a `..` leaves
+    the directory walked into, and 40 links in one lookup end it. None for an absolute
+    target, one that leaves the tree, or a lookup past 40 links. Git tracks no file past
+    a link, so the link's own directory holds none on its path."""
+    walked: list[str] = []
+    todo = name.split("/")
+    hops = 0
+    while todo:
+        part = todo.pop(0)
         if part in ("", "."):
             continue
         if part == "..":
             if not walked:
-                return False
+                return None
             walked.pop()
             continue
         walked.append(part)
-        if "/".join(walked) in tree.links:
-            return False
-    return "/".join(walked) in tree.files
+        target = links.get("/".join(walked))
+        if target is None:
+            continue
+        hops += 1
+        if hops > 40 or target.startswith("/"):
+            return None
+        walked.pop()
+        todo = target.split("/") + todo
+    return "/".join(walked)
 
 
 def _git_out(checkout: Path, *args: str, stdin: bytes | None = None) -> bytes:
@@ -358,7 +377,7 @@ def _expand_references(
     checkout: Path,
     tsconfig: Path,
     data: dict,
-    seen: set[tuple[Path, Path]],
+    seen: dict[Path, set[Path]],
     hubs: set[Path] | None,
 ) -> list[str]:
     checkout = checkout.resolve()
@@ -370,16 +389,16 @@ def _expand_references(
     # the hub twice, and `../a` names a different member from each.
     # `os.path.realpath`, not `Path.resolve`, which raises on a link loop.
     base = tsconfig.parent
-    read = (Path(os.path.realpath(tsconfig)), base)
-    if read in seen:
+    read = seen.setdefault(Path(os.path.realpath(tsconfig)), set())
+    if base in read:
         return []
-    if len(seen) >= MAX_HUB_READINGS:
+    if len(read) >= MAX_HUB_READINGS:
         raise DiscoveryUnbounded(
-            f"more than {MAX_HUB_READINGS} readings of umbrella configs, the last at "
-            f"{tsconfig}: links that lead back to a hub's directory make each path to it "
+            f"an umbrella config read from more than {MAX_HUB_READINGS} directory paths, "
+            f"the last {base}: links that lead back to its directory make each path to it "
             "a new reading"
         )
-    seen.add(read)
+    read.add(base)
     out: list[str] = []
     for entry in data.get("references") or []:
         rel = _reference_path(entry)

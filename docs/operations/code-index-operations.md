@@ -907,8 +907,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   umbrella reached by two paths, such as a directory link and its target, names the
   members each path's `../` reaches, and a directory link back into a hub's own
   directory is followed until the kernel's limit of 40 links in one path refuses it. A
-  discovery that needs more than 10,000 readings of umbrella configs, as two such links
-  in one directory do, fails the pass. An
+  discovery that reads one umbrella config from more than 10,000 directory paths, as two
+  such links in one directory make it, fails the pass. An
   `imports` target that names a package rather than a `./`
   path can resolve to any file, and the harness does not follow it: while a config
   extends an entry that can reach one, every window that changes a path other than a
