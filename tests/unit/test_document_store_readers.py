@@ -258,6 +258,7 @@ APPLIES = frozenset(
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.deleted_documents.list_deleted",
         "knowledge.app.discussion_reads.item_facts",
+        "knowledge.app.discussion_reads.turn_texts",
         "knowledge.app.document_reads._ordinary_get_row",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.handle_knowledge_outline",
@@ -333,6 +334,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.anchor_reconcile._probe_if_due": "writer",
     "knowledge.app.anchor_reconcile._scope_page": "writer",
     "knowledge.app.anchor_reconcile._wave": "writer",
+    # a code draft's index page is written from the purpose lines of its modules' own
+    # documents, and its protection refusal reads its own document's head
+    "knowledge.app.code_drafts.purpose_lines": "writer",
+    "knowledge.app.code_drafts.refuse_protected": "writer",
     # the heads of a covering page only drop the rows `page_rows` read
     "knowledge.app.covering._deleted_at_head": ("inner", "knowledge.app.covering._read_page"),
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
@@ -431,13 +436,16 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
     # A speaker preview lists the person's words in every copy the erasure that follows it
     # rewrites, a withheld one too.
+    "knowledge.app.speaker_documents.head_titles": "erasure",
     "knowledge.app.speaker_documents.heads_of": "erasure",
     "knowledge.app.speaker_documents.load_current": "erasure",
     "knowledge.app.speaker_documents.load_deleted": "erasure",
     "knowledge.app.speaker_documents.owed_heads": "erasure",
-    # The turn backfill reads a source's stored transcripts to map them: a recording or
-    # Drive source's copies are never withheld.
+    # The turn backfill reads a source's stored transcripts to map them, and to apply the
+    # namespace's speaker suppression to the maps: a recording or Drive source's copies are
+    # never withheld.
     "knowledge.app.turn_backfill._drive_maps": "retirement and sync",
+    "knowledge.app.turn_backfill._suppressed_maps": "retirement and sync",
     "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
@@ -474,6 +482,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
+    # A speaker erasure's residue names the tables as its census keys; it reads documents
+    # through `speaker_documents`.
+    "server/erasure/app/speaker_saga.py": "text",
     # A table TTL is refused while a hold is active where the namespace's retention
     # reaches the document tables; the text names them for that check.
     "server/identity/app/namespace.py": "text",

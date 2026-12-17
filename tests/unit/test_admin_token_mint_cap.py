@@ -358,6 +358,51 @@ def test_the_role_work_of_a_mint_does_not_grow_with_its_namespaces(
     assert len(ranked) == one_namespace
 
 
+def _identities(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Each identity a mint builds from its claims, recorded by a stand-in that answers
+    the real method."""
+    from server.auth.delegation import Delegated
+
+    real, built = Delegated.as_auth, []
+    monkeypatch.setattr(
+        Delegated, "as_auth", lambda self, subject: built.append(subject) or real(self, subject)
+    )
+    return built
+
+
+@pytest.mark.parametrize("role", ["writer", "viewer"])
+@pytest.mark.parametrize("scoped", [False, True], ids=["flat", "ns_roles"])
+def test_the_saves_to_work_of_a_mint_does_not_grow_with_its_namespaces(
+    client, monkeypatch: pytest.MonkeyPatch, scoped: bool, role: str
+) -> None:
+    from server.identity.app import namespace_kinds
+
+    namespace_kinds.reset_cache()
+    named = [f"team-{i:02d}" for i in range(20)]
+    client.grants.update({(ORG, ns, "ops@x"): Role.ADMIN for ns in named})
+    built = _identities(monkeypatch)
+
+    def identities_of_a_mint(namespaces: list[str]) -> int:
+        built.clear()
+        body: dict = {"name": f"t-{len(namespaces)}", "org": ORG}
+        if scoped:
+            body["ns_roles"] = dict.fromkeys(namespaces, role)
+        else:
+            body.update(namespaces=namespaces, roles=[role])
+        r = client.post("/v1/admin/token.mint", json=body, headers=_bearer(["org_admin"]))
+        assert r.status_code == 200, r.text
+        assert r.json()["namespaces"] == namespaces
+        # The first namespace the token may write; none for one that only reads.
+        assert r.json()["saves_to"] == (named[0] if role == "writer" else "")
+        return len(built)
+
+    one_namespace = identities_of_a_mint(named[:1])
+    # The check's identity and the answer's. Above zero: the stand-in is the method the
+    # request builds its identities with.
+    assert 0 < one_namespace <= 2
+    assert identities_of_a_mint(named) == one_namespace
+
+
 def test_a_scoped_mint_reads_each_namespaces_own_role_and_ranks_no_flat_role(
     client, monkeypatch: pytest.MonkeyPatch
 ) -> None:

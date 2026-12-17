@@ -2616,8 +2616,8 @@ Settings, the verifier's reports and offline verification are in
 
 `erasure.request` runs a checkpointed saga over every table that can hold a user's or a
 namespace's content, including federated backends (Langfuse and ClickStack;
-`server/erasure/app/backends.py`) that fail closed. It ends in a residue census; any live row
-in scope fails the saga. The saga, the census registry and the rule for new tables are in
+`server/erasure/app/backends.py`) that fail closed. It ends in a residue census; any row in
+scope, a tombstoned one too, fails the saga. The saga, the census registry and the rule for new tables are in
 [memory architecture](memory-architecture.md#erasure-saga); the caller's view is in
 [retention and erasure](../features/memory/retention-and-erasure.md). Erasure and audit
 hashing are engineering primitives, not a compliance guarantee.

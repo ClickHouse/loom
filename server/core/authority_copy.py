@@ -71,6 +71,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",
     "erasure_ledger": "copied in the window, org unit",
+    "speaker_erasure_items": "empty by design",
     "audit_outbox": "empty by design",
     "knowledge_heads": "copied, scope unit",
     "knowledge_deliveries": "empty by design",
