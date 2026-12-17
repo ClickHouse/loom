@@ -482,16 +482,21 @@ def test_the_install_says_adoption_telemetry_is_on_and_keeps_the_opt_out(install
     assert off.returncode == 0, off.stderr
     assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "false"
     assert TELEMETRY_NOTICE not in off.stdout
-    assert TELEMETRY_NOTICE not in run().stdout
+    later = run()
+    assert later.returncode == 0, later.stderr
+    assert TELEMETRY_NOTICE not in later.stdout
     # A false value set in .env by hand, in any form the server reads as false, is off too.
     env_file = target / ".env"
     for value in HAND_SET_FALSE:
         text = re.sub(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", "", env_file.read_text())
         env_file.write_text(f"{text}LOOM_ADOPTION_TELEMETRY_ENABLED={value}\n")
-        assert TELEMETRY_NOTICE not in run().stdout, value
+        hand_set = run()
+        assert hand_set.returncode == 0, (value, hand_set.stderr)
+        assert TELEMETRY_NOTICE not in hand_set.stdout, value
     # Turned back on (any word the server reads as true), the notice returns and the switch's
     # line goes: on is the default.
     on = run(LOOM_ADOPTION_TELEMETRY_ENABLED="Yes")
+    assert on.returncode == 0, on.stderr
     assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
     assert TELEMETRY_NOTICE in on.stdout
 
