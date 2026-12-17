@@ -303,7 +303,8 @@ async def test_a_workers_pod_beats_with_every_other_connection_held(
     entered = [asyncio.Event() for _ in range(places + 1)]
 
     async def hold(ready: asyncio.Event, key: str) -> None:
-        # An org a connection: past the unreserved places the reserve admits light orgs.
+        # One org per connection: once the unreserved places are taken, the reserve admits
+        # only light orgs.
         tenant_pool.set_key(key)
         async with pg.transaction() as conn:
             await conn.execute("SELECT 1")

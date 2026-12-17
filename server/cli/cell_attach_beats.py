@@ -387,8 +387,9 @@ class Watch:
             elif b.cell is not None:
                 self.unset[b.instance_id] = b.last_beat
             else:
-                # A beat writes both rows, so this is a row the upgrade's copy brought from
-                # the KeeperMap, or one whose cell row the leader swept.
+                # The beat writes both rows and the stop beat only the instance row: a
+                # copied KeeperMap row, a row whose cell row the leader swept, or a process
+                # whose only landed beat was its stop.
                 self.no_cell[b.instance_id] = b.last_beat
         self.live = {b.instance_id for b in beats if b.live}
         return beats
