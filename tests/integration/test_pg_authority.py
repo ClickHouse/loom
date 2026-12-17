@@ -608,11 +608,57 @@ async def test_a_bulk_write_of_bytes_another_key_holds_is_judged_on_the_authorit
         assert out.status_code == 200, out.text
         written = [r["memory_key"] for r in out.json()["written"] if r.get("version")]
         assert written == ([] if keeper == "undelivered" else ["b"]), out.text
+        if keeper == "rewritten":
+            # Judged against what `a` holds now: no conflict with it either.
+            assert out.json()["written"][0]["conflict_verdict"] == "clear", out.text
+            for key in ("a", "b"):
+                got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+                assert got.json()["status"] == "active", got.text
     finally:
         # The hour-leased delivery must not outlive the test.
         await pg_conn.execute(
             "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2", org, ns
         )
+
+
+async def test_a_write_is_not_merged_into_bytes_a_key_was_rewritten_from(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A memory.set of the bytes a key held before a revision that answered at its commit
+    lands under its own key: the key holds them no more, whatever ClickHouse holds yet."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    value = f"the rewritten keeper's fact {uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns, "a", value))).status_code == 200
+    await _published(pg_conn, org)
+    assert (await call("memory.set", _set(ns, "a", "another fact"))).status_code == 200
+    out = await call("memory.set", _set(ns, "b", value))
+    assert out.status_code == 200, out.text
+    assert (out.json()["conflict_verdict"], int(out.json()["version"]) > 0) == ("clear", True)
+    for key in ("a", "b"):
+        got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+        assert (got.json()["status"], got.json()["duplicate_of"]) == ("active", ""), got.text
+
+
+async def test_a_revision_is_not_judged_a_restatement_of_a_rewritten_key(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A memory.update to the bytes another key held before a revision that answered at
+    its commit is judged against what the key holds now: neither a duplicate of it nor
+    in conflict with it."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    value = f"the rewritten keeper's fact {uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns, "a", value))).status_code == 200
+    assert (await call("memory.set", _set(ns, "c", "a fact of its own"))).status_code == 200
+    await _published(pg_conn, org)
+    assert (await call("memory.set", _set(ns, "a", "another fact"))).status_code == 200
+    out = await call(
+        "memory.update", {"namespace": ns, "agent": "a", "memory_key": "c", "value": value}
+    )
+    assert out.status_code == 200, out.text
+    assert (out.json()["conflict_verdict"], out.json()["duplicate_of"]) == ("clear", ""), out.text
+    for key in ("a", "c"):
+        got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+        assert (got.json()["status"], got.json()["duplicate_of"]) == ("active", ""), got.text
 
 
 async def _older_builds_revisions(pg_conn: Any, org: str, ns: str) -> None:

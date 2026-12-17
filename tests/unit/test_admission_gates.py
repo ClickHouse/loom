@@ -213,17 +213,21 @@ def test_both_transports_hand_the_policy_gate_one_identity(
 ) -> None:
     import server.identity.app.policy_gate as policy_gate
 
-    seen: list[dict[str, str]] = []
+    seen: list[dict[str, Any]] = []
 
-    async def _gate(op: Any, identity: dict[str, str], args: Any, *, request_id: str) -> None:
+    async def _gate(op: Any, identity: dict[str, Any], args: Any, *, request_id: str) -> None:
         seen.append(dict(identity))
 
     monkeypatch.setattr(policy_gate, "gate", _gate)
+    # The transports ask the gate in every mode but `off`.
+    monkeypatch.setattr(settings, "policy_mode", "shadow")
     probe["limiter"].clear_namespace_limit("team", "code")
     body = {"org": "acme", "namespace": "team", "agent": "bot"}
     assert _http(probe, "alice", body).status_code == 200
     _mcp(probe, "alice", body)
-    want = {"org": "acme", "namespace": "team", "agent": "bot", "user_id": "-", "session_id": "-"}
+    labels = {"agent": "bot", "user_id": "-", "session_id": "-"}
+    # `exposed_as`: the validated input's three, which a `breadth_within` leaf is bound to.
+    want = {"org": "acme", "namespace": "team", **labels, "exposed_as": ("bot", "-", "-")}
     assert seen == [want, want]
 
 
