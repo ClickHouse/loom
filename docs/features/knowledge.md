@@ -4954,11 +4954,10 @@ opens it.
 
 ### Moving documents
 
-In the dashboard, **Move to…** on a document row or selection offers places the
-person writes. **Add to collection…** offers only those collections, including **My
-files**. Both move the documents: each document lives in one place. Before confirmation,
-**Add to collection…** says the documents leave their source, and both actions say who
-can read them at the destination. In **All documents** or an everywhere search, a selection
+In the dashboard, **Move to…** on a document row or selection offers the places the
+person writes, namespaces and collections alike, **My files** included. It moves the
+documents: each document lives in one place. Before confirmation it says who can read
+them at the destination. In **All documents** or an everywhere search, a selection
 must come from one place; each row uses its own place. Cancelling before confirmation
 leaves the documents where they are.
 

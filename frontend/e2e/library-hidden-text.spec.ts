@@ -3,8 +3,8 @@ import { violations } from "./axe";
 import { installApi, LOADED_ROW } from "./fixtures";
 
 // The Library's Holds hidden text filter beside a document whose original hid text: drawn
-// once, inside the page, and leaving the search and the first row where the list rules put
-// them, on a desktop and on a phone.
+// once, inside the page (on a phone, in the View menu), and leaving the search and the first
+// row where the list rules put them, on a desktop and on a phone.
 
 const ROWS = Array.from({ length: 6 }, (_, i) => ({
   source_uri: `docs/runbooks/handbook-${String(i).padStart(3, "0")}.md`,
@@ -31,7 +31,7 @@ async function open(page: Page) {
   await expect(page.locator(LOADED_ROW).first()).toBeVisible();
 }
 
-async function inside(page: Page, name: string, role: "checkbox" | "button") {
+async function inside(page: Page, name: string, role: "checkbox" | "menuitemcheckbox" | "button") {
   const main = (await page.locator("main").boundingBox())!;
   const box = (await page.getByRole(role, { name, exact: true }).boundingBox())!;
   expect(box.x, `${name} starts inside the page`).toBeGreaterThanOrEqual(main.x);
@@ -50,9 +50,12 @@ for (const { width, height, touch, top } of [
     }) => {
       await open(page);
       await expect(page.locator(LOADED_ROW).first().getByText("Hidden text", { exact: true })).toBeVisible();
+      if (touch) await page.getByRole("button", { name: "View", exact: true }).click();
+      const role = touch ? "menuitemcheckbox" : "checkbox";
       await expect(page.getByText("Holds hidden text", { exact: true })).toHaveCount(1);
-      await expect(page.getByRole("checkbox", { name: "Holds hidden text" })).toHaveCount(1);
-      await inside(page, "Holds hidden text", "checkbox");
+      await expect(page.getByRole(role, { name: "Holds hidden text" })).toHaveCount(1);
+      await inside(page, "Holds hidden text", role);
+      if (touch) await page.keyboard.press("Escape");
       await inside(page, "Find a passage", "button");
       if (width > 640) {
         expect((await page.getByLabel("Search library").boundingBox())!.width).toBeGreaterThanOrEqual(250);

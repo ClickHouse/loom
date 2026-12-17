@@ -3372,9 +3372,9 @@ class McpSettings(BaseModel):
     # list overrides the toolset defaults. Empty leaves loading to the host.
     mcp_always_load_tools: str = "auto"
     # Seconds without a tool call after which the mcp_session_run_sweep worker
-    # closes an MCP session's implicit run (one per token and `Mcp-Session-Id`,
-    # begun on the first run-scoped tool call); with no background workers
-    # anywhere, idle runs stay open. At least 60: each web process re-checks its
+    # closes an MCP session's implicit run (one per token subject, pinned end user
+    # and `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background
+    # workers anywhere, idle runs stay open. At least 60: each web process re-checks its
     # cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window
     # would close runs a process still treats as open.
     mcp_session_run_idle_seconds: int = Field(default=1800, ge=60)
@@ -6833,8 +6833,8 @@ class StorageSettings(BaseModel):
     pg_delivery_idle_interval_seconds: int = 10
     # Deliveries one publication lane pass or security mirror sender pass claims (a tenth
     # in outage mode), the audit rows one delivery pass publishes, the jobs of each publish
-    # kind one round of its publish loop claims, the rows one retention sweep batch
-    # deletes, and the revisions one payload clearing batch checks.
+    # kind one round of its publish loop claims, and the rows one retention sweep batch
+    # deletes.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
     # Rows of a projection that one insert of the delivery worker's publish loop sends at
     # most; a round's rows go in as few inserts as it allows.
@@ -6843,15 +6843,10 @@ class StorageSettings(BaseModel):
     # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
     # older time, a delivery settled after its lease).
     pg_sweep_rescan_seconds: Annotated[int, LIVE] = Field(default=600, ge=60)
-    # The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse
-    # backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md).
-    pg_payload_clear_enabled: bool = False
-    # Seconds between payload clearing passes.
-    pg_payload_clear_interval_seconds: int = Field(default=60, ge=1)
-    # Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is
+    # Minutes between the starts of scheduled ClickHouse backups. The journal's horizon is
     # never under it plus 60.
     ch_backup_interval_minutes: Annotated[int, LIVE] = Field(default=1440, ge=1)
-    # Minutes a delivered revision keeps its payload: 0 is twice the backup interval plus 60;
+    # Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60;
     # under the interval plus 60 or the insert bound plus 60, it is raised to the larger.
     pg_payload_restore_horizon_minutes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Memories one Postgres commit of a `namespace.restore` writes; each batch commits

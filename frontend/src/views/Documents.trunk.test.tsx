@@ -243,7 +243,6 @@ describe("The Library on a trunk", () => {
         "Replace content",
         "Edit details",
         "Move to…",
-        "Add to collection…",
         "Stewardship…",
         "Place legal hold…",
         "Delete",

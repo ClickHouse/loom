@@ -43,6 +43,7 @@ test("Privacy and retention… sets a retention, and the row's Cancel stops its 
   await stop.getByRole("button", { name: "Stop the deletion", exact: true }).click();
   await expect(stop).toHaveCount(0);
   expect(sent.at(-1)).toEqual({
+    consumer: "loom-ui",
     org: expect.any(String),
     namespace: expect.any(String),
     name: NAME,

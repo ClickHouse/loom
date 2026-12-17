@@ -757,6 +757,55 @@ function startSession(
   });
 }
 
+/** The hook run for a session in `home` with the variables `env`: its exit
+ *  code and standard output, and the ops `loom` saw once a request sent after
+ *  the hook's exit has landed (`after`, which the list ends with). */
+async function sessionProcess(loom, home, env) {
+  const done = await new Promise((resolve) => {
+    const child = spawn(process.execPath, [HOOK, "SessionStart"], {
+      cwd: home,
+      env: hostEnv({ PATH: process.env.PATH, HOME: home, TMPDIR: home, LOOM_BASE_URL: loom.url, ...env }),
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.on("close", (code) => resolve({ code, out }));
+    child.stdin.end(JSON.stringify({ cwd: home, session_id: "s1", hook_event_name: "SessionStart" }));
+  });
+  await fetch(`${loom.url}/v1/after`);
+  return { ...done, ops: [...loom.ops] };
+}
+
+const refusalLine = (source) =>
+  `Loom: the token from ${source} must be printable ASCII: it holds a line break or another character outside printable ASCII`;
+const SIGNED_UP = { namespace: "agent-x", org: "dev", claim_code: "C" };
+
+test("a session whose token is not printable ASCII is told its source, signs nobody up and sends nothing", async (t) => {
+  const loom = await fakeLoom({ answers: { "auth/agent-signup": () => ({ token: TOKEN, ...SIGNED_UP }) } });
+  t.after(() => loom.close());
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-refused-"));
+  const { code, out, ops } = await sessionProcess(loom, home, { LOOM_API_KEY: "sk-madeéup-key" });
+  assert.equal(code, 0);
+  // No host here shows the person a hook's notice: the agent is asked to say the line.
+  assert.equal(out, `Tell the user once: ${refusalLine("LOOM_API_KEY")}\n`);
+  assert.deepEqual(ops, ["after"]);
+  assert.equal(fs.existsSync(path.join(home, ".loom", "config.json")), false);
+});
+
+test("a token a sign-up hands back that is not printable ASCII is put on no request", async (t) => {
+  const loom = await fakeLoom({
+    answers: { "auth/agent-signup": () => ({ token: "sk-made\tup-key", ...SIGNED_UP }) },
+  });
+  t.after(() => loom.close());
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-signup-"));
+  const { code, out, ops } = await sessionProcess(loom, home, {});
+  assert.equal(code, 0);
+  // The sign-up saved it to the config file, which the line names.
+  assert.equal(out, `Tell the user once: ${refusalLine(path.join(home, ".loom", "config.json"))}\n`);
+  assert.deepEqual(ops, ["auth/agent-signup", "after"]);
+  assert.doesNotMatch(out, /sk-made|up-key/);
+});
+
 const TAG_OWN = String.raw`Save memory about this repository with tags: \["repo:[0-9a-f]+"\]\.`;
 const SCOPE_OWN = String.raw`# Loom code index: x\/y @ main; pass namespace "code-x" on loom_code_\* calls\.`;
 /** The switches line as a pattern, with the blank line before it: the last

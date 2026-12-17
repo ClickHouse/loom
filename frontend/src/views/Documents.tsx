@@ -18,6 +18,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
@@ -81,6 +82,10 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { WriteConflictDialog } from "../components/WriteConflictNotice";
 import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRevision } from "../lib/guardedWrite";
 import { IconButton } from "../components/IconButton";
+import { MenuChoice, MenuChoiceGroup } from "../components/MenuChoice";
+import { MenuTrigger } from "../components/ui/Menu";
+import { GatedItem, menuReasons } from "../components/ui/GatedItem";
+import { GatedIconButton } from "../components/ui/GatedIconButton";
 import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
 import { canWrite, needsRole, roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
@@ -632,33 +637,36 @@ export function Documents() {
     setDraftAsked(false);
     toast(docsText("ui.review.has_draft_ignored"), "info");
   };
-  const draftButton = (className: string) =>
-    listsDrafts && (
-      <span className={className}>
-        <IconButton
-          icon="pencil"
-          type={draftOnly ? "secondary" : "ghost"}
-          label={docsText("ui.review.has_draft")}
-          tooltip={docsText("ui.review.has_draft_hint")}
-          aria-pressed={draftOnly}
-          onClick={() => {
-            setDraftAsked((v) => !v);
-            setViewParam("has_draft", null);
-          }}
-        />
-      </span>
-    );
-  const protectedButton = (className: string) => (
-    <span className={className}>
-      <IconButton
-        icon="lock"
-        type={protectedOnly ? "secondary" : "ghost"}
-        label={docsText("ui.review.protected_only")}
-        tooltip={docsText("ui.review.protected_only_hint")}
-        aria-pressed={protectedOnly}
-        onClick={() => setProtectedOnly((v) => !v)}
-      />
-    </span>
+  const toggleDraftOnly = () => {
+    setDraftAsked((v) => !v);
+    setViewParam("has_draft", null);
+  };
+  // In the line of figures under the title, beside Holds hidden text: like it, a filter the
+  // server applies to the whole library, and the title row has no room for it. The line is
+  // as tall as its text, so the buttons take the small box with a 24 px target.
+  const draftButton = listsDrafts && (
+    <IconButton
+      icon="pencil"
+      size="xs"
+      minTarget
+      type={draftOnly ? "secondary" : "ghost"}
+      label={docsText("ui.review.has_draft")}
+      tooltip={docsText("ui.review.has_draft_hint")}
+      aria-pressed={draftOnly}
+      onClick={toggleDraftOnly}
+    />
+  );
+  const protectedButton = (
+    <IconButton
+      icon="lock"
+      size="xs"
+      minTarget
+      type={protectedOnly ? "secondary" : "ghost"}
+      label={docsText("ui.review.protected_only")}
+      tooltip={docsText("ui.review.protected_only_hint")}
+      aria-pressed={protectedOnly}
+      onClick={() => setProtectedOnly((v) => !v)}
+    />
   );
   // The record time and the date range wait behind the Dates button, so the first document
   // keeps its place. Either one coming into force (a link, Back) opens them; the person
@@ -670,28 +678,32 @@ export function Documents() {
     setDatesSeen({ then: !!then, ranged });
     if ((!!then && !datesSeen.then) || (ranged && !datesSeen.ranged)) setDatesOpen(true);
   }
-  const datesButton = (className: string) => (
-    <span className={className}>
-      <IconButton
-        icon="calendar-with-time"
-        type={datesInForce ? "secondary" : "ghost"}
-        label={datesInForce ? "Dates, some in force" : "Dates"}
-        tooltip="Document dates, and the library as recorded at another time"
-        aria-expanded={datesOpen}
-        aria-controls={datesOpen ? DATES_PANEL_ID : undefined}
-        onClick={() => setDatesOpen((v) => !v)}
-      />
-    </span>
+  const datesButton = (
+    <IconButton
+      icon="calendar-with-time"
+      type={datesInForce ? "secondary" : "ghost"}
+      label={datesInForce ? "Dates, some in force" : "Dates"}
+      tooltip="Document dates, and the library as recorded at another time"
+      className="shrink-0"
+      aria-expanded={datesOpen}
+      aria-controls={datesOpen ? DATES_PANEL_ID : undefined}
+      onClick={() => setDatesOpen((v) => !v)}
+    />
   );
-  // The switch to the place's deleted documents, beside the sort.
-  const deletedButton = (className: string) => (
-    <span className={className}>
-      <Unavailable reason={all ? "Open one namespace or collection to see its deleted documents." : null}>
-        <Button type="secondary" htmlType="button" onClick={() => setDeletedFor(placeKey)}>
-          Recently deleted
-        </Button>
-      </Unavailable>
-    </span>
+  // The switch to the place's deleted documents: its icon at the end of the line of figures,
+  // beside Checks, since neither the toolbar beside the tree nor a collection's line of
+  // figures has room for its words; in a phone's View menu. The small box with a 24 px
+  // target, as the filters beside it.
+  const deletedReason = all ? "Open one namespace or collection to see its deleted documents." : null;
+  const deletedButton = (
+    <GatedIconButton
+      icon="trash"
+      size="xs"
+      className="pointer-fine:min-h-6 pointer-fine:min-w-6"
+      label="Recently deleted"
+      reason={deletedReason}
+      onClick={() => setDeletedFor(placeKey)}
+    />
   );
   const [passageHitsShown, setPassageHitsShown] = useState(false);
   const [passagesOpen, setPassagesOpen] = useState(false);
@@ -720,20 +732,16 @@ export function Documents() {
     from: string;
     uris: string[];
     to?: string;
-    action?: "add-to-collection";
   } | null>(null);
   // Whether the open Move to… dialog moved any document: prefer the search when it is mounted.
   const movedSome = useRef(false);
   const moveOpener = useRef<HTMLElement | null>(null);
-  const openMove = useCallback(
-    (from: string, uris: string[], options?: { to?: string; action?: "add-to-collection" }) => {
-      movedSome.current = false;
-      const active = document.activeElement;
-      moveOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
-      setMoving({ from, uris, ...options });
-    },
-    [],
-  );
+  const openMove = useCallback((from: string, uris: string[], options?: { to?: string }) => {
+    movedSome.current = false;
+    const active = document.activeElement;
+    moveOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    setMoving({ from, uris, ...options });
+  }, []);
   useEffect(() => setMoving(null), [place]);
   const [editEntry, setEditEntry] = useState<KnowledgeEntry | null>(null);
   // The selected documents the Protect dialog covers, and a removal of protection in flight.
@@ -1523,8 +1531,7 @@ export function Documents() {
     closePreview();
     setReplacing({ entry, live, text });
   };
-  const onMove = (r: KnowledgeEntry, action?: "add-to-collection") =>
-    openMove(placeOf(r).namespace, [r.source_uri], { action });
+  const onMove = (r: KnowledgeEntry) => openMove(placeOf(r).namespace, [r.source_uri]);
   // Stable, so the passage list is not built again on each render of the page.
   const openPassage = useCallback(
     (uri: string, ns?: string) => handlers.current.openByUri(uri, () => sayGone(uri), ns),
@@ -2034,9 +2041,10 @@ export function Documents() {
   if (countText && !reading) lastCount.current = countText;
   const countShown = reading ? lastCount.current : countText;
   // A filter the server applies to the whole library, so it is drawn whatever the rows loaded
-  // hold: once, in the line of figures under the title, or under a phone's toolbar. Neither
+  // hold: once, in the line of figures under the title, or in a phone's View menu. Neither
   // toolbar has room for it beside the search.
-  const hiddenFilter = !emptyLibrary && !resolving && (
+  const listsHidden = !emptyLibrary && !resolving;
+  const hiddenFilter = listsHidden && (
     <Checkbox label="Holds hidden text" checked={hiddenOnly} onCheckedChange={(v) => setHiddenOnly(v === true)} />
   );
   const sortSelect = (className: string) => (
@@ -2058,6 +2066,56 @@ export function Documents() {
         </Select.Item>
       ))}
     </Select>
+  );
+  // A phone's chrome budget has no room for a row of toggles under the toolbar (44 px each
+  // under a touch pointer), as on Runs: the sort, the three filters and Recently deleted are
+  // one View menu beside Dates, filled while a filter is in force.
+  const filtersInForce = hiddenOnly || protectedOnly || draftOnly;
+  const viewReasons = menuReasons([deletedReason], "library-view");
+  const viewMenu = (
+    <Dropdown modal={false}>
+      <MenuTrigger>
+        <IconButton
+          icon="eye"
+          type={filtersInForce ? "secondary" : "ghost"}
+          label={filtersInForce ? "View, filters in force" : "View"}
+          tooltip="Sort, filters and recently deleted documents"
+          className="shrink-0"
+        />
+      </MenuTrigger>
+      <Dropdown.Content align="end" aria-label="View" aria-labelledby={undefined}>
+        <MenuChoiceGroup label="Sort">
+          {SORTS.map((o) => (
+            <MenuChoice key={o.value} radio checked={sortBy === o.value} onSelect={() => setSortBy(o.value)}>
+              {o.label}
+            </MenuChoice>
+          ))}
+        </MenuChoiceGroup>
+        <MenuChoiceGroup label="Filters">
+          {listsHidden && (
+            <MenuChoice checked={hiddenOnly} onSelect={() => setHiddenOnly((v) => !v)}>
+              Holds hidden text
+            </MenuChoice>
+          )}
+          <MenuChoice checked={protectedOnly} onSelect={() => setProtectedOnly((v) => !v)}>
+            {docsText("ui.review.protected_only")}
+          </MenuChoice>
+          {listsDrafts && (
+            <MenuChoice checked={draftOnly} onSelect={toggleDraftOnly}>
+              {docsText("ui.review.has_draft")}
+            </MenuChoice>
+          )}
+        </MenuChoiceGroup>
+        <GatedItem
+          reason={deletedReason}
+          describedBy={deletedReason ? viewReasons.idOf(deletedReason) : undefined}
+          onSelect={() => setDeletedFor(placeKey)}
+        >
+          Recently deleted
+        </GatedItem>
+        {viewReasons.lines}
+      </Dropdown.Content>
+    </Dropdown>
   );
   const toggleRow = selection.toggle;
   // The facts behind the held rows' badges: one read of the holds of their namespaces.
@@ -2082,7 +2140,7 @@ export function Documents() {
       exclude: (r) => void handlers.current.onExclude(r),
       // None on a trunk, nor at a record time: the row is not what the request reads now.
       askRemoval: repository || then ? null : (entry, noun) => setAskingRemoval({ entry, noun }),
-      move: (r, action) => handlers.current.onMove(r, action),
+      move: (r) => handlers.current.onMove(r),
       toggle: toggleRow,
       tag: (t) => setQuery((cur) => toggleQueryToken(cur, `tag:${t}`)),
       openPlace: (p) => goTo(p),
@@ -2113,14 +2171,13 @@ export function Documents() {
   }, [everyRead, placeLabel, byName]);
   const selectedGroups = selected.size > 0 ? selectedByPlace() : null;
   const selectedPlaces = selectedGroups ? [...selectedGroups.keys()] : [];
-  const moveSelection = (action?: "add-to-collection") => {
+  const moveSelection = () => {
     const from = selectedPlaces[0];
     const docs = from ? selectedGroups?.get(from) : undefined;
     if (selectedPlaces.length === 1 && from && docs)
       openMove(
         from,
         docs.map((r) => r.source_uri),
-        { action },
       );
   };
   const passagesLeftOut = across && report ? everyPlace.length - report.read.length : 0;
@@ -2297,7 +2354,6 @@ export function Documents() {
       from={moving.from}
       fromLabel={placeLabel(moving.from)}
       sourceUris={moving.uris}
-      action={moving.action}
       places={movePlaces}
       initialTo={moving.to}
       placesReading={collectionsListState(collections)}
@@ -2572,9 +2628,7 @@ export function Documents() {
             )}
             {/* In the header from the `sm` width up, where the toolbar beside the tree has no
                 room for it; a phone has it under the toolbar. */}
-            {datesButton("hidden sm:inline-flex")}
-            {protectedButton("hidden sm:inline-flex")}
-            {draftButton("hidden sm:inline-flex")}
+            {!phone && datesButton}
             {share.button}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyLibrary && !resolving && !repository && (
@@ -2611,6 +2665,12 @@ export function Documents() {
         {share.line}
         {sessions && <InYourSessions entry={sessions.entry} kind={sessions.kind} onTakeUp={sessions.takeUp} />}
         {!phone && hiddenFilter}
+        {!phone && (
+          <span className="flex items-center gap-1">
+            {protectedButton}
+            {draftButton}
+          </span>
+        )}
         <span className={`min-w-0 items-center gap-1 ${headerCollection ? "hidden shrink-0 sm:flex" : "flex"}`}>
           <span className="min-w-0 truncate">
             {docCount && aggregateStats && rows && rows.length > 0
@@ -2630,18 +2690,22 @@ export function Documents() {
           />
         </span>
         {/* Its negative margin keeps the line the height of its text. */}
-        {seesChecks && !resolving && !all && !phone && (
-          <Button
-            type="empty"
-            htmlType="button"
-            className="-my-1 ml-auto"
-            aria-expanded={checksOpen}
-            aria-controls={checksOpen ? CHECKS_PANEL_ID : undefined}
-            iconRight={checksOpen ? "chevron-up" : "chevron-down"}
-            onClick={toggleChecks}
-          >
-            {docsText("ui.checks.button")}
-          </Button>
+        {!phone && (
+          <span className="-my-1 ml-auto flex items-center gap-x-3">
+            {deletedButton}
+            {seesChecks && !resolving && !all && (
+              <Button
+                type="empty"
+                htmlType="button"
+                aria-expanded={checksOpen}
+                aria-controls={checksOpen ? CHECKS_PANEL_ID : undefined}
+                iconRight={checksOpen ? "chevron-up" : "chevron-down"}
+                onClick={toggleChecks}
+              >
+                {docsText("ui.checks.button")}
+              </Button>
+            )}
+          </span>
         )}
       </div>
       {seesChecks && checksOpen && !resolving && !all && (
@@ -2675,19 +2739,13 @@ export function Documents() {
                 count: selected.size,
                 onClear: clearSelection,
                 all: { total: rowKeys.length, checked: selection.allSelected, onToggle: selection.toggleAll },
+                wide: true,
                 actions: [
                   {
                     label: "Move to…",
                     icon: "arrow-right",
                     reason: selectedPlaces.length > 1 ? "Move to… takes documents from one place at a time." : null,
                     onClick: () => moveSelection(),
-                  },
-                  {
-                    label: "Add to collection…",
-                    icon: "folder-closed",
-                    reason:
-                      selectedPlaces.length > 1 ? "Add to collection… takes documents from one place at a time." : null,
-                    onClick: () => moveSelection("add-to-collection"),
                   },
                   {
                     label: docsText("ui.review.protect_selected"),
@@ -2734,21 +2792,18 @@ export function Documents() {
             Clear filters
           </Button>
         )}
-        {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
-        {sortSelect("hidden w-40 shrink-0 sm:block")}
-        {deletedButton("hidden shrink-0 sm:inline-flex")}
+        {!phone && canFindPassages && passagesToggle("shrink-0")}
+        {!phone && sortSelect("w-40 shrink-0")}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only; the passage toggle, the sort and
-          the Dates button sit under it. */}
-      <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
-        {canFindPassages && passagesToggle("mr-auto")}
-        {sortSelect("w-32 shrink sm:w-40")}
-        {deletedButton("inline-flex shrink-0")}
-        {datesButton("inline-flex shrink-0")}
-        {protectedButton("inline-flex shrink-0")}
-        {draftButton("inline-flex shrink-0")}
-      </div>
-      {phone && hiddenFilter && <div className="-mt-1 mb-3">{hiddenFilter}</div>}
+      {/* A phone's toolbar has room for the search only; the passage toggle, the Dates button
+          and the View menu sit under it. */}
+      {phone && (
+        <div className="-mt-1 mb-3 flex items-center justify-end gap-2">
+          {canFindPassages && passagesToggle("mr-auto")}
+          {datesButton}
+          {viewMenu}
+        </div>
+      )}
       {!emptyLibrary && !resolving && livingShown && <LivingFilters filter={living} onChange={setLiving} />}
       {!emptyLibrary && !resolving && propertiesShown && (
         <LibraryPropertyFilters filter={living} values={values} onChange={(f) => setLiving({ ...living, ...f })} />
@@ -3600,7 +3655,7 @@ interface DocRowActions {
   /** Ask the namespace's admins to remove a transcript or a thread; null where no request
    *  is asked (a trunk, a record time). */
   askRemoval: ((r: KnowledgeEntry, noun: DiscussionNoun) => void) | null;
-  move: (r: KnowledgeEntry, action?: "add-to-collection") => void;
+  move: (r: KnowledgeEntry) => void;
   /** Selection, for the bulk writes, by the row's key; a row whose writes are unavailable has none. */
   toggle: (key: string, range?: boolean) => void;
   tag: (tag: string) => void;
@@ -3778,12 +3833,6 @@ const DocRow = memo(function DocRow({
         { label: "Replace content", icon: "refresh", reason: writeReason, onSelect: () => replace(r) },
         { label: "Edit details", icon: "pencil", reason: writeReason, onSelect: () => edit(r) },
         { label: "Move to…", icon: "arrow-right", reason: writeReason, onSelect: () => move(r) },
-        {
-          label: "Add to collection…",
-          icon: "folder-closed",
-          reason: writeReason,
-          onSelect: () => move(r, "add-to-collection"),
-        },
         { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
         ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
       ];

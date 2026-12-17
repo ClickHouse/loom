@@ -71,8 +71,8 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
     assert "ifNull(e.matched, 0) = 0, 'pending_judgement'" in sql
     assert "USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)" in sql
     assert "GROUP BY judgement, provenance" in sql
-    assert "toUnixTimestamp(e.conflict_checked_at) = 2" in sql
-    assert "e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement'" in sql
+    assert "toUnixTimestamp(e.conflict_checked_at) IN (2, 3), 'resolver_judged'" in sql
+    assert "e.conflict_checked_at > toDateTime(3, 'UTC'), 'pending_judgement'" in sql
     assert "source_trace" not in sql
     assert "m.capture_origin IN ('claude-code', 'codex')" in sql
     assert "capture_sha256 = content_sha256, capture_origin, ''" in sql

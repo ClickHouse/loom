@@ -666,7 +666,8 @@ the same edits from a terminal, are in [repository groups](repository-groups.md)
 Every operation that takes a repository reference (`repo`, `repos`, `repo_name`,
 `document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
 `--repo` and `--source-repo` options of the `loom` commands the Python SDK serves read
-the value by one rule. Characters that render as nothing are removed wherever they stand
+the value by one rule, and so do the coding-agent plugins for a checkout's remotes and
+the repository their settings name (`LOOM_REPO_REMOTE`, `LOOM_CODE_REPO`, `code_repo`). Characters that render as nothing are removed wherever they stand
 and the white space around the value is stripped. Then the user info of a URL with a
 scheme is cut, after any remote-helper prefix: the authority up to its last `@` and,
 where a `:` in the authority is followed by anything but a port, the text through the

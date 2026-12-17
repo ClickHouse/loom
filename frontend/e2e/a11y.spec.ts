@@ -89,7 +89,7 @@ for (const width of [1400, 375]) {
     );
     await page.goto("/admin/review_queue?tab=meetings_chat");
     const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });
-    await expect(item.locator("#flag-m-decision-rollout-0")).toBeVisible();
+    await expect(item.locator("blockquote mark").filter({ hasText: "18%" })).toBeVisible();
     await expect(item.getByText("Ana Ruiz: Where do we start?")).toBeVisible();
     await page.waitForTimeout(300); // the rows' entry animation
     expect(await violations(page)).toEqual([]);

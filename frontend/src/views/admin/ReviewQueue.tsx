@@ -38,6 +38,7 @@ import {
   parseAuditSubject,
   type AuditEntry,
 } from "../../api";
+import { hasAutoResolved } from "../../api/audit";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { listReviewQueue } from "../../api/reviewQueue";
 import { CuratorPanel } from "./Curator";
@@ -66,7 +67,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
-import { formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
+import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { ApiError } from "../../lib/errors";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
@@ -74,12 +75,7 @@ import { callReason } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import {
-  sharedHasAutoResolved,
-  sharedReviewCount,
-  sharedSkillDraftCount,
-  sharedUpstreamProbe,
-} from "../../lib/sharedReads";
+import { sharedReviewCount, sharedSkillDraftCount, sharedUpstreamProbe } from "../../lib/sharedReads";
 import { useRowNav } from "../../lib/useRowNav";
 import {
   acceptAdds,
@@ -223,12 +219,20 @@ function MeetingsTrigger({ probe }: { probe: MeetingsProbe | null }) {
       <span className="inline-flex items-center gap-1.5">
         <Icon name="chat" size="sm" aria-hidden="true" />
         {QUEUE_TABS.meetings_chat}
-        {count > 0 && <span className="tabular-nums">{count}</span>}
+        {count > 0 && <span className="tabular-nums">{fmtInt(count)}</span>}
       </span>
     </Tabs.Trigger>
   );
   if (probe?.unavailable) return <Unavailable reason={MEETINGS_UNAVAILABLE}>{trigger}</Unavailable>;
   return probe && count > 0 ? <Tip content={queueTip(probe)}>{trigger}</Tip> : trigger;
+}
+
+/** A tab's waiting count, from the sidebar badge's latest answer; none when it is unknown or
+ *  0. Proposals has none: for a writer, and in the caller's own namespace, its tab opens on
+ *  the proposals that wait for the caller's review, fewer than the badge counts. */
+function Waiting({ of }: { of: "conflicts" | "skillDrafts" | "documentDrafts" }) {
+  const n = useStore((s) => s.adminBadges?.[of]);
+  return n ? <span className="tabular-nums">{fmtInt(n)}</span> : null;
 }
 
 function isQueueTab(v: string | null): v is QueueTab {
@@ -487,14 +491,13 @@ export function ReviewQueue() {
     [identity.org, identity.namespace, allowed],
   );
   useAbortableEffect(
-    (_signal, live) => {
+    (signal, live) => {
       setProbedAuto(null);
       if (!autoReadable) {
         setAutoOpened(false);
         return;
       }
-      // The same question the sidebar asks, so the page and the sidebar share one read.
-      sharedHasAutoResolved({ org: identity.org, namespace: identity.namespace })
+      hasAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal })
         .then((found) => {
           if (live()) setProbedAuto({ found, scope: scopeKey });
         })
@@ -593,6 +596,7 @@ export function ReviewQueue() {
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
           <TabTrigger value="conflicts" icon="warning">
             {QUEUE_TABS.conflicts}
+            <Waiting of="conflicts" />
           </TabTrigger>
           <MeetingsTrigger probe={meetings} />
           {hasLearnings && (
@@ -615,9 +619,11 @@ export function ReviewQueue() {
           </TabTrigger>
           <TabTrigger value="skills" icon="puzzle-piece">
             {QUEUE_TABS.skills}
+            <Waiting of="skillDrafts" />
           </TabTrigger>
           <TabTrigger value="document_drafts" icon="document">
             {QUEUE_TABS.document_drafts}
+            <Waiting of="documentDrafts" />
           </TabTrigger>
           <TabTrigger value="duplicates" icon="copy">
             {QUEUE_TABS.duplicates}

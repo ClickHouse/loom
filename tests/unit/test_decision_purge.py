@@ -566,7 +566,7 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
 
         async def fetchrow(self, sql: str, *args: Any) -> dict:
             sent.append(sql)
-            return {"n": 1, "left_s": [2.5], "live": 1}
+            return {"n": 1, "old_revisions": 1, "left_s": [2.5], "live": 1}
 
         @contextlib.asynccontextmanager
         async def transaction(self) -> AsyncIterator[None]:
@@ -612,9 +612,10 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
         "FOR UPDATE OF d",
         pg_followers.lock_markers_sql(pg_memory._pairs_where("r.")),
         pg_followers.lock_late_sql(pg_memory._pairs_where("r.")),
-        pg_followers.delete_followers_sql(pg_memory._pairs_where("r.")),
         "DELETE FROM loom.memory_usage_counters",
-        "DELETE FROM loom.memory_revisions",
+        # the deliveries, found by seq in the journal rows deleted after them
+        "DELETE FROM loom.memory_deliveries d USING owed",
+        pg_followers.delete_followers_sql(pg_memory._pairs_where("r.")),
         "DELETE FROM loom.memory_current",
         pg_followers.DELETE_CONTENT_KEYS_SQL,
         f"scrub_memories {[('team', one)]}",
@@ -624,9 +625,10 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
     ]
     at = [next(i for i, sql in enumerate(sent) if needle in sql) for needle in order]
     assert at == sorted(at)
-    # The deliveries are found by the journal rows they point at, as an erasure page's are.
+    # The deliveries are found by seq in the journal and the old revisions, as an erasure
+    # page's are.
     (locking,) = [sql for sql in sent if sql.startswith("SELECT 1 FROM loom.memory_deliveries d")]
-    assert "JOIN loom.memory_journal r ON (r.org, r.namespace, r.seq, r.committed_at)" in locking
+    assert f"FROM ({pg_followers.HISTORY}) r WHERE" in locking
     # one statement scrubs every pair's jobs
     assert sum(sql.startswith("scrub_memories") for sql in sent) == 1
     assert waited == [[2.5, 1.0]]
