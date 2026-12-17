@@ -7603,14 +7603,26 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_mcp_claimed_run.py` check N's answers. The mixed-version gate
      does not check this rule.
 
-392. **A Go module the tier moved past without building** (no migration): N's
+392. **The rationale of `code.review_brief` reads no row for a narrowed request** (no
+     migration, no stored form): on N `code.review_brief` reads no decision or constraint
+     row for a request narrowed to one user or session and answers
+     `rationale.verdict: unknown` with the cause `read_scope_narrowed` where the read is
+     reached (a repository and a stored changed path); the brief's `verdict` is then never
+     `covered_no_gaps` or `nothing_to_check`, and is `unsettled` with `rationale:unknown`
+     where it would be one of the two. A process answers by its own build, so this holds
+     for every such brief once every process runs N.
+     `tests/unit/test_review_brief_rationale.py` and
+     `tests/unit/test_review_brief_runs.py` check N's side, and the mixed-version gate
+     does not check this rule.
+
+393. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 393), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 394), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -7619,7 +7631,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 393)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 394)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -7689,7 +7701,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
      deletions; the mixed-version gate does not check this rule.
 
-393. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+394. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -7704,7 +7716,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 392). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 393). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM one, which reads no row, takes and gives up that fence after it
