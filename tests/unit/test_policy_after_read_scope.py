@@ -16,6 +16,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.memory.api.models_crud import MemorySetInput
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from server.transport import gates, http, mcp_call
 
 PINNED = AuthInfo(
@@ -39,6 +40,8 @@ def evaluated(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict[str, str]]]
         seen.append(identity)
 
     monkeypatch.setattr(policy_gate, "gate", gate)
+    # The transports ask the gate in every mode but `off`.
+    monkeypatch.setattr(settings, "policy_mode", "shadow")
     set_current_auth(PINNED)
     try:
         yield seen

@@ -611,15 +611,35 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     namespace, and so does an admin of the namespace. Other scopes need flat
     membership of the saga's org. False on refusal, so the caller answers found=False
     exactly as for an unknown id — a 403 would confirm the id exists and name
-    its org. True when auth is disabled (LOOM_AUTH_REQUIRED=false), but for a saga
-    whose scope names mirrors and code stores only, which only a platform admin's token reads.
+    its org. With auth disabled (LOOM_AUTH_REQUIRED=false) a namespace or a session
+    saga goes through the same row check, which admits a call with no principal and
+    notes the saga's namespace, so that namespace's history rules judge the read; any
+    other saga is True, but one whose scope names mirrors and code stores only, which
+    only a platform admin's token reads.
     """
     auth = auth_context.current_auth()
     if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
         return authz.is_platform_admin(auth)
+    row_org = str(row["org"])
+    if str(row["scope_type"]) == "namespace":
+        namespace = str(row["scope_value"])
+        # An org admin may erase a collection its grants do not open (a deleted
+        # one's documents go no other way), so it sees that erasure's status.
+        if (
+            auth is not None
+            and sharing.is_collection(namespace)
+            and authz.org_wide_admin(auth, row_org)
+        ):
+            return True
+        return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
+    if str(row["scope_type"]) == "session":
+        namespace = parse_session_scope(str(row["scope_value"])).namespace
+        # With no principal the row check admits at either role: the viewer's is asked.
+        if auth is None or str(row["requester"]) == session_owner():
+            return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
+        return await authz.row_in_scope(row_org, namespace, Role.ADMIN, files_row=True)
     if auth is None:
         return True
-    row_org = str(row["org"])
     if str(row["scope_type"]) == "speaker":
         try:
             namespaces: list[str] | None = sorted(
@@ -628,21 +648,8 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
         except ValueError:
             namespaces = None
         return await saga_visible(auth, row_org, namespaces)
-    if str(row["scope_type"]) == "namespace":
-        namespace = str(row["scope_value"])
-        # An org admin may erase a collection its grants do not open (a deleted
-        # one's documents go no other way), so it sees that erasure's status.
-        if sharing.is_collection(namespace) and authz.org_wide_admin(auth, row_org):
-            return True
-        return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
     if str(row["scope_type"]) == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
-    if str(row["scope_type"]) == "session":
-        namespace = parse_session_scope(str(row["scope_value"])).namespace
-        # Never '' here: with auth off the function answered above.
-        if str(row["requester"]) == session_owner():
-            return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
-        return await authz.row_in_scope(row_org, namespace, Role.ADMIN, files_row=True)
     # A namespace list spans namespaces, and a scoped token's authority is its
     # namespaces — org membership is a flat token's gate, never a scoped one's.
     return auth.org in ("*", row_org) and not auth.has_ns_roles()

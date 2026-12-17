@@ -180,6 +180,8 @@ async def test_a_history_policy_wait_does_not_count_against_the_op(
         await asyncio.sleep(_DELAY_S)
 
     monkeypatch.setattr("server.identity.app.policy_gate.gate", _policy)
+    # The transports ask the gate in every mode but `off`.
+    monkeypatch.setattr("server.settings.settings.policy_mode", "shadow")
     params = {"name": FLAT_TOOL, "arguments": {"org": "acme", "namespace": "n"}}
     with request_work.http_owner({}):
         out = await mcp_call._call_tool(1, params, auth=rows["tokens"]["alice"])

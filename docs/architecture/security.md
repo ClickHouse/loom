@@ -1110,12 +1110,22 @@ tokens.
 `policy.set` over the event ledger (`server/identity/app/history_policy.py`, `policy_gate.py`). A
 rule can `forbid` or `require` an op given what the same agent, session or user did
 before. The gate runs after authorization and before the handler, for the namespace the
-role gate checked the caller's role on, and for no other. For a call addressed
+role gate checked the caller's role on, and for no other. Every ask of a call binds
+the `formerly`, `count_within` and `not_since` leaves, and files the decision row, under
+the agent, user and session of the call's ledger row (`ledger_identity` in
+`server/transport/_common.py`): the ones the call sent, whether or not the op's input
+declares the field, `-` for one it did not send, and the user a token is pinned to. For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
 asks for no namespace it does not admit the caller on: a call by id is then answered as
-for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. An op whose namespace
+for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. The handler of
+`blacklist.sweep` asks for the namespace of a namespace pattern once it has admitted the
+caller as a writer there, beside the gate's ask for the namespace the call names; for an
+org or a global pattern it admits the caller on no namespace and asks for none. The
+handler of `erasure.status` makes one row check for the erasure of a namespace or of a
+session, with a token and on a server that verifies none, and asks for that namespace. An
+op whose namespace
 only its handler checks is judged the same way, once the handler has admitted the caller.
 The handlers of `code.why`, `code.catch_up` and `code.draft_targets` ask for the code
 namespace they read, which for a call that names a repository and no branch namespace of
@@ -1133,7 +1143,11 @@ on no single namespace is judged by no namespace's rules
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. See [tokens and grants](../guides/tokens-and-grants.md).
+credential is shown per window. A read files its exposure row under the agent, user and
+session of its validated input (`*` for a search that names no agent), so a leaf keyed by
+one of them is bound, before the handler, to the three of the judged call's validated
+input, and in a handler's ask to the ones the call's ledger row is filed under. See
+[tokens and grants](../guides/tokens-and-grants.md).
 
 ## Identity modes
 

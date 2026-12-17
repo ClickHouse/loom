@@ -675,7 +675,8 @@ classification cannot be read, access is denied.
   `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, and
   `erasure.status` of the erasure of a namespace or of a session. `memory.copy_to`,
   `memory.cross_promote` and `code.draft_doc` write one for the namespace they write
-  to. Of the ops whose
+  to, and `blacklist.sweep` with a namespace's pattern one for the pattern's namespace
+  where the call names another. Of the ops whose
   namespace only their handler checks, `memory.verify` by key, `audit.list`,
   `extraction_policy.get` by an admin of the namespace and `namespace.register` of a
   namespace that is registered write one for the namespace they name, and `code.why`,
@@ -752,7 +753,8 @@ Enforcement is off unless `LOOM_POLICY_MODE` turns it on. `policy.set`, `policy.
 A policy rule restricts what a caller may do based on its own recent history in
 `loom.agent_events`, evaluated at call time after the role check. Rules are per
 `(org, namespace)` and can only take permission away. They judge a call addressed by a
-row's id, a copy into the namespace, `code.draft_doc` into the namespace, and `code.why`,
+row's id, a copy into the namespace, `blacklist.sweep` with a pattern of the namespace,
+`code.draft_doc` into the namespace, and `code.why`,
 `code.catch_up` and `code.draft_targets` of a repository whose trunk the namespace is, as
 they judge a call that names the namespace: once the handler has found the row and
 admitted the caller on its namespace
@@ -767,7 +769,9 @@ admitted the caller on its namespace
 Leaves are `formerly`, `count_within`, `not_since` and `breadth_within` (how many distinct
 memory keys the verified subject was shown in the window, as a `value` or a `fraction` of
 the namespace), combined with `all`, `any` and `not`. Each leaf reads only the caller's own
-events, keyed by `agent` (default), `session` or `user`; windows are `<n>s|m|h|d`, capped by
+events, keyed by `agent` (default), `session` or `user`: the events recorded under the
+agent (and user or session) the call sends, for every op, so send the same `agent` on the
+calls a rule relates. Windows are `<n>s|m|h|d`, capped by
 `LOOM_POLICY_MAX_WINDOW_SECONDS` (default one day).
 
 | `LOOM_POLICY_MODE` | Effect                                                                                     |

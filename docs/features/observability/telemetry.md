@@ -337,7 +337,8 @@ history policy and a namespace's cost cap read no row filed under namespace `-`.
 addressed by a row's id
 (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by
 id, `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern,
-`erasure.status` of the erasure of a namespace or of a session, read with a token) is
+`erasure.status` of the erasure of a namespace or of a session, sent with a token or, on
+a single-user server, with none) is
 recorded under the namespace that holds the row once the handler has admitted the caller on
 it, and `memory.copy_to` and `memory.cross_promote` under the namespace they write to, so
 that namespace's counts and cost cap include them, and its history rules judge them. The

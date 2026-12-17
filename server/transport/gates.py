@@ -48,7 +48,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   addressed by a row's id, and an op whose namespace only its handler checks.
 - `policy`: the history policy gate on the authorized identity (raises
   PolicyForbiddenError): the namespace the role gate checked, and none for an op that
-  skips that check. It keeps the call for the handler that finds the namespace of the
+  skips that check, with the agent, user and session the call's ledger row is filed
+  under. It keeps the call for the handler that finds the namespace of the
   row it acts on, or admits the caller on the namespace the call names, which asks
   the gate for that namespace (`policy_gate.gate_row`).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
@@ -605,36 +606,37 @@ async def policy(
 ) -> None:
     """The history policy gate, after authorization and before the handler, on the identity
     the role gate authorized: the org, the namespace the role gate checked the caller's
-    role on, and the validated input's agent / user / session. Raises PolicyForbiddenError
-    when an enforcing rule denies; a no-op with `LOOM_POLICY_MODE=off` or no rule. Its
-    reads are a wait the op's budget does not price (`request_work.gate_wait`).
+    role on, and the agent, user and session the call's ledger row is filed under
+    (`ledger_identity`), which a rule's leaves over the event trace read and its decision
+    row carries. A `breadth_within` leaf is bound to the validated input's agent, user
+    and session instead: the labels a read's exposure rows carry. Raises
+    PolicyForbiddenError when an enforcing rule denies; a no-op with no rule. Its reads
+    are a wait the op's budget does not price (`request_work.gate_wait`).
 
     For an op that skips the role gate's namespace check that is no namespace, and no rule
     is read here: a namespace the call names, or the plane's default, judges the call only
     once the handler's own check has admitted the caller on it (`policy_gate.gate_row`).
 
-    Unless the mode is `off`, the call is kept with the pair asked here and the agent,
-    user and session its ledger row is filed under (`ledger_identity`): a handler that
-    finds the namespace of the row the call acts on asks the gate for that namespace
-    (`policy_gate.gate_row`)."""
+    The call is kept with the pair asked here and those labels: a handler that finds the
+    namespace of the row the call acts on asks the gate for that namespace with them
+    (`policy_gate.gate_row`). With `LOOM_POLICY_MODE=off` nothing is computed, kept or
+    asked."""
     from server.identity.app import policy_gate
 
-    identity = {
-        "org": target.org or "-",
-        "namespace": target.namespace or "-",
-        **{k: str(getattr(input_obj, k, None) or "-") for k in ("agent", "user_id", "session_id")},
-    }
-    if policy_gate.keeps_calls():
-        from server.transport._common import ledger_identity
+    if not policy_gate.keeps_calls():
+        return
+    from server.transport._common import ledger_identity
 
-        filed = ledger_identity(op.name, raw_args)
-        policy_gate.keep_call(
-            op,
-            {k: filed[k] for k in ("agent", "user_id", "session_id")},
-            raw_args,
-            request_id=request_id,
-            asked=(identity["org"], identity["namespace"]),
-        )
+    asked = (target.org or "-", target.namespace or "-")
+    filed = ledger_identity(op.name, raw_args)
+    labels = {k: filed[k] for k in ("agent", "user_id", "session_id")}
+    identity: dict[str, Any] = {
+        "org": asked[0],
+        "namespace": asked[1],
+        **labels,
+        "exposed_as": tuple(str(getattr(input_obj, k, None) or "-") for k in labels),
+    }
+    policy_gate.keep_call(op, labels, raw_args, request_id=request_id, asked=asked)
     with request_work.gate_wait():
         await policy_gate.gate(op, identity, raw_args, request_id=request_id)
 

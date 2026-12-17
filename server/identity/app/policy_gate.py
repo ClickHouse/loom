@@ -1,6 +1,8 @@
 """The policy gate — runs after the role check, before the handler. A call whose handler
 finds the namespace of the row it acts on is asked there too, after the handler's check
-(`gate_row`).
+(`gate_row`). Every ask of one call is made with the same agent, user and session: the
+ones the call's ledger row is filed under, which a rule's leaves over the event trace
+read and the decision row carries.
 
 Three modes (`LOOM_POLICY_MODE`):
 
@@ -161,6 +163,7 @@ def context_for(
         operation=op.name,
         args=project_args(raw_args or {}),
         actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
+        exposed_as=identity.get("exposed_as"),
     )
 
 
@@ -266,7 +269,7 @@ async def gate(
 @dataclass(slots=True)
 class _HeldCall:
     """The call the transport's gate judged, with the labels its ledger row is filed
-    under, kept until the call ends."""
+    under, which every ask of this call is made with, kept until the call ends."""
 
     op: Operation
     labels: dict[str, str]  # the agent, user and session its ledger row is filed under
@@ -288,8 +291,9 @@ def keep_call(
     request_id: str,
     asked: tuple[str, str],
 ) -> None:
-    """Keep the call the transport's gate is about to judge for `asked`, so the handler
-    that finds the namespace of the row it acts on asks for that one (`gate_row`)."""
+    """Keep the call the transport's gate is about to judge for `asked` with `labels`, so
+    the handler that finds the namespace of the row it acts on asks for that one with the
+    same labels (`gate_row`)."""
     request_work.keep_policy_call(_HeldCall(op, labels, raw_args, request_id, {asked}))
 
 

@@ -1739,10 +1739,14 @@ A call that names the namespace, to an op whose role gate checks the caller's ro
 rules before its handler runs. A call addressed by a
 row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` and `memory.verify` by `memory_id`,
 `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, `erasure.status` of a namespace's or a
-session's erasure, read with a token whose roles cover that namespace) and a copy into the namespace (`memory.copy_to`,
+session's erasure, sent with a token or with none) and a copy into the namespace (`memory.copy_to`,
 `memory.cross_promote`) are judged by the same rules once the handler has found the row and admitted the caller on its
 namespace (for a copy, on the namespace it writes to), before it writes or serves. An id the caller cannot read answers
-as a missing one, and no rule is read for it. A code read of a repository (`code.why`, `code.catch_up`,
+as a missing one, and no rule is read for it. `blacklist.sweep` with a namespace's pattern names a namespace, whose
+rules judge it before its handler runs, and tombstones rows in the pattern's namespace: where that is another one, its
+rules judge the sweep too, once the handler has admitted the caller as a writer there and before a row is tombstoned.
+The sweep is recorded under the namespace it names. A sweep with an org or a global pattern is judged by the rules of
+the namespace it names alone. A code read of a repository (`code.why`, `code.catch_up`,
 `code.draft_targets`) is judged the same way by the rules of the code namespace it reads, once the handler has admitted
 the caller on it: the repository's trunk namespace, or for `code.why` and `code.catch_up` the branch namespace of that
 repository the call names. A repository the caller cannot read answers as an unknown one, and no rule is read for it.
@@ -1750,8 +1754,14 @@ repository the call names. A repository the caller cannot read answers as an unk
 namespace and `namespace.register` of a namespace that is registered are judged in their handler too, by the rules of
 the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the
 repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
-handler's own answer, and no rule is read. For a call judged in its handler, the leaves read the agent, user and session
-the call is recorded under in the trace.
+handler's own answer, and no rule is read.
+
+For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
+agent, user and session the call is recorded under in the trace: the ones the call sent, whether or not the op takes
+the field, `-` for one it did not send, and the user a token is pinned to. The decision row carries the same three. A
+`breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent, user and session
+of the read's own input (`*` for a search that names no agent): it is bound to those of the judged call's input, and
+for a call judged in its handler to the ones the call is recorded under.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
 caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,
@@ -1801,6 +1811,8 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   make the result write idempotent.
 - `decision.chain` stops at 4 hops; `decision.precedents` returns at most 25.
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
+- A leaf reads only the rows recorded under the same agent (and user or session, by its `key`) as the call, so the
+  calls a rule relates carry the same labels: a call that sends an `agent` and one that sends none are two histories.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.
