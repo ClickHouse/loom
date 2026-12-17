@@ -8,7 +8,7 @@ fall back to an explicit `subject` in the input body.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -17,7 +17,7 @@ from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of
-from server.core.naming import is_reserved_name, not_reserved_sql, present
+from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
 
 if TYPE_CHECKING:
@@ -301,6 +301,28 @@ async def restricted_hidden(org: str) -> tuple[list[str], bool]:
     return hidden, unverified
 
 
+# The terms of an org scope's ClickHouse filter over `column`, each named by its
+# parameters: `OrgScopeFilter.pg_terms` renders the filters built of them alone.
+def _member_sql(column: str) -> str:
+    return f" AND {column} IN {{ns_list:Array(String)}}"
+
+
+def _collections_sql(column: str) -> str:
+    return (
+        f" AND (NOT startsWith({column}, {{col_prefix:String}})"
+        f" OR {column} IN {{col_readable:Array(String)}})"
+    )
+
+
+def _not_reserved_sql(column: str) -> str:
+    return f" AND {not_reserved_sql(column)}"
+
+
+def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
+    term, bound = none_of(column, hidden, "ns_hidden")
+    return f" AND {term}", bound
+
+
 async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:
     """A WHERE fragment that leaves out every collection of `org` the current
     caller cannot read: by prefix, so it names only the readable ones. Empty
@@ -313,8 +335,7 @@ async def collection_clause(org: str, column: str = "namespace") -> tuple[str, d
         return "", {}
     readable = await sharing.readable(auth, org)
     return (
-        f" AND (NOT startsWith({column}, {{col_prefix:String}})"
-        f" OR {column} IN {{col_readable:Array(String)}})",
+        _collections_sql(column),
         {"col_prefix": COLLECTION_PREFIX, "col_readable": readable},
     )
 
@@ -328,13 +349,45 @@ class OrgScopeFilter:
     Otherwise append ``where`` + ``params``; every filter `resolve_org_scope`
     returns, the widest included, leaves out the mirrors. ``names`` are the
     namespaces a member's scope lists, exactly those its filter admits, None for a
-    scope that admits the org but for its exclusions.
+    scope that admits the org but for its exclusions. ``hidden`` are the namespaces an
+    org-wide scope leaves out by name, the list its ``ns_hidden`` parameters bind.
     """
 
     accessible: bool
     where: str
     params: dict[str, list[str]]
     names: tuple[str, ...] | None = None
+    hidden: tuple[str, ...] = ()
+
+    def pg_terms(self, bind: Callable[[Any], str]) -> list[str]:
+        """The same scope as Postgres terms over `namespace`, for a read of rows Postgres
+        holds: `bind` binds a value and returns its placeholder. A ValueError unless
+        `where` is exactly the ClickHouse filter of these terms over `namespace`
+        (`resolve_org_scope`'s default column), so a term added to the filter, or a filter
+        over another column, refuses the read rather than widening it."""
+        if "ns_list" in self.params:
+            where = _member_sql("namespace")
+            terms = [f"namespace = ANY({bind(self.params['ns_list'])}::text[])"]
+        else:
+            where, terms = "", []
+            if "col_prefix" in self.params:
+                where += _collections_sql("namespace")
+                prefix, readable = (
+                    bind(self.params["col_prefix"]),
+                    bind(self.params["col_readable"]),
+                )
+                terms.append(
+                    f"(NOT starts_with(namespace, {prefix}::text) "
+                    f"OR namespace = ANY({readable}::text[]))"
+                )
+            where += _not_reserved_sql("namespace")
+            terms.append(NOT_RESERVED_PG)
+            if self.hidden:
+                where += _hidden_sql("namespace", self.hidden)[0]
+                terms.append(f"NOT (namespace = ANY({bind(list(self.hidden))}::text[]))")
+        if where != self.where:
+            raise ValueError("pg_terms: the org scope's filter holds a term it does not render")
+        return terms
 
 
 async def rollup_member_namespaces(org: str) -> list[str]:
@@ -348,13 +401,48 @@ async def rollup_member_namespaces(org: str) -> list[str]:
     return ns_list
 
 
+async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
+    """The repositories of `org` an org-wide view that `auth` holds by an org admin's own
+    reach leaves out, as the gate does (`authz.org_reach` covers no repository): every one
+    its claim, a grant or org-wide readability does not admit. Empty for a platform admin
+    and a `*` claim of `org`, which read every repository; `["*"]` when the repository
+    registry cannot be read."""
+    from server.auth.authz import CachedGate
+    from server.operations.base import Role
+
+    if auth.has_role(Role.PLATFORM_ADMIN) or ("*" in auth.namespaces and auth.org in ("*", org)):
+        return []
+    try:
+        names = await directory().repositories(org)
+    except ClassificationUnavailable:
+        note_answered_unverified()
+        return ["*"]
+    gate = CachedGate(auth, org)  # a repository's answer is the token's without its reach
+    return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
+
+
+async def org_wide_read_hidden(org: str) -> list[str]:
+    """What an org-wide read by the current caller leaves out by name: the restricted
+    namespaces hidden from it (`restricted_namespaces_hidden_from`) and the repositories
+    its reach does not cover (`repositories_hidden`), sorted; `["*"]` when either cannot be
+    told. An erasure's own check keeps the repositories: deleting a user's rows reads
+    none of them."""
+    hidden = await restricted_namespaces_hidden_from(org)
+    auth = current_auth()
+    if hidden == ["*"] or auth is None:
+        return hidden
+    repositories = await repositories_hidden(auth, org)
+    return ["*"] if repositories == ["*"] else sorted(set(hidden) | set(repositories))
+
+
 async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
     """WHERE fragment for a caller that reads every namespace of `org` (an org
     admin, or a flat `*` claim): all of them EXCEPT the restricted namespaces
-    it holds no grant + claim for, the namespaces its claim names that the
+    it holds no grant + claim for and the repositories an org admin's reach
+    leaves out (`org_wide_read_hidden`), the namespaces its claim names that the
     gate refuses (a claim capped at a revoked grant), the collections it
     cannot read, and every mirror and code store."""
-    hidden = await restricted_namespaces_hidden_from(org)
+    hidden = await org_wide_read_hidden(org)
     if hidden == ["*"]:
         return OrgScopeFilter(accessible=False, where="", params={})
     auth = current_auth()
@@ -363,32 +451,38 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
         refused = set(named) - set(await readable_named_claims(auth, org))
         hidden = sorted(set(hidden) | refused)
     where, params = await collection_clause(org, column)
-    where += f" AND {not_reserved_sql(column)}"
+    where += _not_reserved_sql(column)
     if hidden:
-        term, bound = none_of(column, hidden, "ns_hidden")
-        where += f" AND {term}"
+        term, bound = _hidden_sql(column, hidden)
+        where += term
         params.update(bound)
-    return OrgScopeFilter(accessible=True, where=where, params=params)
+    return OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
 
 
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     """Whether `auth` reads `org` whole, but for the restricted namespaces it holds no
-    grant for (`every_namespace_scope`): a platform admin, or an org admin of `org`
-    whose claim is `*`.
+    grant for and, by an org admin's reach, the repositories it does not read
+    (`every_namespace_scope`): a platform admin, an org admin whose own authority reaches
+    past its claim in `org` (`authz.org_reach`), or an org admin of `org` whose claim is
+    `*`.
 
-    An org admin administers its own org; only a platform admin spans orgs. An org
-    admin whose token lists namespaces reads as a member does: the gate admits it to
-    no other namespace by name. A token scoped to namespaces reads as a member does,
-    whatever its flat roles and claim, as the gate reads its role on a namespace from
-    its map. A platform admin reads the org whole whatever its claim: its dashboard
-    session lists only the person's own namespaces (`login._identity_from_rows`)."""
+    An org admin administers its own org; only a platform admin spans orgs. Both read
+    the org whole whatever their claim, as the gate admits them: a dashboard session
+    lists only the person's own namespaces (`login._identity_from_rows`). A token scoped
+    to namespaces reads as a member does, whatever its flat roles and claim, as the gate
+    reads its role on a namespace from its map."""
+    from server.auth.authz import org_reach
     from server.operations.base import Role
 
-    return auth.has_role(Role.PLATFORM_ADMIN) or (
-        not auth.has_ns_roles()
-        and auth.has_role(Role.ORG_ADMIN)
-        and auth.org in ("*", org)
-        and "*" in auth.namespaces
+    return (
+        auth.has_role(Role.PLATFORM_ADMIN)
+        or org_reach(auth, org)
+        or (
+            not auth.has_ns_roles()
+            and auth.has_role(Role.ORG_ADMIN)
+            and auth.org in ("*", org)
+            and "*" in auth.namespaces
+        )
     )
 
 
@@ -408,7 +502,7 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     auth = current_auth()
     # Unscoped only where no context is bound; a bound one takes the role or member branch below.
     if auth is None:
-        return OrgScopeFilter(accessible=True, where=f" AND {not_reserved_sql(column)}", params={})
+        return OrgScopeFilter(accessible=True, where=_not_reserved_sql(column), params={})
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column)
     ns_list = await rollup_member_namespaces(org)
@@ -416,7 +510,7 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
         return OrgScopeFilter(accessible=False, where="", params={})
     return OrgScopeFilter(
         accessible=True,
-        where=f" AND {column} IN {{ns_list:Array(String)}}",
+        where=_member_sql(column),
         params={"ns_list": ns_list},
         names=tuple(ns_list),
     )
@@ -450,11 +544,13 @@ __all__ = [
     "delegated_reach",
     "every_namespace_scope",
     "named_claims",
+    "org_wide_read_hidden",
     "readable_named_claims",
     "reads_every_namespace",
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",
+    "repositories_hidden",
     "restricted_namespaces_hidden_from",
     "rollup_member_namespaces",
     "set_current_auth",

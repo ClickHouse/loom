@@ -95,7 +95,7 @@ A background deletion that meets a held document leaves it live and writes a `de
 record in `loom.document_removals`: the address, the cause, the source, the hold numbers
 that covered it and, for a deletion that needs one, its change id. The record's id is
 `hold:<cause>`, so a second deferral of one address for one cause is the same record.
-The Legal holds page, `loom holds show` and `would_run` count these records by cause.
+The Holds and erasures page, `loom holds show` and `would_run` count these records by cause.
 
 | Path                                                                   | Cause                                                         | After the release                                                                     |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -213,13 +213,14 @@ them out of anyone else's. A writer whose delete is refused learns that a namesp
 preserves the document, and nothing about the matter.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
-the org that the caller may read. It needs an org admin, reads the visible namespaces
-before its `LIMIT`, and answers `partial` when restricted namespaces or collections were
-left out. When the server can't tell which namespaces are restricted, it refuses with
-`AUTH_INSUFFICIENT`, `detail.reason` `classification_unavailable`.
+the org that the caller may read. It needs an org admin signed in itself, reads the
+visible namespaces before its `LIMIT`, and answers `partial` when restricted namespaces,
+repositories its reach does not cover or collections were left out. When the server can't
+tell which namespaces the caller may read, it refuses with `AUTH_INSUFFICIENT`,
+`detail.reason` `classification_unavailable`.
 
 MCP lists `place`, `list` and `get`, and hides `update` and `release`: a release lets
-deferred deletions run, and a person decides that on the Legal holds page or with
+deferred deletions run, and a person decides that on the Holds and erasures page or with
 `loom holds`.
 
 ## Changing and releasing

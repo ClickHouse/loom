@@ -20,9 +20,11 @@ from server.core import pg, shielded
 from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
-from server.knowledge.app import restore
+from server.knowledge.app import document_state, restore
 from server.knowledge.domain.removals import Removal
+from server.knowledge.store import deletions
 from server.knowledge.store.documents import DocumentRow
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 # The clock the handler reads (patched in `_World`): written three days before it,
 # deleted one day before it, inside the restore window.
@@ -50,6 +52,9 @@ def _doc(**over: Any) -> DocumentRow:
     }
     return DocumentRow(**{**fields, **over})
 
+
+# The audit rows' read, as `_World` replaces it.
+_REMOVAL_EVENTS = document_state.removal_events
 
 # A namespace list, as the saga reads it: from its scope.
 _LIST = [{"scope_type": "namespace_list", "scope_value": json.dumps({"namespaces": ["team"]})}]
@@ -88,6 +93,10 @@ class _World:
         # The address's removed and purged records, per read (the last one repeats).
         self.removal_reads: list[list[Removal]] = [[]]
         self.removal_calls = 0
+        # The address's move row, else its newest delete row, that counts for its
+        # tombstone, and the namespaces the caller reads.
+        self.events: dict[str, Any] = {}
+        self.readable: set[str] = set()
         w = self
 
         async def emit_strict(
@@ -186,6 +195,15 @@ class _World:
         monkeypatch.setattr(restore.audit, "emit_strict", emit_strict)
         monkeypatch.setattr(restore.audit, "emit", emit)
         monkeypatch.setattr(restore.document_removals, "removed_records_of", removed_records_of)
+
+        async def removal_events(*_a: Any) -> dict[str, Any]:
+            return w.events
+
+        async def row_in_scope(_org: str, namespace: str, *_a: Any, **_k: Any) -> bool:
+            return namespace in w.readable
+
+        monkeypatch.setattr("server.knowledge.app.document_state.removal_events", removal_events)
+        monkeypatch.setattr(restore, "row_in_scope", row_in_scope)
 
 
 def _restore(**over: Any) -> Any:
@@ -343,6 +361,75 @@ def test_a_held_source_is_refused_as_busy(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(BackendUnavailableError):
         _restore()
     assert not w.inserted
+
+
+def test_a_moved_document_is_not_restored_and_says_where_it_went(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a restore brings back a document a move took to another namespace: it
+    would then be live in both places."""
+    from server.knowledge.app.document_state import RemovalEvent
+
+    w = _World(monkeypatch, _doc())
+    moved = RemovalEvent("knowledge.move", "human:ana", _AT.replace(tzinfo=UTC), "col-q3")
+    w.events, w.readable = {"doc://a": moved}, {"col-q3"}
+    out = _restore()
+    assert (out.restored, out.reason, out.moved_to, out.doc_id) == (False, "moved", "col-q3", "d1")
+    assert (w.inserted, w.unretired, w.records) == ([], [], [])
+    assert w.notes[-1]["reason"] == "moved"
+    # A place the caller cannot read is not named.
+    w.readable = set()
+    assert (_restore().reason, _restore().moved_to) == ("moved", "")
+    # A delete's row restores.
+    w.events = {"doc://a": moved._replace(event_type="knowledge.delete", moved_to="")}
+    assert _restore().restored
+
+
+def test_a_move_row_that_lands_while_the_restore_waits_for_the_claim_answers_moved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the restore reads the move row only before it takes the source's claim: a
+    move holds that claim from its tombstone until its row is written, so a restore that
+    read the tombstone in between would write the document back beside the moved copy."""
+    from server.knowledge.app.document_state import RemovalEvent
+
+    w = _World(monkeypatch, _doc())
+    w.readable = {"col-q3"}
+    moved = RemovalEvent("knowledge.move", "human:bo", _AT.replace(tzinfo=UTC), "col-q3")
+    reads: list[dict[str, Any]] = [{}, {"doc://a": moved}]
+
+    async def removal_events(*_a: Any) -> dict[str, Any]:
+        return reads.pop(0)
+
+    monkeypatch.setattr(document_state, "removal_events", removal_events)
+    out = _restore()
+    assert (out.restored, out.reason, out.moved_to) == (False, "moved", "col-q3")
+    assert (w.inserted, w.unretired, w.records, reads) == ([], [], [], [])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_delete_that_found_a_moved_document_gone_leaves_it_moved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a delete call that found the document already gone half a minute after
+    the move, as a list read before the move sends it, hides the move: its audit row is the
+    newest, and the restore brings the document back beside the moved copy."""
+    w = _World(monkeypatch, _doc())
+    w.readable = {"col-q3"}
+    move = {"from_namespace": "team", "source_uris": ["doc://a"]}
+    rows = [
+        ddl("audit_log"),
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject) VALUES "
+        f"('{_AT + timedelta(seconds=2)}', 'knowledge.move', 'acme', 'col-q3', 'human:bo', "
+        f"'{json.dumps(move)}'), "
+        f"('{_AT + timedelta(seconds=30)}', 'knowledge.delete', 'acme', 'team', 'human:cy', "
+        """'{"source_uri": "doc://a"}')""",
+    ]
+    monkeypatch.setattr(document_state, "removal_events", _REMOVAL_EVENTS)
+    monkeypatch.setattr(deletions, "_default_client", lambda: LocalCH(*rows))
+    out = _restore()
+    assert (out.restored, out.reason, out.moved_to) == (False, "moved", "col-q3")
+    assert w.inserted == []
 
 
 def test_a_delete_past_the_window_is_expired(monkeypatch: pytest.MonkeyPatch) -> None:

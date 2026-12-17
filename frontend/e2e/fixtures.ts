@@ -2422,7 +2422,6 @@ function runGetFixture(runs: Record<string, unknown>[], runId: string): Record<s
       run: null,
       recalled: -1,
       recalled_keys: [],
-      memories_written: [],
       observations: 0,
       turns: 0,
       unpriced_turns: 0,
@@ -2436,7 +2435,6 @@ function runGetFixture(runs: Record<string, unknown>[], runId: string): Record<s
     run,
     recalled: 2,
     recalled_keys: [...(run.memories_used as string[]), "runbooks/ingest-lag"],
-    memories_written: run.memories_written,
     observations: 1,
     turns: 4,
     unpriced_turns: 1,
@@ -2953,7 +2951,7 @@ export const ROUTES = [
   "/admin/suites",
   "/admin/activity",
   "/admin/usage",
-  "/admin/agents",
+  "/admin/usage?tab=clients",
   "/admin/users",
 ];
 
@@ -2963,7 +2961,11 @@ export const ROUTES = [
 function runListFixture(all: Record<string, unknown>[], body: Record<string, unknown>): Record<string, unknown> {
   const q = String(body.q ?? "").toLowerCase();
   const used = (r: Record<string, unknown>) => (r.memories_used as string[]).length;
-  const active = (r: Record<string, unknown>) => used(r) + (r.memories_written as string[]).length > 0;
+  // An open run's lists are written at its close, so `with` keeps it, as an off-the-record one.
+  const active = (r: Record<string, unknown>) =>
+    r.status === "active" ||
+    (r.metadata as { off_record?: unknown } | undefined)?.off_record === true ||
+    used(r) + (r.memories_written as string[]).length > 0;
   const kept = all.filter(
     (r) =>
       (!body.status || r.status === body.status) &&

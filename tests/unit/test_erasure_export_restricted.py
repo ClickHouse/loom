@@ -112,6 +112,41 @@ async def test_subject_export_drops_unreadable_restricted_rows(exports) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does_not_cover(
+    exports, monkeypatch
+) -> None:
+    """An org admin signed in itself reads the org by its reach, which covers no
+    repository: its user export leaves out a repository's rows unless its claim, a grant
+    or org-wide readability admits it there. A `*` claim reads it."""
+    import server.code.domain.index.repos as repos
+    from tests.unit.code_fixtures import repo_config
+
+    closed = repo_config(org=ORG, namespace="code-closed", repo="acme/closed")
+    monkeypatch.setattr(repos, "config_entries", lambda: [closed])
+    monkeypatch.setattr(
+        repos, "config_entry", lambda o, ns: closed if (o, ns) == (ORG, "code-closed") else None
+    )
+
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+        rows = [{"namespace": STD, "value": "ok"}, {"namespace": "code-closed", "value": "X"}]
+        kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
+        return kept, len(kept), False
+
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    export = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
+    set_current_auth(_admin("ops", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD]
+    exports[(ORG, "code-closed", "ops@x")] = Role.VIEWER  # a grant admits it
+    set_current_auth(_admin("ops", "code-closed", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
+
+
+@pytest.mark.asyncio
 async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> None:
     """erasure.request refuses a user_id erasure to a namespace ADMIN; exporting everything
     held about that user across the org is refused to the same caller."""

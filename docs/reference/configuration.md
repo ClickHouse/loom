@@ -185,7 +185,7 @@ Authentication, tokens and identity providers.
 | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` | `int` | `0` | live | Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their size. 0 = one knowledge_upload_max_bytes file's peak. |
 | `LOOM_MAX_IN_FLIGHT_UPLOADS` | `int` | `4` | live | knowledge.upload calls reading or storing their body at once; 0 = no limit. |
 | `LOOM_HSTS_MAX_AGE_SECONDS` | `int` | `31536000` |  | Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP. 0 sends no header. |
-| `LOOM_POLICY_MODE` | `'off' \| 'shadow' \| 'enforce'` | `'off'` |  | History policy over the agent trace: "off" reads/writes nothing; "shadow" records verdicts in loom.policy_decisions without blocking; "enforce" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do. |
+| `LOOM_POLICY_MODE` | `'off' \| 'shadow' \| 'enforce'` | `'off'` |  | History policy over the agent trace: "off" reads/writes nothing; "shadow" records verdicts in loom.policy_decisions without blocking; "enforce" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do. Advertised in GET /v1/health as policy_mode. |
 | `LOOM_POLICY_MAX_WINDOW_SECONDS` | `int` | `86400` |  | Cap on any rule's look-back window, in seconds. |
 | `LOOM_POLICY_CACHE_TTL_SECONDS` | `int` | `30` |  | Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule change within it. |
 | `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` | `int` | `300` | live | Seconds before a process recounts a namespace's live rows (a breadth fraction's denominator); the old count is served up to twice this while the recount runs. |
@@ -2249,9 +2249,11 @@ The task inbox workers and what run.complete does to a run's rows.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_TASK_LEASE_SWEEP_ENABLED` | `bool` | `True` |  | Lease sweeper: return expired leases to todo, resume deferred tasks at resume_at, escalate stale triage, and put right lease rows a race left out of step with their task. |
-| `LOOM_TASK_LEASE_SWEEP_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between task-lease sweep passes while there is work. |
-| `LOOM_TASK_LEASE_SWEEP_IDLE_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between task-lease sweep passes that found nothing. |
+| `LOOM_TASK_LEASE_SWEEP_ENABLED` | `bool` | `True` |  | Lease sweeper: return expired leases to todo, resume deferred tasks at resume_at, escalate stale triage, and, under ClickHouse-only, put right lease rows a race left out of step with their task. |
+| `LOOM_TASK_LEASE_SWEEP_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between task-lease sweep passes while there is work; under the Postgres authority, between every two passes. |
+| `LOOM_TASK_LEASE_SWEEP_IDLE_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between task-lease sweep passes that found nothing, under ClickHouse-only. |
+| `LOOM_TASK_INBOX_CACHE_SECONDS` | `int` | `5` | live | Under the Postgres authority, seconds a process keeps the inbox row task.claim, task.heartbeat, task.pull and task.defer read, so an edit of its lease length, default claimant or defer cap made in another process reaches them within this time; 0 reads it every call. ClickHouse-only reads it every call. |
+| `LOOM_RETENTION_ENDED_TASKS_DAYS` | `int` | `0` | live | Under the Postgres authority, days a task in done, failed, wont_do or cancelled is kept after it ended, then deleted by the tasks_pg_retention_sweep worker; 0 keeps every task, 1 to 6 is refused. Its events stay in loom.task_events. ClickHouse-only keeps every task and ignores it. |
 | `LOOM_TASK_EVENT_SEND_INTERVAL_SECONDS` | `int` | `1` |  | Under the Postgres authority, seconds between passes of the always-on worker that sends the task events committed in loom.task_outbox to ClickHouse. |
 | `LOOM_TASK_EVENT_SEND_LEASE_SECONDS` | `int` | `30` |  | Seconds that worker holds the task events it claimed; a failed send's events are taken again this long, plus the insert bound, after its claim. |
 | `LOOM_TASK_WEBHOOK_DELIVER_ENABLED` | `bool` | `True` |  | Post one Standard Webhooks-signed notice per new event batch to each inbox's webhook_url; the secret comes from the env var task_inboxes.webhook_secret_ref names (`LOOM_WEBHOOK_SECRET_<ORG>__<NAME>`, one of the inbox org's own). |

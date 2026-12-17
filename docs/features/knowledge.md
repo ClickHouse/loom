@@ -555,7 +555,7 @@ it or an org admin requests.
 
 The sources of a collection left with no reader keep syncing: Loom retires none of them.
 The status of any user erasure in the org (`erasure.status`, and the details of an erasure
-on the dashboard's Erasures page) names them, as the org stands when it is read
+on the Erasures tab of the dashboard's Holds and erasures page) names them, as the org stands when it is read
 ([sources left without a reader](./memory/retention-and-erasure.md#sources-left-without-a-reader)).
 An org admin then erases the collection with a `namespace` erasure, or asks a platform
 admin to grant it a reader.
@@ -4789,14 +4789,15 @@ are live again. `restored: true` comes with `chunks_restored`, the chunks search
 and `original`: `kept` (the stored original downloads again), `gone` (the sweep had
 removed it, so the restored document has none) or `none`. Otherwise `reason` says why:
 
-| `reason`            | Meaning                                                                                                            |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL). |
-| `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                     |
-| `revision_mismatch` | The deleted document is not at `if_revision`.                                                                      |
-| `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original, or one still covers it.            |
-| `expired`           | The delete is more than 89 days old.                                                                               |
-| `purged`            | The document was removed for privacy and its versions and copies deleted for good; `purge_cause` says why.         |
+| `reason`            | Meaning                                                                                                                                               |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL).                                    |
+| `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                                                        |
+| `revision_mismatch` | The deleted document is not at `if_revision`.                                                                                                         |
+| `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original, or one still covers it.                                               |
+| `expired`           | The delete is more than 89 days old.                                                                                                                  |
+| `purged`            | The document was removed for privacy and its versions and copies deleted for good; `purge_cause` says why.                                            |
+| `moved`             | A move took it to another namespace, its one restore point: a restore here would leave it live in both. `moved_to` names it when the caller reads it. |
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout` or `erasure`, as a speaker erasure
@@ -4861,25 +4862,28 @@ document removed for privacy is not listed. It combines with no filter, order or
 delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row
 carries `deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source
 removal deleted it, answered to the namespace's writers ('' for other callers and for a
-sync's own delete); `deleted_source`; `decisions_retired`, the decisions the cascade
+sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
+went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
 the ones a restore now brings back, with `decisions_restorable_until` and
 `decisions_restorable_ids` (at most 50); and `deleted_reason`, the first that holds:
 
-| `deleted_reason` | Meaning                                                  | Restore                                                                                     |
-| ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `excluded`       | Its source's exclusion list names it (`deleted_source`). | Let it back in: `knowledge.source.exclude` with `remove`; a restored copy is deleted again. |
-| `moved`          | A move wrote it to another namespace.                    | `knowledge.restore` brings it back here; the moved copy stays.                              |
-| `person`         | A person deleted it.                                     | `knowledge.restore`.                                                                        |
-| `source_retired` | Its source was removed with its documents.               | `knowledge.restore`.                                                                        |
-| `store_retired`  | Its source no longer lists it, or its sync deleted it.   | `knowledge.restore`; the source's next sync may delete it again.                            |
-| `copy_expired`   | Its source's connection expired or lost access.          | `knowledge.restore`; the source's next sync may delete it again.                            |
-| `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                        |
+| `deleted_reason` | Meaning                                                  | Restore                                                                                          |
+| ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `excluded`       | Its source's exclusion list names it (`deleted_source`). | Let it back in: `knowledge.source.exclude` with `remove`; a restored copy is deleted again.      |
+| `moved`          | A move wrote it to another namespace.                    | None here: `knowledge.restore` answers `moved`. Restore it, or move it back, from where it went. |
+| `person`         | A person deleted it.                                     | `knowledge.restore`.                                                                             |
+| `source_retired` | Its source was removed with its documents.               | `knowledge.restore`.                                                                             |
+| `store_retired`  | Its source no longer lists it, or its sync deleted it.   | `knowledge.restore`; the source's next sync may delete it again.                                 |
+| `copy_expired`   | Its source's connection expired or lost access.          | `knowledge.restore`; the source's next sync may delete it again.                                 |
+| `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
 
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command
-that restores it, or the `loom call knowledge.source.exclude` command that lets an
-excluded copy back in; `--cursor` continues from the `more:` line it prints. A printed
+that restores it, the `loom call knowledge.source.exclude` command that lets an excluded
+copy back in, or for a moved document that it is restored, or moved back, from the
+namespace it went to (named when the caller reads it);
+`--cursor` continues from the `more:` line it prints. A printed
 command names the `--server`, `--profile` and `--org` the listing was run with. It exits
 0 when a document was listed, 1 when none was, 2 when it could not run.
 
@@ -4970,8 +4974,10 @@ the new place with its chunks and their vectors (nothing is embedded again), its
 file and its extraction artifact (stored again there: an original belongs to its namespace's
 sweep and erasure), its tables, a meeting's or chat's turn map, its title, description,
 tags, author and date, as the next revision of its source there. It then takes the sharing of the place it went to. Where it
-was, it is deleted as `knowledge.delete` leaves it, so `knowledge.restore` there brings it
-back (beside the moved copy).
+was, it is deleted, and `knowledge.restore` there answers `moved`, since a restore would
+leave it live in both places: the place it went to is its one restore point. Deleted there
+later, it is restored from that namespace's Recently deleted; live there, a move back
+brings it back.
 
 Each source answers on its own: `moved: true`, or a `reason`:
 

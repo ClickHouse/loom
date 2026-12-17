@@ -36,14 +36,16 @@ For `own_session`, supply a `session_id` as well.
 
 ### Health and keys
 
-| Method and path                            | Auth | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------------------------ | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/health`                           | none | Liveness: 200 when ClickHouse answers, 503 when it does not; the body carries subsystem state and the problem list. `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity` adds per-subsystem checks; `capacity` answers only an unscoped platform admin, and `capacity_org` with `capacity_namespace` observes one scope ([capacity observations](../architecture/cells.md#capacity-observations)). |
-| `GET /v1/.well-known/jwks.json`            | none | The public keys of the keyring's RS256 signing keys; `{"keys": []}` while every key is HS256.                                                                                                                                                                                                                                                                                                                                             |
-| `GET /v1/.well-known/openid-configuration` | none | The OIDC discovery document of the issuer of the identity tokens Loom signs for an inference gateway (`LOOM_INFERENCE_TOKEN_AUDIENCE`); 404 while it signs none.                                                                                                                                                                                                                                                                          |
+| Method and path                            | Auth | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------ | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/health`                           | none | The status and alerting answer: 200 when this process's ClickHouse ping answers, 503 when it does not (a full pool fails it too); the body carries subsystem state and the problem list. `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity` adds per-subsystem checks; `capacity` answers only an unscoped platform admin, and `capacity_org` with `capacity_namespace` observes one scope ([capacity observations](../architecture/cells.md#capacity-observations)). |
+| `GET /v1/health/live`                      | none | Liveness: the process is up and its event loop answers. No ClickHouse call, so a ClickHouse outage or a full pool restarts no healthy replica.                                                                                                                                                                                                                                                                                                                                                                 |
+| `GET /v1/health/ready`                     | none | Readiness: 200 only when every required check passes, 503 with the failing checks otherwise. ClickHouse and the migrations are startup gates, read until they first pass, so a ClickHouse outage keeps a started replica in rotation until, with auth required, the revocation snapshot or the signing keyring is older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; then every replica answers 503.                                                                                                          |
+| `GET /v1/.well-known/jwks.json`            | none | The public keys of the keyring's RS256 signing keys; `{"keys": []}` while every key is HS256.                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `GET /v1/.well-known/openid-configuration` | none | The OIDC discovery document of the issuer of the identity tokens Loom signs for an inference gateway (`LOOM_INFERENCE_TOKEN_AUDIENCE`); 404 while it signs none.                                                                                                                                                                                                                                                                                                                                               |
 
-The health body, its problem codes and how to use it as a readiness check are
-in [Monitoring](../operations/monitoring.md).
+The health body, its problem codes and which probe reads which path are in
+[Monitoring](../operations/monitoring.md#health-checks).
 
 `?include=events` adds `events`, the answering process's own counts: `agent_events`
 (the ledger's queue depth and the rows it lost), `stream` (the same for the events
@@ -229,8 +231,8 @@ curl -sX POST "$LOOM/v1/memory.set" \
   `memory.search_trace`, `memory.ask`, `memory.update`, `search.query` or
   `knowledge.search` may also leave out `namespace` and `agent`: it runs in the
   install's namespace (`LOOM_DEFAULT_NAMESPACE`). With no agent, `memory.set`,
-  `memory.append_batch` and `memory.bulk_set` write as agent `http`; `memory.get` and
-  `memory.delete` try the key under agent `http`, then under any agent of the same user; `memory.list` reads
+  `memory.append_batch` and `memory.bulk_set` write as agent `http`; `memory.delete`
+  tries the key under agent `http`, then under any agent of the same user; `memory.list` reads
   every agent's rows of the call's user and session (`-` when it names none) and
   `memory.history` every agent's, user's and session's versions of the key, as on
   MCP; a `memory.history` that names a `user_id` or `session_id` names its agent
@@ -238,8 +240,9 @@ curl -sX POST "$LOOM/v1/memory.set" \
   recorded with no agent, which the dashboard's agents list leaves out;
   `memory.list` and `memory.history` read only rows with no agent; `memory.get` and
   `memory.delete` try the key under `-`, then under any agent of the same user. An
-  op whose agent is optional and left out acts across every agent: a search reads
-  every agent's rows, and `memory.update` finds the key in the whole namespace. A
+  op whose agent is optional and left out takes its default: a search reads every
+  agent's rows, `memory.update` finds the key in the whole namespace, and `memory.get`
+  tries the key under `-`, then under any agent of the same user. A
   key that misspells one of these (`namepsace`) is taken as naming it, so that field
   is not filled and, where the op requires it, the call is refused. Every other op
   names its own namespace and agent. A call with a token (one the Python SDK finds by
