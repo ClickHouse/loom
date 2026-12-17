@@ -865,7 +865,7 @@ async def _check_delegated(
         return await _creator_grant(org, namespace, auth.creator)
 
     def denied() -> str:
-        # Built where it is raised: an admitted call measures no name.
+        # Built where it is raised, so an admitted call does not build it.
         return _denied_message(auth, org, namespace)
 
     is_read = required_role.value <= Role.VIEWER.value
