@@ -873,7 +873,8 @@ async def test_a_typed_untagged_or_conflicted_decision_is_read_and_checked(
         "acme", "code-widgets", ["src/a.cpp"], limit=8, first=rb.has_check
     )
     # selected by type or tag, not by tag alone, among active and conflicted rows
-    (stmt,) = ch.statements("FROM loom.memory FINAL")
+    (stmt,) = ch.statements("whole_only")
+    assert "FROM loom.memory FINAL" in stmt.sql
     assert stmt.params["whole_only"] == 1 and stmt.params["tags"] == []
     assert stmt.params["statuses"] == ["active", "conflicted"]
     assert "(memory_type = 'decision' OR hasAny(tags, ['decision', 'constraint']))" in stmt.sql
