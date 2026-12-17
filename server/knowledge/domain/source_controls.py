@@ -32,9 +32,9 @@ ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a 
 NO_TRANSCRIPTS = frozenset({"notion", "linear"})  # retention there names `all` explicitly
 FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack"})  # retire on evidence anyway
 # The kinds whose turn feeds every listed item to the gate before its fetch.
-RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear"})
+RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"})
 # The kinds whose turn applies `optout_reaction`.
-REACTION_KINDS: frozenset[str] = frozenset()
+REACTION_KINDS = frozenset({"slack"})
 # What a change's `next` sets; any other key (a later build's) is not a control.
 APPLIED_FIELDS = ("retention_days", "retention_scope", "follow_store")
 CHANGE_CAUSES = ("retention", "rule", "store_check")

@@ -367,14 +367,12 @@ describe("SourcePrivacyDialog: retention", () => {
 
   // Fails when a kind this build applies no retention to can be switched on, or the
   // server's refusal is not shown under the switch.
-  it("keeps the switch off where retention is not applied yet", async () => {
+  it("keeps the switch off where the server applies no retention yet, and on for Slack", async () => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail({ kind: "slack" }));
     open("slack");
     const toggle = await screen.findByRole("switch", { name: "Delete automatically" });
-    expect(toggle).toBeDisabled();
-    expect(dialog()).toHaveTextContent(
-      "This Loom version does not apply retention or exclusion rules to Slack sources yet.",
-    );
+    expect(toggle).toBeEnabled();
+    expect(dialog()).not.toHaveTextContent("does not apply retention or exclusion rules");
     cleanup();
 
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
@@ -988,5 +986,235 @@ describe("SourcePrivacyDialog: exclusion rules", () => {
     open();
     await screen.findByRole("switch", { name: "Delete automatically" });
     expect(screen.queryByRole("heading", { name: "Exclusion rules" })).toBeNull();
+  });
+});
+
+describe("SourcePrivacyDialog: a Slack source", () => {
+  const NOTICE = "Loom now reads the public messages of this channel.";
+  const WITH_REACTION = `${NOTICE} To exclude a thread from Loom, add the :no_entry_sign: reaction to its first message.`;
+  const CHANNELS = [
+    { id: "C0123ABCD", name: "design", status: "ok", read_from: "2026-12-01T00:00:00Z" },
+    { id: "C0456EFGH", name: "old", status: "archived", read_from: "2026-12-01T00:00:00Z" },
+  ];
+  const slack = (over: Partial<KnowledgeSourceDetail> = {}) =>
+    detail({ kind: "slack", rules: [], notice: NOTICE, channels: CHANNELS, optout_reaction: "", ...over });
+  const field = () => screen.getByRole("textbox", { name: "Opt-out reaction (emoji name)" });
+  const updates = () => vi.mocked(updateKnowledgeSource).mock.calls.map(([, , body]) => body);
+  const openSlack = async (over: Partial<KnowledgeSourceDetail> = {}, openAt?: { setting: "optout_reaction" }) => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(slack(over));
+    const onChanged = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <SourcePrivacyDialog
+        org="acme"
+        namespace="eng"
+        source={{ name: NAME, kind: "slack" }}
+        openAt={openAt}
+        onChanged={onChanged}
+        onClose={onClose}
+      />,
+    );
+    await screen.findByRole("textbox", { name: "Opt-out reaction (emoji name)" });
+    return { onChanged, onClose, user: userEvent.setup() };
+  };
+
+  // Fails when a new reaction is sent without the typed name, the step shows the server's
+  // message instead of its own words, or the rewritten notice is not shown to post.
+  it("sets a reaction with the source's name, then shows the notice to post again", async () => {
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(refused(422, "CONFIRM_REQUIRED", { documents: 1234 }, "server words"))
+      .mockResolvedValueOnce({ name: NAME, notice: WITH_REACTION, channels: CHANNELS } as never);
+    const { user, onChanged, onClose } = await openSlack();
+    expect(screen.getByText(/is not read, and is removed if Loom holds it\. Needs the reactions:read scope\./));
+    await user.type(field(), ":No_Entry_Sign: ");
+    await user.click(screen.getByRole("button", { name: "Save reaction" }));
+    expect(
+      await screen.findByRole("heading", { name: "Set :no_entry_sign: as the opt-out reaction?" }),
+    ).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent(
+      "Loom removes every stored thread whose first message carries :no_entry_sign:, and every unthreaded message that carries it, the next time it reads the channel (within a day). This source holds 1,234 documents; Loom cannot count the ones with the reaction before it reads Slack.",
+    );
+    expect(dialog()).not.toHaveTextContent("server words");
+    const go = screen.getByRole("button", { name: "Set reaction" });
+    expect(go).toBeDisabled();
+    await user.type(screen.getByRole("textbox", { name: `Type ${NAME} to confirm` }), ` ${NAME} `);
+    await user.click(go);
+    expect(await screen.findByText("The notice changed. Post the new text in #design:")).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent(WITH_REACTION);
+    expect(screen.getByRole("button", { name: "Copy notice" })).toBeInTheDocument();
+    expect(updates()).toEqual([
+      { optout_reaction: "no_entry_sign" },
+      { optout_reaction: "no_entry_sign", confirm: NAME },
+    ]);
+    expect(toast).toHaveBeenCalledWith(`Set the opt-out reaction of ${NAME} to :no_entry_sign:.`, "ok");
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  // Fails when clearing asks for the name, or says nothing of what comes back.
+  it("clears the reaction without a confirm and says what comes back", async () => {
+    vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ name: NAME, notice: WITH_REACTION } as never);
+    const { user } = await openSlack({ optout_reaction: "no_entry_sign", notice: WITH_REACTION });
+    expect(field()).toHaveValue("no_entry_sign");
+    expect(screen.getByRole("button", { name: "Save reaction" })).toBeDisabled();
+    await user.clear(field());
+    await user.click(screen.getByRole("button", { name: "Save reaction" }));
+    expect(
+      await screen.findByText(
+        "Loom stops removing threads for the reaction. Removals waiting on a legal hold are cancelled when the hold ends; removed threads come back at their channel's next read.",
+      ),
+    ).toBeInTheDocument();
+    expect(updates()).toEqual([{ optout_reaction: "" }]);
+    // The notice did not change: no line to post it again.
+    expect(screen.queryByText(/^The notice changed/)).toBeNull();
+  });
+
+  // Fails when a missing scope, an older build or an invalid name loses the field or is
+  // worded as something else.
+  it.each([
+    [
+      "scope_missing",
+      refused(422, "BAD_CONFIG", { reason: "scope_missing", scope: "reactions:read" }),
+      "This token lacks reactions:read. Add the scope to the app, reinstall it, then rotate the credential.",
+    ],
+    [
+      "an older build",
+      null,
+      "The server that answered did not apply optout_reaction: a Loom process runs an older build; retry once the rollout is done.",
+    ],
+    [
+      "an invalid name",
+      refused(
+        422,
+        "BAD_CONFIG",
+        { reason: "optout_reaction" },
+        "optout_reaction: an emoji name, such as no_entry_sign",
+      ),
+      "optout_reaction: an emoji name, such as no_entry_sign",
+    ],
+  ])("keeps the field on %s", async (_case, error, line) => {
+    if (error) vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(error);
+    else
+      vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({
+        name: NAME,
+        ignored_args: ["optout_reaction"],
+      } as never);
+    const { user, onChanged } = await openSlack();
+    await user.type(field(), "x");
+    await user.click(screen.getByRole("button", { name: "Save reaction" }));
+    expect(await screen.findByText(line)).toBeInTheDocument();
+    expect(field()).toHaveValue("x");
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Fails when Open the setting lands anywhere but the reaction field.
+  it("opens at the reaction field from Open the setting", async () => {
+    await openSlack({ optout_reaction: "no_entry_sign" }, { setting: "optout_reaction" });
+    await waitFor(() => expect(field()).toHaveFocus());
+  });
+
+  // Fails when a retention change that rewrote the notice closes without it.
+  it("shows the rewritten notice after a retention change, and closes when it did not change", async () => {
+    vi.mocked(setSourceRetention)
+      .mockResolvedValueOnce(answer({ would_delete: would({ documents: 0, documents_on_hold: 0 }) }))
+      .mockResolvedValueOnce(answer({ retention_days: 30, changed: true }));
+    const { user, onClose } = await openSlack();
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(slack({ retention_days: 30, notice: `${NOTICE} 30 days.` }));
+    await user.click(screen.getByRole("switch", { name: "Delete automatically" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    expect(await screen.findByText("The notice changed. Post the new text in #design:")).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent(`${NOTICE} 30 days.`);
+    expect(onClose).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onClose).toHaveBeenCalled();
+    cleanup();
+
+    vi.mocked(setSourceRetention)
+      .mockResolvedValueOnce(answer({ would_delete: would({ documents: 0, documents_on_hold: 0 }) }))
+      .mockResolvedValueOnce(answer({ retention_days: 30, changed: true }));
+    const again = await openSlack();
+    await again.user.click(screen.getByRole("switch", { name: "Delete automatically" }));
+    await again.user.click(screen.getByRole("button", { name: "Save" }));
+    await again.user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() => expect(again.onClose).toHaveBeenCalled());
+    expect(screen.queryByText(/^The notice changed/)).toBeNull();
+  });
+
+  // Fails when the dialog's Slack steps leave a control unnamed or break an axe rule.
+  it("labels every control in the typed-name step and with the update line", async () => {
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(refused(422, "CONFIRM_REQUIRED", { documents: 3 }))
+      .mockResolvedValueOnce({ name: NAME, notice: WITH_REACTION } as never);
+    const { user } = await openSlack();
+    await user.type(field(), "no_entry_sign");
+    await user.click(screen.getByRole("button", { name: "Save reaction" }));
+    await screen.findByRole("button", { name: "Set reaction" });
+    expect(unlabeledControls(document.body)).toEqual([]);
+    await user.type(screen.getByRole("textbox", { name: `Type ${NAME} to confirm` }), NAME);
+    await user.click(screen.getByRole("button", { name: "Set reaction" }));
+    await screen.findByRole("button", { name: "Done" });
+    expect(unlabeledControls(document.body)).toEqual([]);
+    vi.useRealTimers();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when Slack's Add a rule offers a kind the server refuses, a member ID is sent as a
+  // name, or a refused scope is not the server's sentence naming it.
+  it("adds a Slack rule by member ID or thread link, and shows a missing scope as the server words it", async () => {
+    vi.mocked(setSourceRules).mockResolvedValue({
+      name: NAME,
+      rules: [],
+      previews: [],
+      would_delete: null,
+      returns_now: 0,
+      returns_now_exact: true,
+      pending_changes: [],
+      removed: "",
+      changed: false,
+    });
+    const { user } = await openSlack();
+    const rules = (await screen.findByRole("heading", { name: "Exclusion rules" })).closest("section") as HTMLElement;
+    await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    expect(
+      within(rules)
+        .getAllByRole("radio")
+        .map((r) => r.getAttribute("aria-label") ?? r.textContent),
+    ).toHaveLength(3);
+    await user.click(within(rules).getByRole("radio", { name: "Never read threads with a message from…" }));
+    expect(within(rules).getByText(/Matching by email needs the users:read\.email scope\./)).toBeInTheDocument();
+    await user.type(
+      within(rules).getByRole("textbox", { name: "Person's email, Slack member ID or name" }),
+      "U0123ABCD",
+    );
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(setSourceRules).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setSourceRules).mock.calls[0]![2]).toEqual({
+      add: [{ kind: "participant", value: { slack_user_id: "U0123ABCD" } }],
+      dry_run: true,
+    });
+    const scope =
+      "This source cannot check people by email address: its Slack app lacks the users:read.email scope. Add the scope, reinstall the app, then rotate the credential.";
+    vi.mocked(setSourceRules).mockRejectedValueOnce(refused(422, "RULE_UNCHECKABLE", {}, scope));
+    await user.click(await within(rules).findByRole("button", { name: /^Cancel/ }));
+    await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    await user.click(within(rules).getByRole("radio", { name: "Never read threads with a message from…" }));
+    await user.type(
+      within(rules).getByRole("textbox", { name: "Person's email, Slack member ID or name" }),
+      "a@acme.com",
+    );
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    expect(await within(rules).findByText(scope)).toBeInTheDocument();
+
+    const link = "https://acme.slack.com/archives/C0123ABCD/p1733234567000100";
+    await user.click(within(rules).getByRole("radio", { name: "Never read this thread…" }));
+    await user.type(within(rules).getByRole("textbox", { name: "Thread link" }), link);
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(setSourceRules).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(setSourceRules).mock.calls[2]![2]).toEqual({
+      add: [{ kind: "thread", value: { permalink: link } }],
+      dry_run: true,
+    });
   });
 });

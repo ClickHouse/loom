@@ -420,7 +420,8 @@ who added it, when, and how many items it deleted, and under each what removing 
 again. **Add a rule** offers the kinds the source takes ("Never read meetings whose title
 contains…", "Never read meetings attended by…", "Never read this series…", "Never read
 one occurrence…" on Zoom; the title and attendee kinds on Drive; the title kind on Notion
-and Linear) and previews the matches with up to 20 samples, the items it cannot check
+and Linear; "Never read threads whose first message contains…", "Never read threads with
+a message from…" and "Never read this thread…" on Slack) and previews the matches with up to 20 samples, the items it cannot check
 and a warning for a name-only attendee or a rule that matches more than half the stored
 items. A rule that deletes stored items asks "Add this exclusion rule to _name_?" with
 the counts, and **Delete and add rule** stays off until the source's name is typed; one
@@ -430,6 +431,15 @@ rule's pending deletion on the source's row has **Cancel**, which removes the ru
 deletes nothing, and a source blocked on rules Loom could not read offers **Save the
 exclusion rules again**, which opens the section to remove them. See
 [exclusion rules](knowledge.md#exclusion-rules).
+
+On a Slack source the section ends with **Opt-out reaction (emoji name)**. Saving a new
+reaction asks "Set :no_entry_sign: as the opt-out reaction?" with the number of documents
+the source holds, and **Set reaction** stays off until the source's name is typed;
+emptying the field and saving clears it at once and says that removed threads come back.
+A token without `reactions:read` gets a line under the field. When a saved change (the
+reaction, the retention, or decision mining in **Edit items**) rewrites the source's
+notice, the dialog shows the new text once under "The notice changed. Post the new text
+in …", with **Copy notice** and **Done**.
 
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's
@@ -472,7 +482,9 @@ with "Deleted for good", the date and **Open the rule**, where **Remove…** let
 in. A document whose deletion waited on a legal hold reads "Deleted for good once no legal
 hold covers it" and the date the rule was added, which stays true after the hold is
 released. Anyone else reads how many rules there are ("3 exclusion rules"), never their values
-or notes. "No document is excluded." shows when there is nothing. Where the details list
+or notes. A Slack source's opt-out reaction is the last row for every reader ("Threads
+with the :no_entry_sign: reaction"), with **Open the setting** for an admin, which opens
+**Privacy and retention…** at the reaction field. "No document is excluded." shows when there is nothing. Where the details list
 the source's documents, each has **Exclude**. An assigned source's details list none:
 opened from the Library they read "This source's documents are listed in the Library."
 and offer **Show its documents**, which closes the dialog and filters the Library to them,

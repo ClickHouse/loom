@@ -131,6 +131,11 @@ async def handle_knowledge_source_set_rules(
         raise BadConfigError(_LIMIT, reason="rule_limit")
     if src.kind == "recording" and any(a.kind == "participant" for a in added):
         await source_rules.require_participants_readable(source_ops.credential_of(src))
+    if src.kind == "slack" and (people := [a for a in added if a.kind == "participant"]):
+        # At call time: no Slack client at this module's load.
+        from server.knowledge.app import slack_sources
+
+        await slack_sources.require_rule_scopes(source_ops.credential_of(src), people)
     docs = [a for a in added if a.kind == "document"]
     copies = await _require_live_copies(src, docs)
     held = await source_controls._held(src)

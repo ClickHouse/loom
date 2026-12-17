@@ -5547,7 +5547,17 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      does not know: it names them in `ignored_args`, and the SDKs (`APPLIED_FIELDS`),
      the server CLI and the dashboard report them as not applied. The answer fields
      `channels`, `notice`, `backfill_days`, `participants` and `missing_scope` are
-     additive; an older dashboard ignores them.
+     additive; an older dashboard ignores them. Slack retention, exclusion rules and
+     `optout_reaction` (no migration) are written only once every live process runs both
+     this gate and `SOURCE_CONTROLS_MIGRATION`. A build that applies none of them to
+     Slack reads such a source's controls or rules as unreadable, so while it leads the
+     sync its turns of that source end `blocked` and fetch, write, mine and remove nothing.
+     A build that does not know `optout_reaction` serves an update without it: alone the
+     update is refused as naming nothing to change, beside another change the answer
+     names it in `ignored_args`, which the SDKs (`APPLIED_FIELDS`), the SDK CLI's
+     `loom sources optout-reaction` and the dashboard report as not applied. No build
+     applies a reaction an agent sent: MCP refuses the field, and an older build
+     ignores it.
 
 285. **A document's protection and a namespace's protected prefixes**
      (`loom.documents.protected_by`, `protected_at` and `protected_channel`;

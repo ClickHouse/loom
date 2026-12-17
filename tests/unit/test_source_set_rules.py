@@ -280,11 +280,74 @@ def test_a_title_rule_on_parts_past_the_read_head_is_unchecked(
 # ---- refusals ----
 
 
-def test_a_slack_source_takes_no_rule_yet(w: GovWorld) -> None:
+def _slack_scopes(monkeypatch: pytest.MonkeyPatch, scopes: str) -> list[str]:
+    """auth.test answering `scopes` for the stored token; each token it was asked for."""
+    from server.clients import slack
+
+    asked: list[str] = []
+
+    async def auth_test(token: str) -> slack.SlackAuth:
+        asked.append(token)
+        return slack.SlackAuth("T0123ABCD", "https://acme.slack.com/", frozenset(scopes.split(",")))
+
+    monkeypatch.setattr(slack, "auth_test", auth_test)
+    monkeypatch.setattr(slack, "parse_credential", lambda credential: credential)
+    return asked
+
+
+def test_a_slack_source_takes_thread_and_slack_id_rules_with_no_scope_check(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _slack_scopes(monkeypatch, "channels:history,channels:read")
     w.source(NAME, kind="slack")
+    thread = {
+        "kind": "thread",
+        "value": {"channel_id": "C0123ABCD", "thread_ts": "1733234567.000100"},
+    }
+    person = {"kind": "participant", "value": {"slack_user_id": "U0000ANA1"}}
+    out = call(add=[thread, person])
+    assert sorted(r.kind for r in out.rules) == ["participant", "thread"]
+    assert asked == []
     with pytest.raises(BadConfigError) as e:
-        call(add=[_title("salary")], dry_run=True)
-    assert e.value.to_detail()["reason"] == "kind_not_ready"
+        call(add=[{"kind": "meeting", "value": {"meeting_id": "12345678901"}}], dry_run=True)
+    assert e.value.to_detail()["reason"] == "rule_kind"
+
+
+@pytest.mark.parametrize(
+    ("value", "scopes", "missing", "by"),
+    [
+        (
+            {"email": "ana@acme.com"},
+            "channels:history,channels:read,users:read",
+            "users:read.email",
+            "email address",
+        ),
+        (
+            {"email": "ana@acme.com"},
+            "channels:history,channels:read",
+            "users:read",
+            "email address",
+        ),
+        ({"speaker_name": "Ana"}, "channels:history,channels:read", "users:read", "name"),
+    ],
+)
+def test_a_slack_rule_by_email_or_name_needs_the_scope_that_reads_it(
+    w: GovWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    value: dict[str, str],
+    scopes: str,
+    missing: str,
+    by: str,
+) -> None:
+    asked = _slack_scopes(monkeypatch, scopes)
+    w.source(NAME, kind="slack")
+    with pytest.raises(RuleUncheckableError) as e:
+        call(add=[{"kind": "participant", "value": value}], dry_run=True)
+    assert e.value.to_detail()["missing_scope"] == missing
+    assert f"cannot check people by {by}" in e.value.message
+    assert asked == ["zoom-credential"]  # the stored credential
+    _slack_scopes(monkeypatch, "channels:history,channels:read,users:read,users:read.email")
+    assert call(add=[{"kind": "participant", "value": value}]).rules
 
 
 def test_a_short_title_names_its_entry(w: GovWorld) -> None:

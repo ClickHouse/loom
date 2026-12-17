@@ -94,11 +94,18 @@ The notice follows the source's options:
 - With decision mining off (`mine_decisions: false`), the sentence about the language
   model is left out.
 - Without a retention period, Loom keeps the messages while they are in Slack, as above.
+  With one, the sentence reads "Loom keeps a thread for 90 days after its last message,
+  and removes any message deleted here."
+- With an opt-out reaction, the notice adds "To exclude a thread from Loom, add the
+  :no_entry_sign: reaction to its first message."
 
 A contact typed in the dashboard's form ("Contact for removal requests") is added to the
 end of the text and not stored. Post the notice in every channel before you confirm.
-Switching decision mining on or off changes the notice: the update's answer, `list` and
-Source details give the new text, so post it again in each channel.
+Switching decision mining on or off, changing the retention or setting the opt-out
+reaction changes the notice: the dialog that saved the change shows the new text once,
+under "The notice changed. Post the new text in …", with **Copy notice**; the update's
+answer, `list` and Source details give it too. Post it again in each channel. Loom
+records nothing about posting a changed notice.
 
 Where the notice is shown:
 
@@ -184,11 +191,73 @@ prints the notice and the command to run once it is posted, ending in
 `--members-notified`. Removing a channel needs no notice: give its link with
 `--remove-link`.
 
+## Retention, exclusion rules and the opt-out reaction
+
+A Slack source takes a retention period and exclusion rules, at add or later, as any
+shared source does: on the dashboard in the Add form or in **Privacy and retention…** on
+the source's row, and with the SDK CLI's `loom sources retention` and `loom sources rules`.
+Each is checked on what Slack lists, before a thread is read.
+
+- **Retention** counts from a thread's last message. A thread whose last message is older
+  is not read, and a stored one is removed; a channel-day is kept or removed whole. The
+  daily read of a channel starts no earlier than the retention allows. A thread Loom
+  removed for retention that gets a new reply is read again within about a week, for 120
+  days after its removal; a thread Loom never held is not read, even when people reply
+  to it later.
+- **Exclusion rules**: a thread (its link from **Copy link**), a person (an email, which
+  needs the `users:read.email` scope, a name, which needs `users:read`, or a Slack member
+  ID, which needs neither), or words in the first 200 characters of a thread's first
+  message. Saving a rule by email or name on a token without its scope is refused with
+  `RULE_UNCHECKABLE`, naming the scope. A rule leaves the matching messages out of a
+  channel-day, and removes the day once every message matches; a message the stored day
+  holds leaves it once the rule is an hour old and can no longer be cancelled. A rule's
+  preview counts the stored days it would remove whole (`matches`) and those it would
+  only shorten (`partial`).
+- Legal holds and speaker erasure apply to Slack documents as to any other: a removal of
+  a held thread waits for the hold's end, and speaker erasure finds a person by Slack
+  member ID or email.
+
+### The opt-out reaction
+
+A thread whose first message carries the opt-out reaction, from anyone, is not read, and
+is removed with its decisions if Loom holds it; an unthreaded message that carries it is
+left out of its day. The token needs `reactions:read`; setting a reaction on a token
+without it is refused with `BAD_CONFIG`, `reason` `scope_missing`.
+
+Setting a new reaction is confirmed with the source's name: Loom cannot count the threads
+that carry it before it reads Slack, so the confirmation names how many documents the
+source holds. Loom removes the matching threads the next time it reads each channel,
+within a day. A removal of a held thread waits for the hold's end, and is cancelled if the
+reaction is cleared meanwhile; it still happens if the source was removed. Clearing the
+reaction stops the removals, and removed threads come back at their channel's next read.
+Source details lists the reaction as the last row of **Excluded**, "Threads with the
+:no_entry_sign: reaction", with **Open the setting** for namespace admins.
+
+On the dashboard, the reaction is the last field of **Privacy and retention… → Exclusion
+rules**. Elsewhere, it is the clickhouse-loom CLI's command (`pip install clickhouse-loom`,
+signed in with `loom login`):
+
+```bash
+loom sources optout-reaction --namespace eng --name eng-slack --reaction no_entry_sign \
+  --confirm eng-slack
+loom sources optout-reaction --namespace eng --name eng-slack --clear
+```
+
+Without `--confirm`, the command asks for the name at a terminal and prints the command to
+run anywhere else. Over HTTP, send `optout_reaction` (with `confirm`, the source's name)
+to `knowledge.source.update`; without `confirm` a new reaction is answered
+`CONFIRM_REQUIRED` with the source's `documents`. Adding channels and Read again stay the
+server CLI's `loom knowledge source update`. An agent on MCP cannot set a reaction: MCP
+refuses `optout_reaction` with `OP_NOT_ON_MCP`.
+
 ## Refusals
 
 | Answer                                           | Why                                                                                                                                                         |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `BAD_CONFIG`, `reason` `members_not_notified`    | `members_notified` is missing: post `detail.notice` in each channel, then send it as `true`.                                                                |
+| `BAD_CONFIG`, `reason` `scope_missing`           | An opt-out reaction on a token without `reactions:read`.                                                                                                    |
+| `CONFIRM_REQUIRED`                               | A new opt-out reaction without `confirm`: send the source's name; `detail.documents` is how many documents the source holds.                                |
+| `RULE_UNCHECKABLE`                               | A rule by email or name on a token without `users:read.email` or `users:read` (`detail.missing_scope`).                                                     |
 | `BACKEND_UNAVAILABLE`                            | The namespace's title could not be read, so the notice could not be built and the confirmed call wrote nothing: retry.                                      |
 | `CREDENTIAL_REFUSED`, `reason` `scope_refused`   | The token holds a scope Loom does not allow (`detail.scope`).                                                                                               |
 | `CREDENTIAL_REFUSED`, `reason` `scope_missing`   | The token lacks `channels:history` or `channels:read` (`detail.scope`).                                                                                     |
@@ -274,10 +343,12 @@ a pass, its follow times fall behind, and the alert `LoomSlackFollowBehind` fire
 - raise `knowledge_source_sync_max_pass_seconds`: each 600 seconds more turns about 5
   more sources per token;
 - lower `knowledge_source_sync_full_interval_seconds`, so each channel's daily read
-  starts sooner.
+  starts sooner;
+- set a retention period: a channel's daily read then lists only the days it keeps.
 
-A channel's daily read lists every message since the channel was added, so an old, busy
-source needs more turns for it as it ages. Writes count against
+A channel's daily read lists every message since the channel was added, or since the
+retention's cut-off, so an old, busy source without retention needs more turns for it as
+it ages. Writes count against
 `knowledge_source_sync_documents_per_pass` (40 by default) with every other source's: a
 busy thread is rewritten at most once an hour, and the first reading of a channel's
 earlier threads writes them all. Set it to what the other sources need plus about 20

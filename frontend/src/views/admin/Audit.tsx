@@ -298,16 +298,17 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
   }
 }
 
-/** A slack source's attested add, channels added or channels read again, as its label and
- *  summary line; null for any other row. "confirmed … were told" words the statement as
- *  one: Loom records what the person said, not that the members were told. */
+/** A slack source's attested add, channels added or channels read again, or its opt-out
+ *  reaction set or cleared, as its label and summary line; null for any other row.
+ *  "confirmed … were told" words the statement as one: Loom records what the person said,
+ *  not that the members were told. */
 export function slackAudit(
   event_type: string,
   subject: Record<string, unknown>,
   actor: string,
 ): { label: string; summary: string } | null {
-  if (subject["members_notified"] !== true) return null;
   const name = typeof subject["name"] === "string" ? subject["name"] : "";
+  if (subject["members_notified"] !== true) return optoutAudit(event_type, subject, name);
   const who = actor || "someone";
   const count = (k: string) => (Array.isArray(subject[k]) ? (subject[k] as unknown[]).length : 0);
   const channels = (n: number) => (n === 1 ? "1 channel" : `${n} channels`);
@@ -330,7 +331,27 @@ export function slackAudit(
       summary: `Read ${n === 1 ? "1 Slack channel" : `${n} Slack channels`} again in ${name}; ${who} confirmed their members were told`,
     };
   }
-  return null;
+  return optoutAudit(event_type, subject, name);
+}
+
+/** An update that set or cleared a Slack source's opt-out reaction: the subject's
+ *  `optout_reaction` is the name stored, "" when cleared, and absent from any other update. */
+function optoutAudit(
+  event_type: string,
+  subject: Record<string, unknown>,
+  name: string,
+): { label: string; summary: string } | null {
+  const emoji = subject["optout_reaction"];
+  if (event_type !== "knowledge.source.update" || typeof emoji !== "string") return null;
+  if (!emoji)
+    return {
+      label: "Opt-out reaction cleared",
+      summary: `Cleared the opt-out reaction of ${name}`,
+    };
+  return {
+    label: "Opt-out reaction set",
+    summary: `Set the opt-out reaction of ${name} to :${emoji}:`,
+  };
 }
 
 const DAY_MS = 24 * 3600_000;

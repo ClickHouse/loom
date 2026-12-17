@@ -7769,6 +7769,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "read_again": "",
         "recording_links": "",
         "confirm": "",
+        "optout_reaction": "",
     },
     "knowledge.add": {
         "change_note": "",
@@ -20772,6 +20773,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     pending_changes: NotRequired[list["PendingChange"]]
     retention_unreadable: NotRequired[bool]
     recording_links: NotRequired[bool]
+    optout_reaction: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     time_precision_counts: NotRequired[dict[str, int]]
@@ -20986,6 +20988,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     pending_changes: NotRequired[list["PendingChange"]]
     retention_unreadable: NotRequired[bool]
     recording_links: NotRequired[bool]
+    optout_reaction: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     rule_counts: NotRequired[dict[str, int]]
@@ -21372,6 +21375,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     members_notified: NotRequired[Optional[bool]]
     read_again: NotRequired[list[str]]
+    optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
 
@@ -21393,6 +21397,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     members_notified: NotRequired[Optional[bool]]
     read_again: NotRequired[list[str]]
+    optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
 

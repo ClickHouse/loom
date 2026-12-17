@@ -1,10 +1,12 @@
 """The release leg's verdicts on a `slack` source's deferred removals
 (`server.knowledge.app.slack_release`): `store_deleted` always removes; `channel_change`
-keeps a document only when its channel was read again after the change was seen."""
+keeps a document only when its channel was read again after the change was seen;
+`optout` cancels only while an active Slack source has cleared its reaction."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -134,9 +136,60 @@ def test_an_unread_sync_state_keeps_every_record(world: _World) -> None:
     assert _verdict(_source(T0), _removal("a"), _removal("b")) == {"a": "keep", "b": "keep"}
 
 
-def test_both_evaluators_are_registered_for_slack() -> None:
+def test_every_evaluator_is_registered_for_slack() -> None:
     assert "server.knowledge.app.slack_release" in hold_release.EVALUATOR_MODULES
     hold_release.load_evaluators()
     src = _source(T0)
     assert hold_release.evaluator_for(src, "store_deleted") is slack_release.store_deleted
     assert hold_release.evaluator_for(src, "channel_change") is slack_release.channel_change
+    assert hold_release.evaluator_for(src, "optout") is slack_release.optout
+
+
+def _optout(
+    monkeypatch: pytest.MonkeyPatch, src: KnowledgeSource | None, reaction: str | Exception
+) -> tuple[dict[str, str], list[str]]:
+    """The verdicts on two opt-out records with the source's controls holding `reaction`
+    (or failing with it), and each controls read."""
+    from server.knowledge.domain.source_controls import Controls
+
+    reads: list[str] = []
+
+    async def controls_of(s: KnowledgeSource) -> Controls:
+        reads.append(s.name)
+        if isinstance(reaction, Exception):
+            raise reaction
+        return Controls(s.source_id, optout_reaction=reaction)
+
+    monkeypatch.setattr(slack_release.source_controls, "controls_of", controls_of)
+    records = [dataclasses.replace(_removal(rid), cause="optout") for rid in ("a", "b")]
+    return dict(asyncio.run(slack_release.optout(src, records))), reads
+
+
+@pytest.mark.parametrize(
+    ("reaction", "verdict"), [("no_entry_sign", "remove"), ("x", "remove"), ("", "cancel")]
+)
+def test_an_opt_out_record_is_removed_unless_the_reaction_was_cleared(
+    monkeypatch: pytest.MonkeyPatch, reaction: str, verdict: str
+) -> None:
+    got, reads = _optout(monkeypatch, _source(T0), reaction)
+    assert got == {"a": verdict, "b": verdict} and reads == ["eng-slack"]
+
+
+@pytest.mark.parametrize("case", ["inactive", "none", "gdrive"])
+def test_an_opt_out_record_of_a_source_gone_or_of_another_kind_is_removed(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    src = {
+        "inactive": _source(T0, active=False),
+        "none": None,
+        "gdrive": _source(T0, kind="gdrive"),
+    }[case]
+    got, reads = _optout(monkeypatch, src, "")
+    assert got == {"a": "remove", "b": "remove"} and reads == []
+
+
+def test_unreadable_controls_keep_every_opt_out_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.domain.source_controls import ControlsUnreadable
+
+    got, _ = _optout(monkeypatch, _source(T0), ControlsUnreadable("unread"))
+    assert got == {"a": "keep", "b": "keep"}

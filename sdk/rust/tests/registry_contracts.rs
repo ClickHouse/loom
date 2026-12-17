@@ -5851,6 +5851,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:recording_links"
     );
     assert_eq!(
+        encoded["optout_reaction"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:optout_reaction"
+    );
+    assert_eq!(
         encoded["participants"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:participants"

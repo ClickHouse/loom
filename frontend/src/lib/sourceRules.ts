@@ -45,6 +45,11 @@ export const RULE_CHOICES: Readonly<Record<string, readonly { kind: RuleKind; la
   ],
   notion: [{ kind: "title_contains", label: "Never read documents whose title contains…" }],
   linear: [{ kind: "title_contains", label: "Never read documents whose title contains…" }],
+  slack: [
+    { kind: "title_contains", label: "Never read threads whose first message contains…" },
+    { kind: "participant", label: "Never read threads with a message from…" },
+    { kind: "thread", label: "Never read this thread…" },
+  ],
 };
 
 /** The section's fixed words. */
@@ -57,6 +62,13 @@ export const RULE_WORDS = {
     "The 9 to 12 digit meeting ID from the Zoom invite. From a transcript in the Library, Exclude from its source… offers its series with the ID filled in.",
   titleHelp: "3 to 64 characters, matched without regard to case or punctuation.",
   attendeeHelp: "An email matches one person; a name matches anyone shown with it.",
+  firstMessage: "First message contains",
+  firstMessageHelp: "3 to 64 characters of a thread's first message, matched without regard to case or punctuation.",
+  member: "Person's email, Slack member ID or name",
+  memberHelp:
+    "An email or a member ID (U…) matches one person; a name matches anyone shown with it. Matching by email needs the users:read.email scope.",
+  threadLink: "Thread link",
+  threadHelp: "Copy link on the thread's first message, or on a reply, in Slack.",
   noteHelp: "Why the rule exists. Only namespace admins read it.",
   uncheckable:
     "This source cannot check attendees: its Zoom app lacks the participants read scope. Add the scope in Zoom, then rotate the credential.",
@@ -97,14 +109,15 @@ export function isPreviewStale(e: unknown): boolean {
 }
 
 /** A refused rules call in words, by its code and `detail.reason`; the server's own words
- *  for a value it refused, and the usual sentence for anything else. */
-export function rulesErrorLine(e: unknown): string {
+ *  for a value it refused, and for a Slack source's missing read scope, which names the
+ *  scope; the usual sentence for anything else. */
+export function rulesErrorLine(e: unknown, kind = ""): string {
   if (isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND")) return RULE_WORDS.notSupported;
   if (e instanceof ApiError) {
     const reason = e.detail.reason;
     if (e.code === "AUTH_INSUFFICIENT") return RULE_WORDS.adminOnly;
     if (e.code === "OVERLOADED" && e.detail.retry_after_s === FLEET_WAIT_S) return PRIVACY_WORDS.fleet;
-    if (e.code === "RULE_UNCHECKABLE") return RULE_WORDS.uncheckable;
+    if (e.code === "RULE_UNCHECKABLE") return (kind === "slack" && e.serverMessage) || RULE_WORDS.uncheckable;
     if (e.code === "BAD_CONFIG" && reason === "rule_limit") return RULE_WORDS.limit;
     if (isPreviewStale(e)) return RULE_WORDS.stale;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;

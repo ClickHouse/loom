@@ -1008,3 +1008,219 @@ def test_show_lists_every_exclusion_and_rule_with_its_undo(
     viewer = _run(capsys, "show")[1]
     assert "  3 exclusion rules" in viewer and "rules remove" not in viewer
     assert "Excluded: none" in _run(capsys, "show")[1]
+
+
+# ---- the opt-out reaction ----
+
+BOARD = "board"
+NOTICE = "Loom now reads the public messages of this channel."
+OPTOUT_APPLY = "loom sources optout-reaction --name board --reaction no_entry_sign --confirm board"
+
+
+def _optout(
+    capsys: pytest.CaptureFixture[str], *args: str, name: str = BOARD
+) -> tuple[int, str, str]:
+    code = cli.main(["sources", "optout-reaction", "--name", name, *args])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def _slack(notice: str = NOTICE, **over: Any) -> dict[str, Any]:
+    return {"name": BOARD, "kind": "slack", "notice": notice, **over}
+
+
+def _optout_sent(server: ScriptedServer) -> list[dict[str, Any]]:
+    keep = {"name", "optout_reaction", "confirm"}
+    return [{k: v for k, v in b.items() if k in keep} for b in server.sent(UPDATE)]
+
+
+def _optout_required() -> tuple[int, dict[str, Any]]:
+    return (
+        422,
+        {
+            "detail": {
+                "code": "CONFIRM_REQUIRED",
+                "message": "Setting an opt-out reaction removes … This source holds 1,234 documents.",
+                "documents": 1234,
+            }
+        },
+    )
+
+
+def test_a_confirmed_reaction_reads_the_notice_first_and_prints_a_changed_one(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    changed = NOTICE + " To exclude a thread from Loom, add the :no_entry_sign: reaction."
+    server = wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_slack(), _slack()],
+            knowledge_source_update=[_slack(changed), _slack()],
+        )
+    )
+    code, out, _ = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", BOARD)
+    assert code == 0
+    assert [b.get("details") for b in server.sent(INSPECT)] == [True]
+    assert _optout_sent(server) == [
+        {"name": BOARD, "optout_reaction": "no_entry_sign", "confirm": BOARD}
+    ]
+    assert out.splitlines() == [
+        "Set the opt-out reaction of board.",
+        "The notice changed. Post the new text in each channel:",
+        changed,
+    ]
+    code, out, _ = _optout(capsys, "--reaction", "no_entry_sign")
+    assert code == 0 and out.splitlines() == ["Set the opt-out reaction of board."]
+
+
+def test_clearing_the_reaction_sends_no_confirm(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(
+        ScriptedServer(knowledge_source_inspect=[_slack()], knowledge_source_update=[_slack()])
+    )
+    code, out, _ = _optout(capsys, "--clear")
+    assert code == 0 and _optout_sent(server) == [{"name": BOARD, "optout_reaction": ""}]
+    assert out.startswith("Cleared the opt-out reaction of board. Removals waiting on a legal")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--reaction", "x", "--clear"], [], ["--clear", "--confirm", BOARD]],
+    ids=["both", "neither", "clear-confirm"],
+)
+def test_optout_flags_that_do_not_go_together_exit_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    server = wired(ScriptedServer())
+    try:
+        code = _optout(capsys, *args)[0]
+    except SystemExit as e:
+        code = int(e.code or 0)
+    assert code == 2 and server.sent(UPDATE) == [] and server.sent(INSPECT) == []
+
+
+def test_a_new_reaction_off_a_terminal_prints_the_message_and_the_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_slack(), _slack()],
+            knowledge_source_update=[_optout_required(), _optout_required()],
+        )
+    )
+    code, out, err = _optout(capsys, "--reaction", "no_entry_sign")
+    assert code == 1 and out == ""
+    assert "1,234 documents" in err.splitlines()[0]
+    assert err.splitlines()[-1] == OPTOUT_APPLY
+    assert len(server.sent(UPDATE)) == 1
+    code, _, err = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", "wrong")
+    assert code == 1 and err.splitlines()[-1] == OPTOUT_APPLY and "wrong" not in err
+
+
+def test_a_new_reaction_at_a_terminal_asks_for_the_name(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_slack()],
+            knowledge_source_update=[_optout_required(), _slack()],
+        )
+    )
+    shown = _at_terminal(monkeypatch, " board ")
+    code, out, _ = _optout(capsys, "--reaction", "no_entry_sign")
+    assert code == 0 and shown == ["Type board to confirm: "]
+    assert _optout_sent(server)[-1] == {
+        "name": BOARD,
+        "optout_reaction": "no_entry_sign",
+        "confirm": "board",
+    }
+    assert out.startswith("Set the opt-out reaction of board.")
+
+
+def test_the_apply_command_quotes_a_value_with_a_space(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_slack()], knowledge_source_update=[_optout_required()]
+        )
+    )
+    _, _, err = _optout(capsys, "--reaction", "no entry", "--namespace", "eng")
+    assert err.splitlines()[-1] == (
+        "loom sources optout-reaction --namespace eng --name board --reaction 'no entry' "
+        "--confirm board"
+    )
+
+
+def test_an_older_server_or_a_refusal_changes_nothing(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ignored = _slack(ignored_args=["optout_reaction", "confirm"])
+    wired(ScriptedServer(knowledge_source_inspect=[_slack()], knowledge_source_update=[ignored]))
+    code, out, err = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", BOARD)
+    assert code == 1 and out == ""
+    assert err.strip() == (
+        "The server that answered did not apply optout_reaction: a Loom process runs an older "
+        "build; retry once the rollout is done."
+    )
+    scope = _refused(422, "BAD_CONFIG", reason="scope_missing")
+    scope[1]["detail"]["message"] = "optout_reaction: the token lacks reactions:read"
+    wired(ScriptedServer(knowledge_source_inspect=[_slack()], knowledge_source_update=[scope]))
+    code, _, err = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", BOARD)
+    assert code == 1
+    assert (
+        err.strip() == "loom sources: BAD_CONFIG: optout_reaction: the token lacks reactions:read"
+    )
+
+
+def test_show_prints_the_opt_out_row_and_its_undo_to_an_admin(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rules = [{"rule_id": "r_1", "kind": "title_contains", "value": {"text": "salary"}}]
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[
+                _inspect(kind="slack", optout_reaction="no_entry_sign", rules=rules),
+                _inspect(kind="slack", optout_reaction="no_entry_sign"),
+                _inspect(kind="slack", optout_reaction=""),
+            ]
+        )
+    )
+    out = _run(capsys, "show")[1]
+    block = out[out.index("Excluded (2):") :].splitlines()
+    assert block[3] == "  Threads with the :no_entry_sign: reaction"
+    assert block[4] == (
+        "    undo: loom sources optout-reaction --namespace legal --name board-calls --clear "
+        "--org acme"
+    )
+    viewer = _run(capsys, "show")[1]
+    assert "  Threads with the :no_entry_sign: reaction" in viewer and "--clear" not in viewer
+    assert "Excluded: none" in _run(capsys, "show")[1]
+
+
+def test_json_prints_the_update_answer_on_stdout(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(ScriptedServer(knowledge_source_inspect=[_slack()], knowledge_source_update=[_slack()]))
+    code, out, err = _optout(capsys, "--clear", "--json")
+    assert code == 0 and json.loads(out)["name"] == BOARD
+    assert err.startswith("Cleared the opt-out reaction of board.")
+
+
+def test_an_email_rule_the_token_cannot_check_prints_the_missing_scope(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    message = (
+        "This source cannot check people by email address: its Slack app lacks the "
+        "users:read.email scope. Add the scope, reinstall the app, then rotate the credential."
+    )
+    refused = _refused(422, "RULE_UNCHECKABLE", missing_scope="users:read.email")
+    refused[1]["detail"]["message"] = message
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect(kind="slack")],
+            knowledge_source_set_rules=[refused],
+        )
+    )
+    code, _, err = _run(capsys, "rules", "add", "--email", "ana@acme.com", "--dry-run")
+    assert code == 1 and "users:read.email" in err
