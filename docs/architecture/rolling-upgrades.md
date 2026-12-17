@@ -7482,6 +7482,16 @@ full stop covers it.
      `tests/unit/test_namespace_health.py` and `tests/unit/test_mentor_narrowed_caller.py`
      check N's side; the mixed-version gate does not check this rule.
 
+388. **A session's end is judged from the runs inside the read scope** (no migration, no
+     stored form): on N, for a request narrowed to one user or session, `fact_scope_ended`
+     and the `(session ended)` label of `memory.search`, `memory.list` and `loom_search`
+     with `include_scoped`, the rows `memory.list` lists under `applies: "ended"` and the
+     `scoped_ended` count of a session-start `context.pack` count only the runs inside
+     the request's read scope. A process answers by its own build and remembers a runs
+     read for a minute on its own, so this holds for every such request once every
+     process runs N. `tests/unit/test_scope_ended.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

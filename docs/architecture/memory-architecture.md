@@ -3081,9 +3081,12 @@ person. Tags match as stored, case-sensitively.
 - **Ending.** A session row ends once its lineage has had no run open for
   `memory_session_scope_idle_seconds` (default a day): its runs in `loom.agent_runs`,
   those of the lineage's own id and of each session of the lineage that wrote a row
-  read, exist, none is active, and the last ended that long ago. A run opened again in
-  the lineage reopens them. A row written with no session (`-`) and no `lineage:` tag
-  names no lineage and never ends: the runs with no session are every SDK call's. A
+  read, exist, none is active, and the last ended that long ago. The runs read carries
+  the request's read scope: for a request narrowed to one user only that user's runs
+  count, and under `own_session` only that user's runs in the request's session. A run
+  opened again in the lineage reopens them. A row written with no session (`-`) and no
+  `lineage:` tag names no lineage and never ends: the runs with no session are every SDK
+  call's. A
   branch row ends when a pull request from its branch merged at or after the row was
   written, as the code namespace's `code_pr_history` records it, the head branch matched
   in any case (`memory_links.branch_states`, the read the out-of-date marks use):
@@ -3120,7 +3123,8 @@ person. Tags match as stored, case-sensitively.
   deadline that cuts it leaves the pack whole and answers no count. Runs are read through
   `agent_runs`' `session_id` bloom index, a thousand sessions a statement, each session
   under the id its rows store and lowercased; each read is cached a minute per session
-  or branch, and a read that fails ends nothing, answers no weekly count and notes
+  and read scope, or per branch, and a read that fails ends nothing, answers no weekly
+  count and notes
   `fact_scope_unverified` as partial. `context.pack`, prompt recall, `memory.for_file`,
   the default `loom_search` and `memory.ask` read no run and no pull request for it
   beyond the cached merge of the request's own branch.
