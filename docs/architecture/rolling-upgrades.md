@@ -48,8 +48,9 @@ once Postgres holds them, so a step cut short reads only the keys not yet moved.
 signing keys are copied, their ClickHouse rows are deleted, so no key sealed under a root a
 later reseal retires stays where the reseal no longer reaches. The conversation threads are
 copied once too, by `loom migrate` or that boot, into Postgres heads that ClickHouse's table
-then projects (`server/knowledge/app/threads_boot.py`). ClickHouse-only reads and writes
-those tables in ClickHouse as before.
+then projects (`server/knowledge/app/threads_boot.py`). Service-account tokens and bots are
+copied whole, revoked and disabled ones too, since a revocation still reaches what their
+tokens made. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6538,7 +6539,7 @@ those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names sixteen steps:
+     the start runs them first. N names eighteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6556,7 +6557,9 @@ those tables in ClickHouse as before.
      the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
      compiler-tier batches still to apply (rule 408), `heads_copied:document_catalog` and
      `heads_copied:document_uploaders`, the document catalog's and upload records' copies
-     (rule 417), and `queue_carried:memory_projection_failures`, which copies the active and
+     (rule 417), `table_copied:service_accounts` and `table_copied:machine_identities`,
+     which copy every service-account token and bot into Postgres, revoked and disabled ones
+     too, and `queue_carried:memory_projection_failures`, which copies the active and
      abandoned projection failures (rule 423). A step may be added only by a release whose
      upgrade is a full stop: a process of the build before it would run sagas while the step
      copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
