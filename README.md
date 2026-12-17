@@ -31,12 +31,7 @@
   <a href="https://loom.clickhouse.com/docs">Documentation</a>
 </p>
 
-> **Loom is not a supported ClickHouse product.** It is an open-source project from
-> ClickHouse engineers. There is no immediate plan to offer it as part of ClickHouse Cloud
-> (for example as a paid hosted agent or sandbox service), and ClickHouse support does not
-> cover it, including for ClickHouse Cloud and open-source customers who choose to use it.
-> Loom should be used at your own risk. Questions and bug reports are welcome in
-> [GitHub issues](https://github.com/ClickHouse/loom/issues), on a best-effort basis.
+> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](#support)
 
 <p align="center">
   <img src="./docs/assets/screenshots/memory-linked-code.webp" width="88%" alt="A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit">
@@ -427,16 +422,8 @@ For shared agent context, code intelligence and permissioned retrieval, start wi
 
 ## Support
 
-> **Loom is not a supported ClickHouse product.** It is an open-source project from
-> ClickHouse engineers. There is no immediate plan to offer it as part of ClickHouse Cloud
-> (for example as a paid hosted agent or sandbox service), and ClickHouse support does not
-> cover it, including for ClickHouse Cloud and open-source customers who choose to use it.
-> Loom should be used at your own risk. Questions and bug reports are welcome in
-> [GitHub issues](https://github.com/ClickHouse/loom/issues), on a best-effort basis.
+**Loom is not a supported ClickHouse product.** There is no immediate plan to productize Loom in ClickHouse Cloud offerings (for example, general-purpose hosted agents or sandboxes that users pay for), and ClickHouse does not provide support for Loom, including to open-source customers who choose to use it. Loom should be used at your own risk.
 
-Loom is community-supported through [GitHub issues](https://github.com/ClickHouse/loom/issues),
-on a best-effort basis, and ClickHouse support does not cover it. The
-[Apache-2.0 license](./LICENSE) provides the software as-is, without warranty, and security
-reports follow [Security](./SECURITY.md).
+Loom is licensed under the [Apache License 2.0](./LICENSE) and is provided on an "AS IS" basis, without warranties or conditions of any kind. See Sections 7 (Disclaimer of Warranty) and 8 (Limitation of Liability) of the license. Bug reports and questions may be filed in [GitHub issues](https://github.com/ClickHouse/loom/issues); responses are not guaranteed. Report security issues as described in [SECURITY.md](./SECURITY.md).
 
 Apache-2.0 · [License](./LICENSE) · [Notice](./NOTICE)

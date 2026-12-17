@@ -6,8 +6,7 @@ Python programs and a SQL query against it. Each lab's text, exercises and backg
 are in [the course guide](https://github.com/ClickHouse/loom/blob/main/docs/guides/teaching.md).
 The labs need no model API key. The local laptop route needs no hosted service.
 
-> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
-> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
 
 ## Start Loom
 

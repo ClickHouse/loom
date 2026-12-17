@@ -4,8 +4,7 @@ A minimal client for Loom's memory ops: `memory.set`, `memory.get`, `memory.sear
 `memory.delete`. It is the first step towards a full .NET SDK; the Python and TypeScript SDKs
 cover every op.
 
-> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
-> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
 
 The client holds no knowledge operation. A deployment with mirrored sources on refuses the
 session-content calls (`memory.set` and `memory.search`) of a client that sends no declaration

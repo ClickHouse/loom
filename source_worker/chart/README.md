@@ -6,8 +6,7 @@ the release creates one Deployment, a ClusterIP Service on TCP 8443, a
 NetworkPolicy, a ServiceAccount with no RBAC grants or token mount, and an
 immutable ConfigMap for the proxy. It creates no Ingress or credential objects.
 
-> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
-> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
 
 Use Helm 3.16.2 or later and Kubernetes 1.30 or later. Run the chart in a
 dedicated namespace with the Restricted Pod Security Standard enforced and a

@@ -3,8 +3,7 @@
 For tool discovery, default code-tool use and hook-versus-agent call counts, see
 [Claude does not call Loom tools](../../docs/features/integrations/claude-code.md#claude-does-not-call-loom-tools).
 
-> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
-> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
 
 Shared long-term memory and code intelligence for Claude Code, self-hosted on
 ClickHouse. The MCP tools save and recall decisions, preferences and corrections

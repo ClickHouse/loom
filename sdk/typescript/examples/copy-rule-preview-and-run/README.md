@@ -5,8 +5,7 @@ the revision the preview answered. It creates nothing and deletes nothing: the r
 a person saved in the namespace
 ([copy rules](https://loom.clickhouse.com/docs/features/namespaces-and-sharing/#copy-rules)).
 
-> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
-> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
 
 With `@clickhouse/loom` installed:
 

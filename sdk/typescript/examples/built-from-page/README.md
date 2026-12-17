@@ -9,8 +9,7 @@ address. It then revises one source, prints the page's `derived_from` states, an
 rebuilds the page over the revision it read, naming the new source revision, which
 clears the mark. It deletes every document it wrote before it exits.
 
-> **Loom is not a supported ClickHouse product** ([full notice](https://github.com/ClickHouse/loom/blob/main/README.md#support)).
-> There is no immediate plan to offer it as part of ClickHouse Cloud (for example as a paid hosted agent or sandbox service), ClickHouse support does not cover it, including for ClickHouse Cloud and open-source customers who choose to use it, and Loom should be used at your own risk.
+> **Not a supported ClickHouse product.** Loom should be used at your own risk. [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
 
 With `@clickhouse/loom` installed, against a Loom with a model provider:
 
