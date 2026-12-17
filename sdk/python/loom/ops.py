@@ -41,6 +41,9 @@ class OpSpec:
     # How long, in seconds, a client waits for the op's answer while the caller
     # set no timeout (`Operation.client_timeout_s`); 0 keeps the transport's default.
     client_timeout_s: int = 0
+    # The op's `agent` defaults to every agent's rows ("*"): `Agent.call` sends
+    # "*" there, not its own name, unless the caller names an agent.
+    every_agent: bool = False
 
 
 OpName = Literal[
@@ -2496,6 +2499,7 @@ OPS: dict[str, OpSpec] = {
         120,
         False,
         True,
+        every_agent=True,
     ),
     "conversation.undo_import": OpSpec(
         "conversation.undo_import",
@@ -2628,6 +2632,7 @@ OPS: dict[str, OpSpec] = {
         1500,
         True,
         False,
+        every_agent=True,
     ),
     "decision.pr_block": OpSpec(
         "decision.pr_block",
@@ -2652,6 +2657,7 @@ OPS: dict[str, OpSpec] = {
         800,
         False,
         True,
+        every_agent=True,
     ),
     "decision.record": OpSpec(
         "decision.record",
@@ -4531,6 +4537,7 @@ OPS: dict[str, OpSpec] = {
         8000,
         False,
         True,
+        every_agent=True,
     ),
     "memory.assign_category": OpSpec(
         "memory.assign_category",
@@ -4819,6 +4826,7 @@ OPS: dict[str, OpSpec] = {
         400,
         False,
         True,
+        every_agent=True,
     ),
     "memory.demote": OpSpec(
         "memory.demote",
@@ -4903,6 +4911,7 @@ OPS: dict[str, OpSpec] = {
         80,
         False,
         True,
+        every_agent=True,
     ),
     "memory.extraction_status_mine": OpSpec(
         "memory.extraction_status_mine",
@@ -5131,6 +5140,7 @@ OPS: dict[str, OpSpec] = {
         200,
         True,
         False,
+        every_agent=True,
     ),
     "memory.outcome_run": OpSpec(
         "memory.outcome_run",
@@ -5372,6 +5382,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+        every_agent=True,
     ),
     "memory.search_trace": OpSpec(
         "memory.search_trace",
@@ -5384,6 +5395,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+        every_agent=True,
     ),
     "memory.search_trace_log": OpSpec(
         "memory.search_trace_log",
@@ -6500,6 +6512,7 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         True,
+        every_agent=True,
     ),
     "procedure.locate": OpSpec(
         "procedure.locate",
@@ -6512,6 +6525,7 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+        every_agent=True,
     ),
     "procedure.match": OpSpec(
         "procedure.match",
@@ -6524,6 +6538,7 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+        every_agent=True,
     ),
     "procedure.record_run": OpSpec(
         "procedure.record_run",

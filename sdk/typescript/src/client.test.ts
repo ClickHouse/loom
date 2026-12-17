@@ -184,6 +184,27 @@ describe("Agent / Datapack", () => {
   });
 });
 
+describe("author filter", () => {
+  it("a generic call reads every agent's rows where the op's agent defaults to them", async () => {
+    // memory.search reads `agent` as an author filter: the Agent's own name there would
+    // answer only the rows it wrote, while recall() and the server's default read them all.
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetch = async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(init.body as string));
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    };
+    const bot = new Agent("o", "n", "reader-bot", { baseUrl: "http://x", fetch });
+    await bot.call("memory.search", { query: "q" });
+    await bot.call("memory.search", { query: "q" }, { agentId: "writer-bot" });
+    await bot.call("memory.search", { query: "q", agent: "writer-bot" } as never);
+    await bot.call("memory.set", { memory_key: "k", value: "v" });
+    expect(bodies.map((body) => body.agent)).toEqual(["*", "writer-bot", "writer-bot", "reader-bot"]);
+    expect(OPS.filter((op) => op.everyAgent).map((op) => op.name)).toEqual(
+      expect.arrayContaining(["memory.search", "memory.ask"]),
+    );
+  });
+});
+
 describe("run label", () => {
   const RUN_HEADER = "X-Loom-Run-Id";
   function bot() {

@@ -53,9 +53,14 @@ class OpFacts:
     # `Operation.client_timeout_s`: the attempt timeout the TypeScript and Python SDKs give
     # the op while its caller set none, 0 for their default.
     client_timeout_s: int
+    # The op's `agent` names whose rows it reads or addresses and defaults to every agent's
+    # ("*"): a client's generic call does not send its own agent name there, which would
+    # narrow the op to that agent's rows.
+    every_agent: bool = False
 
     @classmethod
     def of(cls, op: Operation) -> OpFacts:
+        agent = op.input_model.model_fields.get("agent") if op.input_model else None
         return cls(
             name=op.name,
             idempotent=bool(op.idempotent),
@@ -65,6 +70,7 @@ class OpFacts:
             audit=bool(op.audit),
             read_only=op.read_only,
             client_timeout_s=int(op.client_timeout_s),
+            every_agent=agent is not None and not agent.is_required() and agent.default == "*",
         )
 
 

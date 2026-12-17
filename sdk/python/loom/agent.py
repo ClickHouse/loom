@@ -312,6 +312,12 @@ class Agent:
         path = op_path(op)
         from loom.ops import spec as _spec
 
+        s = _spec(op)
+        # An op whose `agent` defaults to every agent's rows (memory.search, memory.ask)
+        # reads them all, as the server's default does: this Agent's own name there would
+        # narrow it to the rows this Agent wrote.
+        if agent_id is None and s is not None and s.every_agent:
+            agent_id = "*"
         payload: dict[str, Any] = {
             **self.identity(
                 user_id=user_id, session_id=session_id, run_id=run_id, agent_id=agent_id
@@ -320,7 +326,6 @@ class Agent:
             **fields,
         }
         stamp_write(path, payload, current_run_id())
-        s = _spec(op)
         key = idempotency_key
         if key is None and s is not None and s.idempotent and not s.read_only:
             import uuid
@@ -348,9 +353,12 @@ class Agent:
         method for yet (the wire adds fields and never renames them).
 
         `body` and `**fields` are merged over the identity, so what you pass
-        wins. Ops the registry marks idempotent, read-only ones aside, get an
-        `Idempotency-Key` unless you supply one. `loom.ops.OPS` names every served op and
-        `loom.ops.<Op>Input` its fields, for completion and type checking.
+        wins. An op whose `agent` defaults to every agent's rows (`memory.search`,
+        `memory.ask`, `loom.ops.OpSpec.every_agent`) is sent `"*"` there, not this Agent's
+        name, unless `agent_id` or the body names one. Ops the registry marks idempotent,
+        read-only ones aside, get an `Idempotency-Key` unless you supply one.
+        `loom.ops.OPS` names every served op and `loom.ops.<Op>Input` its fields, for
+        completion and type checking.
         `call_with_meta` is the same call returning the response metadata.
 
         An op name is two or more parts joined by a dot, each an ASCII letter

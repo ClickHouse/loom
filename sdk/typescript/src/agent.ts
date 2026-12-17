@@ -24,7 +24,7 @@
 import type { AccountClient } from "./account.js";
 import { checkOpName } from "./address.js";
 import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from "./client.js";
-import type { OpName } from "./generated/ops.js";
+import { OP_BY_NAME, type OpName } from "./generated/ops.js";
 import { blockFor, searchRequest } from "./pointers.js";
 import { envVar, scriptName } from "./runtime.js";
 import { Session, type SessionOptions } from "./session.js";
@@ -175,7 +175,9 @@ export class Agent {
   /**
    * Call any op with the identity filled in. Fields the op's input does not
    * declare are dropped by the server's model, so stamping all six is safe
-   * for every op; the ones you pass in `body` win. A `scope.runId` also labels
+   * for every op; the ones you pass in `body` win. An op whose `agent` defaults to
+   * every agent's rows (`memory.search`, `memory.ask`, `OpSpec.everyAgent`) is sent
+   * `"*"` there, not this Agent's name, unless `scope.agentId` or the body names one. A `scope.runId` also labels
    * the call (`X-Loom-Run-Id`), so an op with no `run_id` field is recorded under
    * the run; `opts.runId` labels a call without putting the run in its body,
    * where on a read it would filter to the run's own rows.
@@ -184,7 +186,10 @@ export class Agent {
     // Before the mentor brief can start: a refused name sends nothing.
     checkOpName(name);
     if (name !== "mentor.brief") this.startMentorBrief();
-    const input = { ...this.identity(scope), ...(body as object) } as OpInput<K>;
+    // An op whose `agent` defaults to every agent's rows (memory.search, memory.ask) reads
+    // them all, as the server's default does: this Agent's own name would narrow it.
+    const ids = OP_BY_NAME[name]?.everyAgent && scope.agentId === undefined ? { ...scope, agentId: "*" } : scope;
+    const input = { ...this.identity(ids), ...(body as object) } as OpInput<K>;
     const runId = opts?.runId ?? scope.runId;
     return this.client.call(name, input, runId === undefined ? opts : { ...opts, runId });
   }
