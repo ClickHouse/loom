@@ -411,8 +411,9 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   pool to a server's 16 and needs a machine with 4 GiB as well.
 - **Newer servers.** Features past the floor are probed where they are used: the
   `Quantized` codec, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation where
-  it is off). Before 26.8 a vector read can leave wrong entries in the query condition
-  cache, so every Loom session on an older server turns the cache off when it connects.
+  it is off). Before 26.12 the query condition cache can return too few rows (after a
+  vector read before 26.8, after a `JOIN` or a filter above `LIMIT BY` before 26.12), so
+  every Loom connection on an older server turns the cache off when it connects.
 - **Run id claims.** A claim key lives only while a `run.begin` runs; one
   left by a begin that failed or died before writing its row stays until the same user
   and session re-begin and complete that id, or an erasure of its namespace or user.

@@ -198,8 +198,8 @@ a claim holds only what a pod derives again from the remotes and ClickHouse
 
 Migration 173 adds a minmax index on `memory_embeddings.embedding_dim` and builds it for
 the parts the table already has, so the `embedding_worker`'s stub read skips every granule
-whose rows all carry a vector. Below ClickHouse 26.8, where Loom turns the query condition
-cache off, the read otherwise takes the column of the whole table on every pass. From 26.8
+whose rows all carry a vector. Below ClickHouse 26.12, where Loom turns the query condition
+cache off, the read otherwise takes the column of the whole table on every pass. From 26.12
 the cache skips those granules on a repeated pass over unchanged parts, and the index
 covers what the cache does not: the first pass after a restart, every part written or
 merged since the last pass, and entries the cache has evicted.
