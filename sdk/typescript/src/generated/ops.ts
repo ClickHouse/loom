@@ -9666,6 +9666,8 @@ export interface KnowledgeSourceInspectOutput {
   retention_unreadable?: boolean;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
+  /** slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's  */
+  optout_reaction?: string;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -9737,6 +9739,8 @@ export interface KnowledgeSourceEntry {
   retention_unreadable?: boolean;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
+  /** slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's  */
+  optout_reaction?: string;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -10131,9 +10135,11 @@ export interface KnowledgeSourceUpdateInput {
   members_notified?: boolean | null;
   /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
   read_again?: string[];
+  /** slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that */
+  optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. Turning it on needs confi */
   recording_links?: boolean | null;
-  /** The source's name, to confirm a change that exposes or lets content back in (turning recording links on). */
+  /** The source's name, to confirm a change that exposes or lets content back in (turning recording links on), or to set a Slack source's `optout_reaction`. */
   confirm?: string;
 }
 
@@ -10155,6 +10161,8 @@ export interface KnowledgeSourceUpdateOutput {
   copies_delete_at?: string;
   channels?: KnowledgeSourceChannel[];
   notice?: string;
+  /** Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. */
+  optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other ki */
   recording_links?: boolean;
 }
@@ -21643,7 +21651,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": ""} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": "", "optout_reaction": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },

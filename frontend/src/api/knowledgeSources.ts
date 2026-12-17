@@ -56,7 +56,11 @@ export interface KnowledgeSourceUpdateChanges {
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
   recording_links?: boolean;
-  /** The source's name, confirming a change that exposes content. */
+  /** A slack source: the emoji name whose reaction on a thread's first message keeps the
+   *  thread out; "" clears it. A new name needs `confirm`; without it the server answers
+   *  CONFIRM_REQUIRED with the source's `documents`. */
+  optout_reaction?: string;
+  /** The source's name, confirming a change that exposes or removes content. */
   confirm?: string;
 }
 

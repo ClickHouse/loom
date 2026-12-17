@@ -25,7 +25,7 @@ from server.knowledge.app import document_state, source_sync, source_sync_slack
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
-from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
+from server.knowledge.domain.legal_holds import HeldSet, held_set_of
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
@@ -76,9 +76,10 @@ class _Docs:
         self.versions: dict[str, dict[int, str]] = {}
         self.items: list[tuple[dict[str, Any], DiscussionItem, dict[str, Any]]] = []
         self.removals: list[tuple[str, list[str]]] = []
+        # The rule id each privacy_remove call named ('' for another cause).
+        self.removal_rules: list[str] = []
         self.retired: list[str] = []
         self.purges: list[dict[str, Any]] = []
-        self.held: HeldSet | Exception = held_set_of([])
         # The addresses whose removal a hold deferred, as `deferred_uris` reads them.
         self.deferred: set[str] = set()
         self.deferred_reads = 0
@@ -159,6 +160,7 @@ class _Docs:
     async def privacy_remove(self, org: str, ns: str, uris: Any, **kw: Any) -> RemoveResult:
         held = kw["held"]
         self.removals.append((kw["cause"], list(uris)))
+        self.removal_rules.append(kw.get("rule_id", ""))
         out = RemoveResult()
         for uri in uris:
             if held.covers(kw["source"].name, uri):
@@ -216,11 +218,6 @@ class _Docs:
         left = [u for u in uris if u not in done]
         return PurgeResult(done=done, left=left, statements=1, unremoved=unremoved)
 
-    async def held_set(self, org: str, ns: str) -> HeldSet:
-        if isinstance(self.held, Exception):
-            raise self.held
-        return self.held
-
     def written(self) -> list[str]:
         return [item.meta.address for _, item, _ in self.items]
 
@@ -256,7 +253,6 @@ def docs(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Docs:
     monkeypatch.setattr(m.document_removals, "deferred_uris", d.deferred_uris)
     monkeypatch.setattr(m.documents, "copies_owed", d.copies_owed)
     monkeypatch.setattr(m.document_purge, "purge_documents", d.purge)
-    monkeypatch.setattr(m.legal_holds, "held_set", d.held_set)
     monkeypatch.setattr(source_sync, "retire", d.retire)
 
     async def _current(src: KnowledgeSource) -> KnowledgeSource:
@@ -510,25 +506,21 @@ def test_a_private_channel_s_documents_are_removed_then_its_removal_settles(
     assert "conversations.history" not in world.slack.methods()
 
 
-def test_holds_the_turn_itself_cannot_read_remove_nothing_while_it_still_writes(
+def test_a_turn_with_no_gate_bound_fails_before_any_request(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The turn's own read, after the gate read them: holds the gate cannot read block the
-    # turn before it starts (test_knowledge_source_sync.py).
+    """Fails when the turn reads Slack ungoverned: `_sync_turn` binds a gate for every
+    served source, and the turn never reads holds of its own."""
     src = _added(world)
-    gone = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
-    _turn(world, src, monkeypatch)
-    world.slack.messages[DESIGN] = [_msg(DAY + timedelta(hours=3), "new")]
-    del world.slack.threads[(DESIGN, gone)]
-    docs.held = HoldsUnreadable("holds unread")
-    world.advance(900)
-    result = _turn(world, src, monkeypatch)
-    assert result.status == "ok" and docs.removals == [] and docs.retired == []
-    assert docs.written()[-1] == _day_uri(DESIGN, DAY)
-    docs.held = held_set_of([])
-    world.advance(900)
-    _turn(world, src, monkeypatch)
-    assert docs.removals == [("store_deleted", [_thread_uri(DESIGN, gone)])]
+    _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
+    start = time.monotonic()
+    run = source_sync.Pass(budget=PassBudget(start, start + 450.0), left=40)
+    result = asyncio.run(source_sync_slack.turn(src, {}, run))
+    assert (result.status, result.error) == ("failed", "gate_missing")
+    assert world.slack.requests == [] and docs.items == []
+    text = inspect.getsource(source_sync_slack)
+    assert 'fail("blocked"' not in text and "legal_holds." not in text
 
 
 def test_a_channel_dropped_from_the_source_has_its_documents_retired(
@@ -1175,7 +1167,7 @@ def test_a_stopped_channel_hands_only_what_no_hold_keeps_and_settles_the_turn_af
     src = _added(world)
     world.slack.channel(DESIGN, "design", private=True)
     uris = _stored_threads(docs, 1500)
-    docs.held = HeldSet({}, {u: (1,) for u in uris[:1200]})
+    world.held = HeldSet({}, {u: (1,) for u in uris[:1200]})
     docs.deferred = set(uris[:1200])  # deferred by earlier turns
     first = _turn(world, src, monkeypatch)
     assert docs.removals == [("channel_change", uris[1200:])] and docs.deferred_reads == 1
@@ -1191,7 +1183,7 @@ def test_a_stopped_channel_hands_its_unheld_documents_first_and_each_held_one_on
     src = _added(world)
     world.slack.channel(DESIGN, "design", private=True)
     uris = _stored_threads(docs, 4)
-    docs.held = HeldSet({}, {u: (1,) for u in uris[:2]})
+    world.held = HeldSet({}, {u: (1,) for u in uris[:2]})
     _turn(world, src, monkeypatch)
     assert docs.removals == [("channel_change", uris[2:] + uris[:2])]
     world.advance(900)
@@ -1267,7 +1259,7 @@ def test_a_moved_day_stays_live_while_its_retirement_is_unsure_or_held(
     elif unread == "no_map":
         docs.maps.clear()  # written before turn maps were stored
     elif unread == "held":
-        docs.held = HeldSet({}, {day: (1,)})
+        world.held = HeldSet({}, {day: (1,)})
     else:
         detail = _detail(world)
         queued = slack_domain.iso_second(world.now[0])
@@ -1277,7 +1269,7 @@ def test_a_moved_day_stays_live_while_its_retirement_is_unsure_or_held(
     _turn(world, src, monkeypatch)
     assert docs.retired == [] and docs.removals == [] and day in docs.rows
     if unread == "held":
-        docs.held = held_set_of([])  # the hold released
+        world.held = held_set_of([])  # the hold released
         world.advance(900)
         released = _turn(world, src, monkeypatch)
         assert docs.retired == [day] and list(released.kind_state["slack_purge_whole"]) == [day]

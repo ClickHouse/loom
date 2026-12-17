@@ -400,3 +400,24 @@ def test_an_update_with_the_attestation_is_refused_on_mcp_and_the_rest_reach_it(
     )
     code = res["structuredContent"]["code"]
     assert (code, len(reached)) == (("OP_NOT_ON_MCP", 0) if refused else ("RESOURCE_NOT_FOUND", 1))
+
+
+@pytest.mark.parametrize("loom_op", [False, True])
+@pytest.mark.parametrize(
+    ("reaction", "refused"), [("no_entry_sign", True), (":x:", True), ("", False), (":", False)]
+)
+def test_setting_an_opt_out_reaction_is_refused_on_mcp_and_clearing_it_reaches_it(
+    monkeypatch: pytest.MonkeyPatch, loom_op: bool, reaction: str, refused: bool
+) -> None:
+    res, reached = _source_call(
+        monkeypatch,
+        "knowledge.source.update",
+        {"name": "eng", "optout_reaction": reaction},
+        loom_op=loom_op,
+    )
+    body = res["structuredContent"]
+    if not refused:
+        assert (body["code"], len(reached)) == ("RESOURCE_NOT_FOUND", 1)
+        return
+    assert (body["code"], body["fields"], reached) == ("OP_NOT_ON_MCP", ["optout_reaction"], [])
+    assert "loom sources optout-reaction" in body["instead"]

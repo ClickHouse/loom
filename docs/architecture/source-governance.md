@@ -45,9 +45,10 @@ unfinished sweep goes on, and what each rule deleted. The prefix is not
 A source's retention reaches its items by scope. On `recording` every item is a meeting
 transcript; on `gdrive` the default scope is `discussions` (Meet transcripts) and `all`
 reaches every document; `notion` and `linear` hold no transcripts and take `all`, sent
-explicitly. Slack sources take no retention in this build. Each item's time is its own:
-a meeting's start, a page's or file's last change. A document with no item time is
-never deleted by retention and is counted as `retention_unknown_time`.
+explicitly; on `slack` every item is a discussion. Each item's time is its own: a
+meeting's start, a page's or file's last change, a thread's or a channel-day's last
+message. A document with no item time is never deleted by retention and is counted as
+`retention_unknown_time`.
 
 The retention that deletes a source's documents first is answered as
 `effective_retention`: the source's own (counted from item time), or its namespace's or
@@ -82,23 +83,26 @@ read serves none. The source's sync turn then makes storage follow
 (namespace admin; not on MCP). Each source kind takes these kinds, once its turn feeds
 every listed item to the gate:
 
-| Kind             | Value                                                                | Match key                         | Sources                           |
-| ---------------- | -------------------------------------------------------------------- | --------------------------------- | --------------------------------- |
-| `title_contains` | `text`, 3 to 64 characters                                           | `t:` and the normalized text      | recording, gdrive, notion, linear |
-| `participant`    | one of `email`, `slack_user_id`, `speaker_name`                      | the turn map's speaker key        | recording, gdrive                 |
-| `meeting`        | `meeting_id`, 9 to 12 digits                                         | `m:<id>`                          | recording                         |
-| `occurrence`     | `meeting_id`, `date` and `timezone`                                  | `o:<id>:<from>:<to>`, the UTC day | recording                         |
-| `thread`         | `permalink`, or `channel_id` and `thread_ts`                         | `c:<channel>:<ts>`                | none yet                          |
-| `document`       | `address`: a stored address, or a Drive or Slack link resolved to it | `a:<address>`                     | recording, gdrive, notion, linear |
+| Kind             | Value                                                                | Match key                         | Sources                                  |
+| ---------------- | -------------------------------------------------------------------- | --------------------------------- | ---------------------------------------- |
+| `title_contains` | `text`, 3 to 64 characters                                           | `t:` and the normalized text      | recording, gdrive, notion, linear, slack |
+| `participant`    | one of `email`, `slack_user_id`, `speaker_name`                      | the turn map's speaker key        | recording, gdrive, slack                 |
+| `meeting`        | `meeting_id`, 9 to 12 digits                                         | `m:<id>`                          | recording                                |
+| `occurrence`     | `meeting_id`, `date` and `timezone`                                  | `o:<id>:<from>:<to>`, the UTC day | recording                                |
+| `thread`         | `permalink`, or `channel_id` and `thread_ts`                         | `c:<channel>:<ts>`                | slack                                    |
+| `document`       | `address`: a stored address, or a Drive or Slack link resolved to it | `a:<address>`                     | recording, gdrive, notion, linear, slack |
 
 A participant key is the turn map's own `speaker_keys` value, built by the same
 normalizer, so a rule and a stored transcript agree on who attended. A recording's title
 rule reads the meeting topic only: the listing's title is Loom's `Meeting <id> <time>`,
 which a short text would match by its id or time, so an instance without a topic is
 decided after `describe`, and a stored transcript without one is counted `no_topic` and
-never matched. Drive attendees are read for the check and never stored. Slack takes no
-rule in this build (`kind_not_ready`). A source holds at most 100 active rules, a call
-adds or removes at most 20, and a note holds at most 200 characters.
+never matched. Drive attendees are read for the check and never stored. A Slack title
+rule reads the first 200 characters of a thread's first message, and a Slack participant
+rule by email or name needs the token scope that reads it (`users:read.email`,
+`users:read`), checked when the rule is saved (`RULE_UNCHECKABLE`). A source holds at
+most 100 active rules, a call adds or removes at most 20, and a note holds at most 200
+characters.
 
 A dry run answers one preview per added rule (stored matches, up to 20 samples, items the
 rule cannot be decided on and why, and the `name_only` and `over_half` warnings) and, when
@@ -199,11 +203,10 @@ cancelled by the next pass's settle step.
 A sync turn of a served source, Slack's included, opens a gate before it lists: it reads
 the controls and the acting change rows, the namespace's held set, and the source's
 exclusion rules with their version. When any of them cannot be read the turn lists
-nothing and the source shows `blocked` (below). A Slack source takes no retention and no
-rule in this build, so its gate keeps no item out; it still blocks the turn on unreadable
-holds or rules, and on a controls row this build cannot read, such as a retention a later
-build set. With the gate open, each listed item is checked right after its address and
-before any fetch:
+nothing and the source shows `blocked` (below). A Slack turn checks each thread on its
+listing and each channel-day's messages one by one ([a Slack
+source](document-sources.md#governance-on-a-slack-turn)). With the gate open, each listed
+item is checked right after its address and before any fetch:
 
 - An item past the source's retention is kept out: never fetched, never written, none of
   the pass bound. The turn records its id in the sync state's `kept_out` by reason, at

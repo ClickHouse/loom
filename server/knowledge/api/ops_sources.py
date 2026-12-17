@@ -78,7 +78,11 @@ def _add_person_fields(input: KnowledgeSourceAddInput) -> tuple[str, ...]:
 
 
 def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
-    return ("members_notified",) if input.members_notified else ()
+    named = ["members_notified"] if input.members_notified else []
+    # A new reaction removes stored threads; clearing one ('' or ':') removes nothing.
+    if input.optout_reaction and input.optout_reaction.strip(" :"):
+        named.append("optout_reaction")
+    return tuple(named)
 
 
 knowledge_source_list = Operation(
