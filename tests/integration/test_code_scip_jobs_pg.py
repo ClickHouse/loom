@@ -39,6 +39,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.erasure.store import org_scope, steps_pg
+from server.observability import pg_pipeline
 from server.settings import settings
 from server.workers import pass_context, registry
 from tests.integration._pg_database import own_database
@@ -788,6 +789,38 @@ async def test_the_retention_sweep_deletes_old_jobs_bounded_by_rows(ch: _ClickHo
     assert n == 2 and await _job(small) is None  # the job and its one hash row
     assert await _job(leased) is not None and await _job(young) is not None
     assert await pg_scip_jobs.due_age(None) > 0
+
+
+async def test_the_retention_workers_row_runs_the_sweep_under_its_own_gauge_label(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg_pipeline, "_sweep_backlogs", {})
+    old, young = _batch(), _batch()
+    for batch in (old, young):
+        await _upload(batch, 0)
+        await _upload(batch, 1)
+    await pg.execute(
+        "UPDATE loom.jobs SET created_at = now() - interval '31 days', "
+        "fenced_until = now() - interval '1 hour' WHERE id = $1",
+        job_id(KIND, old, NS),
+    )
+    name = "code_pg_retention_sweep"
+    assert name in registry.enabled_worker_names()
+    ctx = pass_context.begin(name)
+    try:
+        run = await registry.worker_spec(name).pass_callable()
+    finally:
+        pass_context.clear()
+    assert run.deleted == {"expired_scip_rows": 3}  # the job and its two hash rows
+    assert await _job(old) is None and await _hashes(old) == {}
+    assert await _job(young) is not None and len(await _hashes(young)) == 2
+    assert list(json.loads(ctx.cursor)) == ["expired_scip_rows"]
+    # Read before the delete, under a label of its own: the memory worker's `jobs`
+    # sweeps would overwrite a plain `jobs` reading.
+    assert list(pg_pipeline._sweep_backlogs) == ["jobs:code_scip"]
+    assert pg_pipeline._sweep_backlogs["jobs:code_scip"][0] > 0
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    assert name not in registry.enabled_worker_names()
 
 
 async def test_an_orgs_deletion_deletes_hash_rows_in_batches_before_its_jobs(
