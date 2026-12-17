@@ -806,6 +806,29 @@ describe("ReviewQueue", () => {
     ).toBeInTheDocument();
   });
 
+  // Fails when a tab where items wait does not say how many, a count of 0 or one not known
+  // shows a number, or Proposals shows the badge's count of every proposal: for a writer, and
+  // in the caller's own namespace, its tab opens on fewer.
+  it("shows the counts the sidebar's badge read on their tabs", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    seed("ns-a", "admin");
+    act(() => {
+      useStore.setState({
+        adminBadges: { conflicts: 1234, proposals: 3, skillDrafts: 0, documentDrafts: 2, overCap: false, newAgents: 0 },
+      });
+    });
+    onTestFinished(() => useStore.setState({ adminBadges: null }));
+    render(<ReviewQueue />);
+    const text = (name: RegExp) => screen.getByRole("tab", { name }).textContent;
+    await waitFor(() => expect(text(/Conflicts/)).toBe("Conflicts1,234"), WAIT);
+    expect(text(/Proposals/)).toBe("Proposals");
+    expect(text(/Skills/)).toBe("Skills");
+    expect(text(/Document drafts/)).toBe("Document drafts2");
+    act(() => useStore.setState({ adminBadges: null }));
+    await waitFor(() => expect(text(/Conflicts/)).toBe("Conflicts"), WAIT);
+    expect(text(/Document drafts/)).toBe("Document drafts");
+  });
+
   // Fails when the count stays as it was before a review on the tab, or its new count moves
   // the page off the tab.
   it("counts the tab again after a review on it, and stays there", async () => {
