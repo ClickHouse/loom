@@ -445,8 +445,6 @@ async def _reconcile(
     ):
         return 1
     failed = await _erasures(store, point, erasures, still_open, steps)
-    # After every erasure ran again: the rebuild would copy a head a failed one left.
-    projection_failed = 0 if failed else await _thread_projection(ch, live=live, steps=steps)
     failed += await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
@@ -485,7 +483,8 @@ async def _reconcile(
             file=sys.stderr,
         )
         return 1
-    return projection_failed
+    # Once every erasure ran again: the rebuild would copy a head a failed one left.
+    return await _thread_projection(ch, live=live, steps=steps)
 
 
 async def _erasures(

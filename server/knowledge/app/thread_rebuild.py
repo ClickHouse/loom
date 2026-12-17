@@ -4,11 +4,11 @@ erasures ran again): the projected heads copied into a twin table in key order, 
 exchanged in and the old table dropped. A row of a head the restore lost or rewound goes,
 and so does each removal version of an expired head.
 
-Until the boot's copy of ClickHouse's thread rows has ended (`threads_boot`), ClickHouse's
-table is the only copy of the threads it has not read, so a rebuild from the heads would
-lose them: the step then leaves the table as it is and starts the copy again from its
-first key, and the next boot copies every live row, a newer version replacing a head the
-restore rewound. It runs only with every process stopped, so no erasure and no
+Until the copy of ClickHouse's thread rows has ended (`threads_boot`), ClickHouse's table
+is the only copy of the threads it has not read, so a rebuild from the heads would lose
+them: the step then leaves the table as it is and starts the copy again from its first
+key, and `loom migrate` or the next boot copies every live row, a newer version replacing
+a head the restore rewound. It runs only with every process stopped, so no erasure and no
 publication runs while the twin fills.
 """
 
@@ -40,7 +40,7 @@ async def rebuild(ch: Any, *, table: str = PROJECTION) -> Rebuilt:
         return Rebuilt(
             None,
             f"{table}: left as it is, and its copy into the heads started again, since that "
-            "copy had not ended; the next boot copies its live rows",
+            "copy had not ended; `loom migrate` or the next boot copies its live rows",
         )
     rows = await thread_turns.replace_table(table, _pages(), ch=ch)
     return Rebuilt(rows, f"{table}: rebuilt from {rows} projected thread heads")

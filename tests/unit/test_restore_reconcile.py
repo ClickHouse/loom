@@ -27,7 +27,7 @@ from server.erasure.app.saga_steps import (
     USER_STEPS,
 )
 from server.erasure.store.ledger import trusted_row as _trusted_row
-from server.knowledge.app import latch_boot, source_states_boot
+from server.knowledge.app import latch_boot, source_states_boot, thread_rebuild
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
@@ -1022,6 +1022,8 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(leases, "forget_rows_after_restore", taking(0, None))
     monkeypatch.setattr(latch_boot, "reassert_after_restore", taking(0, False))
     monkeypatch.setattr(code_link_cursors, "rewind_after_restore", taking(0, 0))
+    rebuilt = thread_rebuild.Rebuilt(4, "loom.conversation_threads: rebuilt from 4 heads")
+    monkeypatch.setattr(thread_rebuild, "rebuild", taking(2, rebuilt))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -1301,6 +1303,23 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
         "open_erasures",
         "index_reset",
     ]
+
+
+def test_the_thread_projection_is_rebuilt_last_once_everything_else_completed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A rebuild after a failed erasure would copy a head it left back into the projection,
+    so a run with any failure leaves the rebuild to the run again."""
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    assert _reconcile_json(monkeypatch, apply=True) == 0
+    steps = json.loads(capsys.readouterr().out)["steps"]
+    assert [s["step"] for s in steps][-2:] == ["redactions", "thread_projection"]
+    assert steps[-1]["rows"] == 4
+
+    monkeypatch.setattr(replay, "replay", AsyncMock(return_value="failed"))
+    assert _reconcile_json(monkeypatch, apply=True) == 1
+    steps = json.loads(capsys.readouterr().out)["steps"]
+    assert "thread_projection" not in [s["step"] for s in steps]
 
 
 def test_a_failed_entry_prints_its_type_and_code_never_its_message(

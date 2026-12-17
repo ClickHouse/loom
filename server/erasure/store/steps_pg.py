@@ -51,8 +51,8 @@ the same refusal locks a memory page takes. No publisher sends a block to ClickH
 it waits for nothing.
 
 `pg_threads.delete` removes the scope's conversation thread heads, and refuses while the
-boot's copy of ClickHouse's thread rows into the heads has not ended (`ThreadsCopyOpen`):
-a copy page between it and the ClickHouse step would bring an erased thread back.
+copy of ClickHouse's thread rows into the heads has not ended (`ThreadsCopyOpen`): a copy
+page between it and the ClickHouse step would bring an erased thread back.
 """
 
 from __future__ import annotations
@@ -1514,8 +1514,8 @@ def threads_copy_unchecked() -> Iterator[None]:
 
 
 async def _require_threads_copied(conn: Any) -> None:
-    """Refuse, in `conn`'s transaction, while the boot's copy of ClickHouse's thread rows
-    has not ended (no row is a copy not ended): a copy page between this step and the
+    """Refuse, in `conn`'s transaction, while the copy of ClickHouse's thread rows has
+    not ended (no row is a copy not ended): a copy page between this step and the
     ClickHouse step would read the scope's rows back into heads. The copy's end commits in
     its last page's transaction, so a plain read sees it only once committed."""
     if not _copy_checked.get():

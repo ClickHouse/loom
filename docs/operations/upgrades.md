@@ -889,34 +889,23 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 
 5. Take a backup of ClickHouse, of Postgres under the Postgres authority, and of a router's
    directory database (`LOOM_ROUTER_PG_DSN`)
-   ([backup and recovery](./backup-and-recovery.md)). A rollback restores them. Under the
-   Postgres authority, count the conversation thread rows the first boot copies into
-   Postgres:
-
-   ```sql
-   SELECT count() FROM loom.conversation_threads
-   ```
-
-   Above 1,000,000 that boot refuses, naming the command: run the new build's
-   `loom knowledge copy-threads` with the deployment's settings first. Cut short, it goes
-   on from where it stopped when run again. It prints its count after every page, so its
-   first minutes, against the count above, give the hours to plan into the stop. Each
-   page reads only its own key range of ClickHouse's table: with both stores on one host
-   it copied 1,000,000 rows in 34 seconds and read 10,000,000 rows from ClickHouse at
-   about 42,000 rows a second; stores across a network copy slower.
-
+   ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue among them; a boot would do both under the startup probe's budget. No
-   sync state is read before that copy ends (rules 322 and 370 of [rolling
-   upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that size the
-   sync states and the learnings queue). The working-memory blocks' copy takes about five
-   minutes for a million live blocks; count them on ClickHouse with
-   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. A boot runs
-   a step still open, as after a `--target` migrate, before it is ready, and resumes one
-   stopped by its startup probe or a timeout from the last page it recorded ([how a table
+   learnings queue and the conversation threads among them; a boot would do both under the
+   startup probe's budget, and refuses to copy more than 1,000,000 conversation thread rows,
+   naming `loom migrate`. No sync state is read before their copy ends (rules 322 and 370 of
+   [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
+   size the sync states and the learnings queue). The working-memory blocks' copy takes
+   about five minutes for a million live blocks; count them on ClickHouse with
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The thread
+   copy prints a line per million rows, `SELECT count() FROM loom.conversation_threads`
+   gives their number, and with both stores on one host it copied 1,000,000 rows in 34
+   seconds; stores across a network copy slower, and its first lines give the rate. A boot
+   runs a step still open, as after a `--target` migrate, before it is ready, and resumes
+   one stopped by its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
    If a step fails, `loom migrate`'s error names it. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,

@@ -577,7 +577,7 @@ async def test_clickhouse_only_copies_nothing_and_opens_no_pool(no_postgres: Non
     assert await threads_boot.copy_at_boot(RecordingCH()) == threads_boot.Copied()
 
 
-async def test_a_table_past_the_boot_budget_refuses_the_boot_naming_the_command(
+async def test_a_table_past_the_boot_budget_refuses_the_boot_naming_migrate(
     postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def not_ended() -> bool:
@@ -590,17 +590,8 @@ async def test_a_table_past_the_boot_budget_refuses_the_boot_naming_the_command(
     monkeypatch.setattr(threads_boot, "walk", walked)
     many = threads_boot.THREADS_BOOT_COPY_MAX_ROWS + 1
     ch = RecordingCH().on("SELECT count() AS n", [{"n": many}])
-    with pytest.raises(threads_boot.ThreadsCopyTooLarge, match="loom knowledge copy-threads"):
+    with pytest.raises(threads_boot.ThreadsCopyTooLarge, match="`loom migrate`"):
         await threads_boot.copy_at_boot(ch)
-
-
-def test_the_copy_command_refuses_under_clickhouse_only(
-    no_postgres: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from server.cli.knowledge import _cmd_copy_threads
-
-    assert _cmd_copy_threads(None) == 2  # type: ignore[arg-type]
-    assert "ClickHouse-only" in capsys.readouterr().err
 
 
 def test_a_copied_row_with_content_is_projected() -> None:

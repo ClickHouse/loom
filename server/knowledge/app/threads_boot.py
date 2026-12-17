@@ -1,22 +1,24 @@
 """The copy of ClickHouse's conversation thread rows into their Postgres heads, run once
-before a process serves under the Postgres authority, or by `loom knowledge copy-threads`.
+by `loom migrate` before any process starts under the Postgres authority, or by the first
+boot before it serves.
 
 Under the Postgres authority a thread's title, metadata and run live in its head
 (server/knowledge/store/pg_threads.py), and ClickHouse's `loom.conversation_threads` is
 the heads' projection. A deployment that wrote that table before (an upgrade from 1.4.2,
-or a move from the ClickHouse authority) holds its threads there. The first boot copies
-its live rows: a walk in (org, namespace, thread_id) order, a page at a time, each page
-one transaction that locks the walk row in `loom.threads_backfill`, reads its ClickHouse
-page past the key the row holds, inserts the heads and saves its last key, or the end
-once a page comes back short. The lock queues the pages of processes booting together,
-so each takes the next page; a boot cut short goes on from the saved key. An erasure step
+or a move from the ClickHouse authority) holds its threads there. The copy reads its
+live rows: a walk in (org, namespace, thread_id) order, a page at a time, each page one
+transaction that locks the walk row in `loom.threads_backfill`, reads its ClickHouse page
+past the key the row holds, inserts the heads and saves its last key, or the end once a
+page comes back short. The lock queues the pages of processes booting together, so each
+takes the next page; a copy cut short goes on from the saved key. An erasure step
 on the heads refuses while the copy has not ended (`pg_threads.delete`), so no page reads
-rows back between an erasure's Postgres and ClickHouse steps. The release that brings the
-heads is a full stop, so neither store has another writer during the copy.
+rows back between an erasure's Postgres and ClickHouse steps, and the CLI refuses an
+erasure saga until then (`check_mode_steps`). The release that brings the heads is a full
+stop, so neither store has another writer during the copy.
 
-A boot copies only a table that fits its share of the startup budget
-(`THREADS_BOOT_COPY_MAX_ROWS`); a longer history is copied by the command with every
-process stopped (docs/operations/upgrades.md).
+`loom migrate` walks to the end with no row bound. A boot copies only a table that fits its
+share of the startup budget (`THREADS_BOOT_COPY_MAX_ROWS`), and refuses a longer history,
+naming `loom migrate`.
 """
 
 from __future__ import annotations
@@ -35,12 +37,13 @@ log = logging.getLogger("loom.knowledge.threads_boot")
 # The rows one walker copies in this copy's 240 s share of the 900 s startup budget,
 # which the migrations, the suites copy and the other boot copies share, at a rate
 # assumed low for hosted stores (about 4,200 rows a second). A count above it refuses
-# the boot and names the command.
+# the boot and names `loom migrate`.
 # not a setting: it sizes the copy to the startup probe's budget, which no setting moves
 THREADS_BOOT_COPY_MAX_ROWS = 1_000_000
 # not a setting: a page's rows, one ClickHouse read by key range and one insert
 PAGE_ROWS = 5000
-COMMAND = "loom knowledge copy-threads"
+# The name `check_mode_steps` gives the copy while it has not ended.
+STEP = "threads_copied"
 
 
 class ThreadsCopyTooLarge(RuntimeError):
@@ -67,8 +70,8 @@ async def copy_at_boot(ch: Any) -> Copied:
         if rows > THREADS_BOOT_COPY_MAX_ROWS:
             raise ThreadsCopyTooLarge(
                 f"loom.conversation_threads holds {rows} rows, more than a boot copies into "
-                f"Postgres ({THREADS_BOOT_COPY_MAX_ROWS}): stop every process, run "
-                f"`{COMMAND}` with this build, then start the servers"
+                f"Postgres ({THREADS_BOOT_COPY_MAX_ROWS}): stop every process, run this "
+                "build's `loom migrate`, which copies them all, then start the servers"
             )
         copied = await walk(ch)
     if copied.rows or copied.skipped:
@@ -85,8 +88,8 @@ async def walk(ch: Any, *, say: Callable[[Copied], None] | None = None) -> Copie
     """The walk from its saved key to the end; returns at once when it has ended, and
     once another process ended it. `say` hears the totals after each page."""
     copied = Copied()
-    # The boot's own session: no statement timeout, so a page queued behind another
-    # process's waits for it and never fails the boot.
+    # The copy's own session: no statement timeout, so a page queued behind another
+    # process's waits for it and never fails the copy.
     async with pg.migration_session() as conn:
         while True:
             async with conn.transaction():
