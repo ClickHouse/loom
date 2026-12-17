@@ -519,6 +519,12 @@ def _memory_extraction_queue(ch: Any, unfinished: Unfinished) -> Step:
     return extraction_boot.mode_step(ch, unfinished)
 
 
+def _copy_signing_keys(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import keyring
+
+    return keyring.copy_step(ch)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -541,6 +547,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "table_copied:oauth_signin_state": _copy_signin_state,
     # The deferred extraction requests, then the ClickHouse queue emptied.
     "queue_carried:memory_extraction_queue": _memory_extraction_queue,
+    # The signing keys and the root's record, then the ClickHouse rows deleted.
+    "table_copied:signing_keys": _copy_signing_keys,
 }
 
 

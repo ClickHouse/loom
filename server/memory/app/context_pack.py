@@ -263,7 +263,12 @@ async def _advisory_mentor(
     profile = await _mentor_svc.mentor_profile(
         input.org, input.namespace, input.agent or "-", auth=current_auth()
     )
-    body = _mentor_svc.render_pack_section(profile)
+    # The section's budget, as `_PackState.put` reads it: a hint the budget has no room
+    # for is left out whole, so `shown` names the hints the pack's section holds.
+    budget = _section_budget(
+        input, "mentor", _DEFAULT_SECTION_TOKENS[input.mode].get("mentor", 300)
+    )
+    body, shown = _mentor_svc.pack_section(profile, cap=min(_mentor_svc.PACK_CHARS, budget))
     if body and profile is not None:
         put(
             "mentor",
@@ -271,7 +276,7 @@ async def _advisory_mentor(
             source_count=len(profile.hints),
             extra_meta={
                 "codes": [h.code for h in profile.hints],
-                "shown": [h.code for h in profile.hints[: _mentor_svc.PACK_MAX_HINTS]],
+                "shown": shown,
                 "sessions": profile.sessions,
             },
         )

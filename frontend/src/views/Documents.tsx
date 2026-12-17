@@ -81,6 +81,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { WriteConflictDialog } from "../components/WriteConflictNotice";
 import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRevision } from "../lib/guardedWrite";
 import { IconButton } from "../components/IconButton";
+import { GatedIconButton } from "../components/ui/GatedIconButton";
 import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
 import { canWrite, needsRole, roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
@@ -683,14 +684,16 @@ export function Documents() {
       />
     </span>
   );
-  // The switch to the place's deleted documents, beside the sort.
+  // The switch to the place's deleted documents, an icon beside Dates, so the toolbar keeps
+  // its room for the search.
   const deletedButton = (className: string) => (
     <span className={className}>
-      <Unavailable reason={all ? "Open one namespace or collection to see its deleted documents." : null}>
-        <Button type="secondary" htmlType="button" onClick={() => setDeletedFor(placeKey)}>
-          Recently deleted
-        </Button>
-      </Unavailable>
+      <GatedIconButton
+        icon="trash"
+        label="Recently deleted"
+        reason={all ? "Open one namespace or collection to see its deleted documents." : null}
+        onClick={() => setDeletedFor(placeKey)}
+      />
     </span>
   );
   const [passageHitsShown, setPassageHitsShown] = useState(false);
@@ -2573,6 +2576,7 @@ export function Documents() {
             {/* In the header from the `sm` width up, where the toolbar beside the tree has no
                 room for it; a phone has it under the toolbar. */}
             {datesButton("hidden sm:inline-flex")}
+            {deletedButton("hidden sm:inline-flex")}
             {protectedButton("hidden sm:inline-flex")}
             {draftButton("hidden sm:inline-flex")}
             {share.button}
@@ -2736,15 +2740,14 @@ export function Documents() {
         )}
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
-        {deletedButton("hidden shrink-0 sm:inline-flex")}
       </ListToolbar>
       {/* A phone's toolbar has room for the search only; the passage toggle, the sort and
           the Dates button sit under it. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
         {sortSelect("w-32 shrink sm:w-40")}
-        {deletedButton("inline-flex shrink-0")}
         {datesButton("inline-flex shrink-0")}
+        {deletedButton("inline-flex shrink-0")}
         {protectedButton("inline-flex shrink-0")}
         {draftButton("inline-flex shrink-0")}
       </div>

@@ -27,6 +27,11 @@ with the evidence per hint. Every hint that reaches a response also reaches
 the ledger as `out_hint_code` through `hint_context`, so whether hints are
 followed is a query.
 
+A profile hint shown in `MUTE_AFTER_SESSIONS` sessions of the window and followed in none
+(`adoption_counts`, the pairs `mentor.brief` reports) is muted: the pack section, the call
+hint and the handshake line skip it, `mentor.brief` still lists it, and it returns once the
+window holds fewer such sessions.
+
 A profile counts the calls every user made under the agent, and its hints quote
 counts from them. So it reaches only a call that reads the
 whole namespace. A call narrowed to one user or session gets no `mentor` section
@@ -70,6 +75,7 @@ from server.insights.app.mentor_rules import (
     RECORDS_MIN_SAME_PREFIX,
     SEARCHES,
     SETS,
+    Hint,
     MentorProfile,
     clip_keeping_note,
     coordination_key,
@@ -78,6 +84,7 @@ from server.insights.app.mentor_rules import (
     fired_on_writes,
     without_listing_note,
 )
+from server.insights.store import mentor as mentor_store
 from server.insights.store.mentor import ProfileReads
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.namespace_shapes import EPISODIC_BLOB_CHARS
@@ -91,6 +98,9 @@ WINDOW_SECONDS_DEFAULT = 7 * 86400
 # The pack section: three hints, hard-capped in characters.
 PACK_MAX_HINTS = 3
 PACK_CHARS = 480
+# A profile hint shown in this many sessions of the window and followed in none is muted:
+# the call hint, the pack section and the handshake line skip it. `mentor.brief` still lists it.
+MUTE_AFTER_SESSIONS = 5
 # A failed profile read is remembered this long (bounded by the TTL).
 FAILURE_TTL_SECONDS = 300
 # The `skipped` label of the repository fact: a profile missing it is kept briefly.
@@ -385,6 +395,27 @@ class _Read:
             self.skipped.append(f"tracker_sources: {type(exc).__name__}")
 
 
+def adoption_counts(
+    shown: list[dict[str, Any]], later: list[dict[str, Any]], ops_for: dict[str, tuple[str, ...]]
+) -> dict[str, list[int]]:
+    """Per hint code, [sessions it was shown in, sessions where one of its ops was called
+    after it]. `shown` is `hints_shown`, `later` is `last_calls`, `ops_for` maps a code to the
+    ops that follow it."""
+    last_call = {(str(r["session_id"]), str(r["operation"])): r["last_ts"] for r in later}
+    per_code: dict[str, list[int]] = {}
+    for r in shown:
+        code = str(r["code"])
+        sid = str(r["session_id"])
+        followed = any(
+            (sid, op) in last_call and last_call[(sid, op)] > r["first_ts"]
+            for op in ops_for.get(code, ())
+        )
+        cell = per_code.setdefault(code, [0, 0])
+        cell[0] += 1
+        cell[1] += 1 if followed else 0
+    return per_code
+
+
 async def _compute(org: str, namespace: str, agent: str, window_seconds: int) -> MentorProfile:
     """The agent's read: its calls and its namespace's facts, the same for every caller.
     It holds no code fact and no hint; `_for_caller` adds both for one token."""
@@ -488,6 +519,29 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
     return None if unread else (readable, len(names))
 
 
+async def _muted_hints(read: MentorProfile, hints: list[Hint], facts: dict[str, Any]) -> None:
+    """The hints of one token's profile shown in at least `MUTE_AFTER_SESSIONS` sessions
+    and followed in none (`adoption_counts`), named in `facts`. Such a hint comes back
+    once the window has gone quiet."""
+    if not hints:
+        return
+    # The brief declares the bound of the adoption read, and it imports this module.
+    from server.insights.app.mentor_brief import ADOPTION_ROW_CAP
+
+    who = (read.org, read.namespace, read.agent, read.window_seconds)
+    shown = await mentor_store.hints_shown(*who, cap=ADOPTION_ROW_CAP)
+    codes = {h.code for h in hints}
+    shown = [r for r in shown if str(r["code"]) in codes]
+    if not shown:
+        return
+    sessions = sorted({str(r["session_id"]) for r in shown})
+    later = await mentor_store.last_calls(*who, sessions=sessions)
+    counts = adoption_counts(shown, later, {h.code: h.ops for h in hints})
+    facts["muted_codes"] = sorted(
+        code for code, (n, followed) in counts.items() if n >= MUTE_AFTER_SESSIONS and not followed
+    )
+
+
 async def _for_caller(read: MentorProfile, auth: AuthInfo | None) -> tuple[MentorProfile, bool]:
     """The agent's read as this token is told it, and whether its code facts were
     decided: `repos` and `repo_entries` count what `code.repos` lists to the token as
@@ -496,7 +550,9 @@ async def _for_caller(read: MentorProfile, auth: AuthInfo | None) -> tuple[Mento
     rows do not hold it; a plugin hook's calls are not the model's and stay out), and the
     rules run on both. A token that reads no code namespace issues no calls statement,
     and a calls statement that failed tells no `CODE_UNUSED`, which quotes its count.
-    The agent's read is shared by every token's copy and is never written into."""
+    Of the hints the token is told, `muted_codes` names the muted ones; a failed read of
+    them mutes none and is named in `skipped`. The agent's read is shared by every
+    token's copy and is never written into."""
     usage, facts, skipped = {**read.usage}, {**read.facts}, list(read.skipped)
     readable: list[str] = []
     calls_read = True
@@ -525,6 +581,11 @@ async def _for_caller(read: MentorProfile, auth: AuthInfo | None) -> tuple[Mento
     hints = evaluate_rules(usage, read.sessions, facts, agent=read.agent)
     if not calls_read:
         hints = [h for h in hints if h.code != CODE_UNUSED]
+    try:
+        await _muted_hints(read, hints, facts)
+    except Exception as exc:  # noqa: BLE001 — advisory; one failed fact must not sink the rest
+        log.warning("mentor muted_hints skipped: %s", exc)
+        skipped.append(f"muted_hints: {type(exc).__name__}")
     told = replace(read, usage=usage, facts=facts, hints=tuple(hints), skipped=tuple(skipped))
     return told, counted is not None and calls_read
 
@@ -663,20 +724,25 @@ def named_for_caller(text: str) -> str:
     return namer(text) if namer else text
 
 
-def render_pack_section(
+def unmuted_hints(profile: MentorProfile) -> list[Hint]:
+    """The profile's hints that delivery may still send: not muted (`MUTE_AFTER_SESSIONS`)."""
+    muted = profile.facts.get("muted_codes") or ()
+    return [h for h in profile.hints if h.code not in muted]
+
+
+def pack_section(
     profile: MentorProfile | None, *, cap: int = PACK_CHARS, max_hints: int = PACK_MAX_HINTS
-) -> str:
-    """The `mentor` block of context.pack: up to `max_hints` hints, hard
-    capped; "" when nothing fires. The tail names mentor.brief."""
-    if profile is None or not profile.hints:
-        return ""
+) -> tuple[str, list[str]]:
+    """The `mentor` block of context.pack and the codes of the hints it holds: up to
+    `max_hints` hints that are not muted, hard capped; "" and no code when nothing fires.
+    The tail names mentor.brief."""
+    hints = (unmuted_hints(profile) if profile is not None else [])[:max_hints]
+    if not hints:
+        return "", []
     # Over MCP the section is rendered whole, so each op is marked once; a hint's
     # core-listing note is dropped, since the namer marks the op.
     namer = hint_namer.get()
-    items = [
-        f"{h.code}: {without_listing_note(h.text) if namer else h.text}"
-        for h in profile.hints[:max_hints]
-    ]
+    items = [f"{h.code}: {without_listing_note(h.text) if namer else h.text}" for h in hints]
     # Each hint already names its op; the tail points at the evidence behind them.
     tail = "mentor.brief has the evidence"
     while True:
@@ -686,16 +752,17 @@ def render_pack_section(
         if len(body) <= cap or len(items) <= 1:
             break
         items.pop()
-    return body[:cap]
+    return body[:cap], [h.code for h in hints[: len(items)]]
 
 
 def top_hint_line(org: str, namespace: str, agent: str, *, auth: AuthInfo | None) -> str:
     """One line for the MCP handshake when the profile `auth` is told is already cached
     (never a read on `initialize`); "" otherwise."""
     p = cached_profile(org, namespace, agent, auth=auth)
-    if p is None or not p.hints:
+    hints = unmuted_hints(p) if p is not None else []
+    if not hints:
         return ""
-    h = p.hints[0]
+    h = hints[0]
     # the hint text comes last, so its note still ends the line
     return f"**Loom mentor:** `mentor.brief` has the evidence for `{h.code}`: {h.text}"
 
@@ -778,7 +845,7 @@ def call_hint(
             if candidate is not None:
                 break
         if candidate is None and profile is not None and op_name.startswith(_CARRIES_PROFILE_HINTS):
-            for h in profile.hints:
+            for h in unmuted_hints(profile):
                 if h.code in st["shown"] or h.code in said:
                     continue
                 if not op_name.startswith(_HINT_CARRIERS.get(h.code, _CARRIES_PROFILE_HINTS)):
@@ -811,14 +878,16 @@ def session_key_for(mcp_session_id: str, arguments: dict[str, Any]) -> str:
 
 __all__ = [
     "call_hint",
+    "adoption_counts",
     "cached_profile",
     "mentor_profile",
     "hint_namer",
     "named_for_caller",
     "named_keys",
-    "render_pack_section",
+    "pack_section",
     "reset_cache",
     "session_key_for",
     "top_hint_line",
+    "unmuted_hints",
     "warm_profile",
 ]

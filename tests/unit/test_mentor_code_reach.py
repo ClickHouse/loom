@@ -60,7 +60,9 @@ API, VAULT, CLOSED = "code-api", "code-vault", "code-closed"
 CODE_HINT = "code_index_unused"
 # The statement that holds the shown hint codes, the last of the agent's read.
 M_SHOWN = "groupUniqArray(20)(args['out_hint_code'])"
-# One agent's read, in order, then the calls statement of the token that asked.
+# The sessions a token's hints were shown in, which decide the ones muted for it.
+M_MUTED = "min(ts) AS first_ts"
+# One agent's read, in order, then the statements of the token that asked.
 _AGENT_READ = [
     tm.M_USAGE,
     tm.M_SESS,
@@ -77,6 +79,9 @@ _AGENT_READ = [
     tm.M_SHAPES,
     M_SHOWN,
 ]
+# What the entry of a token that reads a code namespace adds, in order: its calls
+# statement, then the sessions the hints it is told were shown in.
+_TOKEN_ENTRY = [tm.M_CODE_CALLS, M_MUTED]
 # The `code.*` calls the agent's subjects made over MCP, by code namespace.
 _CALLS = {API: {"code.symbol": 4}, VAULT: {"code.search": 2}}
 
@@ -136,7 +141,7 @@ class _Ledger(tm._CH):
     def statements(self) -> list[str]:
         """The marker of each statement sent, in order; the calls statement first, since
         it ends as the usage read does."""
-        markers = [tm.M_CODE_CALLS, *_AGENT_READ]
+        markers = [tm.M_CODE_CALLS, M_MUTED, *_AGENT_READ]
         return [next((mk for mk in markers if mk in sql), sql) for sql in self.sqls]
 
 
@@ -422,12 +427,12 @@ def test_a_token_that_reads_no_repository_is_told_no_code_hint(world: _World) ->
     assert told is not None and told[0] == "search_abstain_code"
 
     # The calls made in those two namespaces are not in the first token's usage, and no
-    # statement is issued for a token that reads no code namespace.
+    # calls statement is issued for a token that reads no code namespace.
     m.reset_cache()
     ch = world.store(_CALLS)
     profile = _profile(TOKEN_A)
     assert profile.usage == {"memory.set": 46, "memory.search": 30}
-    assert ch.sent(tm.M_CODE_CALLS) == [] and ch.statements() == _AGENT_READ
+    assert ch.sent(tm.M_CODE_CALLS) == [] and ch.statements() == [*_AGENT_READ, M_MUTED]
 
 
 # --- the hint codes a brief lists as shown -----------------------------------------------
@@ -638,13 +643,13 @@ def test_one_tokens_entry_is_not_served_to_another(world: _World) -> None:
     mine = _profile(TOKEN_A)
     assert mine is not theirs and mine.facts["repos"] == 1
     assert mine.usage == {"memory.set": 46, "memory.search": 30, "code.symbol": 4}
-    # The agent's statements ran once; each token added its own calls statement.
-    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS, tm.M_CODE_CALLS]
+    # The agent's statements ran once; each token added its own two statements.
+    assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY, *_TOKEN_ENTRY]
     # Each token finds its own entry, and neither read wrote into the other's.
     assert _profile(TOKEN_B_NAMING) is theirs and _profile(TOKEN_A) is mine
     assert theirs.facts["repos"] == 3 and theirs.usage["code.search"] == 2
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_B) is None
-    assert len(ch.sqls) == len(_AGENT_READ) + 2
+    assert len(ch.sqls) == len(_AGENT_READ) + 2 * len(_TOKEN_ENTRY)
 
 
 def test_a_tokens_entry_is_kept_for_the_host_its_request_came_in_on(world: _World) -> None:
@@ -661,8 +666,8 @@ def test_a_tokens_entry_is_kept_for_the_host_its_request_came_in_on(world: _Worl
     finally:
         org_host.unbind(bound)
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is mine
-    # One read of the agent; each host's entry added its own calls statement.
-    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS, tm.M_CODE_CALLS]
+    # One read of the agent; each host's entry added its own two statements.
+    assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY, *_TOKEN_ENTRY]
 
 
 def test_a_call_whose_token_has_no_entry_is_told_no_profile_hint_and_starts_its_read(
@@ -713,15 +718,15 @@ def test_a_tokens_entry_ends_when_the_agents_read_is_dropped_so_a_hint_is_said_o
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is None
     assert _call(TOKEN_A, "s0") is None
     # Another token's read is a new read of the agent; the first token's entry is then
-    # built from that one, with its calls statement and no statement of the agent's.
+    # built from that one, with its own statements and no statement of the agent's.
     _profile(TOKEN_B_NAMING)
     assert _profile(TOKEN_A) is not mine
     assert ch.statements() == [
         *_AGENT_READ,
-        tm.M_CODE_CALLS,
+        *_TOKEN_ENTRY,
         *_AGENT_READ,
-        tm.M_CODE_CALLS,
-        tm.M_CODE_CALLS,
+        *_TOKEN_ENTRY,
+        *_TOKEN_ENTRY,
     ]
     told = [
         _call(token, session)
@@ -759,7 +764,9 @@ def test_reads_that_overlap_wait_for_one_read_of_the_agent(
 
     mine, theirs = asyncio.run(both())
     assert mine.facts["repos"] == 1 and theirs.facts["repos"] == 3
-    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS, tm.M_CODE_CALLS]
+    # The agent's statements once, then each token's own two, taking turns.
+    turns = [tm.M_CODE_CALLS, tm.M_CODE_CALLS, M_MUTED, M_MUTED]
+    assert ch.statements() == [*_AGENT_READ, *turns]
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is mine
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_B_NAMING) is theirs
     # One read, so one set of said codes: each of the two hints is said once.
@@ -771,8 +778,8 @@ def test_the_agents_read_runs_outside_the_callers_context(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every token of the agent is told from the agent's read: its statements carry
-    their own tag, the org's quota key and no caller's deadline. The token's calls
-    statement stays the caller's."""
+    their own tag, the org's quota key and no caller's deadline. The token's own
+    statements stay the caller's."""
     from server.core import ch as ch_mod
 
     ch = world.store(_CALLS)
@@ -800,9 +807,9 @@ def test_the_agents_read_runs_outside_the_callers_context(
         return ch_mod.current_query_tag()
 
     assert asyncio.run(pack()) == "context.pack req-1"
-    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS]
-    assert set(seen[:-1]) == {("insights.mentor_read", f"{ORG}:", 0.0)}
-    assert seen[-1] == ("context.pack req-1", f"{ORG}:{SUBJECT_A}", 0.5)
+    assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY]
+    assert set(seen[:-2]) == {("insights.mentor_read", f"{ORG}:", 0.0)}
+    assert set(seen[-2:]) == {("context.pack req-1", f"{ORG}:{SUBJECT_A}", 0.5)}
 
 
 def test_the_handshake_line_and_a_background_read_are_for_the_token_handed_in(
@@ -870,7 +877,8 @@ def test_an_undecided_gate_leaves_the_count_unknown_and_the_entry_short_lived(
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is None
     again = _profile(TOKEN_A)
     assert again is not profile and "repos" not in again.facts
-    assert ch.statements() == _AGENT_READ
+    # One read of the agent; each of the token's two entries read the sessions of its hints.
+    assert ch.statements() == [*_AGENT_READ, M_MUTED, M_MUTED]
     assert _plane(_brief(TOKEN_A)).available is None
 
 
@@ -993,14 +1001,17 @@ def test_a_tokens_entry_ends_with_the_agents_read_it_was_built_from(
     _profile(TOKEN_B_NAMING)
     clock[0] += 50 * 60
     mine = _profile(TOKEN_A)
-    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS, tm.M_CODE_CALLS]
+    assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY, *_TOKEN_ENTRY]
     clock[0] += 10 * 60 - 1
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is mine
     clock[0] += 2
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is None
     assert _profile(TOKEN_A) is not mine
-    # The next read is a new read of the agent, then the token's calls statement.
-    assert ch.statements()[len(_AGENT_READ) + 2 :] == [*_AGENT_READ, tm.M_CODE_CALLS]
+    # The next read is a new read of the agent, then the token's own statements.
+    assert ch.statements()[len(_AGENT_READ) + 2 * len(_TOKEN_ENTRY) :] == [
+        *_AGENT_READ,
+        *_TOKEN_ENTRY,
+    ]
 
 
 # --- a caller that reads every code namespace --------------------------------------------
@@ -1033,7 +1044,7 @@ def test_a_token_that_reads_every_code_namespace_counts_every_entry_and_call(
         "code.search": 2,
     }
     assert [h.code for h in profile.hints] == ["no_session_pack", "runs_unused"]
-    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS]
+    assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY]
     (asked,) = ch.sent(tm.M_CODE_CALLS)
     assert asked["code_ns"] == [API, CLOSED, VAULT] and asked["no_subject"] is (auth is None)
     assert profile.skipped == ()

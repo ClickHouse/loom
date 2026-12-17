@@ -25,13 +25,13 @@ from pydantic import BaseModel
 
 from server.core.hashing import valid_unicode
 from server.core.invisible_chars import json_literal
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, shown_name
 from server.core.ratelimit import CallerCharge, CheckResult
 from server.observability import invocation
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.settings import settings
 from server.transport import mcp, mcp_auth, mcp_call, mcp_op
-from server.transport.arg_check import NAME_NOT_SHOWN, quoted_name, shown_name
 from server.transport.mcp_config import (
     _TRANSPORT_ERROR_ID,
     INVALID_PARAMS,
