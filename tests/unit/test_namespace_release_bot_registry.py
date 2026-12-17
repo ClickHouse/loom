@@ -3,7 +3,8 @@ it, a disabled one included, and leaves each bot's state and `updated_by` as the
 Under the bot's lock the release reads the saved row again and rewrites it only while
 the bot is in the released namespace's org and names the namespace. A release stopped
 while it saves a bot keeps that bot's claim, and the namespace's, until the save has
-answered, and leaves both to expire when the save outlasts them."""
+answered, and leaves both to expire when the save is itself cut off, at the claims' end
+or by a stop that does not wait for it."""
 
 from __future__ import annotations
 
@@ -431,6 +432,8 @@ async def test_a_release_whose_bot_save_outlasts_its_claims_leaves_them_to_expir
         short.setattr(tables, "insert", slow)
         with pytest.raises(BackendUnavailableError, match="retry it") as failed:
             await _release()
+        # The bot's bound is the one named only because the shortened TTL puts the claims'
+        # end before the bound of the change.
         assert "the change to the bot ci did not finish in time" in str(failed.value)
         assert _SAVE not in await shielded.drain(timeout_s=1)
         assert answered == []
@@ -442,6 +445,112 @@ async def test_a_release_whose_bot_save_outlasts_its_claims_leaves_them_to_expir
     assert _ci() == (["payroll=writer", "triage=writer"], True, "admin:ops")
 
     claims.held.clear()  # as their TTL ends them
+    out = await _release()
+    assert out is not None and out.released
+    assert _ci() == (["triage=writer"], True, "admin:ops")
+
+
+async def test_a_release_whose_bot_save_is_itself_cancelled_leaves_its_claims_to_expire(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop that does not wait for the save cancels the task the save runs in. The
+    insert it sent may still commit, so the bot's claim and the namespace's are left to
+    expire."""
+    tables, claims = world["tables"], _claims(monkeypatch)
+    await _create("ci", ["payroll=writer", "triage=writer"], by="admin:ops")
+    sent, answer = _bot_insert_waits(monkeypatch, tables)
+    release = asyncio.create_task(_release())
+    await asyncio.wait_for(sent.wait(), 5)
+    (save,) = [task for task in asyncio.all_tasks() if task.get_name() == _SAVE]
+    save.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await release
+    assert not answer.is_set()
+    assert claims.held == _HELD  # left to expire
+    with pytest.raises(GrantBusyError, match="the bot ci"):
+        await account_admin.disable_bot("ci", by="admin:ops2")
+    assert _ci() == (["payroll=writer", "triage=writer"], True, "admin:ops")
+
+
+async def test_a_cancelled_release_whose_bot_save_outlasts_its_claims_leaves_them_to_expire(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The order the shipped bounds give: the release is cut off first and waits for its
+    save, then the claims' end cuts the save off. The release ends with its cut-off and
+    both claims are left to expire."""
+    tables, claims = world["tables"], _claims(monkeypatch)
+    await _create("ci", ["payroll=writer", "triage=writer"], by="admin:ops")
+    sent, answer = _bot_insert_waits(monkeypatch, tables)
+    with monkeypatch.context() as short:
+        # The claims' end comes 0.5 s after the namespace's is taken.
+        short.setattr(grant_claims, "TTL_S", 2 * grant_claims._STATEMENT_S + 0.5)
+        release = asyncio.create_task(_release())
+        await asyncio.wait_for(sent.wait(), 5)
+        release.cancel()
+        await asyncio.wait({release}, timeout=0.1)
+        assert not release.done()  # it waits for the save, both claims held
+        assert claims.held == _HELD
+        with pytest.raises(asyncio.CancelledError):
+            await release
+    assert not answer.is_set()
+    assert _SAVE not in await shielded.drain(timeout_s=1)
+    assert claims.held == _HELD  # left to expire
+    assert _ci() == (["payroll=writer", "triage=writer"], True, "admin:ops")
+
+
+async def test_a_release_cut_off_in_its_first_bot_save_leaves_the_next_bot_to_the_retry(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables, claims = world["tables"], _claims(monkeypatch)
+    await _create("ci", ["payroll=writer", "triage=writer"], by="admin:ops")
+    await _create("ci-2", ["payroll=writer"], by="admin:ops")
+    sent, answer = _bot_insert_waits(monkeypatch, tables)
+    taken = len(claims.taken)
+    release = asyncio.create_task(_release())
+    await asyncio.wait_for(sent.wait(), 5)
+    release.cancel()
+    await asyncio.wait({release}, timeout=0.1)
+    assert claims.held == _HELD  # the first bot's save is in flight
+    answer.set()
+    with pytest.raises(asyncio.CancelledError):
+        await release
+    assert claims.held == set()
+    # The cut-off is raised before the next bot's claim is taken.
+    assert claims.taken[taken:] == ['account:["acme", "payroll"]', 'bot:"ci"']
+    listed = _listed()
+    assert listed["ci"]["namespace_roles"] == ["triage=writer"]
+    assert listed["ci-2"]["namespace_roles"] == ["payroll=writer"]
+
+    written = len(tables.bot_rows)
+    world["ended"].clear()
+    out = await _release()  # the retry rewrites the bot that still names the namespace
+    assert out is not None and out.released
+    assert len(tables.bot_rows) == written + 1
+    assert _listed()["ci-2"]["namespace_roles"] == []
+    # The tokens of the bot whose save landed are not ended again.
+    assert world["ended"] == [("sa:ci-2", "nsadmin", "namespace released")]
+
+
+async def test_a_release_whose_bot_save_raises_releases_its_claims_and_answers_the_error(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables, claims = world["tables"], _claims(monkeypatch)
+    await _create("ci", ["payroll=writer", "triage=writer"], by="admin:ops")
+    insert = tables.insert
+
+    async def refusing(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        if table == machines.TABLE:
+            raise RuntimeError("the bot row was refused")
+        await insert(table, rows, **kw)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(tables, "insert", refusing)
+        with pytest.raises(RuntimeError, match="the bot row was refused"):
+            await _release()
+    assert claims.held == set()
+    assert _SAVE not in await shielded.drain(timeout_s=1)
+    assert _ci() == (["payroll=writer", "triage=writer"], True, "admin:ops")
+
     out = await _release()
     assert out is not None and out.released
     assert _ci() == (["triage=writer"], True, "admin:ops")

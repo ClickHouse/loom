@@ -222,7 +222,9 @@ async def forget_namespace(org: str, namespace: str, *, ch: Any = None) -> list[
     included: it was released, and a next holder of the name is not who the bot was made
     for. A bot keeps its state and its `updated_by`, which a registration, a replace or a
     disable sets to the operator who made it. A release cut off in a bot's save keeps the
-    claims it holds until that save has answered. Returns the bots changed."""
+    claims it holds until that save has answered; a save that is itself cut off, at the
+    claims' end or by a stop that does not wait for it, leaves them to expire. Returns the
+    bots changed."""
     ch = ch or get_client()
     from server.auth.grant_claims import bot_change, to_its_end_within_claims
 
