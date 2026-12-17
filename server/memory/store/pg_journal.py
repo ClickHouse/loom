@@ -287,8 +287,9 @@ def _late(name: str) -> str:
 def _lock_late(name: str) -> str:
     """The late carry's lock: its rows (`_late`), shared, in key order. A late row may have
     no delivery or marker left to lock, so a session that scrubs or deletes stamped rows
-    locks them first, in the same order (`pg_followers.lock_late_sql`): the copy waits for
-    one under way, and one that starts later waits for the copy and reaches it too."""
+    locks them first, in the same order, as `pg_followers.lock_late_sql` and an org
+    deletion's journal batch (`org_scope.delete_pg_batch`) do: the copy waits for one under
+    way, and one that starts later waits for the copy and reaches it too."""
     return (
         f"SELECT 1 {_late(name)} ORDER BY j.org, j.namespace, j.seq, j.committed_at FOR SHARE OF j"
     )

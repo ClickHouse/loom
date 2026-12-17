@@ -464,12 +464,16 @@ async def part_residue(org: str) -> int:
 
 def _next_keys(batch: Batch, after: Sequence[str] | None) -> str:
     """The query of the keys of the next rows of one org ($1, at most $2) in `batch`'s
-    table, past the key `after` ($3...), in key order."""
+    table, past the key `after` ($3...), in key order. The cursor is a subquery's row:
+    Postgres estimates a row comparison by its first column alone, so past a cursor of
+    literals in the org's last namespace it expects no row and sorts every row of the org
+    left, on each batch. Past a subquery it expects a third of them and reads the batch
+    from the cursor in key order."""
     cols = ", ".join(k for k, _ in batch.keys)
     past = ""
     if after is not None:
         casts = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
-        past = f" AND ({cols}) > ({casts})"
+        past = f" AND ({cols}) > (SELECT {casts})"
     return f"SELECT {cols} FROM {batch.table} WHERE org = $1{past} ORDER BY org, {cols} LIMIT $2"
 
 
@@ -538,8 +542,10 @@ async def delete_pg_batch(
         # in that order: a copy under way commits before the delete reads, so it is in this
         # batch or past it, and a later one waits for this commit and copies nothing. No
         # marker lock is needed: the deliveries and unconfirmed batches ran before this one,
-        # so the drop's other copies find nothing of the org.
-        await conn.execute(f"{_next_keys(batch, after)} FOR UPDATE", *args)
+        # so the drop's other copies find nothing of the org. The count keeps the keys on
+        # the server.
+        lock = f"SELECT count(*) FROM ({_next_keys(batch, after)} FOR UPDATE) k"
+        await conn.execute(lock, *args)
     if batch.table == "loom.memory_deliveries":
         args.append(pg.insert_bound_s())
     row = await conn.fetchrow(_batch_sql(batch, after), *args)

@@ -120,7 +120,7 @@ def test_a_batch_reads_one_org_in_key_order_past_its_cursor() -> None:
     assert "WHERE org = $1 ORDER BY org, namespace, seq LIMIT $2" in first
     assert "make_interval(secs => greatest(left_s, 0) + $3)" in first
     after = org_scope._batch_sql(deliveries, ["ns", "7"])
-    assert "(namespace, seq) > ($3::text::text, $4::text::bigint)" in after
+    assert "(namespace, seq) > (SELECT $3::text::text, $4::text::bigint)" in after
     assert "+ $5)" in after  # the insert bound follows the cursor
     fences = next(b for b in org_scope.PG_ORG_BATCHES if not b.keys)
     assert "DELETE FROM loom.idempotency_fences WHERE org = $1" in org_scope._batch_sql(
@@ -167,9 +167,10 @@ async def test_a_journal_batch_locks_its_rows_before_it_deletes_them() -> None:
     await org_scope.delete_pg_batch(_Conn(), "o", journal, after, 10)
     [(lock, lock_args), (delete, delete_args)] = sent
     assert lock == (
-        "SELECT namespace, seq, committed_at FROM loom.memory_journal WHERE org = $1 AND "
-        "(namespace, seq, committed_at) > ($3::text::text, $4::text::bigint, "
-        "$5::text::timestamptz) ORDER BY org, namespace, seq, committed_at LIMIT $2 FOR UPDATE"
+        "SELECT count(*) FROM (SELECT namespace, seq, committed_at FROM loom.memory_journal "
+        "WHERE org = $1 AND (namespace, seq, committed_at) > (SELECT $3::text::text, "
+        "$4::text::bigint, $5::text::timestamptz) ORDER BY org, namespace, seq, committed_at "
+        "LIMIT $2 FOR UPDATE) k"
     )
     assert delete == org_scope._batch_sql(journal, after)
     assert lock_args == delete_args == ("o", 10, *after)
