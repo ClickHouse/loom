@@ -707,6 +707,41 @@ async def test_a_user_a_revoke_cannot_fence_is_refused(ch: _GrantsCH, reason: st
         await mover.check_fenceable(_GrantsCH([]), "loom_gone")
 
 
+class _SeedState:
+    """A control-state store holding the seed documents `docs`."""
+
+    def __init__(self, docs: list[Any]) -> None:
+        self.docs = docs
+
+    async def read_prefix(self, prefix: str) -> list[Any]:
+        return [d for d in self.docs if d.key.startswith(prefix)]
+
+
+@pytest.mark.asyncio
+async def test_a_switch_refuses_while_a_base_build_is_mid_copy() -> None:
+    """A copy paused before its first watermark sits in `copy` with copied rows its
+    document alone keeps unpublished, and that document lives only in ClickHouse: the
+    Postgres authority would start without it and read the missing document as
+    published, stranding the rows. `--apply` refuses until the build publishes
+    (`done`, a watermark) or gives up; a `choose` document has copied nothing."""
+    from server.core.control_state import Versioned
+
+    def doc(key: str, phase: str) -> Versioned:
+        return Versioned(key, 1, "g1", "b", {"phase": phase})
+
+    pending = _SeedState([doc("seed/o/n", "copy")])  # paused before its first watermark
+    with pytest.raises(mover.Refused, match="mid-copy"):
+        await mover.check_pending_seeds(pending)
+    for phase in ("heal", "edges", "dependents", "finish", "giving_up"):
+        with pytest.raises(mover.Refused, match="mid-copy"):
+            await mover.check_pending_seeds(_SeedState([doc("seed/o/n", phase)]))
+    # A finished build's document is a watermark, and a `choose` one has copied nothing:
+    # the move goes on with `control_state` empty by design, as the class says.
+    for phase in ("done", "choose"):
+        await mover.check_pending_seeds(_SeedState([doc("seed/o/n", phase)]))
+    await mover.check_pending_seeds(_SeedState([]))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("ch", "next_user", "reason"),

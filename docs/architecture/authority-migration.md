@@ -75,6 +75,11 @@ pre-copy only makes its scopes copy again.
 - No unfinished mutation on a copied table.
 - No erasure that is queued, in progress or failed. If one is, `--apply` lifts the fence
   and says to start the deployment and let it finish.
+- No base build mid-copy: no `seed/` control-state document in a pending phase
+  (`authority_mover.check_pending_seeds`). A copy paused before its first watermark holds
+  rows in the pre-copy that its document alone keeps unpublished, and the Postgres
+  authority starts without that document: `--apply` refuses until the build publishes or
+  gives up, so the document lands in Postgres with its rows.
 - No document ingestion job that is pending or processing
   (`authority_mover.check_ingestions_drained`): under the Postgres authority no worker runs
   a job only ClickHouse holds, and its status reads as not found. If one is, `--apply`
