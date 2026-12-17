@@ -5520,12 +5520,12 @@ those tables in ClickHouse as before.
      admits each. N answers 403 `AUTH_INSUFFICIENT` to a trusted caller whose
      `X-Loom-On-Behalf-Of` is `-`; N-1 acts for it. No product path mints such a token
      unless an operator types such a subject, which `loom mint-token --subject` signs as
-     typed on N-1, so no gate holds the rollout. With auth off, N answers 422
+     typed on N-1, so no gate holds the rollout. With auth off and no bearer, N answers 422
      `VALIDATION_FAILED` to a `POST /v1/me/service_accounts.create` whose `subject` is
      blank, starts or ends with whitespace, is `-`, holds a NUL or is spelled like a grant
      principal; N-1 mints a token owned by it, which N lists and revokes for a request
-     that names the same `subject`. Each refusal holds once no N-1 replica serves, and a
-     rollback lifts it.
+     with no bearer that names the same `subject` and `org`. Each refusal holds once no
+     N-1 replica serves, and a rollback lifts it.
 
 284. **A Slack source** (`237_slack_source_gate.sql`, no statement). N-1 knows no
      `slack` kind: its `knowledge.source.add` refuses the kind (`BAD_KIND`), and a
