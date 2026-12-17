@@ -208,20 +208,7 @@ def same_content_words(a: str, b: str) -> bool:
     a, b = strip_parentheticals(a), strip_parentheticals(b)
     if values_differ(a, b):
         return False
-
-    def words(t: str) -> set[str]:
-        out: set[str] = set()
-        for w in canonical(t or "").split():
-            if (len(w) < 3 and not w.isdigit()) or w in _CONTENT_STOP:
-                continue  # a number of any length is a content word ("26" vs "27")
-            for suf in ("ing", "ed", "es", "s"):
-                if len(w) > 4 and w.endswith(suf):
-                    w = w[: -len(suf)]
-                    break
-            out.add(w)
-        return out
-
-    wa, wb = words(a), words(b)
+    wa, wb = _content_word_set(a), _content_word_set(b)
     if not wa or not wb:
         return canonical(a or "") == canonical(b or "")
     # A restatement may add or drop words ("PR 1 has a bug" / "PR 1 has a bug:
@@ -239,12 +226,35 @@ def same_content_words(a: str, b: str) -> bool:
     return jaccard < 0.5
 
 
+_VOWELS = frozenset("aeiouy")
+
+
+def _singular(word: str) -> str:
+    """`word` without its plural or third-person "s", so that a word and its plural read
+    alike: "services" / "service", "jobs" / "job", "policies" / "policy", "batches" /
+    "batch", "runs" / "run". A word of three letters or fewer, one ending in "ss", "us"
+    or "is", and one with no vowel before its "s" (an acronym: "https") keep it."""
+    if len(word) <= 3 or not word.endswith("s") or word.endswith(("ss", "us", "is")):
+        return word
+    if _VOWELS.isdisjoint(word[:-1]):
+        return word
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith(("sses", "ches", "shes", "xes", "zzes")):
+        return word[:-2]
+    return word[:-1]
+
+
 def _content_word_set(text: str) -> set[str]:
+    """The content words of `text`: canonical form, function words and words under three
+    letters dropped (a number of any length is a content word: "26" vs "27"), each word
+    singular (`_singular`) and then without an "-ing" or "-ed" tail."""
     out: set[str] = set()
     for w in canonical(text or "").split():
         if (len(w) < 3 and not w.isdigit()) or w in _CONTENT_STOP:
             continue
-        for suf in ("ing", "ed", "es", "s"):
+        w = _singular(w)
+        for suf in ("ing", "ed"):
             if len(w) > 4 and w.endswith(suf):
                 w = w[: -len(suf)]
                 break

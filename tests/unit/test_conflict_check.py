@@ -206,6 +206,57 @@ def test_duplicate_step_requires_the_same_content_words() -> None:
     assert not same_content_words("the plan has 1,000 seats", "the plan has 1,500 seats")
 
 
+# Restatements that differ only in number: a noun whose singular ends in "e", one of
+# four letters, one ending in "-ing" or "-y", and a verb that agrees with its subject.
+_NUMBER_ONLY = [
+    (
+        "The payments team owns the billing service and answers its pages",
+        "The payments team owns the billing services and answers its pages",
+    ),
+    (
+        "The ingest worker retries the failed job three times before it parks the batch",
+        "The ingest worker retries the failed jobs three times before it parks the batch",
+    ),
+    (
+        "Deploys go out after the weekly release review meeting",
+        "Deploys go out after the weekly release review meetings",
+    ),
+    (
+        "The retention policy applies to every namespace",
+        "The retention policies apply to every namespace",
+    ),
+    (
+        "Every night the integration test runs against a private ClickHouse",
+        "Every night the integration tests run against a private ClickHouse",
+    ),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), _NUMBER_ONLY)
+def test_a_word_and_its_plural_are_the_same_content_word(old: str, new: str) -> None:
+    from server.memory.domain.conflicts import same_content_words, templated_substitution
+
+    assert same_content_words(old, new) and same_content_words(new, old)
+    # the same statement in another number has no other fill
+    assert not templated_substitution(old, new)
+
+
+def test_an_acronym_ending_in_s_is_not_a_plural() -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    assert not same_content_words("Serve the dashboard over http", "Serve the dashboard over https")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("old", "new"), _NUMBER_ONLY)
+async def test_a_restatement_in_another_number_above_the_duplicate_gate_is_a_duplicate(
+    env: NS, old: str, new: str
+) -> None:
+    env.rows[:] = [_row(_P1, "old_key", old, dist=0.02)]
+    res = await _check(new)
+    assert (res.verdict, res.duplicate_of_id) == ("duplicate", _P1)
+
+
 def test_later_valid_peers_needs_both_dates() -> None:
     from server.memory.domain.conflicts import later_valid_peers
 
