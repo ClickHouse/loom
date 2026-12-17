@@ -881,10 +881,10 @@ async def revoke_subject(org: str, subject: str, *, actor: str) -> int:
     from the row read under that claim and versioned above it whatever this
     host's clock says. Reads again until none is live: a grant written
     meanwhile is revoked too, and one that still stands fails the call (503)
-    for its caller to retry. Moves the watermark once; under Postgres each
-    revoke is its own transaction, with its own generation and policy bump
-    (the lock every memory commit of the org waits on) and notice. Returns
-    how many."""
+    for its caller to retry. Under ClickHouse-only it moves the watermark
+    once; under Postgres each revoke is its own transaction, with its own
+    generation and policy bump (the lock every memory commit of the org
+    waits on) and notice. Returns how many."""
     from server.core.errors import BackendUnavailableError
     from server.observability import audit
 
@@ -932,9 +932,10 @@ async def forget_granter(org: str, granter: str) -> int:
     """Blank `granter` as the issuer of the grants it gave others (an erased
     user), each under its grant's claim from the row read there (a revoke or a
     downgrade that landed meanwhile is kept) and versioned above it. The grants
-    themselves stay: they are the grantees'. Moves the watermark once; under
-    Postgres each rewrite is its own transaction, with its own generation and
-    policy bump and notice. Returns how many rows it rewrote."""
+    themselves stay: they are the grantees'. Under ClickHouse-only it moves
+    the watermark once; under Postgres each rewrite is its own transaction,
+    with its own generation and policy bump and notice. Returns how many rows
+    it rewrote."""
     rewritten = 0
     attempted: set[str] = set()  # announced even when a write's reply was lost
     try:

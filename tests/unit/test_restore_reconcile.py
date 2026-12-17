@@ -1354,6 +1354,36 @@ def test_a_postgres_restore_requeue_reruns_both_captures(
     assert ck["steps_completed"] == sorted(kept)
 
 
+def test_a_postgres_restore_erases_a_users_access_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under Postgres a user's grants and the registry's personal and collection rows are
+    Postgres heads: a restore to before the user's erasure brings back the grants naming
+    the user, as subject or issuer, and the user's owner columns. A replay runs the access
+    steps again and a requeue reopens them, though no ledger mark records them."""
+    from server.erasure.store import pg_ledger
+
+    access = {"grants.revoke", "personal.retire", "collections.forget_owner"}
+    assert access <= _names(replay._replayed("user_id", "postgres"))
+
+    written: list[dict[str, Any]] = []
+
+    async def checkpoint(**kw: Any) -> None:
+        written.append(kw)
+
+    async def record(row: Any) -> None:
+        return None
+
+    async def marked(org: str, erasure_id: str) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(replay, "checkpoint", checkpoint)
+    monkeypatch.setattr(pg_ledger, "record", record)
+    monkeypatch.setattr(pg_ledger, "pg_steps", marked)
+    done = ["memory.tombstone", *sorted(access)]
+    asyncio.run(replay.requeue(_open(done), "postgres", _now()))
+    (ck,) = written
+    assert ck["steps_completed"] == ["memory.tombstone"]
+
+
 def _steps(monkeypatch: pytest.MonkeyPatch, order: list[str], fail: bool = False) -> None:
     """Fake saga steps that record their name, or fail."""
     from server.core import namespace_write_marks

@@ -1961,7 +1961,10 @@ classified by store. The wave that moves a table:
   step, so the replay after a ClickHouse restore reaches it;
 - adds the Postgres step to `PG_ONLY_STEPS` (`server/erasure/app/saga_steps.py`, and so
   to the replay's Postgres steps, `server/erasure/app/replay.py`), recording itself in
-  `erasure_ledger.pg_steps` in its own transaction;
+  `erasure_ledger.pg_steps` in its own transaction; a step that only changes rows naming
+  a user as a principal, such as `grants.revoke`, stays one step and joins the replay's
+  `ACCESS_STEPS` instead, which a Postgres restore runs again whole, since run again it
+  changes only rows that still name the user;
 - makes redaction replay after a Postgres restore scrub every Postgres copy of a
   version's text the layout adds;
 - adds its moved steps to the replay tests of both restore directions.

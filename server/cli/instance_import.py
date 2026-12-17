@@ -1088,10 +1088,9 @@ async def _grants(run: _Run) -> None:
 
 
 async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
-    """One statement per target org, in order: an org's watermark move that raises stops the
-    run before the next org's rows, which the rerun then writes and announces. The head
-    keeps each row's version as ClickHouse does, so a change made there after the read
-    stands."""
+    """One write per target org, in order: an org's watermark move that raises stops the run
+    before the next org's rows, which the rerun then writes and announces. The head keeps
+    each row's version as ClickHouse does, so a change made there after the read stands."""
     from server.identity.store import grants as grants_repo
 
     with _identity():

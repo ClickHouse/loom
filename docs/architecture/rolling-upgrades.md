@@ -7266,11 +7266,15 @@ full stop covers it.
      A Postgres restored to a point before the copy ended has no record of it, and
      `loom reconcile` (or the next boot) copies the frozen rows again, so the grants come
      back as they were at the copy, less what an erasure deleted since; a ClickHouse
-     restore needs nothing, since nothing else reads them. N-1 reads and writes the
-     ClickHouse table; N is part of the full stop after 1.4, so no N-1 process serves
-     beside it. Under the ClickHouse authority N reads and writes the table as N-1. A
-     rollback is the full stop's restore of both stores. The mixed-version gate does not
-     check this rule.
+     restore needs nothing, since nothing else reads them. The restored head also holds
+     the grants a user erasure after the point revoked, so `loom reconcile` runs each such
+     erasure's `grants.revoke` again, with the registry steps `personal.retire` and
+     `collections.forget_owner` (rule 374), and a requeue reopens them; run again, each
+     changes only rows that still name the user. N-1 reads and writes the ClickHouse
+     table; N is part of the full stop after 1.4, so no N-1 process serves beside it.
+     Under the ClickHouse authority N reads and writes the table as N-1. A rollback is
+     the full stop's restore of both stores. The mixed-version gate does not check this
+     rule.
 
 ## What checks them
 
