@@ -237,8 +237,9 @@ LIMIT {lim:UInt32}"""
 # id's field rows (the sort-key prefix plus the bloom index on value_string) and then
 # that record's rows. A closed or deleted record keeps its field rows until an erasure
 # or redaction purges them, and every record holding an id holds the fields it was minted
-# for (`records._with_assessment`), so one record an id tells them. No FINAL: a field row
-# is written once, with its record.
+# for (`records._with_assessment`), so one record an id tells them. A row an older
+# build's erasure stamped keeps its value (`erasure/store/stamped.py`) and holds nothing.
+# No FINAL: a field row is written once, with its record.
 _ASSESSMENT_ROWS = f"""
 SELECT toString(record_id) AS rec, field_name, value_string
 FROM loom.memory_record_fields
@@ -246,6 +247,7 @@ WHERE org = {{org:String}}
   AND namespace = {{ns:String}}
   AND schema_name = {{schema:String}}
   AND field_name IN {{names:Array(String)}}
+  AND tombstoned_at IS NULL
   AND record_id IN (
     SELECT record_id
     FROM loom.memory_record_fields
@@ -254,9 +256,22 @@ WHERE org = {{org:String}}
       AND schema_name = {{schema:String}}
       AND field_name = '{ASSESSMENT}'
       AND value_string IN {{ids:Array(String)}}
+      AND tombstoned_at IS NULL
     LIMIT 1 BY value_string
   )
 LIMIT {{lim:UInt32}}"""
+
+# Which of some records lie inside a read scope (`/*scope*/`, on the writer's identity),
+# by the sort-key prefix and the record ids, as `_RECORD_STATES` reads them. No FINAL:
+# every version of a record has its writer's identity.
+_RECORDS_IN_SCOPE = """
+SELECT DISTINCT toString(record_id) AS rec
+FROM loom.memory_records
+WHERE org = {org:String}
+  AND namespace = {ns:String}
+  AND schema_name = {schema:String}
+  AND record_id IN {recs:Array(UUID)}/*scope*/
+LIMIT {lim:UInt32}"""
 
 
 # Every record version of the keys: the ordinal a link names (one record id per
@@ -527,26 +542,27 @@ async def assessed_fields(
     schema_name: str,
     ids: Collection[str],
     *,
+    scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, str]]:
     """The assessed fields (`ASSESSED_FIELDS`) of a record of `schema_name` holding each
     assessment id of `ids`, by id, whichever writer or key wrote it; an id no record holds
-    any more is missing."""
+    any more, or whose record lies outside `scope`, is missing."""
+    ch = ch or _default_client()
     names = [ASSESSMENT, *ASSESSED_FIELDS]
-    rows = await (ch or _default_client()).query_all(
+    params: dict[str, Any] = {"org": org, "ns": namespace, "schema": schema_name}
+    rows = await ch.query_all(
         _ASSESSMENT_ROWS,
-        params={
-            "org": org,
-            "ns": namespace,
-            "schema": schema_name,
-            "names": names,
-            "ids": sorted(ids),
-            "lim": len(names) * len(ids),
-        },
+        params=params | {"names": names, "ids": sorted(ids), "lim": len(names) * len(ids)},
     )
     held: dict[str, dict[str, str]] = {}
     for r in rows:
         held.setdefault(str(r["rec"]), {})[str(r["field_name"])] = str(r["value_string"])
+    if held and scope.narrowed:
+        params |= {"recs": sorted(held), "lim": len(held)}
+        sql = _RECORDS_IN_SCOPE.replace("/*scope*/", scope_and(scope, params))
+        inside = {str(r["rec"]) for r in await ch.query_all(sql, params=params)}
+        held = {rec: f for rec, f in held.items() if rec in inside}
     return {f[ASSESSMENT]: f for f in held.values() if f.get(ASSESSMENT)}
 
 

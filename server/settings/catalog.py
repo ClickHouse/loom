@@ -8814,12 +8814,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # mark or its reversal, blacklist sweep, expiry, proposal accept or delete through
     # memory.apply of an experiment row, the delete of an experiment key a conversation
     # asks memory.set_from_messages to forget, and a copy or snapshot restore of an
-    # experiment or hypothesis row, reach the liveness hook.
+    # experiment or hypothesis row, reach the liveness hook. "webhook_kinds" of the two
+    # that delete: such a delete announced to a webhook, as memory.delete's.
     "conflicts.resolve": {"kinds": 3200},
     "conflicts.bulk_accept": {"kinds": 7700},
     "memory.reject": {"kinds": 2850},
-    "memory.apply": {"kinds": 5700},
-    "memory.set_from_messages": {"kinds": 5400},
+    "memory.apply": {"kinds": 5700, "webhook_kinds": 5750},
+    "memory.set_from_messages": {"kinds": 5400, "webhook_kinds": 5450},
     "memory.outcome": {"kinds": 2900},
     "memory.dedup_resolve": {"kinds": 3100},
     "memory.proposal_decide": {"kinds": 3500},

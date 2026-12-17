@@ -671,8 +671,7 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A kind's record retired with its writer's row, a decision's superseded once none of
     its rows stands, and the record a live decision writer holds; under Postgres, against
     the live writers the authority holds (one, and none: an empty typed array) and by the
-    server's send deadline. The assessed fields of the experiment records holding some
-    assessment ids."""
+    server's send deadline."""
     from server.core import rmt_carry
     from server.memory.store import pg_memory, records
 
@@ -698,7 +697,30 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     finally:
         pg_memory.live_kind_writers = real  # type: ignore[assignment]
         rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
-    await records.assessed_fields(ORG, NS, "experiment", {"a1", "a2"}, ch=ch)
+
+
+# One experiment record holding the assessment id read.
+_ASSESSED_ROWS = rows_by_substring(
+    {
+        "value_string": [
+            {
+                "rec": "00000000-0000-0000-0000-000000000001",
+                "field_name": "assessment_id",
+                "value_string": "a1",
+            }
+        ]
+    }
+)
+
+
+async def _assessed_fields(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The assessed fields of the experiment records holding some assessment ids, and
+    which of those records lie inside a caller's narrowed read scope."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import records
+
+    scope = ReadFilters(c["scope"], "u1", "s1" if c["scope"] == "own_session" else None)
+    await records.assessed_fields(ORG, NS, "experiment", {"a1", "a2"}, scope=scope, ch=ch)
 
 
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -912,6 +934,13 @@ def cases() -> list[Case]:
             "server.memory.store.records",
             _kind_records,
             {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
+            "workers.assessed_fields",
+            "server.memory.store.records",
+            _assessed_fields,
+            {"scope": ("own_user", "own_session")},
+            rows=_ASSESSED_ROWS,
         ),
         Case(
             "knowledge.resting_pages",

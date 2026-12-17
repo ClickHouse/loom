@@ -67,6 +67,17 @@ def test_an_evidence_write_is_priced_by_its_shape() -> None:
     ):
         op = by_name[name]
         assert op.shape_budgets_p99_ms["kinds"] >= op.budget_p99_ms + recompute, name
+    # Those whose experiment delete can be announced to a webhook after the hook price
+    # that shape, at least the announcement memory.delete adds over its recompute.
+    announced = delete["webhook_kinds"] - delete["kinds"]
+    for name in (
+        "memory.delete_version",
+        "memory.move",
+        "memory.apply",
+        "memory.set_from_messages",
+    ):
+        shapes = by_name[name].shape_budgets_p99_ms
+        assert shapes["webhook_kinds"] >= shapes["kinds"] + announced, name
 
 
 def test_a_long_poll_budget_is_its_wait_plus_three_seconds() -> None:

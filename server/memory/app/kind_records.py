@@ -46,7 +46,7 @@ from server.core.errors import AuthInsufficientError, OverloadedError, Validatio
 from server.core.naming import SENTINEL, named
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import row_in_read_scope
+from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_kinds import (
     ExperimentRecordInput,
@@ -709,6 +709,47 @@ def _assessed(fields: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(fields.get(name) or "" for name in ASSESSED_FIELDS)
 
 
+async def _restated(
+    input: ExperimentRecordInput,
+    held: Mapping[str, Mapping[str, list[str]]],
+    readable: set[str],
+    fields: Mapping[str, Any],
+    done: RecordedKind,
+    scope: ReadFilters,
+) -> set[str]:
+    """The tested keys in `readable` whose standing outcome edge (in `held`) the
+    experiment record `done`, of `fields`, writes again: a new assessment, declared now.
+    A done experiment recorded again with a new result or new evidence ran again, so it
+    restates each. Else an edge is restated when the record holding the
+    assessment it names held another result, whichever writer or key wrote it (an edge is
+    its key pair's, and memory.move carries it), so a resend after a failed edge insert
+    still restates and another writer's same result does not, nor does an edge that names
+    none (memory.link wrote it). An assessment no record the caller can read holds is
+    restated: an erasure purged it, or it is another user's, whose result a match would
+    tell."""
+    if input.status != "done":
+        return set()
+    stated: dict[str, str | None] = {}  # the assessment each standing outcome names, by key
+    for t in input.tests:
+        want, live = OUTCOME_RELATION[t.outcome], held.get(t.key, {})
+        if t.key in readable and want in live:
+            stated[t.key] = _assessment(live[want])
+    after, prior = _assessed(fields), done.prior_fields or {}
+    if prior.get("status") == "done" and _assessed(prior) != after:
+        return set(stated)
+    known = {done.record_fields[ASSESSMENT]: after}  # what each assessment id stands for
+    if prior.get(ASSESSMENT):
+        known[prior[ASSESSMENT]] = _assessed(prior)
+    if unknown := {a for a in stated.values() if a is not None and a not in known}:
+        # Read sequentially, as the edges were: a lagging replica could miss a record.
+        with own_write_reads():
+            read = await assessed_fields(
+                input.org, input.namespace, KINDS["experiment"].schema, unknown, scope=scope
+            )
+        known |= {a: _assessed(f) for a, f in read.items()}
+    return {k for k, a in stated.items() if a is not None and known.get(a) != after}
+
+
 async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRecordOutput:
     """Record an experiment: its row with its status, its writer's record and its
     depends_on edges, then an evidence edge to each hypothesis it tests that the caller can
@@ -771,34 +812,12 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
         edges={"depends_on": input.depends_on},
         status_tags=[f"{STATUS}{input.status}"],
     )
+    scope = request_scope()
     with own_write_reads():
-        heads = await kind_heads(org, namespace, tested, scope=request_scope())
+        heads = await kind_heads(org, namespace, tested, scope=scope)
     readable = {h.memory_key for h in heads}
-    # A done experiment recorded again with a new result or new evidence ran again: each
-    # outcome it restates is a new assessment, declared now. Decided from what the record
-    # holding the assessment a standing edge names held, whichever writer or key wrote it
-    # (an edge is its key pair's, and memory.move carries it), so a resend after a failed
-    # edge insert still restates and another writer's same result does not. An assessment
-    # no record holds any more (an erasure purged it) is restated; an edge that names none
-    # (memory.link wrote it) is compared with the record this call superseded.
-    stated: dict[str, str | None] = {}  # the assessment each standing outcome names, by key
-    if input.status == "done":
-        for t in input.tests:
-            want, live = OUTCOME_RELATION[t.outcome], held.get(t.key, {})
-            if t.key in readable and want in live:
-                stated[t.key] = _assessment(live[want])
-    aid, after = done.record_fields[ASSESSMENT], _assessed(fields)
-    prior = done.prior_fields or {}
-    rerun = prior.get("status") == "done" and _assessed(prior) != after
-    known = {aid: after}  # what each assessment id stands for
-    if prior.get(ASSESSMENT):
-        known[prior[ASSESSMENT]] = _assessed(prior)
-    if unknown := {a for a in stated.values() if a is not None and a not in known}:
-        # Read sequentially, as the edges were: a lagging replica could miss a record.
-        with own_write_reads():
-            read = await assessed_fields(org, namespace, spec.schema, unknown)
-        known |= {a: _assessed(f) for a, f in read.items()}
-    restated = {k for k, a in stated.items() if (rerun if a is None else known.get(a) != after)}
+    restated = await _restated(input, held, readable, fields, done, scope)
+    aid = done.record_fields[ASSESSMENT]
     author, run_id = edge_author(), named(input.run_id) or SENTINEL
     rows: list[dict[str, Any]] = []
     written: list[str] = []

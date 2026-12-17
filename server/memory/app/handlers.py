@@ -845,10 +845,11 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
 
 
 def note_webhook_shape() -> None:
-    """The shape of a delete announced to a webhook: `webhook_kinds` when its tombstone
-    recomputed hypotheses first (`lifecycle.hear_kind_changes` noted `kinds`), since the
-    last shape noted is the one judged."""
-    note_budget_shape("webhook_kinds" if current_budget_shape() == "kinds" else "webhook")
+    """The shape of a delete announced to a webhook: `webhook_kinds` when its tombstone,
+    or an earlier write of the call, recomputed hypotheses (`lifecycle.hear_kind_changes`
+    noted `kinds`), since the last shape noted is the one judged."""
+    kinds = current_budget_shape() in ("kinds", "webhook_kinds")
+    note_budget_shape("webhook_kinds" if kinds else "webhook")
 
 
 async def handle_memory_delete(

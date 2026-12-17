@@ -6,9 +6,10 @@ hypothesis's status recomputed when it was stated, or when the writer's row was 
 and assessed before. An experiment's evidence edges: one insert for every change, a
 planned experiment refused an outcome, a tested key the caller cannot read reported
 missing, a restated edge a hypothesis does not read (a recompute failed) set again, a
-rerun told by what the record holding the live edge's assessment held, so a resend after
-a failed insert restates it and another writer's same result does not, and a status the
-row's own write set answered.
+writer's rerun restating its outcomes, any other call telling a new assessment by what
+the record holding the live edge's assessment held, so a resend after a failed insert
+restates it, another writer's same result does not and a record the caller cannot read
+tells nothing, and a status the row's own write set answered.
 The memory.set stub stores the tags `carry_state` gives over the head, so the
 state a write carries is what is checked."""
 
@@ -28,6 +29,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, ValidationError
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.api.models_kinds import (
     ExperimentRecordInput,
     HypothesisRecordInput,
@@ -62,8 +64,10 @@ class _World:
         self.prior_fields: dict[str, Any] | None = None  # the record the write superseded
         # The assessment id the record write keeps or mints (`records._with_assessment`).
         self.assessment = "a-80"
-        # The assessed fields of a record holding each assessment id, any writer's or key's.
+        # The assessed fields of a record holding each assessment id, any writer's or key's,
+        # and the user who wrote each record ('-' when absent: a team's).
         self.assessments: dict[str, dict[str, str]] = {}
+        self.assessment_users: dict[str, str] = {}
         self.assessment_reads: list[tuple[set[str], bool]] = []  # ids read, sequential
         self.held: list[dict[str, Any]] = []  # stored evidence edges out of the experiment
         self.unreadable: set[str] = set()  # tested keys the caller cannot read
@@ -143,11 +147,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return [r for r in w.held if r["from_key"] in keys and r["relation"] in relations]
 
     async def assessed_fields(
-        org: str, ns: str, schema: str, ids: Any, *, ch: Any = None
+        org: str, ns: str, schema: str, ids: Any, *, scope: Any, ch: Any = None
     ) -> dict[str, dict[str, str]]:
         assert schema == rk.KINDS["experiment"].schema
         w.assessment_reads.append((set(ids), sequential_reads_active()))
-        return {a: w.assessments[a] for a in ids if a in w.assessments}
+        return {
+            a: w.assessments[a]
+            for a in ids
+            if a in w.assessments and row_in_read_scope(scope, w.assessment_users.get(a, "-"), "-")
+        }
 
     async def kind_heads(org: str, ns: str, keys: list[str], *, scope: Any) -> list[Any]:
         w.sequential.append(("heads", sequential_reads_active()))
@@ -634,6 +642,49 @@ def test_another_writers_same_result_restates_nothing(world: _World) -> None:
     assert world.edges[0]["evidence"] == ["experiment.record", "assessed:b-2"]
 
 
+def test_a_writers_rerun_restates_an_edge_whose_record_holds_its_new_result(
+    world: _World,
+) -> None:
+    # Writer a refuted H with one result; writer b recorded another, so the edge names b's
+    # assessment; a later experiment supported H. a runs E again and gets b's result: a's
+    # own result changed, so its outcome is a new assessment, declared now.
+    world.held = [_held("hyp:a", "refutes", assessed="b-1")]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:supported", "kind-status-by:exp:later"]}
+    world.assessments = {"b-1": {"result": "p99 was 95 ms", "evidence_refs": ""}}
+    world.prior = True
+    world.prior_fields = {
+        "status": "done",
+        "result": "p99 was 80 ms",
+        "evidence_refs": "",
+        "assessment_id": "a-80",
+    }
+    world.assessment = "a-95"
+    out = _experiment(result="p99 was 95 ms", tests=[{"key": "hyp:a", "outcome": "refutes"}])
+    assert out.edges_written == 1 and world.recomputed == [["hyp:a"]]
+    assert world.edges[0]["evidence"] == ["experiment.record", "assessed:a-95"]
+    assert world.edges[0]["declared_at"] > world.held[0]["declared_at"]
+    # A rerun restates whatever the edge's record held: nothing is read.
+    assert world.assessment_reads == []
+
+
+def test_an_assessment_the_caller_cannot_read_is_restated(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # User u's record refuted H with the result user v sends, and v cannot read u's
+    # record: whether the edge was written would tell v u's result, so it always is.
+    world.held = [_held("hyp:a", "refutes", assessed="u-1")]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:refuted", f"kind-status-by:{EXP}"]}
+    world.assessments = {"u-1": {"result": "p99 was 80 ms", "evidence_refs": ""}}
+    world.assessment_users = {"u-1": "u"}
+    world.assessment = "v-1"
+    one_user = ReadFilters(scope="own_user", user_id="v", session_id=None)
+    monkeypatch.setattr(kind_records, "request_scope", lambda: one_user)
+    out = _experiment(user_id="v", tests=[{"key": "hyp:a", "outcome": "refutes"}])
+    assert out.edges_written == 1
+    assert world.edges[0]["evidence"] == ["experiment.record", "assessed:v-1"]
+    assert world.assessment_reads == [({"u-1"}, True)]
+
+
 def test_an_assessment_no_record_holds_is_restated(world: _World) -> None:
     # An erasure purged every record that held the edge's assessment: nothing tells what
     # it stood for, so the outcome is written again as this record's.
@@ -645,6 +696,22 @@ def test_an_assessment_no_record_holds_is_restated(world: _World) -> None:
     assert world.edges[0]["evidence"] == ["experiment.record", "assessed:b-1"]
 
 
+def _field_rows(rec: int, namespace: str, values: dict[str, str]) -> list[dict[str, Any]]:
+    """The field rows of experiment record `rec`."""
+    return [
+        {
+            "org": "o",
+            "namespace": namespace,
+            "schema_name": rk.KINDS["experiment"].schema,
+            "record_id": str(uuid.UUID(int=rec)),
+            "field_name": name,
+            "field_type": "string",
+            "value_string": value,
+        }
+        for name, value in values.items()
+    ]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_an_assessments_fields_are_read_from_any_record_holding_it(tmp_path: Path) -> None:
     # Two records of writer a hold one assessment (the second restated the first with the
@@ -654,22 +721,6 @@ def test_an_assessments_fields_are_read_from_any_record_holding_it(tmp_path: Pat
     from server.memory.store import records
 
     ch = KeptCH(tmp_path, ddl("memory_record_fields"))
-    schema = rk.KINDS["experiment"].schema
-
-    def rows(rec: int, namespace: str, values: dict[str, str]) -> list[dict[str, Any]]:
-        return [
-            {
-                "org": "o",
-                "namespace": namespace,
-                "schema_name": schema,
-                "record_id": str(uuid.UUID(int=rec)),
-                "field_name": name,
-                "field_type": "string",
-                "value_string": value,
-            }
-            for name, value in values.items()
-        ]
-
     first = {"assessment_id": "a-1", "result": "p99 80 ms", "evidence_refs": "", "tried": "x"}
     for rec, namespace, values in (
         (1, "n", first),
@@ -677,12 +728,57 @@ def test_an_assessments_fields_are_read_from_any_record_holding_it(tmp_path: Pat
         (3, "n", {"assessment_id": "b-1", "result": "p99 95 ms", "evidence_refs": "run-8"}),
         (4, "other", {"assessment_id": "c-1", "result": "p99 99 ms", "evidence_refs": ""}),
     ):
-        asyncio.run(ch.insert("loom.memory_record_fields", rows(rec, namespace, values)))
-    got = asyncio.run(records.assessed_fields("o", "n", schema, {"a-1", "b-1", "c-1"}, ch=ch))
+        asyncio.run(ch.insert("loom.memory_record_fields", _field_rows(rec, namespace, values)))
+    got = asyncio.run(
+        records.assessed_fields(
+            "o",
+            "n",
+            rk.KINDS["experiment"].schema,
+            {"a-1", "b-1", "c-1"},
+            scope=WHOLE_NAMESPACE,
+            ch=ch,
+        )
+    )
     assert got == {
         "a-1": {"assessment_id": "a-1", "result": "p99 80 ms", "evidence_refs": ""},
         "b-1": {"assessment_id": "b-1", "result": "p99 95 ms", "evidence_refs": "run-8"},
     }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_assessment_outside_the_scope_or_stamped_by_an_erasure_is_missing(
+    tmp_path: Path,
+) -> None:
+    # User u's record and user v's each hold an assessment, and a record of v's whose field
+    # rows an older build's erasure stamped holds a third. Under v's scope only v's live
+    # record answers; under the whole namespace u's does too, and the stamped one never.
+    from server.memory.store import records
+
+    ch = KeptCH(tmp_path, ddl("memory_record_fields"), ddl("memory_records"))
+    schema = rk.KINDS["experiment"].schema
+    for rec, user, assessed in ((1, "u", "u-1"), (2, "v", "v-1"), (3, "v", "v-0")):
+        values = {"assessment_id": assessed, "result": "p99 80 ms", "evidence_refs": ""}
+        fields = _field_rows(rec, "n", values)
+        if rec == 3:
+            fields = [f | {"tombstoned_at": "2026-01-01 00:00:00"} for f in fields]
+        asyncio.run(ch.insert("loom.memory_record_fields", fields))
+        record = {
+            "record_id": str(uuid.UUID(int=rec)),
+            "org": "o",
+            "namespace": "n",
+            "schema_name": schema,
+            "memory_key": EXP,
+            "user_id": user,
+        }
+        asyncio.run(ch.insert("loom.memory_records", [record]))
+
+    def read(scope: ReadFilters) -> set[str]:
+        ids = {"u-1", "v-1", "v-0"}
+        return set(asyncio.run(records.assessed_fields("o", "n", schema, ids, scope=scope, ch=ch)))
+
+    assert read(ReadFilters(scope="own_user", user_id="v", session_id=None)) == {"v-1"}
+    assert read(ReadFilters(scope="own_session", user_id="v", session_id="s")) == set()
+    assert read(WHOLE_NAMESPACE) == {"u-1", "v-1"}
 
 
 def test_an_edge_memory_link_wrote_is_restated_on_a_changed_record(world: _World) -> None:

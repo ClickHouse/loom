@@ -724,15 +724,17 @@ def delete(heard: _Heard, monkeypatch: pytest.MonkeyPatch) -> _Delete:
     return w
 
 
-def _delete_shape(key: str) -> str:
+def _delete_shape(*keys: str) -> str:
+    """The shape one call noted last that deleted `keys` in turn, as memory.apply does."""
     from server.memory.api.models_crud import MemoryDeleteInput
     from server.memory.app import handlers
     from server.observability.budget_shape import current_budget_shape
 
     async def run() -> str:
-        await handlers.handle_memory_delete(
-            MemoryDeleteInput(org="o", namespace="n", agent="-", memory_key=key)
-        )
+        for key in keys:
+            await handlers.handle_memory_delete(
+                MemoryDeleteInput(org="o", namespace="n", agent="-", memory_key=key)
+            )
         return current_budget_shape()
 
     return asyncio.run(run())
@@ -749,6 +751,8 @@ def test_an_experiment_delete_that_announces_notes_webhook_kinds_last(
     delete.announces = True
     assert _delete_shape(EXP) == "webhook_kinds"
     assert _delete_shape("fact:sla") == "webhook"
+    # A later delete of the call that recomputes nothing keeps the recompute's price.
+    assert _delete_shape(EXP, "fact:sla") == "webhook_kinds"
 
 
 def _erasure_step(
