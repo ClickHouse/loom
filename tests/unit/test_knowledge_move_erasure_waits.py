@@ -48,8 +48,9 @@ class _World:
         self.state[doc.namespace][doc.source_uri] = doc
         await self.ch.insert("loom.documents", [documents_repo.build_document_row(doc)])
 
-    async def active_hold(self, namespace: str, *, version: int = 1, state: str = "active") -> None:
-        """A hold on the document at `URI`."""
+    async def hold(self, namespace: str, state: str = "active", *, version: int = 1) -> None:
+        """The row, in `state`, of a hold on the document at `URI` in `namespace`, or a
+        later `version` of it."""
         await self.ch.execute(
             "INSERT INTO loom.legal_holds (org, namespace, hold_no, state, reason, targets,"
             " placed_by, placed_at, version) VALUES ({org:String}, {ns:String}, 1,"
@@ -60,8 +61,8 @@ class _World:
 
     async def released_hold(self, namespace: str) -> None:
         """A hold on the document at `URI`, placed and released since."""
-        await self.active_hold(namespace)
-        await self.active_hold(namespace, version=2, state="released")
+        await self.hold(namespace)
+        await self.hold(namespace, "released", version=2)
 
     async def wait(
         self, namespace: str, scope_type: str, state: str = "waiting", *, version: int = 1
@@ -202,7 +203,7 @@ async def test_a_document_stays_out_of_a_waiting_address_whose_hold_is_still_act
     await world.put(_doc("src", user_id="bo", tags=tags))
     there = _doc("dst", user_id="cy", version=5, superseded_at=datetime(2026, 2, 1), tags=tags)
     await world.put(there)
-    await world.active_hold("dst")
+    await world.hold("dst")
     await world.wait("dst", "namespace")
 
     assert _answers(await _run()) == [(URI, False, "erased")]
