@@ -208,6 +208,13 @@ _OPENED: dict[str, tuple[Callable[[Any], Any], Any]] = {
             for u, text in (("kb://a", _A[0]), ("kb://b", _B[0]))
         },
     ),
+    "heads of the description": (
+        lambda a: {u: h.row for u, h in a.items()},
+        {
+            u: {"description": d, "superseded_at": None}
+            for u, d in (("kb://a", _A[1]), ("kb://b", _B[1]))
+        },
+    ),
     "claim_due": (
         lambda a: [(ns, uri, d["content"], d["description"]) for ns, uri, d in a],
         [("copy", "kb://a", *_A), ("n", "kb://a", *_A), ("n", "kb://b", *_B)],
