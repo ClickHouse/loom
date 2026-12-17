@@ -153,12 +153,17 @@ def test_keys_by_run_groups_current_and_departed() -> None:
     """A run keeps a key while one of its records there is current, made when its newest
     current record was; a key revised under another run has departed from the first."""
     current = records._keys_by_run(FIELDS, STATE_ROWS, current=True, per_run=50)
-    assert current == [("r2", "k2"), ("r1", "k1"), ("r1", "k3")]
+    # Each key with the run's current records there.
+    assert current == [
+        ("r2", "k2", frozenset({"c"})),
+        ("r1", "k1", frozenset({"a2"})),
+        ("r1", "k3", frozenset({"d"})),
+    ]
     departed = records._keys_by_run(FIELDS, STATE_ROWS, current=False, per_run=50)
-    assert departed == [("r1", "k2")]
+    assert departed == [("r1", "k2", frozenset({"b"}))]
     # The newest made a run is kept.
     newest = records._keys_by_run(FIELDS, STATE_ROWS, current=True, per_run=1)
-    assert newest == [("r2", "k2"), ("r1", "k1")]
+    assert [(run, key) for run, key, _ in newest] == [("r2", "k2"), ("r1", "k1")]
 
 
 def test_run_keys_read_the_field_rows_then_their_states_once() -> None:

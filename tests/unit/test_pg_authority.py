@@ -6538,50 +6538,6 @@ async def test_an_erasure_between_batches_refuses_the_batch_it_meets(
     assert tried == [2, 2]
 
 
-async def test_a_decision_record_is_judged_by_the_writers_the_authority_holds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """ClickHouse may not hold a committed tombstone yet: under Postgres the record's
-    writer is live only if the authority holds its decision head."""
-    from server.memory.store import records
-
-    class _CH:
-        def __init__(self) -> None:
-            self.sent: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
-
-        async def execute(self, sql: str, params: Any = None, settings: Any = None) -> None:
-            self.sent.append((sql, params, settings))
-
-    async def _writers(
-        org: str, ns: str, keys: list[str], *, memory_type: str, durable: bool = False
-    ) -> list[tuple[str, str, str, str]]:
-        assert durable  # a retirement acts on a writer's absence
-        assert memory_type == "hypothesis"  # the writers of the kind it retires
-        return [("k", "a", "-", "-")]
-
-    from server.core import rmt_carry
-    from server.settings import settings
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(settings, "ch_timeout_write_s", 0)
-    monkeypatch.setattr(pg_memory, "live_kind_writers", _writers)
-
-    async def _deadline(ch: Any) -> float:
-        return 1_700_000_000.0
-
-    monkeypatch.setattr(rmt_carry, "measured_send_deadline", _deadline)
-    ch = _CH()
-    await records.tombstone_kind_records("o", "n", ["k"], schema="hypothesis", version=7, ch=ch)
-    ((sql, params, limits),) = ch.sent
-    assert params["schema"] == "hypothesis"
-    assert "FROM loom.memory FINAL" not in sql
-    assert params["live"] == [("k", "a", "-", "-")]
-    assert params["start_by"] == 1_700_000_000_000  # starts by the server's send deadline
-    # Bounded with no write timeout too, as long as an erasure waits for it.
-    assert limits == {"max_execution_time": 60}
-    assert pg.insert_bound_s() == 15 + 60 + 5
-
-
 async def test_an_audit_insert_is_sent_under_its_claim() -> None:
     """An outbox claimer's audit insert starts on the server within the transit allowance
     of its claim's `start_by`, as an insert under a lease does, so it cannot land after
@@ -6605,43 +6561,42 @@ async def test_an_audit_insert_is_sent_under_its_claim() -> None:
 async def test_a_writers_record_is_live_only_by_the_heads_the_authority_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A decision row ClickHouse still holds but the authority deleted leaves its record
-    to the extractor, and one the authority holds but ClickHouse lacks keeps it."""
+    """Under Postgres the record of a live decision writer is the key's head while the
+    authority holds the writer's live decision row, in one read: ClickHouse is not asked,
+    so a row it still holds that the authority deleted keeps no record, and one it lacks
+    still does."""
     from server.memory.store import records
 
-    writers: list[tuple[str, str, str, str]] = []
+    found: list[dict[str, Any]] = []
+    sent: list[tuple[str, tuple[Any, ...]]] = []
 
-    class _CH:
-        def __init__(self) -> None:
-            self.sent: list[tuple[str, dict[str, Any]]] = []
+    async def _fetchrow(sql: str, *args: Any) -> dict[str, Any] | None:
+        sent.append((sql, args))
+        return found[0] if found else None
 
-        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
-            self.sent.append((sql, params))
-            return {
-                "identity_agent": "a",
-                "user_id": "-",
-                "session_id": "-",
-                "record_json": "{}",
-                "created_at": None,
-            }
-
-    async def _writers(
-        org: str, ns: str, keys: list[str], *, memory_type: str
-    ) -> list[tuple[str, str, str, str]]:
-        assert memory_type == "decision"
-        return writers
+    class _NoClickHouse:
+        async def query_one(self, *a: Any, **k: Any) -> None:
+            raise AssertionError("the authority answers, not ClickHouse")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_kind_writers", _writers)
-    ch = _CH()
+    monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    ch: Any = _NoClickHouse()
     assert await records.live_writer_record("o", "n", "k", ch=ch) is None
-    assert ch.sent == []
-    writers.append(("k", "a", "-", "-"))
-    found = await records.live_writer_record("o", "n", "k", ch=ch)
-    assert found is not None and found.agent == "a"
-    ((sql, params),) = ch.sent
-    assert "FROM loom.memory FINAL" not in sql
-    assert params["live"] == writers
+    found.append(
+        {
+            "identity_agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "record_json": "{}",
+            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+        }
+    )
+    head = await records.live_writer_record("o", "n", "k", ch=ch)
+    assert head is not None and head.agent == "a"
+    assert head.created_at == datetime(2026, 1, 1)  # naive UTC, as ClickHouse answers it
+    sql, args = sent[-1]
+    assert args == ("o", "n", "decision", "k")
+    assert "FROM loom.memory_current m" in sql and "m.row->>'tombstoned_at' IS NULL" in sql
 
 
 async def test_a_snapshot_under_postgres_reads_the_authoritys_heads(
@@ -7408,73 +7363,73 @@ def test_a_deleted_kind_row_owes_its_record_retirement(kind: str) -> None:
 async def test_a_deleted_kind_rows_record_retires_where_it_is_published(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The records of deleted kind rows retire a namespace and kind at a time, below a
-    version drawn before the live writers of that kind are read and under the lease, each
-    group's target cleared as it lands; one that fails stays owed while the others go on,
-    and its error is returned for the worker to count."""
-    from server.memory.store import pg_publish
+    """The records of deleted kind rows retire a namespace and kind at a time, each group's
+    heads deleted and its target cleared in one transaction, then its job sent; one that
+    fails stays owed while the others go on, and its error is returned for the worker to
+    count. A send that fails leaves the job to the publish loop: the group stays cleared."""
+    from server.memory.store import pg_publish, pg_records
 
     events: list[Any] = []
     failing: set[str] = set()
 
-    def _version() -> int:
-        events.append("drawn")
-        return 42
-
-    async def _live(
-        org: str, ns: str, keys: list[str], *, memory_type: str, durable: bool = False
-    ) -> list[Any]:
-        assert durable
-        events.append(("live", memory_type))
-        return [(keys[0], "a", "-", "-")]
-
-    async def _records(
-        org: str, ns: str, keys: list[str], *, schema: str, version: int, live: Any, **_: Any
-    ) -> None:
+    async def _retire(
+        org: str, ns: str, *, kind: str, schema_name: str, keys: list[str], then: Any
+    ) -> Any:
         if ns in failing:
-            raise ConnectionError("clickhouse down")
-        events.append(("retired", ns, schema, keys, version, live))
+            raise ConnectionError("postgres refused")
+        events.append(("retired", ns, schema_name, keys))
+        await then("conn")
+        return None if ns == "b" else f"job-{ns}-{kind}"
 
-    async def _complete(seqs: Any, landed: int, **kw: Any) -> None:
-        events.append(("cleared", seqs, landed, kw["tokens"]))
+    async def _complete_in(conn: Any, seqs: Any, done: int, **kw: Any) -> None:
+        events.append(("cleared", conn, seqs, done, kw["tokens"]))
+
+    async def _send(job: Any, **made: Any) -> None:
+        events.append(("sent", job))
+        raise pg_lease.PublicationPending()
 
     def owe(ns: str, key: str, seq: int, kind: str = "decision") -> Any:
         return pg_publish.OwedRecord({"memory_key": key, "memory_type": kind}, ("o", ns, seq), 9)
 
-    monkeypatch.setattr(pg_publish, "next_version", _version)
-    monkeypatch.setattr(pg_memory, "live_kind_writers", _live)
-    monkeypatch.setattr(pg_memory, "complete", _complete)
-    monkeypatch.setattr(pg_lease, "check_lease", lambda deadline: None)
-    monkeypatch.setattr(pg_lease, "check_lease_after_durable_read", lambda deadline: None)
-    monkeypatch.setattr(pg_publish, "tombstone_kind_records", _records)
+    monkeypatch.setattr(pg_records, "retire", _retire)
+    monkeypatch.setattr(pg_records, "send", _send)
+    monkeypatch.setattr(pg_memory, "complete_in", _complete_in)
     owing = [
         owe("a", "k1", 1),
         owe("a", "h1", 4, "hypothesis"),
         owe("a", "k2", 2),
         owe("b", "k3", 3),
     ]
-    assert await pg_publish.retire_kind_records(owing, deadline=0.0, ch=object()) is None
+    assert await pg_publish.retire_kind_records(owing) is None
     assert events == [
-        "drawn",
-        ("live", "decision"),
-        ("retired", "a", "decision", ["k1", "k2"], 42, [("k1", "a", "-", "-")]),
-        ("cleared", [("o", "a", 1), ("o", "a", 2)], pg_memory.DECISION_RECORD, [9, 9]),
-        "drawn",
-        ("live", "hypothesis"),
-        ("retired", "a", "hypothesis", ["h1"], 42, [("h1", "a", "-", "-")]),
-        ("cleared", [("o", "a", 4)], pg_memory.DECISION_RECORD, [9]),
-        "drawn",
-        ("live", "decision"),
-        ("retired", "b", "decision", ["k3"], 42, [("k3", "a", "-", "-")]),
-        ("cleared", [("o", "b", 3)], pg_memory.DECISION_RECORD, [9]),
+        ("retired", "a", "decision", ["k1", "k2"]),
+        ("cleared", "conn", [("o", "a", 1), ("o", "a", 2)], pg_memory.DECISION_RECORD, [9, 9]),
+        ("sent", "job-a-decision"),
+        ("retired", "a", "hypothesis", ["h1"]),
+        ("cleared", "conn", [("o", "a", 4)], pg_memory.DECISION_RECORD, [9]),
+        ("sent", "job-a-hypothesis"),
+        ("retired", "b", "decision", ["k3"]),  # no head went: nothing to send
+        ("cleared", "conn", [("o", "b", 3)], pg_memory.DECISION_RECORD, [9]),
     ]
 
     failing.add("a")
     events.clear()
-    error = await pg_publish.retire_kind_records(owing, deadline=0.0, ch=object())
+    error = await pg_publish.retire_kind_records(owing)
     assert isinstance(error, ConnectionError)
-    cleared = [e for e in events if isinstance(e, tuple) and e[0] == "cleared"]
-    assert cleared == [("cleared", [("o", "b", 3)], pg_memory.DECISION_RECORD, [9])]
+    cleared = [e for e in events if e[0] == "cleared"]
+    assert cleared == [("cleared", "conn", [("o", "b", 3)], pg_memory.DECISION_RECORD, [9])]
+
+    events.clear()
+    failing.update({"b", "c"})
+
+    async def _down(*a: Any, **k: Any) -> Any:
+        events.append("tried")
+        raise pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
+
+    monkeypatch.setattr(pg_records, "retire", _down)
+    error = await pg_publish.retire_kind_records(owing)
+    # An outage stops the pass: each namespace's transaction would wait it out again.
+    assert isinstance(error, pg.PostgresUnavailableError) and events == ["tried"]
 
 
 async def test_a_cascade_draws_its_version_once_every_row_is_read(

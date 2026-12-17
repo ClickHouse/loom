@@ -17,6 +17,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Iterator
+from typing import Any
 
 from server.core import pg, rmt_carry
 from server.core.error_summary import error_summary
@@ -38,21 +39,23 @@ class PublicationPending(LoomServerError):
     code = "PUBLICATION_PENDING"
     status_code = 503
 
-    def __init__(self) -> None:
+    def __init__(self, **extra: Any) -> None:
         super().__init__(
             "the write is committed; do not repeat it. Its ClickHouse rows follow shortly",
             committed=True,
             retry_after_s=1,
+            **extra,
         )
 
     @classmethod
-    def after(cls, cause: BaseException) -> PublicationPending:
-        """The answer to a committed write whose publication failed, the cause logged."""
+    def after(cls, cause: BaseException, **extra: Any) -> PublicationPending:
+        """The answer to a committed write whose publication failed, the cause logged;
+        `extra` names what the write made (a record write's `record_id`)."""
         log.warning(
             "a committed write's publication is left to the delivery worker: %s",
             error_summary(cause),
         )
-        return cls()
+        return cls(**extra)
 
 
 def lease_deadline(lease_seconds: float, started: float) -> float:

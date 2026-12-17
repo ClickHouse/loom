@@ -531,6 +531,18 @@ def _record_schemas(ch: Any, unfinished: Unfinished) -> Step:
     return record_schemas_boot.mode_step(ch, unfinished)
 
 
+def _records(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import records_boot
+
+    return records_boot.heads_step(ch, unfinished)
+
+
+def _record_fields(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import records_boot
+
+    return records_boot.fields_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -549,6 +561,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "heads_copied:knowledge_source_retirements": _knowledge_source_retirements,
     "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
     "heads_copied:record_schemas": _record_schemas,
+    # The heads first: the field rows' copy keeps those of a record a head holds.
+    "heads_copied:records": _records,
+    "heads_copied:record_fields": _record_fields,
 }
 
 

@@ -1,6 +1,11 @@
 """Active typed records of loom.memory_records: reads, and the supersede and kind record
 tombstone copies; and the reads of a decision key's record history, of its rows inside a
-read scope and of the namespaces holding it."""
+read scope and of the namespaces holding it.
+
+Under the Postgres authority a keyed record's active version is its head
+(`pg_records`): each read by key branches there at its entry, and only the scans and the
+history stay ClickHouse reads. The first boot's copy reads its pages here
+(`copy_heads_page`, `copy_fields_page`)."""
 
 from __future__ import annotations
 
@@ -11,7 +16,6 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import pg
-from server.core.ch import late_send, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -20,6 +24,7 @@ from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
 from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.temporal_sql import served_status_sql
+from server.memory.store import pg_records
 from server.memory.store.sql import _SEQUENTIAL
 
 # The active records of a schema.
@@ -77,37 +82,16 @@ _TOMBSTONE_KIND_RECORDS = f"""{_COPY_ACTIVE_RECORDS}
   AND (memory_key, identity_agent, user_id, session_id) NOT IN ({_LIVE_WRITERS})
 {_SEQUENTIAL}"""
 
-# The same against the live writers the Postgres authority holds, read apart from the copy:
-# only records below a version drawn before that read, and starting by `start_by` (server
-# ms) like a carried insert, so it never lands after an erasure waited out its publisher.
-_TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
-  AND memory_key IN {{keys:Array(String)}}
-  AND (memory_key, identity_agent, user_id, session_id)
-      NOT IN {{live:Array(Tuple(String, String, String, String))}}
-  AND version < {{ver:UInt64}}
-  AND {start_guard("{start_by:Int64}")}
-{_SEQUENTIAL}"""
-
-
-def _live_writer_record(writers: str) -> str:
-    """The newest active record whose writer is among `writers` under the key."""
-    return f"""
+# The newest active record whose writer has a live decision row under the key.
+_LIVE_WRITER_RECORD = f"""
 SELECT identity_agent, user_id, session_id, record_json, created_at
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND memory_key IN {{keys:Array(String)}}
-  AND (memory_key, identity_agent, user_id, session_id) IN {writers}
+  AND (memory_key, identity_agent, user_id, session_id) IN ({_LIVE_WRITERS})
 ORDER BY version DESC
 LIMIT 1
 {_SEQUENTIAL}"""
-
-
-# The writers with a live decision row: in ClickHouse, or the heads the Postgres
-# authority holds, which ClickHouse may not have yet.
-_LIVE_WRITER_RECORD = _live_writer_record(f"({_LIVE_WRITERS})")
-_LIVE_WRITER_RECORD_AMONG = _live_writer_record(
-    "{live:Array(Tuple(String, String, String, String))}"
-)
 
 # The key's newest active record.
 _ACTIVE_RECORD_ROW = f"""
@@ -147,6 +131,29 @@ WHERE org = {org:String}
   AND tombstoned_at IS NULL
 LIMIT 1000"""
 
+# Under Postgres, the versions the pairs name that no head holds, from the history: each
+# record id's newest version (the row FINAL would keep), while it is active or superseded
+# and not tombstoned. No FINAL: the sort key (org, namespace, schema_name, memory_key,
+# record_id, version) bounds the read to the pairs. The newest version's columns travel in
+# one tuple, so a NULL among them is kept.
+_DECISION_HISTORY_VERSIONS = """
+SELECT rid, memory_key, v.1 AS record_json, v.2 AS valid_at, v.3 AS created_at,
+  v.4 AS identity_agent, v.5 AS user_id, v.6 AS session_id
+FROM (
+  SELECT toString(record_id) AS rid, memory_key,
+    argMax((record_json, valid_at, created_at, identity_agent, user_id, session_id, status,
+            tombstoned_at), version) AS v
+  FROM loom.memory_record_versions
+  WHERE org = {org:String}
+    AND namespace = {ns:String}
+    AND schema_name = {schema:String}
+    AND memory_key IN {keys:Array(String)}
+    AND record_id IN {ids:Array(UUID)}
+  GROUP BY record_id, memory_key
+)
+WHERE v.7 IN ('active', 'superseded') AND v.8 IS NULL
+LIMIT 1000"""
+
 
 # Decision record versions read of one run at most, its newest: far above the 50 decisions
 # a run serves at most and their revisions. Each run has its own share, so a busy run never
@@ -184,6 +191,19 @@ PREWHERE org = {org:String}
   AND namespace = {ns:String}
   AND schema_name = {schema:String}
   AND record_id IN {ids:Array(UUID)}
+LIMIT {lim:UInt32}"""
+
+# Under Postgres, the keys of records no head holds and when each was made: every version of
+# a record holds its key, and `made` is the newest version's. No FINAL.
+_DEPARTED_STATES = """
+SELECT toString(record_id) AS rec, any(memory_key) AS memory_key,
+  argMax(ifNull(valid_at, created_at), version) AS made, false AS current
+FROM loom.memory_records
+PREWHERE org = {org:String}
+  AND namespace = {ns:String}
+  AND schema_name = {schema:String}
+  AND record_id IN {ids:Array(UUID)}
+GROUP BY record_id
 LIMIT {lim:UInt32}"""
 
 
@@ -345,15 +365,13 @@ async def tombstone_kind_records(
     schema: str,
     version: int,
     ch: _CHClient | None = None,
-    live: list[tuple[str, str, str, str]] | None = None,
 ) -> None:
     """Tombstone each key's active record of `schema`, a kind's (`record_kinds.KINDS`),
     unless its writer still has a live row of that kind there, in one statement. Stamps
     `tombstoned_at` and the closed `valid_to` with the current time. Every record under the
     schema's name is the kind's, whoever registered the schema and whoever deleted the row.
-
-    Under Postgres the live writers are the heads the authority holds (`live` when the
-    caller read them), and only records below `version` are copied."""
+    ClickHouse-only: under Postgres the retirement deletes the heads
+    (`pg_records.retire`)."""
     ch = ch or _default_client()
     now = naive_utc_now_seconds()
     params: dict[str, Any] = {
@@ -367,31 +385,7 @@ async def tombstone_kind_records(
         "now": now,
         "tombstoned_at": now,
     }
-    if not pg.enabled():
-        await ch.execute(_TOMBSTONE_KIND_RECORDS, params=params)
-        return
-    from server.core import rmt_carry
-    from server.memory.store import pg_memory
-
-    if live is None:
-        # Read durably: a writer's absence retires its record.
-        live = await pg_memory.live_kind_writers(
-            org, namespace, keys, memory_type=schema, durable=True
-        )
-    params["live"] = live
-    params["start_by"] = round(await rmt_carry.measured_send_deadline(ch) * 1000)
-    try:
-        await ch.execute(
-            _TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS,
-            params=params,
-            # Bounded as `pg.insert_bound_s` counts it, a zero write timeout included.
-            settings={"max_execution_time": write_limit_s()},
-        )
-    except Exception as e:
-        late = late_send(e, "a kind record retirement")
-        if late is None:
-            raise
-        raise late from None
+    await ch.execute(_TOMBSTONE_KIND_RECORDS, params=params)
 
 
 async def active_record(
@@ -402,7 +396,10 @@ async def active_record(
     *,
     ch: _CHClient | None = None,
 ) -> ActiveRecord | None:
-    """The key's newest active record, or None."""
+    """The key's newest active record, or None; under Postgres its head."""
+    if pg.enabled():
+        head = await pg_records.head(org, namespace, schema_name, memory_key)
+        return None if head is None else ActiveRecord(head["rid"], head["mid"], head["record_json"])
     ch = ch or _default_client()
     row = await ch.query_one(
         _ACTIVE_RECORD_ROW,
@@ -420,16 +417,21 @@ async def active_decision_records(
     *,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
-    """The active decision records under `keys`, the keys bound a slice at a time."""
-    ch = ch or _default_client()
-    params = {
-        "org": org,
-        "ns": namespace,
-        "schema": SCHEMA_NAME,
-        "keys": keys,
-        "proposed": PROPOSED_TAG,
-    }
-    rows = await query_all_sliced(ch, _ACTIVE_DECISION_RECORDS, params, "keys")
+    """The active decision records under `keys`, the keys bound a slice at a time; under
+    Postgres the keys' heads."""
+    if pg.enabled():
+        rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
+    else:
+        params = {
+            "org": org,
+            "ns": namespace,
+            "schema": SCHEMA_NAME,
+            "keys": keys,
+            "proposed": PROPOSED_TAG,
+        }
+        rows = await query_all_sliced(
+            ch or _default_client(), _ACTIVE_DECISION_RECORDS, params, "keys"
+        )
     return [
         DecisionRecord(
             r["memory_key"],
@@ -450,26 +452,33 @@ async def decision_record_versions(
     refs: Sequence[tuple[str, str]],
     *,
     ch: _CHClient | None = None,
+    heads: bool = True,
 ) -> list[DecisionRecord]:
     """The decision record versions `refs` name, as `(memory_key, record_id)` pairs, active
     or superseded and never tombstoned, each under the id as its pair spells it. A pair
     whose id is no record of its key answers nothing. `proposed` is False: a version read
-    by id is not staged."""
+    by id is not staged.
+
+    Under Postgres an active version is its key's head, and the rest are read from the
+    record history; `heads` False (a retry) reads the history alone, since a head has no
+    replica lag."""
     # (key, the id as ClickHouse spells it) -> the id as given.
     pairs = {(k, rid): r for k, r in refs if k and (rid := _canonical_uuid(r))}
     if not pairs:
         return []
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        _DECISION_RECORD_VERSIONS,
-        params={
-            "org": org,
-            "ns": namespace,
-            "schema": SCHEMA_NAME,
-            "keys": sorted({k for k, _ in pairs}),
-            "ids": sorted({r for _, r in pairs}),
-        },
-    )
+    if pg.enabled():
+        rows = await pg_records.heads_of_pairs(org, namespace, SCHEMA_NAME, pairs) if heads else []
+        held = {(r["memory_key"], r["rid"]) for r in rows}
+        rest = [p for p in pairs if p not in held]
+        if rest:
+            rows += await ch.query_all(
+                _DECISION_HISTORY_VERSIONS, params=_pairs_params(org, namespace, rest)
+            )
+    else:
+        rows = await ch.query_all(
+            _DECISION_RECORD_VERSIONS, params=_pairs_params(org, namespace, list(pairs))
+        )
     return [
         DecisionRecord(
             r["memory_key"],
@@ -483,6 +492,16 @@ async def decision_record_versions(
         for r in rows
         if (given := pairs.get((r["memory_key"], r["rid"]))) is not None
     ]
+
+
+def _pairs_params(org: str, namespace: str, pairs: Sequence[tuple[str, str]]) -> dict[str, Any]:
+    return {
+        "org": org,
+        "ns": namespace,
+        "schema": SCHEMA_NAME,
+        "keys": sorted({k for k, _ in pairs}),
+        "ids": sorted({r for _, r in pairs}),
+    }
 
 
 def _canonical_uuid(value: str) -> str:
@@ -505,6 +524,20 @@ async def decision_keys_for_runs(
     the namespace, newest made first, at most `per_run` a run. The run ids are bound a
     slice at a time; their field rows name the records, whose keys and states are read
     without their JSON."""
+    found = await run_decision_records(org, namespace, run_ids, per_run=per_run, ch=ch)
+    return [(run, key) for run, key, _ in found]
+
+
+async def run_decision_records(
+    org: str,
+    namespace: str,
+    run_ids: Sequence[str],
+    *,
+    per_run: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, frozenset[str]]]:
+    """`decision_keys_for_runs`, each key with the ids of the run's current records there: a
+    reader of the key's record keeps it for the run only when it is one of them."""
     fields, states = await _run_records(org, namespace, run_ids, ch or _default_client())
     return _keys_by_run(fields, states, current=True, per_run=per_run)
 
@@ -521,26 +554,45 @@ async def run_decision_keys(
     memory_key)` of the decisions each of `run_ids` recorded in the namespace that no
     active record of that run holds any more (retired, superseded, or revised under
     another run); each newest made first, at most `per_run` a run."""
-    fields, states = await _run_records(org, namespace, run_ids, ch or _default_client())
+    fields, states = await _run_records(
+        org, namespace, run_ids, ch or _default_client(), departed=True
+    )
     return (
-        _keys_by_run(fields, states, current=True, per_run=per_run),
-        _keys_by_run(fields, states, current=False, per_run=per_run),
+        [(run, key) for run, key, _ in _keys_by_run(fields, states, current=True, per_run=per_run)],
+        [
+            (run, key)
+            for run, key, _ in _keys_by_run(fields, states, current=False, per_run=per_run)
+        ],
     )
 
 
 async def _run_records(
-    org: str, namespace: str, run_ids: Sequence[str], ch: _CHClient
+    org: str, namespace: str, run_ids: Sequence[str], ch: _CHClient, *, departed: bool = False
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The run-id field rows of `run_ids`' decision records, then those records' states."""
+    """The run-id field rows of `run_ids`' decision records, then those records' states.
+    Under Postgres a record is current when a head holds it, and `departed` reads the keys
+    and made times of the others from ClickHouse."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "schema": SCHEMA_NAME}
     rids = list(run_ids)
     fields = await query_all_sliced(
         ch, _RUN_FIELD_ROWS, params | {"rids": rids, "lim": RUN_RECORDS_MAX * len(rids)}, "rids"
     )
     ids = list(dict.fromkeys(str(r["rec"]) for r in fields))
-    states = await query_all_sliced(
-        ch, _RECORD_STATES, params | {"ids": ids, "lim": len(ids)}, "ids"
-    )
+    if not pg.enabled():
+        states = await query_all_sliced(
+            ch, _RECORD_STATES, params | {"ids": ids, "lim": len(ids)}, "ids"
+        )
+        return fields, states
+    states = [
+        {**r, "current": True}
+        for r in await pg_records.current_records(org, namespace, SCHEMA_NAME, ids)
+    ]
+    held = {str(r["rec"]) for r in states}
+    gone = [i for i in ids if i not in held]
+    if departed and gone:
+        states += await query_all_sliced(
+            ch, _DEPARTED_STATES, params | {"ids": gone, "lim": len(gone)}, "ids"
+        )
     return fields, states
 
 
@@ -550,29 +602,33 @@ def _keys_by_run(
     *,
     current: bool,
     per_run: int,
-) -> list[tuple[str, str]]:
-    """`(run_id, memory_key)` grouped by run and key: with `current`, the groups holding a
-    current record, made at its newest current record; else the groups holding none, made
-    at their newest record. Newest first, at most `per_run` a run."""
+) -> list[tuple[str, str, frozenset[str]]]:
+    """`(run_id, memory_key, record ids)` grouped by run and key: with `current`, the groups
+    holding a current record, made at its newest current record, with the ids of their
+    current records; else the groups holding none, made at their newest record, with all
+    their ids. Newest first, at most `per_run` a run."""
     run_of = {str(f["rec"]): str(f["rid"]) for f in fields}
     # (run, key) -> (holds a current record, made): a current record outranks any other.
     groups: dict[tuple[str, str], tuple[bool, datetime]] = {}
+    ids: dict[tuple[str, str], set[str]] = {}
     for s in states:
         if (run := run_of.get(str(s["rec"]))) is None:
             continue
         group, seen = (run, str(s["memory_key"])), (bool(s["current"]), s["made"])
         groups[group] = max(groups.get(group, seen), seen)
+        if bool(s["current"]) == current:
+            ids.setdefault(group, set()).add(str(s["rec"]))
     picked = sorted(
         ((made, group) for group, (live, made) in groups.items() if live == current),
         key=lambda item: item[0],
         reverse=True,
     )
     taken: Counter[str] = Counter()
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, frozenset[str]]] = []
     for _, (run, key) in picked:
         if taken[run] < per_run:
             taken[run] += 1
-            out.append((run, key))
+            out.append((run, key, frozenset(ids.get((run, key), ()))))
     return out
 
 
@@ -584,26 +640,13 @@ async def live_writer_record(
     ch: _CHClient | None = None,
 ) -> WriterRecord | None:
     """The newest active decision record under `memory_key` whose writer still has a live
-    decision row there (under Postgres, a head the authority holds), read with that
-    writer, or None."""
-    ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "schema": SCHEMA_NAME,
-        "keys": [memory_key],
-    }
-    sql = _LIVE_WRITER_RECORD
+    decision row there, read with that writer, or None; under Postgres the key's head
+    while its writer's row is live."""
     if pg.enabled():
-        from server.memory.store import pg_memory
-
-        params["live"] = await pg_memory.live_kind_writers(
-            org, namespace, [memory_key], memory_type=SCHEMA_NAME
-        )
-        if not params["live"]:
-            return None
-        sql = _LIVE_WRITER_RECORD_AMONG
-    row = await ch.query_one(sql, params=params)
+        row = await pg_records.live_writer_head(org, namespace, SCHEMA_NAME, memory_key)
+    else:
+        params = {"org": org, "ns": namespace, "schema": SCHEMA_NAME, "keys": [memory_key]}
+        row = await (ch or _default_client()).query_one(_LIVE_WRITER_RECORD, params=params)
     if row is None:
         return None
     return WriterRecord(
@@ -723,9 +766,164 @@ async def namespaces_holding(
     org: str, key: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
     """The namespaces of `org` with an active decision record at `key`, at most `limit`,
-    in name order."""
+    in name order; under Postgres those holding its head."""
+    if pg.enabled():
+        return await pg_records.namespaces_holding(org, SCHEMA_NAME, key, limit=limit)
     rows = await (ch or _default_client()).query_all(
         _NAMESPACES_HOLDING,
         params={"org": org, "schema": SCHEMA_NAME, "key": key, "lim": limit},
     )
     return [str(r["namespace"]) for r in rows]
+
+
+# ------------------------------------------------- the first boot's copy (Postgres only)
+
+# The columns a copied head holds, as loom.memory_records holds them. record_id, schema_id
+# and memory_id stay UUID columns: an alias toString(record_id) AS record_id would shadow
+# the column in the WHERE.
+_COPIED_RECORD = (
+    "record_id, org, namespace, schema_id, schema_name, memory_key, memory_id, "
+    "identity_agent, user_id, session_id, record_json, status, valid_at, valid_to, version, "
+    "created_at, updated_at, tombstoned_at"
+)
+_COPIED_FIELD = (
+    "org, namespace, record_id, field_name, field_type, value_string, value_number, "
+    "value_bool, value_state, evidence_id"
+)
+# An active keyed record's row: the newest row of an active record is active, so a read of
+# such rows alone misses no head, and skips the superseded rows merges have folded.
+_KEYED_ACTIVE = "status = 'active' AND tombstoned_at IS NULL AND memory_key <> ''"
+_RECORD_KEY = ("org", "namespace", "schema_name", "memory_key")
+_FIELD_KEY = ("org", "namespace", "schema_name", "field_name", "record_id")
+# Rows per page of a copy: a page is two ClickHouse reads and one Postgres transaction.
+COPY_PAGE = 5000  # not a setting: a one-time copy's page
+
+
+def _bound(columns: Sequence[str], prefix: str, last: str) -> str:
+    """The rows past (`>`), or up to (`<`, the last column `<=`), the key `prefix`_<column>
+    in sort-key order, spelled column by column: ClickHouse's key analysis skips a tuple
+    comparison."""
+    op = ">" if prefix == "a" else "<"
+    column, *rest = columns
+    param = f"{{{prefix}_{column}:{'UUID' if column == 'record_id' else 'String'}}}"
+    if not rest:
+        return f"{column} {last} {param}"
+    inner = _bound(rest, prefix, last)
+    return f"({column} {op} {param} OR ({column} = {param} AND {inner}))"
+
+
+def _key_params(columns: Sequence[str], prefix: str, key: Sequence[Any]) -> dict[str, Any]:
+    return {f"{prefix}_{c}": str(v) for c, v in zip(columns, key, strict=True)}
+
+
+async def _copy_page(
+    table: str,
+    key: Sequence[str],
+    after: Sequence[Any] | None,
+    limit: int,
+    *,
+    keyed: str,
+    rows_sql: str,
+    ch: _CHClient,
+) -> tuple[list[dict[str, Any]], tuple[Any, ...] | None]:
+    """One page of a copy's walk of `table` in its sort-key order past `after`: first the
+    next `limit` keys matching `keyed`, with no FINAL so that the LIMIT stops the read, the
+    last one closing the page; then `rows_sql` over the range from `after` to that key
+    matching `keyed`, FINAL, which takes the whole of the last key too. The page's last
+    key, None once the table has ended. Each page reads its range once, so the walk reads
+    the table about twice, whatever history it holds."""
+    past = f"{_bound(key, 'a', '>')} AND " if after is not None else ""
+    start = _key_params(key, "a", after) if after is not None else {}
+    keys = await ch.query_all(
+        f"SELECT {', '.join(key)} FROM {table} WHERE {past}{keyed} "
+        f"ORDER BY {', '.join(key)} LIMIT {{lim:UInt32}} SETTINGS max_threads = 1",
+        params={**start, "lim": int(limit)},
+    )
+    if not keys:
+        return [], None
+    last = tuple(keys[-1][c] for c in key)
+    # The leading column's range first, which the key analysis reads at once.
+    orgs = "org >= {a_org:String} AND " if after is not None else ""
+    rows = await ch.query_all(
+        f"{rows_sql} WHERE {orgs}org <= {{z_org:String}} AND {past}{_bound(key, 'z', '<=')} "
+        f"AND {keyed} ORDER BY {', '.join(key)}",
+        params={**start, **_key_params(key, "z", last)},
+    )
+    return rows, last
+
+
+async def copy_heads_page(
+    after: Sequence[Any] | None, limit: int = COPY_PAGE, *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], tuple[Any, ...] | None]:
+    """The active keyed records of the next keys past `after` (org, namespace, schema_name,
+    memory_key), each key's newest version first, and the page's last key, None once the
+    table has ended."""
+    rows, last = await _copy_page(
+        "loom.memory_records",
+        _RECORD_KEY,
+        after,
+        limit,
+        keyed=_KEYED_ACTIVE,
+        rows_sql=f"SELECT {_COPIED_RECORD} FROM loom.memory_records FINAL",
+        ch=ch or _default_client(),
+    )
+    rows.sort(key=lambda r: (*(r[c] for c in _RECORD_KEY), -int(r["version"])))
+    return rows, last
+
+
+async def copy_fields_page(
+    after: Sequence[Any] | None, limit: int = COPY_PAGE, *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], tuple[Any, ...] | None]:
+    """The live field rows past `after` (org, namespace, schema_name, field_name,
+    record_id) in that order, `limit` of them, and the page's last key, None once the table
+    has ended. Read in the table's own key order, which has no memory_key: a read of a
+    page's records by id would read most of each field's range."""
+    rows, last = await _copy_page(
+        "loom.memory_record_fields",
+        _FIELD_KEY,
+        after,
+        limit,
+        keyed="tombstoned_at IS NULL",
+        rows_sql=f"SELECT {_COPIED_FIELD} FROM loom.memory_record_fields FINAL",
+        ch=ch or _default_client(),
+    )
+    return rows, None if last is None else (*last[:-1], str(last[-1]))
+
+
+# ------------------------------------------- the reconcile after a restore (Postgres only)
+
+
+async def keys_written_since(
+    after: datetime, *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str, str]]:
+    """(org, namespace, schema_name, memory_key) of every keyed record a row was written
+    for at or after `after`: a scan of the table, which `loom reconcile` runs once."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT org, namespace, schema_name, memory_key FROM loom.memory_records "
+        "WHERE updated_at >= {after:DateTime} AND memory_key <> ''",
+        params={"after": after},
+    )
+    return [(r["org"], r["namespace"], r["schema_name"], r["memory_key"]) for r in rows]
+
+
+async def projection_of_keys(
+    org: str, namespace: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """The active records the projection holds at the (schema_name, memory_key) pairs, and
+    the newest version it holds of each record of the keys, by record id."""
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "keys": [tuple(k) for k in keys]}
+    scope = (
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (schema_name, memory_key) IN {keys:Array(Tuple(String, String))}"
+    )
+    active = await ch.query_all(
+        f"SELECT {_COPIED_RECORD} FROM loom.memory_records FINAL {scope} AND {_KEYED_ACTIVE}",
+        params=params,
+    )
+    newest = await ch.query_all(
+        "SELECT toString(record_id) AS rid, max(version) AS newest FROM loom.memory_records "
+        f"{scope} GROUP BY record_id",
+        params=params,
+    )
+    return active, {str(r["rid"]): int(r["newest"]) for r in newest}

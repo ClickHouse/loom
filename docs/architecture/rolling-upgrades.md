@@ -6513,7 +6513,7 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names twelve steps:
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names fourteen steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
@@ -6524,11 +6524,12 @@ full stop covers it.
      `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 367),
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
-     lists' copies (rule 368), and `heads_copied:record_schemas`, the record schemas' copy
-     (rule 369). A step may be added only by a release whose upgrade is a full stop: a
-     process of the build before it would run sagas while the step copies. N is the first
-     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
-     first boot.
+     lists' copies (rule 368), `heads_copied:record_schemas`, the record schemas' copy
+     (rule 369), and `heads_copied:records` and `heads_copied:record_fields`, the record
+     heads' and their field rows' copies (rule 371). A step may be added only by a
+     release whose upgrade is a full stop: a process of the build before it would run
+     sagas while the step copies. N is the first release after 1.4, whose upgrade is a
+     full stop, so no N-1 process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7163,13 +7164,37 @@ full stop covers it.
      `memory_records`, `memory_record_fields` and `memory_record_conflicts` in that
      order, the retention sweep of its finished jobs (`swept_record_jobs`), the erasure
      step `pg_records.delete`, and the Postgres steps of a redaction and of the decision
-     purge. No record write of N commits a head or a job yet: under the Postgres
-     authority a record write inserts into ClickHouse as N-1 does, and the new steps find
-     nothing. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N. Under the ClickHouse authority N sends the statements N-1
-     sends. A rollback is the full stop's restore: N-1 ignores the Postgres tables.
-     `tests/unit/test_pg_records.py` and `tests/integration/test_pg_records.py` check the
-     paths; the mixed-version gate does not check this rule.
+     purge; its record writers are rule 371. N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse
+     authority N sends the statements N-1 sends. A rollback is the full stop's restore:
+     N-1 ignores the Postgres tables. `tests/unit/test_pg_records.py` and
+     `tests/integration/test_pg_records.py` check the paths; the mixed-version gate does
+     not check this rule.
+
+371. **Record writes commit their heads in Postgres under the Postgres authority**: a
+     keyed `memory.record.write` and decision.record's record write take the key's record
+     lock, draw the version under it, fold onto the head and its field rows, and replace
+     the head in one transaction, which inserts a `record.publish` job its writer holds
+     (`jobs.enqueue_held`) and sends before it answers. A send that fails leaves the job
+     to the publish loop and answers 503 `PUBLICATION_PENDING` with `committed` and the
+     `record_id`. A record with no key commits its job alone. The record of a deleted
+     kind row is retired in the delivery's transaction, which deletes the heads whose
+     writer has no live row of the kind and clears the delivery's target
+     (`pg_records.retire`), and decision.record keeps no head for a writer whose row was
+     deleted first. The reads by key, by id and by run, and the namespaces holding a
+     decision, read the heads, and the record history and the records with no key stay
+     ClickHouse reads with no FINAL. N's first boot runs the steps
+     `heads_copied:records`, which writes each key's newest active ClickHouse record as
+     its head and closes the key's other active records in ready jobs, and
+     `heads_copied:record_fields`, which copies the field rows of the records the heads
+     hold (rule 335); `loom reconcile` makes the projection's active records the heads
+     again after a restore. N is the first release after 1.4, whose upgrade is a full
+     stop, so no N-1 process writes records beside N. Under the ClickHouse authority N
+     sends the statements N-1 sends. A rollback is the full stop's restore: N-1 ignores
+     the Postgres tables, and the projection holds every record N wrote once its jobs
+     are sent. `tests/unit/test_pg_records.py`, `tests/unit/test_records_boot.py` and
+     `tests/integration/test_records_writers_pg.py` check the paths; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

@@ -240,8 +240,6 @@ async def _publish(claims: list[Claimed], *, stub: bool = False, confirm: bool =
             for c in claims
             if c.targets & pg_memory.DECISION_RECORD
         ],
-        deadline=deadline,
-        ch=ch,
     )
     failed = refused or old_vectors or unretired
     if failed is not None:
