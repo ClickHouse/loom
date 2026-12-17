@@ -925,6 +925,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Deletes a namespace's vector index state from Postgres, which holds no memory
     # content (`steps_pg.PG_NO_MEMORY_CONTENT`); erases no ClickHouse table.
     "pg_vector_state.delete": (),
+    # Writes again the status of the hypotheses the user's experiments assessed, whose
+    # `kind-status-by:` tag names an experiment key; erases no table.
+    "kinds.recompute": (),
     # Has each worker delete the token an account row names, then deletes the confirmed
     # rows of `loom.mcp_worker_accounts`, which `pg_knowledge.delete` owns in the census.
     "worker_credentials.revoke": (),
@@ -1562,10 +1565,15 @@ async def residue_census(
     verify and `evidence_census` add. Of a session, Postgres holds the thread head and the
     extraction jobs alone, and a pre-copy nothing."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
-    held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+    held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
     out.update(
         await pg_residue(
-            org, scope_type, scope_value, spellings=spellings or (), held_documents=held
+            org,
+            scope_type,
+            scope_value,
+            spellings=spellings or (),
+            held_documents=held,
+            held_namespaces=held_ns,
         )
     )
     if scope_type != "session":
@@ -1580,14 +1588,12 @@ async def _pg_held(
     spellings: Sequence[str],
     *,
     ch: _CHClient | None,
-) -> list[tuple[str, str]]:
-    """The documents a legal hold keeps whose Postgres rows are not residue."""
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """The scope's held namespaces and the documents a legal hold keeps, whose Postgres
+    rows are not residue."""
     if not pg.enabled() or scope_type == "session":
-        return []
-    _, pairs = await steps_held.held_addresses(
-        org, scope_type, scope_value, spellings=spellings, ch=ch
-    )
-    return pairs
+        return [], []
+    return await steps_held.held_addresses(org, scope_type, scope_value, spellings=spellings, ch=ch)
 
 
 async def table_residue(
@@ -1757,10 +1763,15 @@ async def evidence_census(
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     errors: dict[str, Exception] = {}
     try:
-        held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
         out.update(
             await pg_residue(
-                org, scope_type, scope_value, spellings=spellings or (), held_documents=held
+                org,
+                scope_type,
+                scope_value,
+                spellings=spellings or (),
+                held_documents=held,
+                held_namespaces=held_ns,
             )
         )
         if scope_type != "session":  # a pre-copy holds nothing of a session

@@ -82,7 +82,8 @@ type SearchOptions struct {
 	Tags []string
 }
 
-// SearchHit is one ranked memory.
+// SearchHit is one ranked memory. A decision hit holds pointers, so it equals only a
+// copy of itself: to match hits across searches, key them by MemoryKey and Version.
 type SearchHit struct {
 	MemoryKey      string  `json:"memory_key"`
 	MemoryType     string  `json:"memory_type"`
@@ -96,8 +97,10 @@ type SearchHit struct {
 	// a meeting or chat decision whose State is unconfirmed is a lead to check. Nil on any
 	// other row.
 	Confirmation *Confirmation `json:"confirmation,omitempty"`
-	// CheckFlags are a meeting decision's words to check against the recording.
-	CheckFlags []CheckFlagOut `json:"check_flags,omitempty"`
+	// CheckFlags are a meeting decision's words to check against the recording: an empty
+	// list on another decision, nil on any other row. A pointer, so SearchHit stays
+	// comparable.
+	CheckFlags *[]CheckFlagOut `json:"check_flags,omitempty"`
 }
 
 // SearchResult is what memory.search answers.

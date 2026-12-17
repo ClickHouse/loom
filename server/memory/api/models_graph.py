@@ -6,12 +6,13 @@ dedup_list, dedup_resolve, related, lineage, link, assign_category.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.memory.api.models_common import MemoryType, _Identity
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
+from server.memory.api.models_kinds import StatusSet
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.operations.base import MCP_HIDDEN
@@ -379,6 +380,22 @@ class MemoryLinkOutput(BaseModel):
     repointed_to: str | None = None
     # A re-point kept the edge to to_key, re-affirmed; null otherwise.
     kept_old_edge: KeptOldEdge | None = None
+    # The hypothesis rows whose status this link changed, each with the status it wrote;
+    # left out when none changed.
+    status_set: list[StatusSet] = Field(default_factory=list)
+    # True when the evidence edge was written but not every replica keeps hypothesis status
+    # yet; the next evidence write sets it. Left out when false.
+    status_deferred: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_status(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A link that writes no evidence edge answers with neither field.
+        data: dict[str, Any] = handler(self)
+        if not self.status_set:
+            data.pop("status_set", None)
+        if not self.status_deferred:
+            data.pop("status_deferred", None)
+        return data
 
 
 class MemoryAssignCategoryInput(BaseModel):

@@ -80,32 +80,37 @@ const SEARCH_NOT_SERVED = "This server does not support this search yet; try aga
 const PHRASE_MAX_CHARS = 200;
 
 /** The box's text as a phrase the server takes. A longer one, such as a pasted error line,
- *  is cut after its last whole word within the limit: every turn that holds the whole text
- *  holds that start of it too. */
+ *  is cut at its last space within the limit: every turn that holds the whole text holds
+ *  that start of it too. A start with no space in it is no phrase. */
 function phraseOf(text: string): string {
   const phrase = text.trim();
   if (phrase.length <= PHRASE_MAX_CHARS) return phrase;
-  // One character past the limit tells a cut at a word's end from a cut through a word.
-  return phrase
-    .slice(0, PHRASE_MAX_CHARS + 1)
-    .replace(/\s+\S*$/, "")
-    .slice(0, PHRASE_MAX_CHARS);
+  // One character past the limit tells a cut between words from a cut through a word. Only an
+  // ASCII space ends a token for both of the server's phrase checks (its word index and its
+  // pattern), so a cut anywhere else could leave a token no turn holds.
+  const cut = phrase.slice(0, PHRASE_MAX_CHARS + 1).search(/[ \t\n\v\f\r]+[^ \t\n\v\f\r]*$/);
+  return cut > 0 ? phrase.slice(0, cut) : "";
 }
 
-// A part in straight or curly quotes that holds more than spaces.
-const QUOTED = /["\u201c]\s*([^"\u201c\u201d\s][^"\u201c\u201d]*)["\u201d]/;
+// Straight, curly and low quote marks; any of them opens or closes a part, as quoting
+// conventions differ in which comes first.
+const MARKS = '"\u201c\u201d\u201e';
+const QUOTE_MARKS = new RegExp(`[${MARKS}]`, "g");
+// The box's quoted parts, paired left to right.
+const QUOTED = new RegExp(`[${MARKS}]([^${MARKS}]*)[${MARKS}]`, "g");
 
 /** What the search sends for the box's text: its first part in quotes as the phrase every hit
  *  holds, the rest as the words to rank by, under the server's default mode, which fuses the
- *  words and meaning rankings. Only quotes: the box is searched by phrase alone, newest first. */
+ *  words and meaning rankings. Only quotes: the box is searched by phrase alone, newest first.
+ *  A stray quote mark is no word to rank by; a box of marks alone is sent as typed. */
 // ponytail: the server takes one phrase; a second quoted part is searched as words.
 function searchArgs(text: string): { query: string; phrase?: string } {
-  const quoted = QUOTED.exec(text);
+  const quoted = [...text.matchAll(QUOTED)].find((m) => m[1].trim());
   const phrase = quoted ? phraseOf(quoted[1]) : "";
-  if (!quoted || !phrase) return { query: text };
-  // A stray quote mark left in the rest is no word to rank by.
-  const rest = text.replace(quoted[0], " ").replace(/["\u201c\u201d]/g, " ");
-  return { query: rest.replace(/\s+/g, " ").trim(), phrase };
+  const words =
+    quoted && phrase ? `${text.slice(0, quoted.index)} ${text.slice(quoted.index + quoted[0].length)}` : text;
+  const rest = words.replace(QUOTE_MARKS, " ").replace(/\s+/g, " ").trim();
+  return phrase ? { query: rest, phrase } : { query: rest || text };
 }
 
 /** A listed thread's name: its title, else the user's message the list carries (its last
@@ -810,7 +815,7 @@ export function Conversations() {
             <ListState
               kind="filtered"
               things="conversations"
-              filter={/["\u201c\u201d]/.test(hitsFor) ? hitsFor : `"${hitsFor}"`}
+              filter={hitsFor.match(QUOTE_MARKS) ? hitsFor : `"${hitsFor}"`}
               onClear={() => {
                 setSearchBox((n) => n + 1);
                 clearSearch();

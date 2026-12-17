@@ -5568,6 +5568,60 @@ export interface ErasureSuppressionsRemoveOutput {
   returns: string;
 }
 
+export interface TestedHypothesis {
+  key: string;
+  outcome: "supports" | "refutes" | "inconclusive";
+}
+
+export interface ExperimentRecordInput {
+  org: string;
+  namespace: string;
+  agent: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  memory_key?: string;
+  name: string;
+  depends_on?: string[];
+  tags?: string[];
+  sensitivity?: "" | "low" | "medium" | "high" | null;
+  tried: string;
+  conditions?: string;
+  result?: string;
+  status: "planned" | "done";
+  tests?: TestedHypothesis[];
+  evidence_refs?: string[];
+}
+
+export interface StatusSet {
+  memory_key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  status: string;
+  status_by?: string;
+  status_on?: string;
+}
+
+export interface ExperimentRecordOutput {
+  memory_key: string;
+  memory_id: string;
+  record_id: string;
+  superseded_prior?: boolean;
+  edges_written?: number;
+  depends_on_linked?: string[];
+  depends_on_unknown?: string[];
+  upstream_not_live?: NotLive[];
+  watches_upstream?: boolean;
+  notes_settled?: SettledNote[];
+  kind_state: KindState;
+  status_set?: StatusSet[];
+  ignored_args?: string[];
+  next?: string;
+  tests_missing?: string[];
+}
+
 export interface ExtractionPolicyClearInput {
   org: string;
   scope: "org" | "namespace";
@@ -6062,17 +6116,6 @@ export interface HypothesisRecordInput {
   refutation_criterion?: string;
   rationale?: string;
   status?: "open" | "supported" | "refuted" | null;
-}
-
-export interface StatusSet {
-  memory_key: string;
-  memory_id: string;
-  agent: string;
-  user_id: string;
-  session_id: string;
-  status: string;
-  status_by?: string;
-  status_on?: string;
 }
 
 export interface HypothesisRecordOutput {
@@ -13854,6 +13897,8 @@ export interface MemoryLinkOutput {
   upstream_unknown?: boolean;
   repointed_to?: string | null;
   kept_old_edge?: KeptOldEdge | null;
+  status_set?: StatusSet[];
+  status_deferred?: boolean;
 }
 
 export interface MemoryListInput {
@@ -20577,6 +20622,7 @@ export type OpName =
   | "erasure.status"
   | "erasure.suppressions_list"
   | "erasure.suppressions_remove"
+  | "experiment.record"
   | "extraction_policy.clear"
   | "extraction_policy.get"
   | "extraction_policy.set"
@@ -21124,6 +21170,7 @@ export interface OpMap {
   "erasure.status": { input: ErasureStatusInput; output: ErasureStatusOutput };
   "erasure.suppressions_list": { input: ErasureSuppressionsListInput; output: ErasureSuppressionsListOutput };
   "erasure.suppressions_remove": { input: ErasureSuppressionsRemoveInput; output: ErasureSuppressionsRemoveOutput };
+  "experiment.record": { input: ExperimentRecordInput; output: ExperimentRecordOutput };
   "extraction_policy.clear": { input: ExtractionPolicyClearInput; output: ExtractionPolicyOutput };
   "extraction_policy.get": { input: ExtractionPolicyGetInput; output: ExtractionPolicyOutput };
   "extraction_policy.set": { input: ExtractionPolicySetInput; output: ExtractionPolicyOutput };
@@ -21671,6 +21718,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "erasure.status", group: "erasure", method: "status", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 25, audit: false, readOnly: true },
   { name: "erasure.suppressions_list", group: "erasure", method: "suppressionsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "erasure.suppressions_remove", group: "erasure", method: "suppressionsRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "experiment.record", group: "experiment", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "extraction_policy.clear", group: "extraction_policy", method: "clear", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "extraction_policy.get", group: "extraction_policy", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "extraction_policy.set", group: "extraction_policy", method: "set", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },

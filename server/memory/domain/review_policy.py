@@ -268,6 +268,7 @@ ROUTES: tuple[Route, ...] = (
         (
             "decision.outcome",
             "decision.record",
+            "experiment.record",
             "hypothesis.record",
             "memory.import_curated",
             "memory.pin",

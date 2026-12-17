@@ -24,6 +24,7 @@ from server.memory.domain import lock, trust
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of
 from server.memory.domain.grounding import CITED
+from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import next_version, version_over
 
 if TYPE_CHECKING:
@@ -314,6 +315,8 @@ async def handle_memory_cross_promote(
         actor=acting_actor(),
     )
     await memory_repo.insert_memory_versions([row], ch=ch)
+    # A copied hypothesis holds status tags set against the source namespace's evidence.
+    await hear_new_rows([row])
     # No vector is written here: the copy's stub queues it for the embedding worker.
     await queue_written([row], ch=ch)
 
@@ -434,6 +437,8 @@ async def handle_memory_copy_to(
         actor=acting_actor(),
     )
     await memory_repo.insert_memory_versions([row], ch=ch)
+    # A copied hypothesis holds status tags set against the source namespace's evidence.
+    await hear_new_rows([row])
     # No vector is written here: the copy's stub queues it for the embedding worker.
     await queue_written([row], ch=ch)
 

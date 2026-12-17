@@ -631,7 +631,16 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a ClickHouse restore, in the cleanup step: removes again each source worker
   registration whose account Postgres does not hold
   ([above](#connected-account-authority-after-a-restore));
-- after a Postgres restore, first (step `source_states`, right after the lease rows are
+- after a Postgres restore with a document bucket, first, before the lease rows are
+  emptied (step `originals`): relinks each catalog row that places its original's bytes in
+  ClickHouse while ClickHouse holds none, the sweep having freed them after a move to the
+  bucket the restore lost, to the object under its original's prefix, unless a write
+  restamped the row since; and refuses, changing nothing, while the restored Postgres has not passed the
+  first boot's `heads_copied:document_catalog` step and the bucket holds an object of an
+  original no `loom.document_blobs` row holds, which the next boot would not copy and the
+  bucket walk would then delete: restore a Postgres backup taken after that boot. The dry
+  run counts both;
+- after a Postgres restore, then (step `source_states`, right after the lease rows are
   emptied): runs the copy of the document sources' sync states from ClickHouse, which reads
   only its record when the restored Postgres holds its end, and after a restore to a point
   before the copy ended copies the frozen ClickHouse rows again; nothing reads or erases a
@@ -673,7 +682,15 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   restore brings back when its point falls between the erasure's two resets: the build
   drops every partition of the namespace before it copies the chunks again, as that drop
   would. An open erasure's resumed drop still finds the user's namespaces by the user's
-  rows in `loom.chunk_vectors`.
+  rows in `loom.chunk_vectors`;
+- under the Postgres authority, after a restore of either store, last, once every other
+  step completed: rebuilds ClickHouse's conversation thread projection from the thread
+  heads that show the titler's work, in a twin table it then exchanges in (the
+  `thread_projection` step), so no row of a thread the restore lost or rewound is left. A
+  rebuild after a failed erasure would copy a head it left. Until the copy of the thread
+  rows into Postgres has ended, it leaves the table as it is and starts that copy again,
+  which `loom migrate` or the next boot runs. Under `--allow-live` it does not rebuild and
+  exits 1, naming the step: run it again with every server and worker stopped.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an
@@ -789,10 +806,13 @@ point is lost, as after any restore. The count dates a memory revision by its ol
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it
 counts. Its `payload->'audit'->>'ts'`, the time it was written, tells it apart: check the
-counted rows before you restore. The journal is the only dated record of a memory write, and
-its partitions drop past the [horizon](#the-postgres-journal-and-a-clickhouse-restore). Once
-it dropped a row of an erasure's scope dated after the erasure, of any namespace of the org
-for a user's erasure, those writes cannot be counted: the refusal names the erasure with
+counted rows before you restore. A revision `loom authority migrate` copied from ClickHouse
+has no `ts` (its `audit` in `loom.memory_revisions` is `{"migrated": true}`) and is never
+such a copy: its `committed_at` is its version's time, when it was written. The journal is
+the only dated record of a memory write, and its partitions drop past the
+[horizon](#the-postgres-journal-and-a-clickhouse-restore). Once it dropped a row of an
+erasure's scope dated after the erasure, of any namespace of the org for a user's erasure,
+those writes cannot be counted: the refusal names the erasure with
 `writes the journal dropped`. After a failover the deployment ran on for longer than the
 horizon, expect to restore from a backup. A source worker approval keeps no write time, so
 the reconcile sees one given on the promoted node only through the worker's enrolment that

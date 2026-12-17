@@ -7144,6 +7144,49 @@ type EvidenceEdge struct {
 	CreatedAt   *string  `json:"created_at,omitempty"`
 }
 
+// ExperimentRecordInput is the request to experiment.record.
+type ExperimentRecordInput struct {
+	Org          string              `json:"org"`
+	Namespace    string              `json:"namespace"`
+	Agent        string              `json:"agent"`
+	UserID       *string             `json:"user_id,omitempty"`
+	SessionID    *string             `json:"session_id,omitempty"`
+	RunID        *string             `json:"run_id,omitempty"`
+	MemoryKey    *string             `json:"memory_key,omitempty"`
+	Name         string              `json:"name"`
+	DependsOn    *[]string           `json:"depends_on,omitempty"`
+	Tags         *[]string           `json:"tags,omitempty"`
+	Sensitivity  Optional[string]    `json:"sensitivity,omitempty"`
+	Tried        string              `json:"tried"`
+	Conditions   *string             `json:"conditions,omitempty"`
+	Result       *string             `json:"result,omitempty"`
+	Status       string              `json:"status"`
+	Tests        *[]TestedHypothesis `json:"tests,omitempty"`
+	EvidenceRefs *[]string           `json:"evidence_refs,omitempty"`
+}
+
+// ExperimentRecordOutput is the response from experiment.record.
+type ExperimentRecordOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	MemoryKey        string             `json:"memory_key"`
+	MemoryID         string             `json:"memory_id"`
+	RecordID         string             `json:"record_id"`
+	SupersededPrior  *bool              `json:"superseded_prior,omitempty"`
+	EdgesWritten     *int64             `json:"edges_written,omitempty"`
+	DependsOnLinked  *[]string          `json:"depends_on_linked,omitempty"`
+	DependsOnUnknown *[]string          `json:"depends_on_unknown,omitempty"`
+	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
+	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
+	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
+	KindState        KindState          `json:"kind_state"`
+	StatusSet        *[]StatusSet       `json:"status_set,omitempty"`
+	Next             *string            `json:"next,omitempty"`
+	TestsMissing     *[]string          `json:"tests_missing,omitempty"`
+}
+
 // ExposureSummaryInput is a model used by Loom operations.
 type ExposureSummaryInput struct {
 	Org        string `json:"org"`
@@ -13489,6 +13532,8 @@ type MemoryLinkOutput struct {
 	UpstreamUnknown   *bool                 `json:"upstream_unknown,omitempty"`
 	RepointedTo       Optional[string]      `json:"repointed_to,omitempty"`
 	KeptOldEdge       Optional[KeptOldEdge] `json:"kept_old_edge,omitempty"`
+	StatusSet         *[]StatusSet          `json:"status_set,omitempty"`
+	StatusDeferred    *bool                 `json:"status_deferred,omitempty"`
 }
 
 // MemoryListEntry is a model used by Loom operations.
@@ -21643,6 +21688,12 @@ type TaxonomyCommunity struct {
 type TaxonomyEntry struct {
 	Value string `json:"value"`
 	Count int64  `json:"count"`
+}
+
+// TestedHypothesis is a model used by Loom operations.
+type TestedHypothesis struct {
+	Key     string `json:"key"`
+	Outcome string `json:"outcome"`
 }
 
 // TextOwner is a model used by Loom operations.

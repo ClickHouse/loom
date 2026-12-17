@@ -945,7 +945,7 @@ async def test_a_move_whose_original_stopped_being_needed_is_left_to_the_sweep(
     assert stored is not None and stored.location.startswith("s3://")
     # The sweep takes it once it is old enough, as any original nothing names: the switch
     # keeps the original's age, so at once here.
-    assert await blobs.unreferenced(org, ns, 1, 10, ch=ch) == [held.sha]
+    assert (await blobs.unreferenced(org, ns, 1, 10, ch=ch)).shas == [held.sha]
 
 
 @pytest.mark.asyncio

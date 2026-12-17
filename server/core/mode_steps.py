@@ -23,11 +23,11 @@ log = logging.getLogger("loom.mode_steps")
 
 
 class Page(NamedTuple):
-    """One page of a step: `insert(conn)` runs in the transaction that advances the
-    cursor and returns the rows it inserted; `last` is the last key the page read, which
-    must be JSON (a tuple comes back as a list), or None once nothing is left. A page
-    with no key ends the step, and its insert, if any, may run again after a stop, so it
-    inserts nothing twice (`ON CONFLICT DO NOTHING`)."""
+    """One page of a step: `insert(conn)` runs in the transaction that advances the cursor
+    and returns the rows it inserted; `last` is the last key the page read, which must be
+    JSON that jsonb stores (a tuple comes back as a list, and no text may hold a NUL), or
+    None once nothing is left. A page with no key ends the step, and its insert, if any, may
+    run again after a stop, so it inserts nothing twice (`ON CONFLICT DO NOTHING`)."""
 
     insert: Callable[[Any], Awaitable[int]] | None
     last: Any
@@ -35,7 +35,8 @@ class Page(NamedTuple):
 
 class Step(NamedTuple):
     """What a step does: `page(after)` reads the page past the key `after` (None at the
-    start), and `clear()` submits the deletes of the ClickHouse tables the pages read."""
+    start), and `clear()`, if the step has one, submits the deletes of the ClickHouse tables
+    the pages read."""
 
     page: Callable[[Any], Awaitable[Page]]
     clear: Callable[[], Awaitable[None]] | None = None

@@ -898,13 +898,13 @@ async def _mentor_line(
         org = str(defaults.get("org") or "")
         namespace = str(defaults.get("namespace") or "")
         agent = str(defaults.get("agent") or "-")
-        line = _mentor.top_hint_line(org, namespace, agent)
+        line = _mentor.top_hint_line(org, namespace, agent, auth=auth)
         if line:
             line = mentor_text_for_toolset(line, toolset)
         else:
             # Nothing cached: start the read now so the next handshake of
             # this agent carries the line. Never awaited here.
-            _mentor.warm_profile(org, namespace, agent)
+            _mentor.warm_profile(org, namespace, agent, auth=auth)
         return f"\n\n{line}" if line else ""
     except Exception:  # noqa: BLE001 — the handshake never fails on a hint
         return ""

@@ -289,9 +289,17 @@ async def held_ch_bytes(ch: _CHClient) -> dict[str, int]:
     return {org: round(n) for org, n in held.items()}
 
 
+# Under the Postgres authority the catalog is Postgres's, one row per original.
+_PG_BUCKET_SQL = (
+    "SELECT org, sum(size)::bigint AS bytes FROM loom.document_catalog "
+    "WHERE location <> '' GROUP BY org"
+)
+
+
 async def held_bucket_bytes(ch: _CHClient) -> dict[str, int]:
     """Each org's originals in the document bucket, bytes."""
-    return {_org(str(r["org"])): int(r["bytes"]) for r in await ch.query_all(_BUCKET_SQL)}
+    rows = await (pg.fetch(_PG_BUCKET_SQL) if pg.enabled() else ch.query_all(_BUCKET_SQL))
+    return {_org(str(r["org"])): int(r["bytes"]) for r in rows}
 
 
 async def held_pg_bytes(timeout_s: float) -> dict[str, int]:
