@@ -146,8 +146,8 @@ _CONTENT_STOP = frozenset(
 _PARENTHETICAL_RE = re.compile(r"(?<!\s)\s*\([^()]*\)")
 
 
-# The old value an update names in an aside: "(updated from X)", "(was Google)".
-_HISTORY_ASIDE_RE = re.compile(r"\s*\((?:updated from|was)\b[^()]*\)", re.I)
+# The old value an update names in an aside: "(updated from X)".
+_HISTORY_ASIDE_RE = re.compile(r"\s*\(updated from\b[^()]*\)", re.I)
 
 
 def strip_parentheticals(text: str) -> str:

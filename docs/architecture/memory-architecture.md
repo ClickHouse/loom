@@ -159,7 +159,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
       the new row's ([standing](#standing-of-a-retiring-row));
     - peer at or above `LOOM_DUPLICATE_THRESHOLD` with the same content words, unless
       each side states a value the other lacks (`values_differ`) or one side alone
-      states a negation (`merge_guard.negates`): `duplicate`;
+      states a negation (`merge_guard.negates`, with an "(updated from …)" aside dropped
+      first): `duplicate`;
     - any other close peer: `conflict`.
 
     A `decision` row (`KEY_IDENTIFIED_TYPES`) is identified by its key: a close peer in
@@ -241,8 +242,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     matches its vector row by the distiller's tags and the `observed` class). An event
     joins no cluster (`_LIVE_VECTORS`, `_PEER_ROWS_SQL`), so the resolver never judges,
     flags or retires one. A release makes no model call but runs on the resolver's passes,
-    so it waits where a judgement waits
-    ([the conflict resolver](../features/memory/conflicts-and-refusal.md#the-conflict-resolver)).
+    so it waits where a judgement waits ([the conflict resolver](#the-conflict-resolver)).
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))

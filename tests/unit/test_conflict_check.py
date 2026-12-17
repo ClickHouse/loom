@@ -361,9 +361,17 @@ _NEGATED = [
         "The ingest worker supports resumable uploads (updated from does not support them)",
     ),
     ("Uploads are resumable (not in Safari)", "Uploads are not resumable"),
-    # "just" after a ban is no "not just", and "no-one" is "nobody"
+    # every form of a negation counts, "just" and "only" after it too
     ("Agents push to main", "Agents can't just push to main"),
+    ("Agents push to main", "Agents should not just push to main"),
+    ("Agents push to main", "Agents must not just push to main"),
+    ("Agents push to main", "Agents will not just push to main"),
+    ("Agents push to main", "Agents won't just push to main"),
+    ("Uploads are only resumable in Chrome", "Uploads are not only resumable in Chrome"),
     ("The alert log is read", "The alert log is read by no-one"),
+    ("The worker retries uploads", "The workers don't retry uploads"),
+    # an aside that qualifies the statement is no history
+    ("Uploads resume in Safari", "Uploads resume in Safari (was not tested in Safari)"),
 ]
 
 
@@ -385,15 +393,29 @@ def test_a_restatement_that_adds_a_negated_clause_is_not_the_same_content() -> N
     )
 
 
-@pytest.mark.parametrize(
-    "aside", ["(updated from none)", "(updated from does not support them)", "(was not)"]
-)
+@pytest.mark.parametrize("aside", ["(updated from none)", "(updated from does not support them)"])
 def test_the_old_value_an_update_names_is_no_negation(aside: str) -> None:
     from server.memory.domain.conflicts import same_content_words
 
     plain = "The ingest worker supports resumable uploads"
     assert same_content_words(plain, f"{plain} {aside}")
     assert same_content_words(f"{plain} {aside}", plain)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            "The importer stops retrying after three failures",
+            "The importer stopped retrying after three failures",
+        ),
+        ("The worker quits after an hour", "The worker quit after an hour"),
+    ],
+)
+def test_every_form_of_stop_or_quit_is_the_same_negation(old: str, new: str) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    assert same_content_words(old, new) and same_content_words(new, old)
 
 
 def test_a_negation_on_both_sides_is_judged_by_its_words() -> None:
