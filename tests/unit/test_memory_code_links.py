@@ -120,6 +120,7 @@ def _row(mid: str, **kw: Any) -> dict[str, Any]:
         "user_id": "-",
         "session_id": "-",
         "memory_key": mid,
+        "memory_type": "semantic",
         "status": "active",
         "tombstoned_at": None,
         "tags": [],

@@ -1135,42 +1135,48 @@ LISTED_TEXT = "User B cache change in progress in PR #3."
 KEPT_TEXT = "User B cache change is live."
 
 # Another memory stored under the key slot 1 lists, as (token claims, body, the session of
-# the listed memory, the other memory's fields): the user's row of the current session for
-# a caller pinned to the user, whose slot lists the older session's; another agent's row in
-# the caller's session; and a teammate's row for a caller that reads the whole namespace.
+# the listed memory and the day it was written, the other memory's fields): the user's row
+# of the current session for a caller pinned to the user, whose slot lists the older
+# session's; another agent's row in the caller's session; a teammate's row for a caller
+# that reads the whole namespace; and the user's older row for a caller pinned to the user
+# whose slot lists the newest row, which the listing reads first.
 SAME_KEY = [
-    pytest.param({"read_user_id": "user-b"}, {}, "s-old", {}, id="own_user"),
+    pytest.param({"read_user_id": "user-b"}, {}, ("s-old", 1), {}, id="own_user"),
     pytest.param(
         {"read_scope": "own_session"},
         {"user_id": "user-b", "session_id": "s-b"},
-        "s-b",
+        ("s-b", 1),
         {"agent": "other-agent"},
         id="own_session",
     ),
     pytest.param(
         {},
         {},
-        "s-b",
+        ("s-b", 1),
         {"user_id": "user-a", "session_id": "s-a", "agent": "other-agent", "actor": "human:ana"},
         id="namespace",
     ),
+    pytest.param({"read_user_id": "user-b"}, {}, ("s-new", 4), {}, id="listed_newest"),
 ]
 
 
-@pytest.mark.parametrize(("claims", "body", "listed_session", "other"), SAME_KEY)
+@pytest.mark.parametrize(("claims", "body", "listed_row", "other"), SAME_KEY)
 def test_another_memory_under_a_listed_key_stays_in_the_listing(
     world: _World,
     marks: _Marks,
     claims: dict[str, Any],
     body: dict[str, Any],
-    listed_session: str,
+    listed_row: tuple[str, int],
     other: dict[str, Any],
 ) -> None:
     """Slot 1 lists one memory by its id. Another memory stored under the same key prints
     in the listing beside the other key, and the listed memory's text is in the slot
-    alone."""
+    alone. The listing keeps one row a key, newest first: where the listed memory is the
+    newest row, the key's place goes to the other memory because the listed one leaves by
+    its id."""
+    session, day = listed_row
     listed = marks.mark(
-        _of("b/status", LISTED_TEXT, "user-b", listed_session, memory_id="id-listed"), 3, 7
+        _of("b/status", LISTED_TEXT, "user-b", session, memory_id="id-listed", day=day), 3, 7
     )
     kept = _of("b/status", KEPT_TEXT, "user-b", "s-b", memory_id="id-kept", day=2, **other)
     world.rows[HOME] = [

@@ -639,14 +639,16 @@ async def test_the_slot_of_a_caller_pinned_to_one_user_lists_that_users_memories
 
 
 async def test_another_memory_under_a_listed_key_stays_in_the_session_start(env) -> None:
-    """One key written in two sessions of one user. The older text names a PR that then
-    merges; the newer names none. The session start of a caller pinned to that user lists
-    the older memory in `out_of_date` by its id, holds the newer one in `memories`, and
-    holds the older text in no section."""
-    older, newer = "Cache change in progress in PR #4601.", "Deploys go out on Thursday mornings."
+    """One key written in two sessions of one user. The newer text names a PR that then
+    merges; the older names none. The session start of a caller pinned to that user lists
+    the newer memory in `out_of_date` by its id and holds its text in no section, and
+    `memories` holds the older one: the listing reads the listed row first and keeps one
+    row a key, so the key's place goes to the older row only when the listed row leaves
+    by its id."""
+    kept, listed = "Deploys go out on Thursday mornings.", "Cache change in progress in PR #4601."
     pinned = _backend(env, read_user_id="user-b")
     ids: dict[str, str] = {}
-    for session, text in (("s-old", older), ("s-new", newer)):
+    for session, text in (("s-old", kept), ("s-new", listed)):
         ids[session] = await _acting(
             pinned,
             lambda t=text, s=session: _remember(
@@ -661,7 +663,7 @@ async def test_another_memory_under_a_listed_key_stays_in_the_session_start(env)
 
     slot = out.out_of_date
     assert slot is not None
-    assert [(i.memory_key, i.memory_id) for i in slot.items] == [("b-status", ids["s-old"])]
-    assert older in slot.items[0].line
-    assert newer in out.sections.get("memories", "")
-    assert not [name for name, body in out.sections.items() if older in body]
+    assert [(i.memory_key, i.memory_id) for i in slot.items] == [("b-status", ids["s-new"])]
+    assert listed in slot.items[0].line
+    assert kept in out.sections.get("memories", "")
+    assert not [name for name, body in out.sections.items() if listed in body]
