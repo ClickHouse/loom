@@ -130,6 +130,30 @@ class Delegated:
         role = ceiling_role(self.as_auth(""), self.org, namespace, write=True)
         return namespace in self.namespaces and role is not None and role >= Role.WRITER
 
+    def writable_namespaces(self) -> frozenset[str]:
+        """The listed namespaces `writes` answers for, read in one pass: one identity,
+        and each name asked once of a set or of the `ns_roles` map. The rule is
+        `ceiling_role` at write for an identity of this claim's own org."""
+        auth = self.as_auth("")
+        listed = frozenset(self.namespaces)
+        write_claim = auth.write_namespaces
+        inside = (
+            listed if not write_claim or "*" in write_claim else listed.intersection(write_claim)
+        )
+        if auth.has_ns_roles():
+            ns_roles = self.ns_roles or {}
+            return frozenset(
+                ns
+                for ns in inside
+                if (role := authz.grant_role(ns_roles.get(ns))) is not None and role >= Role.WRITER
+            )
+        flat = max(auth.wielded_roles, default=None)
+        if flat is None or flat < Role.WRITER:
+            return frozenset()
+        # `ceiling_role` reads no claim of a primary flat token, which writes by its
+        # subject's grants.
+        return inside if auth.creator else listed
+
 
 def _refuse(message: str) -> HTTPException:
     return HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message})

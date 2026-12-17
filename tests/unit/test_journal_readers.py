@@ -25,6 +25,8 @@ _READERS = {
     ("server/memory/domain/pg_followers.py", "DELETE_CONTENT_KEYS_SQL"): _ERASER,
     ("server/erasure/store/steps_pg.py", "_candidates"): _ERASER,
     ("server/erasure/store/steps_pg.py", "_capture_history"): _ERASER,
+    # A speaker erasure's residue check counts the decision keys' revisions left there.
+    ("server/memory/store/pg_memory.py", "key_rows_left"): _ERASER,
     ("server/memory/store/pg_memory.py", "clearable_revisions"): _CLEARING,
     ("server/memory/store/pg_memory.py", "clear_payloads"): _CLEARING,
     ("server/memory/store/pg_memory.py", "_POINT_AT_JOURNAL"): (

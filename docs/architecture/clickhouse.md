@@ -2643,12 +2643,12 @@ versions.
 `schemas/schema.sql` in the lists below, and `tests/unit/test_every_table_is_classified.py`
 fails on a table in none:
 
-| List                     | Holds                                                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(...)` per table that can hold content in scope: live predicate, user predicate, owner step. |
-| `STEP_ONLY_TABLES`       | Tables a saga step clears but the census does not count, with the reason.                                  |
-| `CANONICAL_OWNER_TABLES` | Authentication registries with an explicit canonical sign-in owner erasure lifecycle.                      |
-| `NO_MEMORY_CONTENT`      | Tables with no memory content, each with its documented reason.                                            |
+| List                     | Holds                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `_CENSUS`                | One `Substrate(...)` per table that can hold content in scope: user predicate, owner step per scope. |
+| `STEP_ONLY_TABLES`       | Tables a saga step clears but the census does not count, with the reason.                            |
+| `CANONICAL_OWNER_TABLES` | Authentication registries with an explicit canonical sign-in owner erasure lifecycle.                |
+| `NO_MEMORY_CONTENT`      | Tables with no memory content, each with its documented reason.                                      |
 
 The owner lifecycle for `loom.connected_accounts` physically erases provider identity
 and credential history, including sealed personal data. Its canonical sign-in subject
@@ -2978,10 +2978,12 @@ Supported server versions are in
 | Keeper                             | Required: the bundled stack runs an embedded one (`deploy/clickhouse-config/keeper.xml`). | Keeper is available.                                                                                                                                                                                                                   |
 | Durability                         | A single node has no replication or backups unless you add them.                          | Replication and backups are managed by the service.                                                                                                                                                                                    |
 
-Before 26.8, a vector-search read with a `WHERE` clause can record wrong entries in the
-query condition cache, and a later plain `SELECT` with the same condition can return fewer
-rows. When any replica is older, every Loom session turns the cache off when it connects
-(`server/core/ch.py`, `condition_cache_unsafe`).
+A statement can record wrong entries in the query condition cache, and a later plain
+`SELECT` with the same condition can then return fewer rows: before 26.8 a vector-search
+read with a `WHERE` clause, and before 26.12 a statement with a `JOIN`, or with a filter
+above `LIMIT` or `LIMIT BY` on a join side. When any replica is older than 26.12, every
+Loom connection turns the cache off when it connects (`server/core/ch.py`,
+`condition_cache_unsafe`).
 
 ## Invariants
 

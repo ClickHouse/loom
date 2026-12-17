@@ -90,8 +90,7 @@ class ErasureRequestInput(BaseModel):
     reference: str = Field(
         default="",
         max_length=100,
-        description="The request's ticket id, shown in erasure.list and erasure.status; "
-        "never a name or an email.",
+        description="The request's ticket id, shown in erasure.list; never a name or an email.",
     )
     report_id: str = Field(
         default="",

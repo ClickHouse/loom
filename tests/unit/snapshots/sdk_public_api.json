@@ -874,6 +874,14 @@
             "status": [
               "body",
               "options"
+            ],
+            "suppressions_list": [
+              "body",
+              "options"
+            ],
+            "suppressions_remove": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1237,6 +1245,10 @@
               "options"
             ],
             "reports_list": [
+              "body",
+              "options"
+            ],
+            "reports_request_removal": [
               "body",
               "options"
             ],
@@ -3403,16 +3415,33 @@
           "requester",
           "include_tombstoned"
         ],
+        "list": [
+          "limit",
+          "status",
+          "cursor",
+          "person_email"
+        ],
         "request": [
           "scope_type",
           "scope_value",
           "requester",
-          "urgency"
+          "urgency",
+          "reference",
+          "preview_sha256"
         ],
         "request_namespace": [
           "namespace",
           "requester",
           "urgency"
+        ],
+        "request_speaker_from_preview": [
+          "preview",
+          "requester",
+          "keep_titles",
+          "include_naming_decisions",
+          "retitle_later",
+          "reference",
+          "report_id"
         ],
         "request_user_id": [
           "user_id",
@@ -3430,6 +3459,17 @@
         ],
         "status": [
           "erasure_id"
+        ],
+        "suppressions_list": [
+          "namespace",
+          "person_email",
+          "limit",
+          "cursor"
+        ],
+        "suppressions_remove": [
+          "namespace",
+          "entry_id",
+          "confirm"
         ]
       }
     },

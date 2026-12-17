@@ -126,6 +126,25 @@ async def test_a_writer_cannot_check_a_document(
     assert not ch.calls
 
 
+@pytest.mark.parametrize("verdict", [None, False])
+async def test_an_unread_admin_check_is_the_servers_refusal(
+    verdict: bool | None, monkeypatch: pytest.MonkeyPatch, ch: RecordingCH
+) -> None:
+    """Fails when a check refused because the admin grant could not be read counts as
+    the caller's error, or when a refusal the grant decided counts as the server's."""
+    from server.auth import fail_closed
+
+    async def reach(*_: Any, **__: Any) -> bool | None:
+        return verdict
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+    request_work.begin()
+    with pytest.raises(AuthInsufficientError):
+        await handler.handle_audit_list(_check(namespace=NS, document=DOC))
+    assert fail_closed.answered_unverified() is (verdict is None)
+    assert not ch.calls
+
+
 async def test_a_day_reads_its_hashes_then_matches_them(
     admin: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:

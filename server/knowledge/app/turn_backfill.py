@@ -46,6 +46,7 @@ from server.knowledge.app.source_sync import SourceTally
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.legal_holds import EMPTY as NO_HOLDS
 from server.knowledge.domain.sources import (
+    TURN_LEASE_TTL_S,
     KnowledgeSource,
     backfill_state_at,
     home,
@@ -75,7 +76,6 @@ FAILURES_KEPT = 1_000  # not a setting: failure counts one source's state keeps 
 # The share of the pass deadline in which sources start; the rest is the margin for the
 # source under way.
 _BUDGET_SHARE = 0.8  # not a setting: the shape of every cursor-resumed worker
-_LEASE_TTL_S = 120.0  # not a setting: the sync turn lease's shape
 
 
 @dataclass
@@ -261,7 +261,7 @@ async def _source_lease(src: KnowledgeSource) -> AsyncIterator[None]:
     pass_context.set_namespace(src.namespace)
     set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
     async with leases.cluster_lease(
-        turn_lease_name(src.org, src.namespace, src.name), ttl_s=_LEASE_TTL_S
+        turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
     ):
         yield
 
@@ -334,6 +334,7 @@ async def _suppressed_maps(
     mirrored source (`namespace` its mirror) reads no hold. A document gone or written
     again since its map was built stays pending. SuppressionUnreadable, HoldsUnreadable:
     the source fails the pass and its maps stay pending."""
+    # not served: the stored text is compared without the person's turns; the pass serves none
     suppress = await suppression.suppressor(src.org, src.namespace)
     out = _Suppressed(maps, suppression.applied_ids(suppress), [])
     if not suppress.entries:
@@ -436,6 +437,7 @@ async def _drive_maps(
 ) -> _Walk:
     """Each export's map from its stored text, TEXT_BATCH texts a read: `marker` when Loom
     recognizes it, else `section`. A document gone or written again since is passed."""
+    # not served: the stored text is mapped into turns; the pass serves none
     walk = _Walk(state.cursor)
     for start in range(0, len(rows), TEXT_BATCH):
         pass_context.check_stop()
@@ -518,6 +520,7 @@ async def _zoom_one(
 ) -> tuple[TurnMap | None, _Step]:
     """One transcript's map, or none, and what the walk does next. Its title and metadata
     are never used: the map is what the stored text gets."""
+    # not served: the stored text is mapped into turns; the pass serves none
     metadata = json_object(row.metadata)
     meta = zoom.listing_meta(
         {
