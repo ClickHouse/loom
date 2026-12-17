@@ -8236,7 +8236,7 @@ those tables in ClickHouse as before.
      does not check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
-     N, and a caller keeps a share of the kept agents** (`POST /mcp`; no migration, no
+     N, and a holder keeps a share of the kept agents** (`POST /mcp`; no migration, no
      stored form): N charges each `initialize` entry sent with a verified token to a
      slot of its subject's own and to its org's bucket in the `default` rate class,
      before it assigns a session id or keeps an agent, and past the limit answers that
