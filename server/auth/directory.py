@@ -71,12 +71,22 @@ class NamespaceDirectory(Protocol):
         """The configured code-plane entry for (org, namespace). No I/O."""
         ...
 
-    async def is_repository(self, org: str, namespace: str) -> bool:
+    async def is_repository(
+        self, org: str, namespace: str, *, self_service_off_too: bool = False
+    ) -> bool:
         """Whether (org, namespace) is a repository: a configured code-plane entry, or an
         active registry row that is not a maintainer's access row, read at the call (one
         this process's snapshot may not hold yet), or inside `repositories_read_once` at
-        the org's first call. Raises `ClassificationUnavailable` when the registry cannot
+        the org's first call. The registry counts only with code self-service on, unless
+        `self_service_off_too`. Raises `ClassificationUnavailable` when the registry cannot
         be read."""
+        ...
+
+    async def repositories(self, org: str) -> frozenset[str]:
+        """Every repository of `org`: its configured code-plane entries and its registry
+        rows that are not a maintainer's access row, whether or not self-service is on, in
+        one registry read. Raises `ClassificationUnavailable` when the registry cannot be
+        read."""
         ...
 
     def restricted_code_namespaces(self, org: str) -> set[str]:

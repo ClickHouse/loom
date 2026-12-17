@@ -8359,33 +8359,48 @@ those tables in ClickHouse as before.
      `tests/integration/test_tasks_pg.py` and `tests/integration/test_task_handlers_pg.py`
      the statements, the handlers and the copy on a live Postgres; the mixed-version gate
      does not check this rule.
+
 430. **An org admin administers its org's standard namespaces** (no migration): N admits
      a token that holds `org_admin` in the namespace's org and is used by its own
      principal (`AuthorizationClaims.principal_own`) on every standard namespace of that
      org, at each role up to admin (`authz.org_reach`), where N-1 admits it only where its
      claim or a grant covers the namespace. While both builds serve, such a call on a
-     namespace outside the token's claim and grants is admitted by N and refused by N-1;
-     an org-wide read with no namespace (`audit.list`, `cost.summary`, `ops.incidents`)
-     reads the org whole on N and the token's own namespaces on N-1; and
-     `grants.pending_for_me` lists the caller the requests on every namespace with no
+     namespace outside the token's claim and grants is admitted by N and refused by N-1,
+     and `grants.pending_for_me` lists the caller the requests on every namespace with no
      admin on N, and on N-1 only those its claim covers. A retry that lands on N is
      admitted. Restricted namespaces, repositories, collections and other orgs answer the
-     same on both. The widening needs no opt-in and no new token: every token that carries
+     same on both. The org-wide rollups read the same reach (`context.reads_every_namespace`,
+     `context.every_namespace_scope`): `audit.list` and `learnings.quality` with no
+     namespace, `agents.connected`, `cost.summary`, `cost.budget_status`,
+     `cost.agent_summary`, `ops.incidents`, `ops.projection_failures.list`, `.resolve` and
+     `.retry`, `knowledge.legal_hold.list` across the org, and the hold waits of
+     `erasure.status` and `erasure.list`. For such a token they read the org whole on N
+     and the token's own namespaces on N-1, and on N they leave out every repository the
+     token's claim, a grant or org-wide readability does not admit
+     (`context.repositories_hidden`), a configured entry or a registry row whether or not
+     code self-service is on, where N-1's legal hold list and hold waits show an org admin
+     every repository. `ops.incidents` answers `not_permitted` on N where a repository is
+     left out. The widening needs no opt-in and no new token: every token that carries
      `org_admin` and qualifies gains it at the upgrade, a token a trusted gateway or issuer
      signed with `org_admin` included, though no `loom.org_admins` row names its subject.
-     The other way, N refuses `org.sso.set`, `org.sso.delete`, `org.issuers.set`,
-     `org.issuers.delete`, `org.domain.add`, `org.domain.verify` and `org.domain.remove` to
-     a token holding `org_admin` that its principal does not use itself (a scoped,
-     delegated or impersonated token, or a third-party client's session), which N-1
-     admits; a retry that lands on N-1 is admitted there. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
-     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
-     names `add_org_admin` in `ignored_args` and refuses that update as one that makes no
-     change, and lists no `is_org_admin`, so the dashboard offers no org admin change on an
-     answer from N-1. Both builds read and write the same `loom.org_admins` rows, so an
-     org admin N made carries `org_admin` from a sign-in on either; after a rollback it
-     reaches what N-1 gives the role. No fleet gate. `tests/unit/test_org_admin_reach.py`
-     and `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate
-     does not check this rule.
+     The other way, N refuses a token holding `org_admin` that its principal does not use
+     itself (a scoped, delegated or impersonated token, or a third-party client's session)
+     what N-1 admits it: `org.sso.set`, `org.sso.delete`, `org.issuers.set`,
+     `org.issuers.delete`, `org.domain.add`, `org.domain.verify` and `org.domain.remove`;
+     the org-wide view of `authz.org_wide_admin`, so an erasure or export of a user or of a
+     namespace list, a speaker erasure across namespaces and the org-wide legal hold list;
+     `/v1/admin/namespace.adopt`; and a SCIM group push (`/scim/v2/Groups`), which the
+     deployment's SCIM token still makes. A retry that lands on N-1 is admitted there. N
+     also serves `org.admin.add`, `org.admin.remove`, `org.update`'s `add_org_admin` and
+     `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown, names
+     `add_org_admin` in `ignored_args` and refuses that update as one that makes no change,
+     and lists no `is_org_admin`, so the dashboard offers no org admin change on an answer
+     from N-1. Both builds read and write the same `loom.org_admins` rows, so an org admin
+     N made carries `org_admin` from a sign-in on either; after a rollback it reaches what
+     N-1 gives the role. No fleet gate. `tests/unit/test_org_admin_reach.py`,
+     `tests/unit/test_org_scope_binding.py`, `tests/unit/test_erasure_authz_matrix.py` and
+     `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate does
+     not check this rule.
 
 429. **An author decides their own work where the review rule is off, and a skill
      decision can be judged before it is made** (`skill.decide`'s `dry_run`; no

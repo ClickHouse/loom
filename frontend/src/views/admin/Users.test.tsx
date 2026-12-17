@@ -702,4 +702,16 @@ describe("Users, org admins", () => {
     await screen.findByText("user-1@example.com");
     expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
   });
+
+  // The note says where one is made only where the server keeps org admin rows.
+  it("says who makes an org admin only where the server keeps them", async () => {
+    adminListUsers.mockResolvedValue(result([{ ...user(1), is_org_admin: null }]));
+    const { unmount } = render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(screen.queryByText(/makes one here/)).toBeNull();
+    unmount();
+    adminListUsers.mockResolvedValue(result([member(1)]));
+    render(<Users />);
+    expect(await screen.findByText(/makes one here/)).toBeInTheDocument();
+  });
 });

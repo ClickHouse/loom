@@ -401,20 +401,44 @@ async def rollup_member_namespaces(org: str) -> list[str]:
     return ns_list
 
 
+async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
+    """The repositories of `org` an org-wide view that `auth` holds by an org admin's own
+    reach leaves out, as the gate does (`authz.org_reach` covers no repository): every one
+    its claim, a grant or org-wide readability does not admit. Empty for a platform admin
+    and a `*` claim of `org`, which read every repository; `["*"]` when the repository
+    registry cannot be read."""
+    from server.auth.authz import CachedGate
+    from server.operations.base import Role
+
+    if auth.has_role(Role.PLATFORM_ADMIN) or ("*" in auth.namespaces and auth.org in ("*", org)):
+        return []
+    try:
+        names = await directory().repositories(org)
+    except ClassificationUnavailable:
+        note_answered_unverified()
+        return ["*"]
+    gate = CachedGate(auth, org)  # a repository's answer is the token's without its reach
+    return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
+
+
 async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
     """WHERE fragment for a caller that reads every namespace of `org` (an org
     admin, or a flat `*` claim): all of them EXCEPT the restricted namespaces
     it holds no grant + claim for, the namespaces its claim names that the
-    gate refuses (a claim capped at a revoked grant), the collections it
+    gate refuses (a claim capped at a revoked grant), the repositories an org
+    admin's reach leaves out (`repositories_hidden`), the collections it
     cannot read, and every mirror and code store."""
     hidden = await restricted_namespaces_hidden_from(org)
     if hidden == ["*"]:
         return OrgScopeFilter(accessible=False, where="", params={})
     auth = current_auth()
     if auth is not None:
+        repositories = await repositories_hidden(auth, org)
+        if repositories == ["*"]:
+            return OrgScopeFilter(accessible=False, where="", params={})
         named = named_claims(auth, org)
         refused = set(named) - set(await readable_named_claims(auth, org))
-        hidden = sorted(set(hidden) | refused)
+        hidden = sorted(set(hidden) | refused | set(repositories))
     where, params = await collection_clause(org, column)
     where += _not_reserved_sql(column)
     if hidden:
@@ -426,9 +450,10 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
 
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     """Whether `auth` reads `org` whole, but for the restricted namespaces it holds no
-    grant for (`every_namespace_scope`): a platform admin, an org admin whose own
-    authority reaches past its claim in `org` (`authz.org_reach`), or an org admin of
-    `org` whose claim is `*`.
+    grant for and, by an org admin's reach, the repositories it does not read
+    (`every_namespace_scope`): a platform admin, an org admin whose own authority reaches
+    past its claim in `org` (`authz.org_reach`), or an org admin of `org` whose claim is
+    `*`.
 
     An org admin administers its own org; only a platform admin spans orgs. Both read
     the org whole whatever their claim, as the gate admits them: a dashboard session
@@ -513,6 +538,7 @@ __all__ = [
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",
+    "repositories_hidden",
     "restricted_namespaces_hidden_from",
     "rollup_member_namespaces",
     "set_current_auth",

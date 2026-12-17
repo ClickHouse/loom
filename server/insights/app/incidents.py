@@ -190,16 +190,23 @@ async def _reads_org_whole(org: str) -> OrgRead:
     """`read` when the caller may read `org`'s call counts and failing sources. The rollup
     keeps no namespace or user, and the sources span every namespace, so only a caller
     that reads the org whole does (`reads_every_namespace`, the org-wide rollups' rule),
-    reading whole namespaces, with no restricted namespace hidden from it; with auth off,
-    the install's caller. The counts include calls to collections it cannot read, which
-    they do not name. Fails closed: a member, a narrowed or pinned token, a delegated one
-    (never an org admin), or no token where one is required, is `not_permitted`; an
-    unknown restricted set, a restricted namespace whose grant could not be read, or an
-    org whose tenancy a platform administrator's repository read could not check
-    (`tenancy.ensure_held`: a cell that cannot tell, or another cell's org), is
-    `unread`. An unknown restricted set and a refused tenancy check name both reads in
-    `degraded` (`_org_unread`); an unread grant is named there by `restricted_hidden`."""
-    from server.auth.context import current_auth, reads_every_namespace, restricted_hidden
+    reading whole namespaces, with no restricted namespace or repository hidden from it
+    (`repositories_hidden`); with auth off, the install's caller. The counts include calls
+    to collections it cannot read, which they do not name. Fails closed: a member, a
+    narrowed or pinned token, a delegated one (never an org admin), or no token where one
+    is required, is `not_permitted`; an unknown restricted set, an unread repository
+    registry, a restricted namespace whose grant could not be read, or an org whose
+    tenancy a platform administrator's repository read could not check
+    (`tenancy.ensure_held`: a cell that cannot tell, or another cell's org), is `unread`.
+    An unknown restricted set or repository registry and a refused tenancy check name both
+    reads in `degraded` (`_org_unread`); an unread grant is named there by
+    `restricted_hidden`."""
+    from server.auth.context import (
+        current_auth,
+        reads_every_namespace,
+        repositories_hidden,
+        restricted_hidden,
+    )
     from server.identity.app.request_scope import request_narrowed
 
     auth = current_auth()
@@ -209,9 +216,11 @@ async def _reads_org_whole(org: str) -> OrgRead:
         return "not_permitted"
     try:
         hidden, unverified = await restricted_hidden(org)
+        if hidden != ["*"]:
+            hidden += await repositories_hidden(auth, org)
     except LoomServerError as e:
         return _org_unread(error_kind(e))
-    if hidden == ["*"]:  # the restricted set is unread
+    if "*" in hidden:  # the restricted set or the repository registry is unread
         return _org_unread("ClassificationUnavailable")
     if unverified:
         return "unread"

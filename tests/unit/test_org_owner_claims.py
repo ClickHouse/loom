@@ -2297,11 +2297,12 @@ async def test_with_no_router_a_grant_cut_off_in_flight_keeps_the_lease_and_name
     monkeypatch.setattr(org_admin_changes, "end_tokens", _cutoff)
     with pytest.raises(org_admins.LeaseRefused) as refused:
         await org_admin_changes.remove("acme", "ann", "root", keep_one=False)
-    assert refused.value.status_code == 503 and cutoffs == [("acme", "ann")]
+    # Refused before any read or write: no token ends.
+    assert refused.value.status_code == 503 and cutoffs == []
     admin_table.claims.held.clear()  # the TTL ran out
     admin_table.unanswered, admin_table.after_insert = False, None
     await org_admin_changes.remove("acme", "ann", "root", keep_one=False)
-    assert not await org_admins.is_admin("acme", "ann") and len(cutoffs) == 2
+    assert not await org_admins.is_admin("acme", "ann") and cutoffs == [("acme", "ann")]
 
 
 async def test_with_no_router_the_org_directory_takes_the_lease_the_admin_rows_take(

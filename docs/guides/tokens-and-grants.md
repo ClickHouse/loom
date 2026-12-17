@@ -206,7 +206,10 @@ An org admin administers one org: every standard namespace of it, as if it held 
 grant on each, the accounts on the dashboard's **Users** page and the org-wide views and
 settings. A restricted namespace stays out of its reach unless it holds a direct grant
 there and its token names it, as for anyone; so do repositories, which their maintainers
-administer, collections and every other org. A platform admin administers every org.
+administer, collections and every other org. The org-wide views (`audit.list` or
+`cost.summary` without a namespace, for example) leave out the same namespaces: a
+repository shows there only when the org admin's token names it, a grant admits it or the
+repository is readable org-wide. A platform admin administers every org.
 
 An account becomes an org admin, from its next sign-in, when:
 
@@ -232,8 +235,9 @@ The reach holds on the token its principal uses itself: a password, dashboard or
 `loom login` sign-in. A delegated or scoped token minted from it, a token used for another
 subject, and a third-party MCP client's OAuth session keep their claim and grants on
 namespaces, and cannot change the org's org admins, its sign-in connection, its token
-issuers or its email domains; they keep the role for the org's other org-wide views and
-settings. The account menu names the role a token carries, **Org admin** or
+issuers or its email domains, erase or export across the org, list its legal holds, adopt
+an orphaned namespace or push its SCIM groups. They keep the role for the org's other
+settings, and the org-wide views show them what their claim and grants reach. The account menu names the role a token carries, **Org admin** or
 **Platform admin** ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 
 ## Namespace access

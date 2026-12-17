@@ -31,7 +31,8 @@ Org-wide views (cost across namespaces, `ops.health`) need `ORG_ADMIN` or
 registered `--platform-admin` and `loom mint-token --platform-admin` confer
 ([roles](../concepts/identities-and-namespaces.md#roles)). The deployment-wide `/v1/admin/*`
 routes need `PLATFORM_ADMIN`; `token.mint`, `namespace.adopt` and `claim_release` need
-`ORG_ADMIN` in the org they act on. A namespace `admin` reaches none of them.
+`ORG_ADMIN` in the org they act on, and `namespace.adopt` an org admin's token its
+principal uses itself. A namespace `admin` reaches none of them.
 
 ## Health checks
 

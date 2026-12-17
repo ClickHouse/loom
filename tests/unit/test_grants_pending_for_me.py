@@ -270,7 +270,7 @@ async def test_a_platform_admin_is_shown_the_requests_but_not_a_repositorys(
     administer: a repository's request stays off their list."""
     from server.auth.directory import directory
 
-    async def _is_repository(org: str, namespace: str) -> bool:
+    async def _is_repository(org: str, namespace: str, **_: bool) -> bool:
         return namespace == "repo"
 
     _wire(
@@ -300,7 +300,7 @@ async def test_a_platform_admin_whose_own_claim_covers_a_repository_is_shown_its
     admin, as `grants.approve` does, without their platform authority."""
     from server.auth.directory import directory
 
-    async def _is_repository(org: str, namespace: str) -> bool:
+    async def _is_repository(org: str, namespace: str, **_: bool) -> bool:
         return namespace == "repo"
 
     _wire(

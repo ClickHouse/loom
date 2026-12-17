@@ -13803,3 +13803,66 @@ def test_an_org_admin_administers_its_orgs_standard_namespaces_and_no_other(
         assert r.status_code in (403, 404), f"{who}: {r.status_code} {r.text[:300]}"
         assert nonce not in r.text and "restricted" not in r.text.lower(), f"{who}: {r.text[:300]}"
     assert read(admin, vault).status_code == writer_on_vault.status_code
+
+
+def test_an_org_admins_org_wide_audit_leaves_out_a_repository_it_cannot_read(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """An org admin's own reach admits no repository, so `audit.list` over the whole org
+    answers an org admin signed in as itself the rows of a standard namespace of its org
+    and none of a repository that members join by approval. A platform admin, who reads
+    every repository, is answered both (the positive control)."""
+    from server.code.app.index import repo_registry
+    from server.code.store.index import CodeRepo
+
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("leak-orepo")
+    team, code_ns = f"team-{tag}", f"code-closed-{tag}"
+    standard, closed = _canary(), _canary()
+
+    async def register() -> None:
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=code_ns,
+            repo=f"acme/closed-{tag}",
+            branch="main",
+            classification="standard",
+            join_policy="approval",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="leakage-suite",
+        )
+
+    _in_process.run(register)
+    try:
+        ch_client.insert(
+            "loom.audit_log",
+            [
+                ["leakage.check", org, ns, "leakage-suite", json.dumps({"note": note}), tag]
+                for ns, note in ((team, standard), (code_ns, closed))
+            ],
+            column_names=["event_type", "org", "namespace", "actor", "subject", "request_id"],
+        )
+        dashboard = {"session_id": f"dash-{tag}", "first_party": True}
+
+        def listed(role: str, name: str) -> str:
+            token = mint_test_token(
+                org=org,
+                namespaces=[f"{name}-{tag}"],
+                roles=[role],
+                subject=f"{name}-{tag}@example.com",
+                is_service_account=False,
+                **dashboard,
+            )
+            r = _post(control_plane_url, token, "audit.list", {"org": org, "limit": 100})
+            assert r.status_code == 200, r.text[:300]
+            return r.text
+
+        everything = listed("platform_admin", "pat")
+        assert standard in everything and closed in everything, everything[:300]
+        org_admin = listed("org_admin", "ann")
+        assert standard in org_admin, org_admin[:300]
+        assert closed not in org_admin and code_ns not in org_admin, org_admin[:300]
+    finally:
+        _in_process.run(lambda: CodeRepo().deactivate_code_repo(org, code_ns))

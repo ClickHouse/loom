@@ -471,27 +471,40 @@ none), the token holds `org_admin`, and its principal uses it itself
 `parents`, and no third-party client's session). On any other token an `org_admin` admits
 on no namespace past the token's claim and grants, and changes neither who is or becomes
 an org admin nor how the org's people sign in (below), so an org admin cannot hand its
-reach to a client or an agent, nor reach it again through one. Such a token keeps the
-role for the org's other org-level ops (its accounts, audit, cost, settings and policies).
-The reach never covers:
+reach to a client or an agent, nor reach it again through one. A token its principal does
+not use itself holds no org-wide view either (`authz.org_wide_admin`): it neither erases
+nor exports across the org (`erasure.request`, `erasure.export`), lists the org's legal
+holds, adopts an orphaned namespace (`/v1/admin/namespace.adopt`), nor pushes the org's
+SCIM groups (`/scim/v2/Groups`, where the deployment's SCIM token still does). Such a
+token keeps the role for the org's other org-level ops, such as its accounts, settings and
+policies, and the org-wide rollups show it what its claim and grants reach. The reach
+never covers:
 
-- a restricted namespace: the restricted gate runs first and asks for a token that names
-  the namespace and a direct grant, and its refusal uses the words a writer gets, never
-  saying the namespace is restricted (a registration already tells that the name is in
-  use);
-- a repository, which its maintainers administer, as with platform reach;
+- a restricted namespace, which is how an org keeps data from its own admins: the
+  restricted gate runs first and asks for a token that names the namespace and a direct
+  grant, and its refusal uses the words a writer gets, never saying the namespace is
+  restricted (a registration already tells that the name is in use);
+- a repository, which its maintainers administer, as with platform reach: a configured
+  entry or a registry row, whether or not code self-service is on;
 - a collection, which `sharing.check` decides;
 - another org's namespace.
 
-`ns_write` still bounds its writes. The org-wide rollups (`context.reads_every_namespace`)
-and `grants.pending_for_me` read the same reach, and the default namespace a call lands in
-leaves it out (`CachedGate.admits_without_reach`), so an org admin lands in a namespace of
-its own, not the first of its org's.
+`ns_write` still bounds its writes. `grants.pending_for_me` lists the requests of the
+namespaces the reach administers, and the default namespace a call lands in leaves the
+reach out (`CachedGate.admits_without_reach`), so an org admin lands in a namespace of its
+own, not the first of its org's.
 
-An org admin already listed the org's accounts and read its audit, cost and erasure across
-the org, yet administered only the namespaces its claim named, so the dashboard offered it
-namespace admin controls the server refused. An org's admin now administers the org's
-namespaces, and a restricted namespace is where an org keeps data from its own admins.
+The org-wide rollups read the same reach (`context.reads_every_namespace`,
+`context.every_namespace_scope`): `audit.list` and `learnings.quality` with no namespace,
+`agents.connected`, `cost.summary`, `cost.budget_status`, `cost.agent_summary`,
+`ops.incidents`, `ops.projection_failures.list`, `.resolve` and `.retry`,
+`knowledge.legal_hold.list` across the org, and the hold waits of `erasure.status` and
+`erasure.list`. Each leaves out what the reach does not cover: the restricted namespaces
+the org admin holds no grant and claim for, the collections it cannot read, and every
+repository that its claim, a grant or the repository's org-wide readability does not
+admit (`context.repositories_hidden`). A rollup whose repository registry cannot be read
+answers nothing. `ops.incidents` reads only the whole org, so it answers `not_permitted`
+where a repository is left out and `unread` where the registry cannot be read.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,

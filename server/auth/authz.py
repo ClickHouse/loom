@@ -100,12 +100,14 @@ def is_platform_admin(auth: AuthInfo | None) -> bool:
 
 
 def org_wide_admin(auth: AuthInfo, org: str) -> bool:
-    """The org-wide view: a flat ORG_ADMIN of `org` (or of every org) or a PLATFORM_ADMIN.
-    Never a scoped token: its authority is its namespaces, so its flat roles confer
-    nothing org-wide. It admits to the org, not to its restricted namespaces or the
+    """The org-wide view: a PLATFORM_ADMIN, or an ORG_ADMIN of `org` (or of every org) on a
+    token its principal uses itself (`AuthorizationClaims.principal_own`): org-wide erasure,
+    its exports and legal holds, and namespace adoption. Never a scoped token, whose
+    authority is its namespaces, nor a delegated or impersonated token or a third-party
+    client's session. It admits to the org, not to its restricted namespaces or the
     collections the caller may not read (`context.every_namespace_scope`)."""
     return is_platform_admin(auth) or (
-        not auth.has_ns_roles() and auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org)
+        auth.principal_own and auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org)
     )
 
 
@@ -1183,7 +1185,8 @@ async def _platform_covers(
     check), a check outside the token's `ns_write` claim is not covered, and the registry
     row is read at the call (inside `directory.repositories_read_once`, read for the whole
     org at the scope's first check in it); so is it for an org admin's viewer check, which
-    nothing else keeps from a repository the snapshot does not hold yet. When that
+    nothing else keeps from a repository the snapshot does not hold yet. For an org admin
+    a registry row is a repository whether or not code self-service is on. When that
     registry read fails it raises `ClassificationUnavailable`, which the gate answers with
     a 503 unless a grant admits the call. A blank, `-` or `*` org is no tenant. Only a
     token that wields the role holds this authority (`platform_reach`), or one of `org`
@@ -1193,7 +1196,10 @@ async def _platform_covers(
     if required_role.value < Role.WRITER.value and platform_reach(auth, org):
         repository = _is_code_namespace(org, namespace)
     elif _reach_covers(auth, required_role, org, namespace, repository=False):
-        repository = await directory().is_repository(org, namespace)  # read only where it decides
+        # Read only where it decides; for an org admin, with code self-service off too.
+        repository = await directory().is_repository(
+            org, namespace, self_service_off_too=not platform_reach(auth, org)
+        )
     else:
         return False
     return _reach_covers(auth, required_role, org, namespace, repository=repository)

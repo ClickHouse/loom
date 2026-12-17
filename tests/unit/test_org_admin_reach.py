@@ -91,15 +91,22 @@ async def test_an_org_admin_does_not_reach_a_repository(org, role):
         await authz.check_authorized(_org_admin(), role, ORG, REPO)
 
 
+@pytest.mark.parametrize("self_service", [True, False])
 @pytest.mark.parametrize("role", [Role.VIEWER, Role.ADMIN])
 async def test_an_org_admin_does_not_reach_a_repository_only_the_registry_holds(
-    org, monkeypatch, role
+    org, monkeypatch, role, self_service
 ):
     # A self-service repository this replica's snapshot does not hold yet: the registry is
-    # read at the check.
+    # read at the check, and its row is a repository with code self-service off too.
     from server.code.app.index import repo_registry
+    from server.settings import settings
 
-    registered = AsyncMock(side_effect=lambda o, ns: (o, ns) == (ORG, "code-new"))
+    monkeypatch.setattr(settings, "code_self_service_enabled", self_service)
+
+    async def registered(o: str, ns: str, *, self_service_off_too: bool = False) -> bool:
+        listed = settings.code_self_service_enabled or self_service_off_too
+        return listed and (o, ns) == (ORG, "code-new")
+
     monkeypatch.setattr(repo_registry, "registered", registered)
     assert repos.config_entry(ORG, "code-new") is None
     with pytest.raises(PermissionError):

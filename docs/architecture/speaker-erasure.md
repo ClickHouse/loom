@@ -25,7 +25,7 @@ namespace it names (`skip_namespace_authz`), since `namespaces` is a list:
 | A mirror's or a store's name | Never: `acl-` and `crs-` names are refused by name, and the namespace list of `["*"]` leaves them out in SQL (`not_reserved_sql`).                               |
 
 The org-wide view (`server/erasure/app/speaker_authz.py`) is what an org admin reaches
-without a grant: every namespace but the restricted ones hidden from them
+without a grant, on a token its principal uses itself (`authz.org_wide_admin`): every namespace but the restricted ones hidden from them
 (`restricted_namespaces_hidden_from`) and the collections they may not read
 (`sharing.readable`; a platform admin reads every collection). The preview answers
 titles, addresses and turns, so an org admin who names a namespace outside that view is

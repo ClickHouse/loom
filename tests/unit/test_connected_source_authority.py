@@ -198,7 +198,7 @@ class _World:
         assert (org, namespace) == ("team", "shared-space")
         return False
 
-    async def is_repository(self, org: str, namespace: str) -> bool:
+    async def is_repository(self, org: str, namespace: str, **_: bool) -> bool:
         assert (org, namespace) == ("team", "shared-space")
         return False
 

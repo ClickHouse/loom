@@ -44,11 +44,11 @@ async def add(org: str, subject: str, actor: str) -> None:
 async def remove(org: str, subject: str, actor: str, *, keep_one: bool) -> None:
     """Revoke `subject`'s org admin row of `org` and end the tokens carrying org_admin in it
     that were issued to the subject before, also when the revoke raised (it may have
-    landed). `keep_one`: refuse removing the org's last org admin, which revokes nothing.
-    A repeat does the same again."""
+    landed). `keep_one`: refuse removing the org's last org admin, which revokes nothing,
+    nor does a lease refused before any read or write. A repeat does the same again."""
     try:
         revoked_at = await org_admins.revoke(org, subject, keep_one=keep_one)
-    except PreconditionFailedError:
+    except (PreconditionFailedError, org_admins.LeaseRefused):
         raise
     except Exception:
         # The revoke may have landed though it raised, so its tokens end anyway; a row still

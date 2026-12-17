@@ -129,6 +129,8 @@ export function Users() {
   };
 
   const rows = useMemo(() => filtered(data, filter), [data, filter]);
+  // Where the server keeps no org admin rows it says so with a null on every account.
+  const orgAdminsKept = data?.users.some((u) => u.is_org_admin != null) ?? false;
 
   if (!identity) return null;
 
@@ -309,9 +311,9 @@ export function Users() {
           </div>
           <div className="text-xs text-text-muted">
             An org admin administers every standard namespace of this org, its accounts and its settings. Restricted
-            namespaces and repositories stay out of their reach unless they hold a grant there. A platform admin or an
-            org admin of this org makes one here. Members of the admin group of the org's own single sign-on sign in as
-            org admins too, and carry no badge.
+            namespaces and repositories stay out of their reach unless they hold a grant there.
+            {orgAdminsKept && " A platform admin or an org admin of this org makes one here."} Members of the admin
+            group of the org's own single sign-on sign in as org admins too, and carry no badge.
           </div>
         </div>
       )}
