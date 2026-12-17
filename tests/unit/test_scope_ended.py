@@ -898,6 +898,66 @@ async def test_hot_paths_read_no_runs(world: World, monkeypatch: pytest.MonkeyPa
     assert callers == _MARK_CALLERS
 
 
+_APP = "server/memory/app/scope_ended.py"
+_STORE = "server/memory/store/scope_ended.py"
+
+
+def _read_in(name: str) -> set[tuple[str, str]]:
+    """Where the two `scope_ended` modules and the server modules that name them read
+    `name`: each file with the function the read is in ("" at module level)."""
+    found: set[tuple[str, str]] = set()
+
+    def visit(node: ast.AST, file: str, inside: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            inside = node.name
+        if (
+            (isinstance(node, ast.Attribute) and node.attr == name)
+            or (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load))
+            or (isinstance(node, ast.alias) and node.name == name)
+        ):
+            found.add((file, inside))
+        for child in ast.iter_child_nodes(node):
+            visit(child, file, inside)
+
+    for path in (ROOT / "server").rglob("*.py"):
+        text = path.read_text()
+        if name in text and "scope_ended" in f"{path.stem} {text}":
+            visit(ast.parse(text), str(path.relative_to(ROOT)), "")
+    return found
+
+
+def test_the_runs_are_read_through_the_request_scope_alone() -> None:
+    """loom.agent_runs has one reader here, and one way to it: the store's one runs
+    statement is sent by `session_runs`, which `_session_runs` alone calls, which
+    `_lineage_runs` alone calls with the request's read scope, asked before anything is
+    read."""
+    assert _read_in("_SESSION_RUNS_SQL") == {(_STORE, "session_runs")}
+    assert _read_in("session_runs") == {(_APP, "_session_runs")}
+    assert _read_in("_session_runs") == {(_APP, "_lineage_runs")}
+
+    app, stored = (ast.parse((ROOT / file).read_text()) for file in (_APP, _STORE))
+    (lineage_runs,) = [
+        n for n in app.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_lineage_runs"
+    ]
+    # The first statement after the docstring.
+    assert ast.unparse(lineage_runs.body[1]) == "scope = request_scope()"
+    handed = [
+        [ast.unparse(arg) for arg in n.args]
+        for n in ast.walk(app)
+        if isinstance(n, ast.Call)
+        and ast.unparse(n.func) in ("_session_runs", "store.session_runs")
+    ]
+    assert len(handed) == 2 and all("scope" in args for args in handed)
+
+    # One statement of the two modules names the table.
+    named = [
+        n.value
+        for n in (*ast.walk(app), *ast.walk(stored))
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and "loom.agent_runs" in n.value
+    ]
+    assert len(named) == 1 and named[0] in store._SESSION_RUNS_SQL
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_store_reads_on_the_production_tables() -> None:
     """The rows, runs and own-rows reads run on the tables as schema.sql defines them (the
@@ -1200,6 +1260,11 @@ async def test_the_label_names_the_goal_of_a_run_inside_the_scope(
     *_, (_, label), _ = await _answers(world, _pinned("u1"))
     assert "goal of u2" not in label
 
+    # The newest run inside the scope is named, also when a run outside it is newer.
+    world.runs["s-1"] = [_run(2, active=1, run_user="u1", goal="goal of u1"), theirs]
+    *_, (ended, label), _ = await _answers(world, _pinned("u1"))
+    assert (ended, label) == (False, '(applies to: session of 1 Dec, "goal of u1")')
+
     # A run of another user handed to the label lends no goal either.
     held = [("s-1", store.SessionRuns(**theirs))]
     monkeypatch.setattr(scope_ended, "request_scope", lambda: _U1)
@@ -1212,18 +1277,21 @@ async def test_the_label_names_the_goal_of_a_run_inside_the_scope(
 async def test_the_runs_cache_holds_no_answer_across_scopes(world: World) -> None:
     """The runs read is remembered per read scope: a request is never handed the runs
     read for another scope, requests of one scope share one read, and requests that read
-    the whole namespace share one whatever user or session their bodies name."""
+    the whole namespace share one whatever user or session their bodies name. A scope
+    narrowed to a user and one narrowed to that user's session are two scopes."""
     world.runs["s-1"] = [
         _run(48, run_user="u1", goal="goal of u1"),
         _run(1, active=1, run_user="u2", goal="goal of u2"),
     ]
     theirs = (False, '(applies to: session of 1 Dec, "goal of u2")')
     mine = (True, "(session ended)")
+    own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s-1")
     named = ReadFilters(scope="namespace", user_id="u1", session_id="s-1")
     callers = [
         (_pinned("u2"), theirs),
         (_pinned("u1"), mine),
         (_pinned("u1"), mine),
+        ((principal("writer", read_scope="own_session"), own_session), mine),
         (_whole(), theirs),
         ((principal("writer"), named), theirs),
     ]
@@ -1240,8 +1308,8 @@ async def test_the_runs_cache_holds_no_answer_across_scopes(world: World) -> Non
             sent.append(len(world.ch.statements("FROM loom.agent_runs")) - before)
         return sent
 
-    assert await asked(callers) == [1, 2, 2, 3, 3]
-    assert await asked(callers[::-1]) == [1, 1, 2, 2, 3]
+    assert await asked(callers) == [1, 2, 2, 3, 4, 4]
+    assert await asked(callers[::-1]) == [1, 1, 2, 3, 3, 4]
 
 
 @pytest.mark.parametrize("signed_in", [True, False], ids=["namespace_token", "auth_off"])
@@ -1299,7 +1367,9 @@ async def test_under_own_session_a_lineage_ends_with_its_own_session(
     """Under `own_session` a lineage is judged by the scope's session alone: a memory of a
     later session of the lineage ends once the scope's user's runs in that session closed
     and idled, also while a run of the lineage's first session is open. Under `own_user`
-    and for the whole namespace every session of the lineage counts."""
+    and for the whole namespace every session of the lineage counts. A memory of the
+    scope's session whose lineage's runs are all in another session has not ended under
+    `own_session`, and has under `own_user` once those runs closed and idled."""
     monkeypatch.setattr(scope_ended, "session_owner", lambda: "human:dana@example.com")
     world.runs["s-1"] = _run(1, active=1)
     world.runs["s-2"] = _run(48)
@@ -1307,13 +1377,18 @@ async def test_under_own_session_a_lineage_ends_with_its_own_session(
         principal("writer", read_scope="own_session"),
         ReadFilters(scope="own_session", user_id="u1", session_id="s-2"),
     )
-    assert await _answers(world, own_session, key="later", session="s-2", lineage="s-1") == (
-        (1, ["later"]),
-        (["s-1"], []),
-        (True, "(session ended)"),
-        True,
-    )
+
+    async def later(caller: Caller) -> Any:
+        return await _answers(world, caller, key="later", session="s-2", lineage="s-1")
+
+    ended = ((1, ["later"]), (["s-1"], []), (True, "(session ended)"), True)
+    assert await later(own_session) == ended
     for caller in (_pinned("u1"), _whole()):
-        answers = await _answers(world, caller, key="later", session="s-2", lineage="s-1")
+        answers = await later(caller)
         assert answers[:2] == ((0, []), ([], []))
         assert (answers[2][0], answers[3]) == (False, False)
+
+    # Only the lineage's first session holds a run, closed and idle.
+    world.runs = {"s-1": _run(48)}
+    assert await later(own_session) == ((0, []), ([], []), (False, ""), False)
+    assert await later(_pinned("u1")) == ended

@@ -196,9 +196,9 @@ async def test_a_narrowed_request_reads_a_sessions_end_from_its_own_runs(
 ) -> None:
     """Two users keep a session memory under one session id; the first user's run under
     it closed two days ago and the second's is open. A request narrowed to a user judges
-    the session ended from that user's runs: the first user's memory.search, memory.list
-    and startup context.pack say ended, the second's do not. A request that reads the
-    whole namespace judges the id by every run under it."""
+    the session ended from that user's runs: the first user's memory.search, `loom_search`
+    with `include_scoped`, memory.list and startup context.pack say ended, the second's do
+    not. A request that reads the whole namespace judges the id by every run under it."""
     shared = f"sess-shared-{uuid.uuid4().hex[:8]}"
     texts = {
         "u-first": ("rollout_plan", "Keep the feature flag off while the rollout is checked"),
@@ -238,8 +238,20 @@ async def test_a_narrowed_request_reads_a_sessions_end_from_its_own_runs(
         c: httpx.AsyncClient, key: str, query: str
     ) -> tuple[bool, str, list[str], dict[str, Any]]:
         """Whether the hit `key` ended and its label, the keys listed as ended, and the
-        startup pack's count."""
+        startup pack's count. `search.query` with `include_scoped` marks and labels the
+        hit as memory.search does."""
         hit = await _hit(c, me, query, key)
+        found = await _ok(
+            c,
+            "search.query",
+            _here(me, query=query, namespace_scope="this", include_scoped=True),
+            **{"X-Loom-Lineage": "sess-elsewhere"},
+        )
+        (scoped,) = [h for h in found["memory"]["results"] if h["memory_key"] == key]
+        assert (scoped.get("fact_scope_ended", False), scoped["fact_scope_label"]) == (
+            hit.get("fact_scope_ended", False),
+            hit["fact_scope_label"],
+        )
         listed = await _ok(c, "memory.list", _here(me, agent="*", session_id="*", applies="ended"))
         since = (now - timedelta(days=7)).isoformat()
         packed = await _ok(c, "context.pack", _here(me, mode="startup", scoped_ended_since=since))
