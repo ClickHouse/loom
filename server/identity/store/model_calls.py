@@ -52,11 +52,11 @@ _COPY_PAGE = 1000  # not a setting: orgs a page of the one-time copy reads and i
 def copy_step(ch: Any, retired: Callable[[list[str]], Awaitable[list[str]]]) -> mode_steps.Step:
     """Under the Postgres authority, the upgrade's one-time step that copies each org's
     setting into the Postgres table a page at a time in org order, leaving a row already
-    copied as it is (`pg_model_calls.copy_rows`). It leaves out the orgs `retired` names,
-    those deleting or deleted, whose names are never used again, and an org name Postgres
-    cannot store, which names no org under Postgres. No erasure saga reaches the table,
-    which holds no memory content, so no saga's scope is left out. The ClickHouse table
-    stays as it was; only org deletion still touches it."""
+    copied as it is (`pg_model_calls.copy_rows`). It skips the orgs deleting or deleted
+    (`retired`), whose names are never used again, and any org whose name Postgres cannot
+    store. No erasure saga reaches the table, which holds no memory content, so no saga's
+    scope is left out. The ClickHouse table stays as it was; only org deletion still
+    touches it."""
 
     async def page(after: str | None) -> mode_steps.Page:
         # The cursor holds the org as JSON text: a jsonb value holds no NUL, and the org of
@@ -77,13 +77,13 @@ def copy_step(ch: Any, retired: Callable[[list[str]], Awaitable[list[str]]]) -> 
                     log_value(r["org"]),
                 )
             else:
-                orgs.append(str(r["org"]))
+                orgs.append(r["org"])
         kept = set(orgs) - set(await retired(orgs))
 
         async def insert(conn: Any) -> int:
             return await pg_model_calls.copy_rows(conn, [r for r in found if r["org"] in kept])
 
-        last = json.dumps(str(found[-1]["org"])) if len(found) == _COPY_PAGE else None
+        last = json.dumps(found[-1]["org"]) if len(found) == _COPY_PAGE else None
         return mode_steps.Page(insert, last)
 
     return mode_steps.Step(page)
