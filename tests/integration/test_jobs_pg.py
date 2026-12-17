@@ -412,7 +412,7 @@ async def test_memory_redact_scrubs_the_memory_from_a_job_in_its_transaction(dsn
     payload = {"memories": {"ns": {"u1": {mid: value}}}}
     job_id = await jobs.enqueue("o", KIND, payload, namespace="ns")
     _, (run,) = await jobs.claim(KIND, limit=1, lease_s=60)
-    leases, _ = await pg_memory.redact(
+    redacted = await pg_memory.redact(
         ("o", "ns", "a", "u1", "-", "k"),
         mid,
         int(row["version"]),
@@ -420,7 +420,7 @@ async def test_memory_redact_scrubs_the_memory_from_a_job_in_its_transaction(dsn
         reason_blob="",
         head=(mid, int(row["version"])),
     )
-    assert any(left > 50 for left in leases)
+    assert any(left > 50 for left in redacted.leases)
     assert (await _row("o", job_id))["payload"] == {"memories": {"ns": {"u1": {}}}}
     with pytest.raises(jobs.JobLost):
         await jobs.complete(run)

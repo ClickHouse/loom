@@ -155,15 +155,18 @@ _VERSIONS = (
     (4, _TEXT_SHA, "", "first|admin"),  # a copy redacted whole
     (5, _OTHER_SHA, "wrong: other text", None),  # other text, rejected for its own reason
 )
-# The user's profile, built from the memory: a version redacted with its reason left.
-_PROFILE_VERSION = 6
+# The user's profile, built from the memory: a version redacted with its reason left, and
+# a version of another section not redacted yet.
+_PROFILE_VERSION, _SECTION_VERSION = 6, 7
 _PROFILE_MID = "44444444-4444-4444-4444-444444444444"
+_SECTION_MID = "55555555-5555-5555-5555-555555555555"
+_MIDS = {_PROFILE_VERSION: _PROFILE_MID, _SECTION_VERSION: _SECTION_MID}
 
 
 def _version_rows(table: str) -> list[str]:
     """One insert a version of the key: loom.memory folds the rows of one insert into the
-    newest. The profile version is a row of another key and shares the last insert: as a
-    part of its own it starts a merge, which folds the key's versions before the read."""
+    newest. The profile versions are rows of other keys and share the last insert: as a
+    part of their own they start a merge, which folds the key's versions before the read."""
     org, namespace, agent, user_id, session_id, key = _KEY
     insert = (
         f"INSERT INTO loom.{table} (org, namespace, agent, user_id, session_id, memory_key, "
@@ -181,7 +184,10 @@ def _version_rows(table: str) -> list[str]:
         f", ('{org}', '{namespace}', '-', '{user_id}', '-', 'structured_profile', 'profile', "
         f"'{redaction.REDACTED_VALUE}', '{_PROFILE_MID}', '{_OTHER_SHA}', {_PROFILE_VERSION}, "
         f"'rejected', '{_REASON}', toDateTime(1700000000), 'first|admin', "
-        f"'profile.fold:structured_profile:{_MID}')"
+        f"'profile.fold:structured_profile:{_MID}'), "
+        f"('{org}', '{namespace}', '-', '{user_id}', '-', 'preferences', 'profile', "
+        f"'quotes {SECRET}', '{_SECTION_MID}', '{_OTHER_SHA}', {_SECTION_VERSION}, 'active', "
+        f"'', NULL, '', 'profile.fold:preferences:{_MID}')"
     )
     return [insert + row for row in rows]
 
@@ -220,8 +226,9 @@ async def test_a_redaction_clears_the_reason_of_each_version_it_reaches() -> Non
             4: "",
             5: "wrong: other text",
             _PROFILE_VERSION: "",
+            _SECTION_VERSION: "",
         }, table
-        assert [r["status"] for r in rows] == ["active", *["rejected"] * 5], table
+        assert [r["status"] for r in rows] == ["active", *["rejected"] * 5, "active"], table
         assert {v: r["redaction_reason"] for v, r in stored.items()} == {
             1: "again|admin",
             2: "again|admin",
@@ -229,6 +236,7 @@ async def test_a_redaction_clears_the_reason_of_each_version_it_reaches() -> Non
             4: "first|admin",
             5: "",
             _PROFILE_VERSION: "again|admin",
+            _SECTION_VERSION: "again|admin",
         }, table
         assert stored[5]["value"] == SECRET and SECRET not in str(
             [r for v, r in stored.items() if v != 5]
@@ -434,28 +442,17 @@ def test_both_stores_stamp_the_same_versions_under_the_authority() -> None:
 
 # The first redaction's stamp in the rows above, and the stamp of the call the tests make.
 _FIRST, _AGAIN = (True, "first|admin"), (False, "again|admin")
+_FIRST_AT = datetime.fromtimestamp(1700000000, UTC).replace(tzinfo=None)
 
 
-async def _redact_under_the_authority(
-    monkeypatch: pytest.MonkeyPatch, held: dict[int, tuple[bool, str]]
-) -> dict[str, dict[int, Any]]:
-    """Redact version 1 of `_version_rows` under Postgres, with the authority holding the
-    stamps `held` (by version) once its transaction committed; each table's rows other
-    than version 5 by version, with their rejection reason and stamp."""
+def _authority(monkeypatch: pytest.MonkeyPatch, copies: list[int], held: list[Any]) -> None:
+    """Run the next redaction under Postgres, with the authority answering `copies` and the
+    stamps `held` (`pg_memory.Stamp`) once its transaction committed."""
     from server.core import pg
     from server.memory.store import pg_memory
-    from tests.unit.clickhouse_local import ddl
-    from tests.unit.test_profile_redaction import _StatefulLocalCH
 
-    async def authority_redact(*_a: Any, **_k: Any) -> tuple[list[Any], list[int]]:
-        return [], [2, 3, 4]
-
-    async def authority_stamps(*_a: Any) -> list[tuple[str, int, datetime, str]]:
-        at = {True: datetime.fromtimestamp(1700000000, UTC), False: datetime(2026, 1, 1)}
-        return [
-            (_PROFILE_MID if v == _PROFILE_VERSION else _MID, v, at[first], reason)
-            for v, (first, reason) in held.items()
-        ]
+    async def authority_redact(*_a: Any, **_k: Any) -> pg_memory.Redaction:
+        return pg_memory.Redaction([], copies, held)
 
     async def no_wait(*_a: Any) -> None:
         return None
@@ -463,7 +460,25 @@ async def _redact_under_the_authority(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "wait_out", no_wait)
     monkeypatch.setattr(pg_memory, "redact", authority_redact)
-    monkeypatch.setattr(pg_memory, "redaction_stamps", authority_stamps)
+
+
+async def _redact_under_the_authority(
+    monkeypatch: pytest.MonkeyPatch, stamps: dict[int, tuple[bool, str]]
+) -> dict[str, dict[int, Any]]:
+    """Redact version 1 of `_version_rows` under Postgres, with the authority holding
+    `stamps` (by version) once its transaction committed; it hands over those that are not
+    this call's, as `pg_memory.redact` does. Each table's rows other than version 5 by
+    version, with their rejection reason and stamp."""
+    from server.memory.store import pg_memory
+    from tests.unit.clickhouse_local import ddl
+    from tests.unit.test_profile_redaction import _StatefulLocalCH
+
+    held = [
+        pg_memory.Stamp(_MIDS.get(v, _MID), v, _FIRST_AT, reason)
+        for v, (first, reason) in stamps.items()
+        if first
+    ]
+    _authority(monkeypatch, [2, 3, 4], held)
     tables = ("memory", "memory_versions")
     ch = _StatefulLocalCH(
         *(ddl(t) for t in tables), *(row for t in tables for row in _version_rows(t))
@@ -495,17 +510,19 @@ async def test_under_the_authority_a_redacted_copy_keeps_its_first_time_and_reas
     """Under Postgres the authority's rows of a copy an earlier redaction left its reason
     on hold no reason (the boot cleared it), so the authority does not stamp them again:
     ClickHouse clears the reason it holds and keeps the copy's first time and reason, as
-    the authority does. The named version and an unredacted copy take this call's. Fails
-    when the two stores answer a different redaction for one version."""
-    held = {1: _AGAIN, 2: _AGAIN, 3: _FIRST, 4: _FIRST, _PROFILE_VERSION: _FIRST}
+    the authority does. The named version, an unredacted copy and an unredacted profile
+    version take this call's. Fails when the two stores answer a different redaction for
+    one version."""
+    held = {
+        1: _AGAIN,
+        2: _AGAIN,
+        3: _FIRST,
+        4: _FIRST,
+        _PROFILE_VERSION: _FIRST,
+        _SECTION_VERSION: _AGAIN,
+    }
     for table, stored in (await _redact_under_the_authority(monkeypatch, held)).items():
-        assert {v: reason for v, (reason, _) in stored.items()} == {
-            1: "",
-            2: "",
-            3: "",
-            4: "",
-            _PROFILE_VERSION: "",
-        }, table
+        assert {v: reason for v, (reason, _) in stored.items()} == dict.fromkeys(held, ""), table
         assert {v: stamp for v, (_, stamp) in stored.items()} == held, table
 
 
@@ -514,13 +531,94 @@ async def test_a_retry_carries_the_authoritys_first_stamp_to_clickhouse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The authority committed a redaction and its ClickHouse step failed, so the
-    authority holds the first call's time and reason for the copy ClickHouse has not
-    redacted yet. The retry stamps that copy in ClickHouse with the authority's first
-    stamp, not its own; the named version takes the retry's in both stores. Fails when
-    ClickHouse stamps the copy with the retry's time and reason."""
-    held = {1: _AGAIN, 2: _FIRST, 3: _FIRST, 4: _FIRST, _PROFILE_VERSION: _FIRST}
+    authority holds the first call's time and reason for the copy and the profile version
+    ClickHouse has not redacted yet. The retry stamps them in ClickHouse with the
+    authority's first stamp, not its own; the named version takes the retry's in both
+    stores. Fails when ClickHouse stamps either with the retry's time and reason, or keys
+    the authority's stamps by another memory's id."""
+    held = {
+        1: _AGAIN,
+        2: _FIRST,
+        3: _FIRST,
+        4: _FIRST,
+        _PROFILE_VERSION: _FIRST,
+        _SECTION_VERSION: _FIRST,
+    }
     for table, stored in (await _redact_under_the_authority(monkeypatch, held)).items():
         assert {v: stamp for v, (_, stamp) in stored.items()} == held, table
+
+
+# A reason of the longest kind a redaction stores (`reason[:512] + '|' + by[:128]`).
+_LONG_REASONS = ("r" * 512 + "|" + "a" * 128, "s" * 512 + "|" + "b" * 128)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_retry_over_thousands_of_profile_versions_binds_fields_that_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A redaction reaches every profile version built from the memory, and a retry after a
+    failed ClickHouse step hands ClickHouse the authority's first stamp for each. With
+    thousands of versions and reasons of the longest kind, every bound field stays within
+    `ch_params.FIELD_BYTES` (ClickHouse refuses a form field past its limit), and every
+    version takes its own stamp. Fails when the stamps go in one field, or when a statement
+    past the first stamps rows it holds no stamp for."""
+    from server.core import ch_params
+    from server.memory.store import pg_memory
+    from tests.unit.clickhouse_local import ddl
+    from tests.unit.test_profile_redaction import _StatefulLocalCH
+
+    first = 1765966796000000000  # versions are nanosecond times
+    versions = [first + n for n in range(3000)]
+    # Two first calls' stamps, in seconds.
+    held = {v: (1700000000 + v % 2, _LONG_REASONS[v % 2]) for v in versions}
+    _authority(
+        monkeypatch,
+        [],
+        [
+            pg_memory.Stamp(
+                _PROFILE_MID, v, datetime.fromtimestamp(at, UTC).replace(tzinfo=None), r
+            )
+            for v, (at, r) in held.items()
+        ],
+    )
+    org, namespace, agent, user_id, session_id, key = _KEY
+    columns = (
+        "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, "
+        "memory_id, content_sha256, version, source_trace"
+    )
+    tables = ("memory", "memory_versions")
+    ch = _StatefulLocalCH(
+        *(ddl(t) for t in tables),
+        *(
+            f"INSERT INTO loom.{t} ({columns}) VALUES ('{org}', '{namespace}', '{agent}', "
+            f"'{user_id}', '{session_id}', '{key}', 'semantic', '{SECRET}', '{_MID}', "
+            f"'{_TEXT_SHA}', 1, '')"
+            for t in tables
+        ),
+        *(
+            f"INSERT INTO loom.{t} ({columns}) SELECT '{org}', '{namespace}', '-', "
+            f"'{user_id}', '-', 'structured_profile', 'profile', 'quotes {SECRET}', "
+            f"'{_PROFILE_MID}', '{_OTHER_SHA}', {first} + number, "
+            f"'profile.fold:structured_profile:{_MID}' FROM numbers({len(versions)})"
+            for t in tables
+        ),
+    )
+    await redaction.redact_versions(
+        _KEY, _MID, 1, when=datetime(2026, 1, 1), reason_blob="again|admin", head=None, ch=ch
+    )
+    assert max(len(b.encode()) for b in ch.bound) <= ch_params.FIELD_BYTES
+    assert len(ch.executed) > 2  # the stamps took more than one statement per table
+    for table in tables:
+        rows = await ch.query_all(
+            "SELECT version, toUnixTimestamp(redacted_at) AS at, redaction_reason, value "
+            f"FROM loom.{table} ORDER BY version"
+        )
+        stamps = {int(r["version"]): (int(r["at"]), r["redaction_reason"]) for r in rows}
+        assert stamps.pop(1) == (1767225600, "again|admin"), table  # the call's: 2026-01-01
+        assert stamps == {v: held[v] for v in stamps}, table
+        # loom.memory keeps the newest version of the profile key.
+        assert len(stamps) == (len(versions) if table == "memory_versions" else 1), table
+        assert SECRET not in str(rows), table
 
 
 def test_a_version_served_from_clickhouse_for_a_cleared_payload_is_scrubbed_alike() -> None:

@@ -3699,6 +3699,29 @@ _ADVANCE = (
 )
 
 
+class Stamp(NamedTuple):
+    """The time and reason the journal holds for a redacted version."""
+
+    memory_id: str
+    version: int
+    at: datetime
+    reason: str
+
+
+class Redaction(NamedTuple):
+    """What `redact` committed. `leases`: the seconds left on the leases of the scrubbed
+    revisions' deliveries and jobs, whose holders may still be sending the old text
+    (`pg.wait_out`). `copies`: the later copies of the version on the key, redacted now or
+    before. `held`: the stamps of the versions it reaches that an earlier call redacted,
+    which keep them; ClickHouse's scrub gives each to its row there if it has not redacted
+    it yet, so a retry after a failed ClickHouse step leaves both stores with the first
+    call's."""
+
+    leases: list[float]
+    copies: list[int]
+    held: list[Stamp]
+
+
 async def redact(
     key: IdentityKey,
     memory_id: str,
@@ -3707,15 +3730,13 @@ async def redact(
     when: datetime,
     reason_blob: str,
     head: tuple[str, int] | None,
-) -> tuple[list[float], list[int]]:
+) -> Redaction:
     """`memory.redact` on the authority: the same rows' text, in the heads, the revision
     journal and `loom.memory_journal`, their staged vectors, and the memory's content in the
     jobs that carry it (`jobs.scrub_memory`), in one transaction. `key` is the redacted
     version's key and `head` the (memory_id, version) of its live head the caller checked,
     None for none: a head written or restored there since answers 503, and the retry checks
-    it again. Returns the seconds left on the leases of the scrubbed revisions' deliveries
-    and jobs, whose holders may still be sending the old text (`pg.wait_out`), and the later
-    copies of the version on the key, redacted now or before."""
+    it again."""
     org, namespace, agent, user_id, session_id, memory_key = key
     mid = UUID(str(memory_id))
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
@@ -3804,6 +3825,14 @@ async def redact(
             f"redaction_reason = $11 WHERE {_REDACTED}",
             *args,
         )
+        # The versions an earlier call redacted, which keep its stamp (`Redaction.held`).
+        held = await conn.fetch(
+            f"SELECT memory_id::text AS memory_id, version, {_meta('redacted_at')} AS at, "
+            f"{_meta('redaction_reason')} AS reason FROM loom.memory_revisions "
+            f"WHERE {_REDACTED_EVER} AND ({_meta('redacted_at')}, {_meta('redaction_reason')}) "
+            "IS DISTINCT FROM ($10::text, $11::text)",
+            *args[:11],
+        )
         # The same rows in the journal, so a later send of one publishes the scrubbed text,
         # and every staged vector of a version it scrubs, now or before: a send never
         # publishes vectors of the redacted text. The revisions hold every version the
@@ -3822,36 +3851,14 @@ async def redact(
         # The memory's content in the jobs that carry it; their runs may still send the old
         # text until their leases end.
         job_leases = await jobs.scrub_memory(conn, org, namespace, mid)
-    return [float(r["left_s"]) for r in leases] + job_leases, copies
-
-
-async def redaction_stamps(
-    key: IdentityKey, memory_id: str, version: int, copies: Sequence[int]
-) -> list[tuple[str, int, datetime, str]]:
-    """The (memory_id, version, time, reason) the journal holds for each version a
-    redaction of `version` reaches, read once `redact` has committed. A copy or a profile
-    version redacted before keeps its first time and reason here: ClickHouse's scrub
-    carries them to its own rows, so a retry after a failed ClickHouse step leaves both
-    stores with the first call's."""
-    org, namespace, agent, user_id, session_id, memory_key = key
-    rows = await pg.fetch(
-        f"SELECT memory_id, version, {_meta('redacted_at')} AS at, "
-        f"{_meta('redaction_reason')} AS reason FROM loom.memory_revisions "
-        f"WHERE {_REDACTED_EVER} AND {_meta('redacted_at')} IS NOT NULL",
-        org,
-        namespace,
-        user_id,
-        UUID(str(memory_id)),
-        agent,
-        session_id,
-        memory_key,
-        int(version),
-        list(copies),
+    return Redaction(
+        [float(r["left_s"]) for r in leases] + job_leases,
+        copies,
+        [
+            Stamp(r["memory_id"], int(r["version"]), datetime.fromisoformat(r["at"]), r["reason"])
+            for r in held
+        ],
     )
-    return [
-        (str(r["memory_id"]), int(r["version"]), datetime.fromisoformat(r["at"]), r["reason"])
-        for r in rows
-    ]
 
 
 async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:

@@ -1985,26 +1985,25 @@ the key right after the redacted one carry its text until the key holds other te
 restatement of the same value is a copy too) or its live head is reached: they are
 scrubbed with it (`redaction_lineage`), and a restore of a key so deleted answers
 `redacted: true` and writes nothing. Text written anew later is reached by redacting
-that later version. The named version takes the latest redaction's time and reason; a
-copy keeps its first. A copy that an earlier build redacted and left its rejection reason
-in is scrubbed again in ClickHouse, which clears the reason
-([rolling upgrades](rolling-upgrades.md#the-rules)), and keeps its first time and reason
-there, as in its Postgres rows, which store no reason: the boot cleared it when it sealed
-them ([content keys](#content-keys)), so the authority does not rewrite them again. A retry
-names every copy again, so it reaches a store a failed call left, and `memory.redacted` is
-announced again for each. ClickHouse stamps a copy or a profile version it has not
-redacted with the time and reason its Postgres rows hold, so a retry after the transaction
-committed and the ClickHouse step failed leaves the first call's in both stores. The copy
-writers (a lock,
-a touch, an unpin, a verify, a move, an expiry, a delete's tombstone, a status mark, a
-supersession, a cascade tombstone, a label or demote by `memory.apply`, a proposal's
-decision, an entity or crystallize tag, a restore) are built from the head the authority
-holds (`lifecycle.current_heads` where the read was ClickHouse's, leaving out a row
-whose head moved on since unless the newer head still qualifies) and commit only over
-that very version: a value, a delete, a pin, a lock, a status or a redaction since
-answers 503 `ADMISSION_CONTENDED`, for the whole call, and the retry reads the newer
-head. A row of a `memory.apply` call whose head moved answers `refused` in the call's
-answer, not a 503.
+that later version. The named version takes the latest redaction's time and reason; a copy
+keeps its first. A copy that an earlier build redacted and left its rejection reason in is
+scrubbed again in ClickHouse, which clears the rejection reason
+([rolling upgrades](rolling-upgrades.md#the-rules)), and keeps its first redaction time and
+reason there, as in its Postgres rows, which store no rejection reason: the boot cleared it
+when it sealed them ([content keys](#content-keys)), so the authority does not rewrite them
+again. A retry names every copy again, so it reaches a store a failed call left, and
+`memory.redacted` is announced again for each. ClickHouse stamps a copy or a profile version
+it has not redacted with the redaction time and reason its Postgres rows hold, so a retry
+after the transaction committed and the ClickHouse step failed leaves the first call's in
+both stores. The copy writers (a lock, a touch, an unpin, a verify, a move, an expiry, a
+delete's tombstone, a status mark, a supersession, a cascade tombstone, a label or demote by
+`memory.apply`, a proposal's decision, an entity or crystallize tag, a restore) are built
+from the head the authority holds (`lifecycle.current_heads` where the read was
+ClickHouse's, leaving out a row whose head moved on since unless the newer head still
+qualifies) and commit only over that very version: a value, a delete, a pin, a lock, a
+status or a redaction since answers 503 `ADMISSION_CONTENDED`, for the whole call, and the
+retry reads the newer head. A row of a `memory.apply` call whose head moved answers
+`refused` in the call's answer, not a 503.
 `namespace.rollback` commits a batch at a time over the heads read just before it,
 so a head that moved answers 503 with the earlier batches written, which its audit row
 counts. A retry plans again from the heads as they are: a key an earlier batch already
