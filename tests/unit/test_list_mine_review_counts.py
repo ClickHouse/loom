@@ -83,10 +83,13 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
     # the gate: writer where a grant or the claim gives it (col-lineage through a writer
     # grant on its parent), but not on the namespace this token's write scope leaves out,
-    # nor on the claim it holds as a reader; admin only where its grant names admin
+    # nor on the claim it holds as a reader; admin only where its grant names admin; viewer
+    # on every namespace here
     async def admits(self: Any, namespace: str, role: Role) -> bool:
         if role == Role.ADMIN:
             return namespace == "col-admin"
+        if role == Role.VIEWER:
+            return True
         assert role == Role.WRITER
         return namespace in {"col-pub", "col-admin", "col-jwt", "col-lineage"}
 

@@ -888,18 +888,19 @@ async def handle_namespace_list_mine(
 
 
 async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str]:
-    """For each of `namespaces`, the highest of admin, writer and viewer the token is
-    admitted at there; viewer, the least a live claim reaches, when it is admitted at
-    neither above. {} when the gate could not answer, noted: the list answers without."""
+    """For each of `namespaces` the gate admits the token at, the highest of admin, writer
+    and viewer it admits; a namespace it admits at none (a restricted one, a collection no
+    grant reaches) is left out. {} when the gate could not answer, noted: the list answers
+    without."""
     from server.auth.authz import CachedGate
     from server.auth.directory import repositories_read_once
 
-    gate, held = CachedGate(auth, org), dict.fromkeys(namespaces, "viewer")
+    gate, held = CachedGate(auth, org), dict[str, str]()
     try:
         # one registry read answers a platform admin's checks of the rows no grant covers
         with repositories_read_once(namespaces):
             for ns in namespaces:
-                for role in (Role.ADMIN, Role.WRITER):
+                for role in (Role.ADMIN, Role.WRITER, Role.VIEWER):
                     if await gate.admits(ns, role):
                         held[ns] = role.name.lower()
                         break

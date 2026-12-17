@@ -382,10 +382,6 @@ def user_scope(user_id: str) -> ReadFilters:
     )
 
 
-def _for_user(user_id: str) -> str:
-    return "without a user_id" if user_id == SENTINEL else f"for user_id {user_id!r}"
-
-
 async def _held_by_another_user(identity: Any, memory_key: str) -> str:
     """The user_id a live row of `memory_key` is held under, for a caller that named no
     user and holds no row of the key; '' when it named one or no such row lies inside its
@@ -428,10 +424,11 @@ async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
 def _nothing_deleted(user_id: str, held: str = "") -> MemoryDeleteOutput:
     """memory.delete's answer when it deleted nothing: no row of the key for `user_id`, or,
     for a call that named no user, the user_id `held` the key is live under."""
+    whose = "without a user_id" if user_id == SENTINEL else f"for user_id {user_id!r}"
     why = (
         _held_elsewhere(held, "delete")
         if held
-        else f"No live row of this key {_for_user(user_id)}, under any agent or session "
+        else f"No live row of this key {whose}, under any agent or session "
         "(deleted already, or never written)."
     )
     return MemoryDeleteOutput(

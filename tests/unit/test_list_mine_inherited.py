@@ -294,6 +294,27 @@ async def test_a_claim_only_row_names_the_role_the_token_holds_there(
 
 
 @pytest.mark.asyncio
+async def test_a_claim_only_row_the_gate_admits_at_no_role_names_none(wired, monkeypatch) -> None:
+    """A restricted namespace, or a collection no grant reaches, refuses every read: its
+    row names no role rather than `viewer`."""
+    from server.auth.authz import CachedGate
+    from server.identity.api.models import NamespaceListMineInput
+
+    async def _refuses(self: Any, namespace: str, role: Role) -> bool:
+        return False
+
+    monkeypatch.setattr(CachedGate, "admits", _refuses)
+    auth = AuthInfo(
+        subject="jdoe", org=ORG, namespaces=("team",), roles=(Role.ADMIN,), is_service_account=False
+    )
+    _install(monkeypatch, _FakeCH([], None), auth)
+    mine = await membership.handle_namespace_list_mine(
+        NamespaceListMineInput(org=ORG, subject="jdoe")
+    )
+    assert [(r.namespace, r.role, r.token_role) for r in mine.rows] == [("team", "jwt", None)]
+
+
+@pytest.mark.asyncio
 async def test_a_gate_that_cannot_answer_lists_the_claim_only_row_without_its_role(
     wired, monkeypatch
 ) -> None:
