@@ -10,7 +10,9 @@ the text of a version, and what this module scrubs:
     `value`, `value_json` (the FINAL projection serves it while it is populated
     and `value` holds no object), `evidence` (a quote of the value),
     `rejection_reason` (a reviewer's words about the value, which can quote it; the
-    row stays `rejected`), `entities` and `concepts` (terms extracted from it).
+    row stays `rejected`), `entities` and `concepts` (terms extracted from it), and a
+    set-aside note (a `set-aside-note:` tag, the words a person gave when setting the
+    row aside), whose tag is dropped and every other tag kept.
     `value_preview` is MATERIALIZED from `value` and is recomputed by the mutation.
   loom.memory_embeddings, one row per identity, key, scope and model
     (`content_excerpt` and its lc/stem/lemma forms, `embedding`, `entities`,
@@ -57,7 +59,9 @@ the text of a version, and what this module scrubs:
     trace names the memory and not its version (`profile_keys_built_from`).
 
 Out of scope, with the reason:
-  `tags`, `files`: caller-supplied labels, not the value's text.
+  `tags`, `files`: caller-supplied labels, not the value's text; a set-aside note is
+    the one tag scrubbed. A version holding the live head's text keeps its note, as it
+    keeps its text.
   `content_sha256`: a hash, kept so audit rows still verify.
   loom.memory_evidence: the source transcript a fact was extracted from, not
     the memory; erasure owns it.
@@ -91,6 +95,7 @@ from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     RecordStamp,
@@ -105,13 +110,15 @@ from server.memory.store import pg_memory
 from server.memory.store.rows import IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
 
+# The tags a scrub keeps: every one but a set-aside note, free text a person wrote.
+_NOTE_DROPPED = f"tags = arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
 # Each rewrite is spelled out per table, so the mutation inventory test sees it.
-_MEMORY_SCRUB = """ALTER TABLE loom.memory UPDATE
-    value = '"[REDACTED]"', value_json = '{}', evidence = '', rejection_reason = '',
-    entities = [], concepts = []"""
-_VERSIONS_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
-    value = '"[REDACTED]"', value_json = '{}', evidence = '', rejection_reason = '',
-    entities = [], concepts = []"""
+_MEMORY_SCRUB = f"""ALTER TABLE loom.memory UPDATE
+    value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
+    entities = [], concepts = [], {_NOTE_DROPPED}"""
+_VERSIONS_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
+    value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
+    entities = [], concepts = [], {_NOTE_DROPPED}"""
 # The derived rows that do not serve the live head are deleted, not rewritten:
 # an UPDATE of memory_embeddings leaves patch parts that switch the fact leg's
 # codes-first read off, and the erasure purges delete these tables the same

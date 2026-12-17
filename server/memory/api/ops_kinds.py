@@ -1,15 +1,22 @@
 """Operations over the wire models in `server.memory.api.models_kinds`: the record ops of
-the kinds of development knowledge other than a decision (`decision.record`)."""
+the kinds of development knowledge other than a decision (`decision.record`), and
+`memory.set_aside`, which sets a row of any of the four kinds aside."""
 
 from __future__ import annotations
 
 from server.memory.api.models_kinds import (
     HypothesisRecordInput,
     HypothesisRecordOutput,
+    MemorySetAsideInput,
+    MemorySetAsideOutput,
     RequirementRecordInput,
     RequirementRecordOutput,
 )
-from server.memory.app.kind_records import handle_hypothesis_record, handle_requirement_record
+from server.memory.app.kind_records import (
+    handle_hypothesis_record,
+    handle_memory_set_aside,
+    handle_requirement_record,
+)
 from server.operations.base import Operation, Role
 
 hypothesis_record = Operation(
@@ -38,4 +45,16 @@ requirement_record = Operation(
     session_content=True,
 )
 
-OPERATIONS: list[Operation] = [hypothesis_record, requirement_record]
+memory_set_aside = Operation(
+    name="memory.set_aside",
+    maturity="experimental",
+    input_model=MemorySetAsideInput,
+    output_model=MemorySetAsideOutput,
+    handler=handle_memory_set_aside,
+    # A repeat finds each row already as asked and writes nothing.
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+)
+
+OPERATIONS: list[Operation] = [hypothesis_record, requirement_record, memory_set_aside]

@@ -8152,6 +8152,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (the graph legs run concurrently; each waits for its row links, then its edges
     # or triples).
     "memory.set": 250,
+    # The kinds gate's fleet read, the key's kind heads, a version write of the set-aside
+    # tags and its vector-row mirror (20, as in hypothesis.record's recompute) and the
+    # audit row: 23 statements on ClickHouse. Against a local server, timed over HTTP
+    # after 20 warm-up calls, three runs of 200 calls alternating a set-aside and a
+    # restore measured p50 375, 375 and 373 ms, p99 425, 429 and 428 ms, at a statement
+    # p99 of 39 ms. Priced as statements times the statement p99: 23 at 39 ms, about
+    # 900 ms.
+    "memory.set_aside": 900,
     # LLM extraction (~7K-token prompt) + bulk_set (~200 ms) + ~4 batched-insert waits.
     "memory.set_from_messages": 2700,
     # Profile + pinned + score-ordered recall (+ optional knowledge.search),

@@ -320,6 +320,8 @@ _ACTS_AS_A_USER = [
     "memory.outcome",
     "memory.pin",
     "memory.set",
+    # A set-aside changes the caller's own rows: unresolved, it would act as user '-'.
+    "memory.set_aside",
     "memory.set_from_messages",
     "memory.touch",
     "memory.unlock",

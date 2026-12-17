@@ -534,6 +534,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "memory.lock": "a write",
     "memory.unlock": "a write",
     "memory.unpin": "a write",
+    "memory.set_aside": "a write: the pinned user's rows and the team's rows at the key "
+    "change; another user's reads as missing",
     "memory.outcome": "a write",
     "working_memory.set": "a write",
     "working_memory.append": "a write",
