@@ -881,6 +881,23 @@ def test_a_token_whose_scope_does_not_resolve_is_told_no_per_call_hint(
     assert (told, published) == ([None] * times, "")
 
 
+@_transports
+@pytest.mark.parametrize(
+    "caller",
+    ["namespace_wide_token_with_a_narrowed_scope_bound", "own_user_scope_bound_with_no_token"],
+)
+@pytest.mark.parametrize("code", ["get_miss", "set_churn"])
+def test_a_narrowed_request_of_a_caller_that_reads_the_whole_namespace_is_told_the_hint(
+    transport: str, caller: str, code: str
+) -> None:
+    """The caller's own call of each followed operation completes its scope."""
+    op, args, result, times = _FIRES[code]
+    with _caller(caller):
+        told = [_told(transport, op, {**_HERE, **args}, result) for _ in range(times)]
+        published = ledger.current_hint_code()
+    assert told[-1] is not None and (told[-1][0], published) == (code, code), told
+
+
 def test_asking_whether_a_scope_completes_leaves_the_requests_scope_alone() -> None:
     """The question runs the gate's read scope step, which binds what it resolves: it
     is asked apart from the request, whose scope stays the one the transport bound."""

@@ -1990,9 +1990,9 @@ two token subjects or for two users of one, can be told a code once in each and 
 A hint from the agent's profile quotes counts from the calls every user made under the agent,
 so it reaches only a call that reads the whole namespace. A call narrowed to one user or
 session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
-fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
-in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP handshake and is refused
-`mentor.brief`.
+fired by its own arguments and result, and its session's earlier calls under the same token subject for the same user,
+and gets no `mentor` section in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP
+handshake and is refused `mentor.brief`.
 Of the hints its own arguments and result fire, a narrowed call is not told one that points at an operation the read
 scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
 `set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and

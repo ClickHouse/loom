@@ -36,12 +36,12 @@ A profile counts the calls every user made under the agent, and its hints quote
 counts from them. So it reaches only a call that reads the
 whole namespace. A call narrowed to one user or session gets no `mentor` section
 and only the hints fired by its own arguments and result, and its session's
-earlier calls for the same user. Of those it is told one only when the read scope
-list serves every op the hint points at to a token narrowed to one user or
-session, the call's own scope completes on each of them (the transport hands
-`call_hint` the gate's answer; with none, no hint), and the hint's advice is not
-namespace-wide (`NAMESPACE_WIDE_ADVICE`). Such a token gets no mentor line at the
-MCP handshake and is refused `mentor.brief`.
+earlier calls under the same token for the same user. Of those it is told one
+only when the read scope list serves every op the hint points at to a token
+narrowed to one user or session, the call's own scope completes on each of them
+(the transport hands `call_hint` the gate's answer; with none, no hint), and the
+hint's advice is not namespace-wide (`NAMESPACE_WIDE_ADVICE`). Such a token gets
+no mentor line at the MCP handshake and is refused `mentor.brief`.
 
 Nothing here writes, refuses or rewrites a call. The rules are the checks a
 reviewer would run; when a rule is wrong it is edited, not re-prompted.
