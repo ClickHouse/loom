@@ -7799,6 +7799,24 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      needs no step. `tests/unit/test_unchecked_namespace_admission.py` checks N's side,
      and the mixed-version gate does not check this rule.
 
+396. **The names an org-wide listing leaves out are bound in as many parameters as they
+     need** (no migration): N's `namespace.list`, `namespace.browse` with `query`,
+     `admin.users`, `erasure.list`, `erasure.export`, the `sources_without_reader` of
+     `erasure.status`, the rollups scoped to every namespace of an org and the
+     platform-admin diagnostics bind the restricted namespaces they leave out in one
+     statement: a list that fits one parameter as one, a longer list in as many
+     parameters as it needs. The repositories the configuration restricts stay one
+     parameter in `namespace.browse`. A call is answered by the build of the replica it
+     reaches, so this holds for every call once every replica runs N. The cursor of the
+     org-wide legal-hold list (`knowledge.legal_hold.list` naming `["*"]`) is bound to
+     the parameters of its filter, so where N binds the names it leaves out in more than
+     one parameter and N-1 binds them in one, each build refuses the cursor the other
+     issued and a client paging it starts again; no other cursor of these listings is
+     bound to its parameters, so neither build refuses one the other issued. Nothing is
+     stored, so a rollback needs no step. `tests/unit/test_ch_params.py` and
+     `tests/unit/test_context_restricted_resolution.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

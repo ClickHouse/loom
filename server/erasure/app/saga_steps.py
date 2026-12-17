@@ -69,7 +69,7 @@ _NS = str | Sequence[str]
 
 
 class ErasureResidueError(RuntimeError):
-    """The post-erasure census found live rows in scope. Raised inside the
+    """The post-erasure census found rows in scope. Raised inside the
     verify step so the step is NOT recorded as completed: the recovery
     worker re-runs the incomplete steps and verifies again."""
 

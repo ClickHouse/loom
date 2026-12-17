@@ -743,7 +743,7 @@ message's tombstone and its saved state, to Postgres
   and the `conversations.tombstone` user step).
 - **The projection.** A ClickHouse projection, `ReplacingMergeTree(version)` and
   published by `pg_delivery`, serves every live read, the saved-only scans and the
-  census's live predicate. It has no TTL of its own: its rows leave when their state row
+  user-scope census predicate. It has no TTL of its own: its rows leave when their state row
   is deleted and the delete is published.
 - **Retention.** A state row is deleted only once no row it governs is left: a message's
   row once its message row is gone from ClickHouse (the sweep takes rows past the

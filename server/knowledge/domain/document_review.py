@@ -120,6 +120,7 @@ ROUTES: tuple[Route, ...] = (
             "knowledge.source.worker.claim",
             "knowledge.source.remove",
             "knowledge.source.exclude",
+            "knowledge.source.set_rules",
             "instance.import",
             "internal:repo-documents",
             "internal:source-sync",
@@ -148,11 +149,16 @@ _CONFIGURES = (
 )
 _READS = "reads only, behind a writer or admin role, an audit row or a model call"
 _HOLDS = "records, changes or releases a legal hold, which keeps documents and writes none"
+_RETENTION = (
+    "sets a source's retention: the governance pass, exempt from review "
+    "(internal:retention), deletes the documents past it"
+)
 
 NO_DOCUMENT_CHANGE: Mapping[str, str] = {
     **dict.fromkeys(
         (
             "knowledge.reports.submit",
+            "knowledge.reports.request_removal",
             "knowledge.reports.update",
             "knowledge.reports.evidence",
             "knowledge.corrections.open",
@@ -222,6 +228,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         ),
         _HOLDS,
     ),
+    "knowledge.source.set_retention": _RETENTION,
 }
 
 # writers whose act is never refused: they own the text they write

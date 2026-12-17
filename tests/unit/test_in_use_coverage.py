@@ -59,6 +59,11 @@ EXEMPT: dict[str, str] = {
         "the erasure's remaining steps, and a waiting row's document is a live row of the "
         "name, which the check reads"
     ),
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
+        "content; read only by the saga of the erasure id they were written for, which a "
+        "later owner of the name does not carry, and aged out by their TTL"
+    ),
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.chunk_vector_state": (
@@ -196,6 +201,11 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
+        "content; read only by the saga of the erasure id they were written for, and "
+        "deleted with its loom.erasure_ledger row"
+    ),
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",

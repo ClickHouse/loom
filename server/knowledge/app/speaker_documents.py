@@ -228,6 +228,7 @@ async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
     one, else one read from the text (a Meet export's markers, or `<label>: ` paragraphs);
     a document with neither is left out. Two statements; the head read answers a
     Postgres head ClickHouse does not have yet."""
+    # person-only: an admin's speaker preview and erasure read the person's turns in the text
     if not uris:
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), own_write=True)
@@ -236,6 +237,7 @@ async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
 
 async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
     """`load_current` for heads that are tombstones (still restorable)."""
+    # person-only: an admin's speaker preview and erasure read the person's turns in the text
     if not uris:
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), include_superseded=True)
@@ -526,6 +528,7 @@ async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int
 
 async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
     """The title of each live head of `uris`; [] reads nothing."""
+    # not served: only each head's title leaves it
     out: dict[str, str] = {}
     wanted = sorted(set(uris))
     for i in range(0, len(wanted), 20):
