@@ -655,19 +655,23 @@ def revising(
     monkeypatch.setattr(update, "project_revised_edges", nothing)
     monkeypatch.setattr(update, "project_stated_relations", nothing)
     if race.authority == "postgres":
-        from server.memory.app.search import pg_validation
+        from server.memory.app import pg_admission
         from server.memory.store import pg_memory, pg_publish
         from server.settings import settings
 
         async def generations(org: str) -> dict[tuple[str, str], int]:
             return {}
 
-        async def published(*args: Any, **kw: Any) -> bool:
-            return False  # ClickHouse holds every revision: the check reads at once
+        async def generation(org: str, scope: str) -> int:
+            return 0
+
+        async def published(*args: Any, **kw: Any) -> None:
+            return None  # ClickHouse holds every revision: the check reads at once
 
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_memory, "policy_generations", generations)
-        monkeypatch.setattr(pg_validation, "admit", published)
+        monkeypatch.setattr(pg_memory, "generation", generation)
+        monkeypatch.setattr(pg_admission, "wait_searchable", published)
         monkeypatch.setattr(pg_publish, "commit", race.commit)
         monkeypatch.setattr(pg_publish, "publish", race.publish)
     return race
@@ -716,6 +720,27 @@ async def test_update_by_key_refused_over_a_moved_head_answers_the_retryable_503
         if revising.authority == "postgres"
         else "the memory changed while it was read"
     )
+
+
+@pytest.mark.asyncio
+async def test_update_by_key_past_the_projection_wait_answers_the_retryable_503(
+    revising: Revising, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.update answers a check whose wait for ClickHouse ran out as a 503
+    its caller must not send again: the wait comes before anything is written."""
+    if revising.authority != "postgres":
+        pytest.skip("only the Postgres authority waits before the check")
+    from server.memory.app import pg_admission
+
+    async def behind(*args: Any, **kw: Any) -> None:
+        raise pg_admission.ProjectionBehindError("earlier writes have not reached search yet")
+
+    monkeypatch.setattr(pg_admission, "wait_searchable", behind)
+    with pytest.raises(pg_admission.ProjectionBehindError) as refused:
+        await revising.update_by_key("Mon and Wed only.")
+    status, body = _answered(refused.value, memory_update)
+    assert (status, body["code"], body["retryable"]) == (503, "PROJECTION_BEHIND", True)
+    assert len(revising.table) == 1 and revising.documents == []
 
 
 @pytest.mark.asyncio

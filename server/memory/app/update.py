@@ -46,6 +46,7 @@ from server.memory.app.edge_links import (
     project_revised_edges,
 )
 from server.memory.app.high_fence import fence_high, fenced_once_committed
+from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.app.set_entities import (
     declared_entities,
@@ -354,7 +355,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     with _value_carried(input.value is not None):
         try:
             out = await _update_live_row(input, existing, ch, op="memory.update")
-        except ContendedBeforeCommitError as e:
+        except (ContendedBeforeCommitError, ProjectionBehindError) as e:
             # No version is in and nothing above this point writes (the handler has only
             # read the key's rows), so the same call can be sent again.
             e.extra["retryable"] = True
@@ -710,20 +711,32 @@ async def _update_conflict_check(
     everywhere rows); a pinned contradiction raises before the version is written.
 
     Under the Postgres authority no commit checks this verdict again, as memory.set's
-    and a batch's commits do, so the check reads at the barrier (`pg_validation.admit`):
-    the peers' vectors then agree with the heads it reads."""
+    and a batch's commits do, so ClickHouse first holds every revision the namespace
+    committed before the check (`wait_searchable`, PROJECTION_BEHIND past
+    LOOM_PG_PROJECTION_WAIT_MS), read with sequential consistency as memory.set reads
+    its peers: those peers' vectors agree with the heads the check reads."""
     from server.core.ch import sequential_reads
+    from server.memory.app import pg_admission
     from server.memory.app.conflicts import check_on_commit
-    from server.memory.app.search import pg_validation
+    from server.memory.domain.conflicts import APPEND_ONLY_POLICY
     from server.memory.domain.memory_types import judged_alone
     from server.observability.otel import traced
 
-    # A row with no vector, or of a type judged alone, reads no peer.
-    reads_peers = bool(embedding) and not judged_alone(existing)
-    sequential = reads_peers and await pg_validation.admit(input.org, [existing.namespace])
+    cfg = await cfg_task
+    # A row with no vector, of a type judged alone or in an append_only namespace reads no
+    # peer.
+    waits = (
+        pg.enabled()
+        and bool(embedding)
+        and not judged_alone(existing)
+        and cfg.policy != APPEND_ONLY_POLICY
+    )
+    if waits:
+        through = await pg_memory.generation(input.org, existing.namespace)
+        await pg_admission.wait_searchable(input.org, existing.namespace, through)
     with (
         traced("conflicts.check_on_commit", memory_type=existing.memory_type, op=op),
-        sequential_reads() if sequential else nullcontext(),
+        sequential_reads() if waits else nullcontext(),
     ):
         conflict_result = await check_on_commit(
             org=input.org,
@@ -735,7 +748,7 @@ async def _update_conflict_check(
             new_embedding=embedding,
             new_user_id=existing.user_id,
             write_scope=fact_scope.scope_key(_revised_tags(input, existing), existing.session_id),
-            **(await cfg_task).check_kwargs(),
+            **cfg.check_kwargs(),
         )
     if conflict_result.verdict == "rejected":
         raise _pinned_conflict(op, existing, conflict_result)
