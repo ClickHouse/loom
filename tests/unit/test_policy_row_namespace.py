@@ -40,7 +40,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app import catch_up, draft_targets, repo_scope, why
 from server.core import request_work
-from server.core.errors import register_exception_handler
+from server.core.errors import ValidationError, register_exception_handler
 from server.erasure.app import handlers as erasure_handlers
 from server.identity.app import history_policy, policy_gate
 from server.identity.domain.read_scope import honours_read_scope
@@ -1191,7 +1191,9 @@ def test_a_sweep_is_refused_by_a_rule_of_the_patterns_namespace(
     namespace the caller writes, tombstones a row although a rule of the pattern's
     namespace denies the op, by its name or by a glob; leaves no decision row in the
     pattern's namespace; or files its ledger row outside the namespace the call names,
-    which the role gate checked, or with a text-class entry."""
+    which the role gate checked, or with a text-class entry; or when that row holds the
+    refusal's message, which names the pattern's namespace and its rule, or loses the
+    refusal's class."""
     rules.stored[("o", "n")] = [{**_rule(), "actions": actions}]
     op = "blacklist.sweep"
     _is_refusal(served.send("http", op, _SWEEP), op, "http")
@@ -1202,6 +1204,7 @@ def test_a_sweep_is_refused_by_a_rule_of_the_patterns_namespace(
     assert (row.operation, row.org, row.namespace) == (op, "o", "mine")
     assert (row.success, row.error_code) == (False, "POLICY_FORBIDDEN")
     assert TEXT_KEYS & set(row.args) == set()
+    assert row.args["error_class"] == "PolicyForbiddenError" and "error" not in row.args
 
 
 def test_a_sweep_that_names_the_patterns_namespace_is_judged_once(
@@ -1214,6 +1217,26 @@ def test_a_sweep_that_names_the_patterns_namespace_is_judged_once(
     assert not answer.refused and answer.body["tombstoned"] == 3
     assert served.reached == ["swept namespace n scope namespace"]
     assert rules.decided() == [("blacklist.sweep", "n", "allow", False)]
+
+
+def test_a_sweep_that_fails_in_the_namespace_it_names_keeps_the_message_of_its_error(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the ledger row of a sweep that names the namespace of its pattern, and
+    fails once its handler has admitted the caller there, loses the message of its error:
+    the row is filed in the namespace the handler's check noted."""
+    told = "the sweep of o/n did not finish"
+
+    async def _fails(**_: Any) -> SweepResult:
+        raise ValidationError(told)
+
+    rules.stored[("o", "n")] = []
+    monkeypatch.setattr("server.memory.app.blacklist_sweep.sweep_pattern", _fails)
+    answer = served.send("http", "blacklist.sweep", {**_SWEEP, "namespace": "n"})
+    assert answer.refused and answer.body["message"] == told
+    row = served.row()
+    assert (row.org, row.namespace, row.success) == ("o", "n", False)
+    assert (row.args["error_class"], row.args["error"]) == ("ValidationError", told)
 
 
 def test_a_sweep_a_rule_denies_under_shadow_runs_and_its_decision_is_recorded(

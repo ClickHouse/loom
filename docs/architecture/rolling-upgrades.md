@@ -7892,10 +7892,12 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      rules of the namespace the call names, which the transports' gate asks. N files the
      call's ledger row in the namespace the call names and leaves the
      `namespace.restricted_access` row of a restricted pattern's namespace where the call
-     names another. N asks the rules of the namespace the call names alone for a sweep
-     with an org or a global pattern. A call is judged by the build of the replica it
-     reaches, so this holds for every sweep once every replica runs N. Nothing is stored
-     in a new shape, and a rollback needs no step.
+     names another. Where the call names another namespace than the pattern's and fails
+     once its handler has admitted the caller, N's row keeps the error's code and class
+     without its message. N asks the rules of the namespace the call names alone for a
+     sweep with an org or a global pattern. A call is judged by the build of the replica
+     it reaches, so this holds for every sweep once every replica runs N. Nothing is
+     stored in a new shape, and a rollback needs no step.
      `tests/unit/test_policy_row_namespace.py` checks N's side; the mixed-version gate
      does not check this rule.
 

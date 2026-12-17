@@ -226,7 +226,11 @@ keys, so no id, key, path, hash or version the answer states; the counts, flags 
 measurements derived from the answer stay. When the gate admitted the call and it then failed,
 the row keeps the error's code and class and not its message, which can name a namespace, a
 rule or a value the call sent. Which namespace the call acts in, and whether a reader of
-the row may read it, is not known there. Before admission the row takes an `org` or a
+the row may read it, is not known there. A `blacklist.sweep` with a namespace's pattern is
+filed in the namespace it names, which the gate checked. Where that is another namespace
+than the pattern's and the call fails once its handler has admitted the caller on the
+pattern's namespace, its row keeps the error's code and class and not its message, which
+can name the pattern's namespace and its rules. Before admission the row takes an `org` or a
 `namespace` only where the
 op's input has the field, and no `namespace` of an op that names one the gate does not
 check; it takes no org the token may not act in, and a namespace sent with
