@@ -780,8 +780,7 @@ def _check_scoped_without_target(
         if best is not None and best.value >= required_role.value:
             return
         raise PermissionError(
-            f"scoped token: {required_role.name} required for a "
-            f"{'row' if row_scoped else 'deployment'}-scoped op; "
+            f"scoped token: {required_role.name} required on a namespace of the org; "
             f"token's best namespace role is {best.name if best else 'none'}"
         )
     from server.core.errors import IdentityIncompleteError

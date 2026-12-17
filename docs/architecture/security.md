@@ -465,12 +465,9 @@ authenticated call, from `gates.authorize` in both transports:
    the SCIM check and, for a subject a trusted caller acts for, its revocation check.
 2. A scoped token (with `ns_roles`) on a request missing its org or namespace gets 400
    `IDENTITY_INCOMPLETE`, unless the op is `deployment_scoped` or `row_scoped`; those pass
-   on the token's best namespace role in its own org. An op that skips the namespace check
-   because only its handler can authorize the namespaces it names (a copy's two ends, a
-   repository group's members, a namespace being registered or joined) is
-   `deployment_scoped`, and its handler checks each namespace against the token's role
-   map, which is its ceiling there: an auto-registered namespace's owner completes its
-   registration only with a token whose map names it.
+   on the token's best namespace role in its own org, and the handler of a namespace the
+   op names acts for the token only where its map reaches
+   ([operations whose handler checks the namespaces](#operations-whose-handler-checks-the-namespaces)).
 3. A delegated token (a `creator` claim, minted by `server/auth/delegation.py`) is refused
    when its creator's account is disabled, on an op with no namespace that writes unless the
    creator holds that role somewhere in the org, and on a namespace needs its own claim to reach
@@ -669,6 +666,37 @@ namespace reads the writing agent, the sampled key, the fact reported as harmful
 middle entity of a path, through the body the suite sends as another tenant, so an empty
 answer never passes. `curator.` is a covered group: `curator.status` needs the admin role,
 so it is not a read-only op, and the group is what brings it into the walk.
+
+### Operations whose handler checks the namespaces
+
+Some ops name a namespace the gate cannot check: a copy names two, and the membership
+and registration ops name one the caller may not hold yet. They declare
+`skip_namespace_authz=True` and `deployment_scoped=True`. A flat token passes the gate on
+its own role, and a namespace-scoped token on its best namespace role in its own org.
+The handler then decides. A token with a role map (`ns_roles`) is its own ceiling: the
+handler acts for it only on a namespace its map reaches, and a grant its subject holds
+widens none of it.
+
+| Op                                                                                     | What a namespace-scoped token needs                                                                                                                              |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.copy_to`                                                                       | viewer on the source and writer on the target                                                                                                                    |
+| `memory.cross_promote`                                                                 | admin on the source and on the target                                                                                                                            |
+| `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered; viewer on a new name, which the map must therefore name |
+| `namespace.restore`                                                                    | admin on a registered target; viewer on a new one                                                                                                                |
+| `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                   |
+
+Every role above but the membership ops' is the gate's own check (`authz.row_in_scope`):
+the map entry, the token's write claim (`ns_write`) for writer and above, and the cap
+its subject's grant row there puts on the claim. The membership ops read the map alone.
+They change the subject's own grant rows on the namespace, and a pending request caps a
+claim there at no access while the token must still be able to withdraw it.
+
+A refusal is 403 `AUTH_INSUFFICIENT`, the answer a caller without the role gets, and
+none of them tells whether the namespace exists. The copies refuse before they read a
+memory, and the membership ops before they read the namespace's directory row. A new name
+or a new restore target the map does not reach is refused with the answer to a name
+already in use, so the two cannot be told apart. A join writes a grant for the token's
+subject and leaves the token as it was: its map stays its ceiling.
 
 ### Presence across namespaces
 
