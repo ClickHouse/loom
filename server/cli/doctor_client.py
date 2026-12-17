@@ -1208,6 +1208,32 @@ _HOOK_BOUND_DEFAULT_MS = 3000
 _HOOK_OVERRIDES = ("LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS", "LOOM_SHUNT_READ_CAP")
 
 
+_JS_RADIX_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+")
+_JS_DECIMAL_NUMBER = re.compile(
+    r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[+-]?Infinity"
+)
+# JavaScript's whitespace, which is not Python's (it has U+FEFF, not U+001C..U+001F).
+_JS_SPACE = " \t\n\v\f\r\u00a0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff" + "".join(
+    map(chr, range(0x2000, 0x200B))
+)
+
+
+def _js_number(raw: str) -> float:
+    """The number JavaScript's `Number()` reads from `raw`, NaN when it reads none; the
+    hooks parse these bounds that way."""
+    text = raw.strip(_JS_SPACE)
+    if not text:
+        return 0.0
+    if _JS_RADIX_NUMBER.fullmatch(text):
+        try:
+            return float(int(text, 0))
+        except OverflowError:
+            return math.inf
+    if not _JS_DECIMAL_NUMBER.fullmatch(text):
+        return math.nan
+    return float(text.replace("Infinity", "inf"))
+
+
 def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -> list[Check]:
     """One WARN per hook override found in the environment or in a settings
     file's `env` (which Claude Code applies to its hooks), saying what each
@@ -1225,20 +1251,17 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
                 found.append((name, raw, source))
     out: list[Check] = []
     for name, raw, source in found:
-        try:
-            value = float(raw)
-        except ValueError:
-            value = -1.0
-        if name != "LOOM_SHUNT_READ_CAP" and not (math.isfinite(value) and value > 0):
-            why = (
-                f"{name}={raw} in {source} is not a positive number; the hooks ignore it — "
-                "remove it."
-            )
-        elif name == "LOOM_SHUNT_READ_CAP":
+        value = _js_number(raw)
+        if name == "LOOM_SHUNT_READ_CAP":
             why = (
                 f"{name}={raw} in {source}: the ranged-read cap is a bench arm "
                 "(it measured no effect), not a product default — remove it unless you are "
                 "measuring it."
+            )
+        elif not (math.isfinite(value) and value > 0):
+            why = (
+                f"{name}={raw} in {source} is not a positive number; the hooks ignore it — "
+                "remove it."
             )
         elif value == _HOOK_BOUND_DEFAULT_MS:
             why = (

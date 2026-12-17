@@ -4,6 +4,7 @@ doctor names every hand-set override and what it does."""
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -58,7 +59,9 @@ def test_a_bound_below_the_floor_is_named_too(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("name", ["LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS"])
-@pytest.mark.parametrize("raw", ["abc", "0", "-5", "inf", "Infinity", "nan"])
+@pytest.mark.parametrize(
+    "raw", ["abc", "0", "-5", "inf", "Infinity", "nan", "1_000", "-0x10", "0x", "1e"]
+)
 def test_a_value_that_is_not_a_positive_number_is_named_as_ignored(
     tmp_path: Path, name: str, raw: str
 ) -> None:
@@ -66,6 +69,48 @@ def test_a_value_that_is_not_a_positive_number_is_named_as_ignored(
     assert out.startswith(f"{name}={raw} in the environment")
     assert "not a positive number" in out and "hooks ignore it" in out
     assert "below the built-in floor" not in out
+
+
+@pytest.mark.parametrize("name", ["LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS"])
+@pytest.mark.parametrize("raw", ["0x10", "0b11"])
+def test_a_radix_literal_the_hooks_read_is_not_named_as_ignored(
+    tmp_path: Path, name: str, raw: str
+) -> None:
+    (out,) = _texts(dc.hook_override_check(tmp_path, {name: raw}, None))
+    assert "below the built-in floor" in out
+    assert "not a positive number" not in out and "hooks ignore it" not in out
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0x10", 16),
+        ("0b11", 3),
+        ("0O17", 15),
+        ("1e3", 1000),
+        ("5.", 5),
+        (".5", 0.5),
+        ("+5", 5),
+        (" 42 ", 42),
+        ("\t7\n", 7),
+        ("", 0),
+        ("Infinity", math.inf),
+        ("-Infinity", -math.inf),
+        ("1e999", math.inf),
+        ("1_000", math.nan),
+        ("-0x10", math.nan),
+        ("+0x10", math.nan),
+        ("0x", math.nan),
+        ("0b12", math.nan),
+        ("1e", math.nan),
+        ("inf", math.nan),
+        ("nan", math.nan),
+        ("1 2", math.nan),
+    ],
+)
+def test_the_hook_bound_is_parsed_as_javascript_number_parses_it(raw: str, expected: float) -> None:
+    got = dc._js_number(raw)
+    assert math.isnan(got) if math.isnan(expected) else got == expected
 
 
 def test_an_ignored_value_in_the_managed_settings_names_who_changes_it(tmp_path: Path) -> None:
