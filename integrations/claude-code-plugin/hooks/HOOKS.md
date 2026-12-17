@@ -697,8 +697,9 @@ in.
   bundle cannot hold every file whole (no request in local-first mode or
   where the checkout's changes cannot be told, and no bundle when a request
   fails or the count and the bundle together outlast one request bound); a
-  bundle that would take the whole text past 10,000 characters, which Claude
-  Code shows only as a saved file and its first 2,000, gives way to one
+  bundle that would take the whole text past 10,000 bytes of UTF-8 (Claude
+  Code shows a text past 10,000 characters only as a saved file and its first
+  2,000) gives way to one
   sentence naming `loom_code_read` with `prefix=""`, and a primer still past
   it loses whole trailing lines of its pack text, inside the recalled-data
   block, and one line after the block says loom_search reaches the rest;

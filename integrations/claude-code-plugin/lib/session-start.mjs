@@ -218,7 +218,7 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * already over the budget without the section (the pack serves some sections
  * on top of its `token_budget`, and the hook adds its own lines) loses only
  * the section's size: the section never costs the session more of its pack
- * than it adds. A bundle that takes the text past PRIMER_TEXT_MAX characters
+ * than it adds. A bundle that takes the text past PRIMER_TEXT_MAX UTF-8 bytes
  * gives way to BUNDLE_PAST_TEXT_LINE; a sentence no longer than that line, which
  * stands in for a bundle, stays. A primer still past PRIMER_TEXT_MAX loses whole
  * trailing lines of the pack text, the same way, and PRIMER_CUT_LINE follows the
@@ -226,7 +226,7 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  */
 export function renderPrimer(parts) {
   const text = primerText(parts);
-  if (text.length <= PRIMER_TEXT_MAX) return text;
+  if (Buffer.byteLength(text) <= PRIMER_TEXT_MAX) return text;
   const swapped = parts.bundle?.length > BUNDLE_PAST_TEXT_LINE.length;
   return primerText({ ...parts, ...(swapped && { bundle: BUNDLE_PAST_TEXT_LINE }), textMax: PRIMER_TEXT_MAX });
 }
@@ -267,7 +267,7 @@ function primerText({
     dropLastLine(packLines);
     text = render(packLines.join("\n"));
   }
-  while (packLines.length && text.length > textMax) {
+  while (packLines.length && Buffer.byteLength(text) > textMax) {
     dropLastLine(packLines);
     text = render(packLines.join("\n"), attention, PRIMER_CUT_LINE);
   }
@@ -554,8 +554,9 @@ export function groupsLine(status) {
 
 // Not a setting: Claude Code shows a hook's text whole up to 10,000 characters
 // and a longer one only as a saved file and its first 2,000 (bench/agent_arms.py
-// HOOK_PREVIEW_CHARS); Codex spills hook text over 2,500 tokens, about as long,
-// to a file. renderPrimer holds the primer within it.
+// HOOK_PREVIEW_CHARS); Codex spills hook text over 2,500 tokens, about 4 bytes
+// each, to a file. renderPrimer holds the primer within it in UTF-8 bytes, which
+// are never fewer than its characters.
 export const PRIMER_TEXT_MAX = 10_000;
 
 /** The line after a memory primer cut to PRIMER_TEXT_MAX, under a prefix the server

@@ -2906,6 +2906,14 @@ test("a primer past what Claude Code shows whole loses whole trailing lines of i
   assert.ok(withLines.endsWith(`${PRIMER_CUT_LINE}\n\n${lines.join("\n\n")}\n`), withLines.slice(-200));
 });
 
+test("a primer of non-ASCII text is cut to the limit in UTF-8 bytes, as Codex counts it", () => {
+  const rendered = "- Развёртывание идёт по вторникам.\n".repeat(240).trim();
+  assert.ok(rendered.length < PRIMER_TEXT_MAX && Buffer.byteLength(rendered) > PRIMER_TEXT_MAX);
+  const out = renderPrimer({ project: "app", rendered });
+  assert.ok(Buffer.byteLength(out) <= PRIMER_TEXT_MAX, String(Buffer.byteLength(out)));
+  assert.ok(out.endsWith(`">\n\n${PRIMER_CUT_LINE}\n`), out.slice(-200));
+});
+
 test("a primer within what Claude Code shows whole is not cut", () => {
   const rendered = fullestPack().slice(0, 6000);
   const out = renderPrimer({ project: "app", rendered, recordingLine: "Recording is on." });
