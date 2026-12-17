@@ -66,10 +66,14 @@ def _calls(path: Path) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     """The (file, function) pairs of `path` that call the gate, and those that build a
     `CallContext`; a call at module level is reported under ''."""
     rel = str(path.relative_to(ROOT))
-    tree = ast.parse(path.read_text())
-    modules, functions = _gate_names(tree, rel)
+    text = path.read_text()
     asks: set[tuple[str, str]] = set()
     contexts: set[tuple[str, str]] = set()
+    # A file that names neither binds no name of the gate and builds no context.
+    if rel != GATE_FILE and "policy_gate" not in text and "CallContext" not in text:
+        return asks, contexts
+    tree = ast.parse(text)
+    modules, functions = _gate_names(tree, rel)
 
     def visit(node: ast.AST, function: str) -> None:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
