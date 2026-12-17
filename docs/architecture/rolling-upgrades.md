@@ -38,6 +38,12 @@ longer writes or has dropped. One short stop takes the place of those release bo
 rule below that names a step for a later release stays as written: for this one upgrade the
 full stop covers it.
 
+That release also moves tables from ClickHouse to Postgres under the Postgres authority
+without dual writes or a flip: its Postgres migrations create them, and a one-time step of
+the new build's first boot copies each one's live ClickHouse rows before the process serves
+or leads workers (rule 335, [how a table moves](storage-layout.md#how-a-table-moves)).
+ClickHouse-only reads and writes those tables in ClickHouse as before.
+
 ## The rules
 
 1. **Migrations are additive** and run at boot under the migration lock. N-1 keeps
@@ -6523,16 +6529,19 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names six steps:
-     `queue_carried:delete_version_checks`, which carries the owed delete_version checks
-     into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
-     (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
-     (rule 356), `learnings_copied`, which copies the learnings queue (rule 370),
-     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380), and
+     ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
+     the start runs them first. N names seven steps: `queue_carried:delete_version_checks`,
+     which carries the owed delete_version checks into Postgres jobs (rule 323),
+     `run_claims_copied`, which copies the run id claims (rule 343),
+     `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
+     `learnings_copied`, which copies the learnings queue (rule 370),
+     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
-     383). A step may be added only by a release whose upgrade is a full stop: a process of
-     the build before it would run sagas while the step copies. N is the first release after
-     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
+     383), and `table_copied:auth_attempts`, which copies the attempt counts each kind still
+     counts into Postgres `auth_attempts`. A step may be added only by a release whose
+     upgrade is a full stop: a process of the build before it would run sagas while the step
+     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7547,7 +7556,23 @@ full stop covers it.
      `tests/unit/test_decision_extract.py` check N's side; the mixed-version gate does
      not check this rule.
 
-389. **The compiler tiers a head's tree calls for** (`tree_producers` in
+389. **A namespace's release and the bots registered on it** (no migration): N's
+     release of a namespace removes it from every bot registered on it, a disabled one
+     included, and leaves each bot's state and `updated_by` as they were. A release is
+     run by the build that runs it, the replica `POST /v1/admin/claim_release` reaches
+     or the install that runs `loom claim-release`, so this holds for every release
+     once each of them runs N. N rewrites no bot row at the upgrade: a bot that names
+     a namespace released before it keeps the namespace until that namespace's release
+     is run again on N, or until the bot is replaced. Run again on a namespace still
+     released, the release removes it from each bot that still names it and ends no
+     token; it also rewrites the directory row's description and revokes every grant
+     made on the name since, so on a name adopted since, replace the bot
+     (`loom bot create --replace`). The rows N writes are ordinary bot rows, which N-1
+     reads as it reads any other, and a rollback needs no step.
+     `tests/unit/test_namespace_release_bot_registry.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+390. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): each of N's writers of `git_head` publishes the
      row before it moves the head to a commit, from that commit's tree in the mirror,
      with a digest of the entry's prefixes and denylist settings, and keeps the entry of
@@ -7575,7 +7600,7 @@ full stop covers it.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 
-390. **A branch keeps the compiler tiers its entry excludes**
+391. **A branch keeps the compiler tiers its entry excludes**
      (`loom.code_repos.scip_excluded_producers`, migration
      `262_code_repo_excluded_producers.sql`): N's `code.repo.add_branch` writes the source
      entry's `scip_excluded_producers` into the branch's row, and N reads it back into the
