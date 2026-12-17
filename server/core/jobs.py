@@ -65,6 +65,13 @@ LIMIT 1
 
 _FIRST_ORG = _org_pick("")
 _NEXT_ORG = _org_pick(" AND j.org > $3")
+# The org $3 when it holds a job of kind $1 a claim may take and is not refused ($2).
+_THIS_ORG = f"""
+SELECT j.org FROM loom.jobs j
+WHERE j.kind = $1 AND j.org = $3 AND {_DUE} AND {_SERIAL_FREE}
+  AND {org_registry.pg_refused_sql("j.org", 2)}
+LIMIT 1
+"""
 # The org's earliest due jobs ($3 of them), then a serial key's oldest, then each fairness
 # key's first, each one's second, and so on ($4 in all).
 _PICK = f"""
@@ -353,10 +360,12 @@ _CANCEL = (
 # Seconds a run may still send once its job is fenced: a running job's lease, a cancelled
 # one's, whose run may not have seen the cancel, or a ready job's `fenced_until`, set when
 # its last run failed with a retry; none for a ready job no run has held, and less than none
-# for a finished one.
+# for a finished one. An upload kind also sends a part under a lease of its own, in any
+# state, which it keeps in `fenced_until` (server/code/store/index/pg_scip_jobs.py): the
+# later of the two counts.
 _LEFT_S = (
     "extract(epoch FROM CASE WHEN j.state = 'ready' THEN j.fenced_until "
-    "ELSE j.lease_until END - now())"
+    "ELSE GREATEST(j.lease_until, j.fenced_until) END - now())"
 )
 # The sweeps leave a job to a later pass while a run of it may still send, as an erasure
 # would wait it out (`_LEFT_S` plus the insert bound, $2): its row is the only record of
@@ -447,6 +456,32 @@ WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     LIMIT $4 FOR UPDATE OF j SKIP LOCKED) RETURNING 1)
 SELECT count(*) FROM gone
 """
+# A keyset sweep by enqueue: the jobs of kind $1 enqueued more than $3 seconds ago and
+# quiet, from the cursor $4 (`>=`: a batch cut short can leave a job of the cursor's own
+# time), with the hash rows of each (`received`), so the caller bounds a statement by rows.
+_ENQUEUED_CANDIDATES = f"""
+SELECT j.org, j.id, j.created_at, coalesce((j.payload->>'received')::bigint, 0) AS received
+FROM loom.jobs j WHERE j.kind = $1 AND j.created_at < now() - make_interval(secs => $3)
+  AND j.created_at >= coalesce($4::timestamptz, '-infinity') AND {QUIET}
+ORDER BY j.created_at, j.id LIMIT $5
+"""
+# The candidates still of the kind, past the retention and quiet: an upload or a run that
+# began since the read keeps its job for a later pass. Fenced as the sweeps are.
+_DELETE_QUIET = f"""
+WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
+    SELECT ctid FROM loom.jobs j WHERE j.kind = $1
+      AND (j.org, j.id) IN (SELECT o, i FROM unnest($4::text[], $5::uuid[]) AS k(o, i))
+      AND j.created_at < now() - make_interval(secs => $3) AND {QUIET}
+      AND {election_fence.fence(6, 7)}
+    FOR UPDATE SKIP LOCKED)
+    RETURNING org, id, created_at, coalesce((payload->>'received')::bigint, 0) AS received)
+SELECT org, id, created_at, received FROM gone
+"""
+_ENQUEUED_AGE = (
+    "SELECT extract(epoch FROM now() - j.created_at - make_interval(secs => $2)) "
+    "FROM loom.jobs j WHERE j.kind = $1 AND j.created_at < now() - make_interval(secs => $2) "
+    "AND j.created_at >= coalesce($3::timestamptz, '-infinity') ORDER BY j.created_at LIMIT 1"
+)
 # The jobs a namespace erasure reaches, locked in id order, with whether it deletes each
 # (`dropped`) and its lease left: the namespace's own jobs are dropped, and the jobs of
 # other namespaces naming its memories are scrubbed.
@@ -1049,16 +1084,22 @@ async def claim(
     lease_s: float,
     after: str | None = None,
     refused: Sequence[str] = (),
+    org_only: str | None = None,
 ) -> tuple[str | None, list[Job]]:
     """Up to `limit` due jobs of `kind` of one org, each leased for `lease_s`: the first org
     past `after` (the org this caller served last, None at first) holding one, or past the
     last org, the first. Returns that org, which is the caller's next `after`, and the jobs
-    it took; no org when none holds a due job. The `refused` orgs
-    (`org_registry.work_refused`) and deleted ones are left out, each checked once."""
+    it took; no org when none holds a due job. With `org_only`, that org's jobs alone. The
+    `refused` orgs (`org_registry.work_refused`) and deleted ones are left out, each
+    checked once."""
     started = time.monotonic()
     async with pg.transaction() as conn:
         org = None
-        if after is not None:
+        if org_only is not None:
+            org = await conn.fetchval(_THIS_ORG, kind, list(refused), org_only)
+            if org is None:
+                return None, []
+        elif after is not None:
             org = await conn.fetchval(_NEXT_ORG, kind, list(refused), after)
         if org is None:
             org = await conn.fetchval(_FIRST_ORG, kind, list(refused))
@@ -1376,6 +1417,42 @@ async def sweep_enqueued(
     args = (kind, pg.insert_bound_s(), float(keep_s), int(limit), after)
     row = await pg.fetchrow(_SWEEP_ENQUEUED, *args, *election_fence.fence_args())
     return int(row[0]), row[1]
+
+
+class Candidate(NamedTuple):
+    """A job a keyset sweep may delete, with the hash rows it holds (`received`)."""
+
+    org: str
+    id: UUID
+    created_at: datetime
+    received: int
+
+
+async def enqueued_candidates(
+    kind: str, keep_s: float, *, after: datetime | None, limit: int
+) -> list[Candidate]:
+    """Up to `limit` jobs of `kind` enqueued more than `keep_s` ago that no run or upload
+    may still send under, oldest first from `after` (a sweep's cursor), read with no lock:
+    `delete_quiet` deletes those still quiet."""
+    args = (kind, pg.insert_bound_s(), float(keep_s), after, int(limit))
+    rows = await pg.fetch(_ENQUEUED_CANDIDATES, *args)
+    return [Candidate(r["org"], r["id"], r["created_at"], int(r["received"])) for r in rows]
+
+
+async def delete_quiet(kind: str, keep_s: float, keys: Sequence[Candidate]) -> list[Candidate]:
+    """Delete the candidates still of `kind`, enqueued more than `keep_s` ago and quiet, in
+    one statement; returns those it deleted."""
+    if not keys:
+        return []
+    args = (kind, pg.insert_bound_s(), float(keep_s), [k.org for k in keys], [k.id for k in keys])
+    rows = await pg.fetch(_DELETE_QUIET, *args, *election_fence.fence_args())
+    return [Candidate(r["org"], r["id"], r["created_at"], int(r["received"])) for r in rows]
+
+
+async def enqueued_due_age(kind: str, keep_s: float, after: datetime | None) -> float:
+    """Seconds since the first job of `kind` from `after` passed its retention; 0 for
+    none."""
+    return float(await pg.fetchval(_ENQUEUED_AGE, kind, float(keep_s), after) or 0)
 
 
 async def sweep_expired(kind: str, keep_s: float, *, limit: int) -> int:
