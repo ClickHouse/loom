@@ -101,8 +101,8 @@ _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 
 def _resolve_token(args: argparse.Namespace) -> str:
     """The token `connect` resolved, with `args.server_url` set to its server; exit 2
-    without one, and exit 1 for a server `address_refusal` refuses, before a session is
-    read."""
+    without one, and exit 1 for a server `address_refusal` refuses, before a session's
+    token is read."""
     token, source = connect(args, own_client=True)
     if refused_for_agent(source):
         sys.exit(2)

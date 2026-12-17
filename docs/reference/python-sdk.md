@@ -597,10 +597,10 @@ whose body has neither, or one the SDK raised itself:
   `Transport: base_url must be an http(s) URL without user:password@`, followed by
   `; an @ in its path is written %40` when what stands before the `@` cannot be told
   from a path, and for a `%40` in the host part: the client sends nothing to an address
-  that holds a `user:password@`. A `base_url` given with a `profile` that holds a session
-  is refused the same way. The client sends no credential to a proxy in front of the
-  server, so such a proxy has to let the Loom token through; a forward proxy is named by
-  the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` variables, which the
+  that holds a `user:password@`. Such a `base_url` given with a `profile` that holds a
+  session is refused the same way. The client sends no credential to a proxy in front of
+  the server, so such a proxy has to let the Loom token through; a forward proxy is named
+  by the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` variables, which the
   client reads;
 - an answer with a redirect status (301, 302, 303, 307 or 308) is an `input`
   `LoomError`, not retryable, whose `.status` is that status, whatever its `Location`

@@ -3,8 +3,8 @@
 Such a client reads a redirect as an answer with its status. The HTTP library still
 builds the request a redirect names once the response hooks ran, and raises for a
 `Location` it builds none from, with part of that header in its text. `drop_location`
-is the response hook of each HTTP client a command builds itself: the library finds no
-`Location` to read, so every redirect is an answer with its status.
+is a response hook for such a client: with it the library finds no `Location` to read,
+so a redirect is an answer with its status.
 
 The module is here because `server.cli` and `server.memory`, which builds the client of
 `loom reextract`, may both import `server.core`. The SDK's transport holds the same rule

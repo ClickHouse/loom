@@ -85,8 +85,8 @@ def _credentials(
 ) -> tuple[str, str | None, StoredLogin | MachineLogin | None]:
     """The server and credential to use. A `profile` named here is the
     `loom login` session to use, on the server it signed in to; a `base_url`
-    given with a profile that holds a session is refused as the transport
-    refuses it (`checked_base_url`) before it is compared with that server.
+    given with a profile that holds a session is judged as the transport
+    judges it (`checked_base_url`) before it is compared with that server.
     Otherwise the server is `base_url=`, else LOOM_BASE_URL, else localhost,
     and the credential, first found wins: `api_key=`, LOOM_API_KEY, a bot's
     LOOM_CLIENT_ID (loom.machine), the session of
