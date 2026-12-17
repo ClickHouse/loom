@@ -1406,8 +1406,9 @@ async def _insert(
     except asyncpg.exceptions.ProgramLimitExceededError as e:
         where = f"scope {scope[0]}/{scope[1]}"
         then = (
-            "delete the document under the ClickHouse authority (to keep it, add it first at "
-            "another address, with a key that fits)"
+            "delete the document under the ClickHouse authority, and change or remove a source "
+            "that writes it there (to keep it, add it first at another address, with a key that "
+            "fits)"
         )
         raise _too_long(where, e, "a document's key", overlong(scope, rows), then) from None
     return sum(digest(r) for r in rows)

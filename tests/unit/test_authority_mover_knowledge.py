@@ -239,7 +239,6 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
     with pytest.raises(mover.Refused) as refused:
         await mover._insert(_Conn(), "INSERT", ("o", "n"), rows, ("source_uri",))
     text = str(refused.value)
-    assert text.startswith("scope o/n: index row size 2720"), text
     named = [
         f"{rows[1]['source_uri'][:100]!r} (its address, 2,601 bytes of index text)",
         "'dataset' (its address and dataset, 2,601 bytes of index text)",
@@ -250,11 +249,14 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
     ]
     assert mover.overlong(("o", "n"), rows) == named
     then = (
-        "delete the document under the ClickHouse authority (to keep it, add it first at "
-        "another address, with a key that fits)"
+        "delete the document under the ClickHouse authority, and change or remove a source "
+        "that writes it there (to keep it, add it first at another address, with a key that "
+        "fits)"
     )
-    assert text.endswith(f"; it is among {', '.join(named[:5])} and 1 more; {then}"), text
-    assert not [t for t in ("DETAIL", "tuple", "HINT", "1/3") if t in text], text
+    error = 'index row size 2720 exceeds btree version 4 maximum 2704 for index "k"'
+    key = "a document's key is longer than a Postgres index entry holds"
+    listed = ", ".join(named[:5])
+    assert text == f"scope o/n: {error}; {key}; it is among {listed} and 1 more; {then}", text
 
     def among(n: int) -> str:
         too_long = mover._too_long("w", Exception("e"), "k", [str(i) for i in range(n)], "then")
@@ -675,7 +677,8 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     text = str(refused.value)
     assert text.startswith("org o: index row size 2912"), text
     named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,605 bytes of index text)"
-    assert f"; it is among {named}; the Postgres authority cannot keep it" in text, text
+    key = "a refusal's key is longer than a Postgres index entry holds"
+    assert f"; {key}; it is among {named}; the Postgres authority cannot keep it" in text, text
     assert "2,600 bytes" not in text
 
 
@@ -705,7 +708,8 @@ async def test_a_hint_too_long_for_an_index_refuses_naming_the_org_and_its_liter
     text = str(refused.value)
     assert text.startswith("org o: index row size 2712"), text
     named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,604 bytes of index text)"
-    assert f"; it is among {named}; the Postgres authority" in text, text
+    key = "a refusal's key is longer than a Postgres index entry holds"
+    assert f"; {key}; it is among {named}; the Postgres authority" in text, text
 
 
 @needs_clickhouse
