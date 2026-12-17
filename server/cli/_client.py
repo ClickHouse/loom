@@ -33,6 +33,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import IO, Any, Final, NoReturn, TextIO
 
+from server.core.http_redirects import REDIRECTS
+
 DEFAULT_BASE_URL = "http://localhost:7777"
 # Where the local token lives, as help text prints it.
 TOKEN_FILE = "~/.loom/token"
@@ -260,8 +262,9 @@ def _sendable(found: tuple[str, str]) -> tuple[str, str]:
 
 def require_address(address: str) -> None:
     """Exit 1 with the line of `address_refusal` for an address it refuses. A command
-    that sends through an HTTP client of its own calls it with the server it resolved,
-    before it builds the client."""
+    that sends through an HTTP client of its own asks it of the server it resolved,
+    before it builds the client: itself, or through `connect(args, own_client=True)`
+    when a stored session can sign its call."""
     refusal = address_refusal(address)
     if refusal:
         print(refusal, file=sys.stderr)
@@ -348,10 +351,14 @@ def _refuse(line: str) -> NoReturn:
     raise SystemExit(2)
 
 
-def connect(args: argparse.Namespace) -> tuple[str, str]:
+def connect(args: argparse.Namespace, *, own_client: bool = False) -> tuple[str, str]:
     """(token, source) as `resolve_token` answers them, and `args.server_url` set to the
     server the call goes to, without a trailing slash. A second call on one namespace
     answers what the first did.
+
+    `own_client` is for a command that sends through an HTTP client of its own: a server
+    `address_refusal` refuses ends it (`require_address`) once the server is resolved,
+    before a token is read, so no session is renewed for a call that is not sent.
 
     With `--profile`, that session and its server, ahead of the environment and of saved
     tokens. Otherwise the server is, first found: the flag, `LOOM_BASE_URL`, the server
@@ -380,10 +387,12 @@ def connect(args: argparse.Namespace) -> tuple[str, str]:
         args.server_url_given = url
     profile = getattr(args, "profile", None)
     if profile:
-        args.server_url, session_token = _profile_session(str(profile), url, token)
+        args.server_url, session_token = _profile_session(str(profile), url, token, own_client)
         return session_token, SESSION_SOURCE
     sessions = None if agent_mode() else _sessions()
     args.server_url = server = _server(url, sessions)
+    if own_client:
+        require_address(server)
     found = _given_token(token, None) or _named_file_token(None)
     signed = None
     if found is None and sessions is not None:
@@ -428,8 +437,12 @@ def _session_token(sessions: ModuleType, server: str) -> tuple[str, str] | None:
     return _take(sessions, login.profile, login.server, server), SESSION_SOURCE
 
 
-def _profile_session(profile: str, url: str | None, token: str | None) -> tuple[str, str]:
-    """(server, token) of the session `--profile` names, or exit 2 with the reason."""
+def _profile_session(
+    profile: str, url: str | None, token: str | None, own_client: bool
+) -> tuple[str, str]:
+    """(server, token) of the session `--profile` names, or exit 2 with the reason. For
+    `own_client`, a server `address_refusal` refuses exits 1 with its line before the
+    session's token is read."""
     sessions = _sessions()
     if sessions is None:
         _refuse("--profile needs the Python SDK: pip install clickhouse-loom")
@@ -450,6 +463,8 @@ def _profile_session(profile: str, url: str | None, token: str | None) -> tuple[
             "pass --profile or --server-url, not both"
         )
     server = str(url or stored).rstrip("/")
+    if own_client:
+        require_address(server)
     return server, _take(sessions, profile, str(stored), server)
 
 
@@ -685,6 +700,9 @@ TOKEN_PLACEHOLDER: Final = "<token>"
 # Where a credential can ride in a server address: before an `@`, in a query, in a
 # fragment.
 _CREDENTIAL_MARKS = "@?#"
+# An `@` as its escape. The standard library decodes the host of an address before it
+# connects, so in the host part the escape counts as an `@`.
+_ESCAPED_AT = "%40"
 # The options a printed command holds a placeholder for, with the name each has on the
 # parsed arguments, the placeholder and what the person writes in its place. `loom init`
 # takes no `--token`: its parser reads one as `--token-path`, the only option of this
@@ -734,24 +752,34 @@ def _parses(url: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.host)
 
 
+def _at_in_host_part(url: str) -> bool:
+    """Whether `url` holds `%40` between its `//` and the first `/`, `?` or `#` after
+    it, where an address holds its `user:password@`, host and port."""
+    return _ESCAPED_AT in re.split("[/?#]", url.partition("//")[2], maxsplit=1)[0]
+
+
 def http_address(url: str) -> bool:
     """Whether a request goes to `url`: it parses as an http(s) URL with a host and
-    holds no `@` anywhere. The `@` is looked for in the text, so the answer is the same
-    whatever a sender's library reads as the `user:password@` of an address."""
-    return "@" not in url and _parses(url)
+    holds no `@` anywhere, and no `%40` in its host part. Both are looked for in the
+    text, so the answer is the same whatever a sender's library reads as the
+    `user:password@` of an address. A `%40` after the host part is an `@` of a path as
+    the refusal says to write it."""
+    return "@" not in url and not _at_in_host_part(url) and _parses(url)
 
 
 def server_shown(server: str) -> str:
     """A server address as a printed command repeats it: without `user:password@`, query
-    or fragment, its path as given. An address that holds none of `@`, `?` and `#` is
-    repeated as given.
+    or fragment, its path as given. An address that holds none of `@`, `?` and `#`, and
+    no `%40` in its host part, is repeated as given.
 
     `SERVER_PLACEHOLDER` for an address that still holds `@` once its `user:password@`
-    is cut, where what stands before the `@` cannot be told from a path, and for a value
-    that is no `http` or `https` address with a host and holds `@`, `?` or `#`."""
-    if not any(mark in server for mark in _CREDENTIAL_MARKS):
+    is cut, where what stands before the `@` cannot be told from a path, for a value
+    whose host part holds `%40`, and for a value that is no `http` or `https` address
+    with a host and holds `@`, `?` or `#`."""
+    escaped = _at_in_host_part(server)
+    if not escaped and not any(mark in server for mark in _CREDENTIAL_MARKS):
         return server
-    if not _parses(server):
+    if escaped or not _parses(server):
         return SERVER_PLACEHOLDER
     import httpx
 
@@ -762,12 +790,12 @@ def server_shown(server: str) -> str:
 def address_refusal(address: str) -> str:
     """The line that refuses `address` as where a request goes: it names the address as
     `server_shown` shows it, on one line. '' for an `http` or `https` address with a
-    host that holds no `@` (`http_address`). An `http` or `https` address with a host
-    that holds one is refused with how to write it: without `user:password@`, and an
-    `@` of its path as `%40` when the address cannot be shown. A sender asks it before
-    it builds a request, and for an address it refuses builds and sends none: the
-    standard library also opens an `ftp:` or `file:` address, and its error for a value
-    it cannot open quotes part of the value."""
+    host that holds no `@`, and no `%40` in its host part (`http_address`). An `http` or
+    `https` address with a host that holds one is refused with how to write it: without
+    `user:password@`, and an `@` of its path as `%40` when the address cannot be shown.
+    A sender asks it before it builds a request, and for an address it refuses builds
+    and sends none: the standard library also opens an `ftp:` or `file:` address, and
+    its error for a value it cannot open quotes part of the value."""
     if http_address(address):
         return ""
     shown = server_shown(address)
@@ -1045,11 +1073,8 @@ def _send(req: urllib.request.Request, timeout: float) -> tuple[int, dict[str, A
     return status, out
 
 
-# The statuses the standard library answers with a second request, to the address the
-# first one's `Location` names.
-REDIRECTS: Final = frozenset({301, 302, 303, 307, 308})
-# What a sender answers one of them with, as its detail or its reason: the answering
-# party's own reason phrase can name another address.
+# What a sender answers a status of `REDIRECTS` with, as its detail or its reason: the
+# answering party's own reason phrase can name another address.
 REDIRECT_NOT_FOLLOWED: Final = (
     "the address answers a redirect, which loom commands do not follow: "
     "give the address it redirects to"
@@ -1102,7 +1127,7 @@ def open_request(req: urllib.request.Request, timeout: float) -> Any:
     nowhere but the address the command resolved. A request whose address
     `address_refusal` refuses is not opened: the opener's other handlers read a `file:`,
     `ftp:` or `data:` address, and no name is looked up for an address that holds an
-    `@`."""
+    `@`, or `%40` in its host part."""
     if refusal := address_refusal(req.full_url):
         raise urllib.error.URLError(refusal)
     return _opener().open(req, timeout=timeout)

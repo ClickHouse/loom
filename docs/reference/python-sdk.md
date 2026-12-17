@@ -592,14 +592,20 @@ whose body has neither, or one the SDK raised itself:
   `dependency`, retryable only when the call stored nothing: another replica may know the
   field, but a write was already made without it;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
-  built, with an `input` `LoomError`, not retryable. So is one that holds an `@`, with
-  the message `Transport: base_url must be an http(s) URL without user:password@`,
-  followed by `; an @ in its path is written %40` when what stands before the `@`
-  cannot be told from a path: the client sends nothing to an address that holds a
-  `user:password@`;
+  built, with an `input` `LoomError`, not retryable. So is one that holds an `@`, or
+  `%40` in its host part, where it would read as an `@`, with the message
+  `Transport: base_url must be an http(s) URL without user:password@`, followed by
+  `; an @ in its path is written %40` when what stands before the `@` cannot be told
+  from a path, and for a `%40` in the host part: the client sends nothing to an address
+  that holds a `user:password@`. A `base_url` given with a `profile` that holds a session
+  is refused the same way. The client sends no credential to a proxy in front of the
+  server, so such a proxy has to let the Loom token through; a forward proxy is named by
+  the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` variables, which the
+  client reads;
 - an answer with a redirect status (301, 302, 303, 307 or 308) is an `input`
-  `LoomError`, not retryable, whose `.status` is that status. The client follows no
-  redirect: give `base_url` the address the server redirects to;
+  `LoomError`, not retryable, whose `.status` is that status, whatever its `Location`
+  header holds. The client follows no redirect: give `base_url` the address the server
+  redirects to;
 - an `api_key` (the argument, `LOOM_API_KEY`, or the first line of `~/.loom/token`) that
   holds a character outside printable ASCII once it is stripped, such as a line break
   inside the argument or a tab inside that first line, is refused the same way when the

@@ -8,15 +8,16 @@ an error without any `user:password@`, query or fragment
 (`loom._address.server_shown`), parses `Retry-After` as seconds or an HTTP-date,
 and hands back the response metadata (`CallResult`) when a caller asks for it.
 
-It is built only on an http(s) address with a host that holds no `@`
-(`loom._address.sendable`). Before anything is sent it refuses a route that is not a
-path on its server (`ValueError`) and a header of a call or of a stream that a request
-cannot carry (`check_headers`): a name that is not an HTTP token, or a value that is
-not printable ASCII text with no space at either end. The HTTP library is never handed
-such a header, so the refusal is the same on every HTTP version.
+It is built only on an http(s) address with a host that holds no `@`, and no `%40` in
+its host part (`loom._address.sendable`). Before anything is sent it refuses a route
+that is not a path on its server (`ValueError`) and a header of a call or of a stream
+that a request cannot carry (`check_headers`): a name that is not an HTTP token, or a
+value that is not printable ASCII text with no space at either end. The HTTP library
+is never handed such a header, so the refusal is the same on every HTTP version.
 
 It follows no redirect, and an answer with a redirect status is raised as an error,
-never read as the op's answer (`_is_error`).
+never read as the op's answer (`_is_error`), whatever its `Location` holds
+(`drop_location`).
 """
 
 from __future__ import annotations
@@ -260,10 +261,20 @@ def _never_ran(status: int, code: str) -> bool:
     return status == 408 or code in _NEVER_RAN_CODES
 
 
-# The statuses that name another address to send the request to. The client follows
-# none: the credential and the body go only to the address it was built on. A 300, 304,
-# 305 or 306 names none and is read as an answer.
+# The statuses an HTTP library answers with a second request, to the address the first
+# one's `Location` names. The client follows none: the credential and the body go only
+# to the address it was built on. No HTTP library follows a 300, 304, 305 or 306, so
+# each is read as an answer.
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
+
+
+def drop_location(response: httpx.Response) -> None:
+    """Remove the `Location` header of an answer with a redirect status. The HTTP
+    library reads that header once the response hooks ran, to build the request the
+    redirect names, and raises for a `Location` it builds none from, with part of it in
+    the text. Without the header every redirect reaches `_is_error` as its status."""
+    if response.status_code in _REDIRECTS:
+        response.headers.pop("location", None)
 
 
 def _is_error(status: int) -> bool:
@@ -378,13 +389,26 @@ SESSION_PROTECTION_HEADER = "X-Loom-Session-Protection"
 
 def _base_url_refusal(base_url: str) -> str:
     """What refuses `base_url`, a value `sendable` does not take: an http(s) URL with a
-    host is refused for its `@`. The text holds no part of the value."""
+    host is refused for its `@`, or for the `%40` of its host part. The text holds no
+    part of the value."""
     if not parses(base_url):
         return "Transport: base_url must be an http(s) URL with a host"
     escaped = (
         "; an @ in its path is written %40" if server_shown(base_url) == SERVER_PLACEHOLDER else ""
     )
     return f"Transport: base_url must be an http(s) URL without user:password@{escaped}"
+
+
+def checked_base_url(base_url: str) -> str:
+    """`base_url` without its trailing slashes, as a transport is built on it. Raises
+    the `input` `LoomError`, not retryable, of `_base_url_refusal` for a value
+    `sendable` does not take."""
+    address = base_url.rstrip("/")
+    if not sendable(address):
+        bad = LoomError(_base_url_refusal(address))
+        _set_sdk_class(bad, "input", False)
+        raise bad
+    return address
 
 
 class Transport:
@@ -425,12 +449,8 @@ class Transport:
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
-        if not sendable(self._base_url):
-            # Refused when built, not on the first call.
-            bad = LoomError(_base_url_refusal(self._base_url))
-            _set_sdk_class(bad, "input", False)
-            raise bad
+        # Refused when built, not on the first call.
+        self._base_url = checked_base_url(base_url)
         if declare_session_protection and session_protection is None:
             # The declaration promises what only a capsule enforces.
             bad = LoomError(
@@ -512,6 +532,8 @@ class Transport:
             request.headers["Accept-Encoding"] = "identity"
 
     async def _before_response(self, response: httpx.Response) -> None:
+        # Before the HTTP library looks for the request a redirect names.
+        drop_location(response)
         roots = response_roots(self.session_protection)
         if not roots:
             return

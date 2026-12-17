@@ -55,7 +55,6 @@ from server.cli._client import (
     not_signed_in,
     refused_for_agent,
     renewed,
-    require_address,
     run_notes,
     sdk_words,
 )
@@ -63,6 +62,7 @@ from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import to_naive_utc
 from server.core.hashing import sha256_value
+from server.core.http_redirects import drop_location
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
@@ -101,9 +101,9 @@ _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 
 def _resolve_token(args: argparse.Namespace) -> str:
     """The token `connect` resolved, with `args.server_url` set to its server; exit 2
-    without one, and exit 1 for a server `address_refusal` refuses."""
-    token, source = connect(args)
-    require_address(args.server_url)
+    without one, and exit 1 for a server `address_refusal` refuses, before a session is
+    read."""
+    token, source = connect(args, own_client=True)
     if refused_for_agent(source):
         sys.exit(2)
     if not token:
@@ -161,6 +161,7 @@ class _Client:
             base_url=self._base,
             timeout=60.0,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            event_hooks={"response": [drop_location]},
         )
 
     async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:

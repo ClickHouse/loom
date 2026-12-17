@@ -92,11 +92,11 @@ stores nothing. Its refusal names the address to give where it can tell one,
 and otherwise says how to write the address. `loom login`, `loom whoami` and
 the messages of the Python SDK (the client, its transport and the commands of
 `python -m loom`) show a server's address without any `user:password@`, query
-or fragment, as a printed command does. The Python client and the `loom`
-commands send nothing to an address that holds a `user:password@`: the client
-refuses it when it is built, and a command ends with a line that says how to
-write the address or, for `loom init` and `loom demo`, that the address holds
-a credential.
+or fragment, as a printed command does. A Python client built on an address
+that holds a `user:password@`, and a `loom` command given one, send nothing to
+it: the client refuses it when it is built, and a command ends with a line
+that says how to write the address or, for `loom init` and `loom demo`, that
+the address holds a credential.
 
 A command `loom` prints for you to run next repeats the `--server` you gave as
 the address without any `user:password@`, query or fragment. Where it cannot

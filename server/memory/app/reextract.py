@@ -22,6 +22,14 @@ from typing import Any
 
 import httpx
 
+from server.core.http_redirects import REDIRECTS, drop_location
+
+# What the report says of a call answered with a redirect, after its status.
+_REDIRECT_NOT_FOLLOWED = (
+    "the address answers a redirect, which is not followed: "
+    "give --base-url the address it redirects to"
+)
+
 _EVIDENCE_SQL = """
     SELECT session_id, agent, user_id, role, content, observed_at,
            toInt32OrNull(JSONExtractString(metadata, 'index')) AS idx
@@ -128,6 +136,13 @@ async def load_sessions(ch: Any, *, org: str, namespace: str) -> list[Session]:
     return sessions_from_rows(list(rows or []))
 
 
+def _failure(r: Any) -> str:
+    """What the report says after `HTTP <status>` of an answer outside 2xx: the first
+    160 characters of its body, and for a redirect one fixed sentence, because the body
+    of a redirect can name another address."""
+    return _REDIRECT_NOT_FOLLOWED if r.status_code in REDIRECTS else r.text[:160]
+
+
 def _hand_over(r: Any, answered: Callable[[object], None]) -> None:
     """Give `answered` the JSON body of one answer; a body that is not JSON is skipped."""
     try:
@@ -153,10 +168,11 @@ async def replay(
 ) -> Report:
     """POST every session's request to `base_url`. One failure fails that
     session only (counted, named); the rest continue. A call answered with a status
-    outside 2xx failed: a redirect is not followed, and nothing was written at the
-    address given. `answered` is called with the JSON body of each 2xx answer, for a
-    caller that reports what the answers carry; an answer's body is read only for it,
-    and never fails the session."""
+    outside 2xx failed: a redirect is not followed, nothing was written at the address
+    given, and its line holds nothing of the redirect but its status (`_failure`).
+    `answered` is called with the JSON body of each 2xx answer, for a caller that
+    reports what the answers carry; an answer's body is read only for it, and never
+    fails the session."""
     log = log or (lambda s: print(s, file=sys.stderr, flush=True))
     rep = Report()
     sem = asyncio.Semaphore(max(1, concurrency))
@@ -188,7 +204,7 @@ async def replay(
                 done = 200 <= r.status_code < 300
                 if not done:
                     rep.failed += 1
-                    rep.errors.append(f"{s.session_id}: HTTP {r.status_code} {r.text[:160]}")
+                    rep.errors.append(f"{s.session_id}: HTTP {r.status_code} {_failure(r)}")
             except Exception as e:  # noqa: BLE001 — one session, not the replay
                 rep.failed += 1
                 rep.errors.append(f"{s.session_id}: {type(e).__name__}: {e}")
@@ -199,7 +215,7 @@ async def replay(
     if client is not None:
         await asyncio.gather(*(one(client, s) for s in sessions))
     else:
-        async with httpx.AsyncClient() as cl:
+        async with httpx.AsyncClient(event_hooks={"response": [drop_location]}) as cl:
             await asyncio.gather(*(one(cl, s) for s in sessions))
     return rep
 

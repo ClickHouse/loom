@@ -712,8 +712,9 @@ def test_a_refusal_names_its_server_without_a_credential(
     sent = len(server.bodies)
     given = ["--server", "http://ci:made-up@example.invalid"]
     code, out, err = docs(capsys, "confirm", "--row", "1", "--note", "x", *given)
-    assert code != 0 and len(server.bodies) == sent
-    assert "base_url must be an http(s) URL without user:password@" in err
+    assert (code, out, len(server.bodies)) == (2, "", sent)
+    refusal = "Transport: base_url must be an http(s) URL without user:password@"
+    assert err == f"loom docs confirm: {refusal} (INTERNAL_ERROR)\n"
     assert not holds_user_info(server, out, err)
 
 

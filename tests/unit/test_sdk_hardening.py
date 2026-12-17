@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import logging
 import re
 import string
 import sys
+import time
 import traceback
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -422,8 +424,8 @@ async def test_a_request_goes_to_the_base_address_as_given() -> None:
     assert sent == ["https://loom.example/base/v1/memory.get"]
 
 
-#: Addresses that parse as `http` or `https` with a host and hold an `@`, each with what
-#: a text shows of it.
+#: Addresses that parse as `http` or `https` with a host and hold an `@`, or its escape
+#: `%40` in the host part, each with what a text shows of it.
 _WITH_AT = {
     "https://ci:made-up@loom.example": "https://loom.example",
     "https://made-up@loom.example": "https://loom.example",
@@ -433,6 +435,8 @@ _WITH_AT = {
     "https://loom.example/a@b": "<server-url>",
     "https://loom.example/base?a=@b": "<server-url>",
     "https://loom.example/base#a@b": "<server-url>",
+    "https://ci%40loom.example": "<server-url>",
+    "https://ci%3Amade-up%40loom.example:8443": "<server-url>",
 }
 _NO_USERINFO = "Transport: base_url must be an http(s) URL without user:password@"
 
@@ -440,9 +444,9 @@ _NO_USERINFO = "Transport: base_url must be an http(s) URL without user:password
 @pytest.mark.parametrize("address", _WITH_AT)
 def test_no_transport_is_built_on_an_address_that_holds_an_at(address: str) -> None:
     """Fails when a transport, an agent or the reference client is built on an `http`
-    or `https` address that holds an `@`, when the refusal is another text, category or
-    retryable flag, or when a text shows such an address otherwise than without its
-    `user:password@`."""
+    or `https` address that holds an `@`, or `%40` in its host part, when the refusal is
+    another text, category or retryable flag, or when a text shows such an address
+    otherwise than without its `user:password@`."""
     shown = _WITH_AT[address]
     said = _NO_USERINFO + ("; an @ in its path is written %40" if shown == "<server-url>" else "")
     for build in (
@@ -456,6 +460,53 @@ def test_no_transport_is_built_on_an_address_that_holds_an_at(address: str) -> N
         assert str(err) == said
         assert (err.category, err.retryable) == ("input", False)
     assert server_shown(address) == shown
+
+
+def test_no_agent_is_built_on_a_profile_and_an_address_that_holds_an_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an agent given a profile and a `base_url` that holds a
+    `user:password@` is built on the server the profile signed in to, in place of the
+    transport's refusal of the address it was given."""
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    login = {
+        "server": "https://loom.example",
+        "access_token": "made-up-token-0001",
+        "expires_at": int(time.time()) + 3600,
+    }
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"work": login}}))
+    address = "https://ci:made-up@loom.example"
+    with pytest.raises(LoomError) as refused:
+        Agent(org="acme", namespace="docs", agent="bot", profile="work", base_url=address)
+    assert str(refused.value) == _NO_USERINFO
+    assert (refused.value.category, refused.value.retryable) == ("input", False)
+
+
+def test_a_value_with_an_escaped_at_in_its_host_part_is_never_shown_as_given() -> None:
+    """Fails when a value that is no address and holds `%40` in its host part (a
+    password and no port) is shown as given, or when a transport is built on it."""
+    value = "https://ci:made-up%40loom.example"
+    assert server_shown(value) == "<server-url>"
+    with pytest.raises(LoomError) as refused:
+        Transport(value, api_key="sk-made-up-key")
+    assert str(refused.value) == "Transport: base_url must be an http(s) URL with a host"
+
+
+async def test_an_escaped_at_after_the_host_part_is_sent_as_given() -> None:
+    """Fails when an address whose path holds `%40`, the way the refusal says to write
+    an `@` of a path, is refused or sent to another address."""
+    sent: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(str(req.url))
+        return httpx.Response(200, json={})
+
+    t = Transport("https://loom.example/a%40b")
+    _mock(t, handler)
+    await t.post("/v1/memory.get", {})
+    await t.close()
+    assert sent == ["https://loom.example/a%40b/v1/memory.get"]
+    assert server_shown("https://loom.example/a%40b") == "https://loom.example/a%40b"
 
 
 # ---- an answer with a redirect status --------------------------------------
@@ -535,10 +586,57 @@ async def test_an_answer_with_a_redirect_status_is_an_error(
     assert not any(part in shown for part in _MOVED_PARTS)
 
 
+#: A `Location` the HTTP library builds no request from: its port is no number.
+_MOVED_TO_NO_ADDRESS = "https://elsewhere.example:made-up-0005/v1/made-up-0003"
+
+
+async def _write_post(t: Transport) -> Any:
+    return await t.post("/v1/memory.set", {})
+
+
+async def _write_post_with_meta(t: Transport) -> Any:
+    return await t.post_with_meta("/v1/memory.set", {})
+
+
+@pytest.mark.parametrize(
+    "read",
+    [_write_post, _write_post_with_meta, _read_request, _read_request_json, _read_stream],
+    ids=["post", "post_with_meta", "request", "request_json", "stream"],
+)
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_a_redirect_to_a_location_that_is_no_address_is_the_same_error(
+    status: int, read: Any, sleeps: list[float]
+) -> None:
+    """Fails when a redirect whose `Location` the HTTP library builds no request from
+    ends other than as the error of a redirect, when a write the server deduplicates
+    is sent again, or when the error, its arguments, its cause or its context hold part
+    of the `Location`. The stand-in answers under the transport's own client, so its
+    response hook runs."""
+    sent: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req)
+        return httpx.Response(status, headers={"Location": _MOVED_TO_NO_ADDRESS})
+
+    t = Transport("http://x", api_key="made-up-token-0001")
+    t._client._transport = httpx.MockTransport(handler)
+    with pytest.raises(LoomError) as info:
+        await read(t)
+    await t.close()
+    err = info.value
+    assert str(err) == f"[INTERNAL_ERROR] {_redirect_said(status)}"
+    assert (err.status, err.code) == (status, "INTERNAL_ERROR")
+    assert (err.category, err.retryable) == ("input", False)
+    assert len(sent) == 1 and sleeps == []
+    shown = f"{err}{err!r}{err.args!r}{err.detail!r}{err.__cause__!r}{err.__context__!r}"
+    assert not any(part in shown for part in ("elsewhere", "made-up-0005", "made-up-0003"))
+
+
 @pytest.mark.parametrize("status", [300, 304, 305, 306])
 async def test_a_3xx_status_that_is_no_redirect_is_read_as_an_answer(status: int) -> None:
-    """Fails when a status of the 3xx range that names no address to go to raises the
-    error of a redirect: a 304 is an answer a caller of `request` reads."""
+    """Fails when a status of the 3xx range that no HTTP library answers with a second
+    request raises the error of a redirect: a 304 is an answer a caller of `request`
+    reads."""
     t = Transport("http://x")
     _mock(t, lambda req: httpx.Response(status))
     resp = await t.request("GET", "/v1/health")

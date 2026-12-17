@@ -24,6 +24,7 @@ from server.cli._client import (
     session_words,
 )
 from server.cli._proposed import stored_as_proposal, waiting_lines
+from server.core.http_redirects import drop_location
 from server.core.pg_lease import PublicationPending
 
 log = logging.getLogger(__name__)
@@ -802,7 +803,9 @@ def _make_http_writer(
     if refused_for_agent(source):
         raise SystemExit(2)
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    client = httpx.AsyncClient(timeout=timeout_s, headers=headers)
+    client = httpx.AsyncClient(
+        timeout=timeout_s, headers=headers, event_hooks={"response": [drop_location]}
+    )
     base = base_url.rstrip("/")
 
     async def _http_writer(op: str, payload: dict[str, Any]) -> dict[str, Any]:
