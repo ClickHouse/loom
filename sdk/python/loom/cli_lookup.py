@@ -62,8 +62,8 @@ _AT_LINE = re.compile(r"[\w./+@()\[\]-]+\.[A-Za-z0-9]+:\d+")
 _NAME_HELP = "a bare or qualified name, or the path:line of a line inside the definition"
 # Why the callers printed are a floor, by the answer's cause.
 _FLOOR = {
-    "scip_stale_files": "files changed since their calls were read: a caller in them may be "
-    "missing or stale",
+    "scip_stale_files": "files changed since their calls were read (--json names them): "
+    "a caller in them may be missing or stale",
     "ctor_edges_absent": "calls of a constructor through a factory may be missing: search the "
     "class name too",
 }
@@ -115,21 +115,32 @@ def _named(kind: object, name: object, signature: object) -> str:
     kind and the name (a SQL object's `table db.events`) is left out."""
     name, text = str(name or "-"), " ".join(str(signature or "").split())
     restated, _, tail = text.partition(" ")
-    if kind and restated == kind and tail and name.endswith(tail):
+    # The signature spells the object as written: quoted, or under a `{macro}` database.
+    if kind and restated == kind and tail and _last(tail).strip('"`') == _last(name):
         return name
     return f"{name}{'' if text[:1] in ('', '(', '[', '<') else ' '}{text}"
+
+
+def _last(name: str) -> str:
+    return name.rpartition("::")[2].rpartition(".")[2]
 
 
 def _distinct(names: list[str]) -> list[str]:
     """`names`, each once, without a constructor whose class is among them
     (`DB::Widget::Widget` beside `DB::Widget`): the two are one thing to look up."""
     held = dict.fromkeys(names)
-    return [n for n in held if n.rpartition("::")[0] not in held or not _constructor(n)]
+    return [n for n in held if _class_of(n) not in held]
 
 
-def _constructor(name: str) -> bool:
-    parts = name.split("::")
-    return len(parts) >= 2 and parts[-1] == parts[-2]
+def _class_of(name: str) -> str:
+    """The class `name` is the constructor of, or nothing: `DB::Widget` for
+    `DB::Widget::Widget`, and `mod::Widget` for `mod::Widget.Widget`, the spelling of a
+    language that joins a member to its class with a dot."""
+    owner, _, last = name.rpartition("::")
+    if owner and owner.rpartition("::")[2] == last:
+        return owner
+    owner, _, last = name.rpartition(".")
+    return owner if "::" in owner and _last(owner) == last else ""
 
 
 def _definitions(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[str], int]:
@@ -140,7 +151,9 @@ def _definitions(answer: Mapping[str, Any], target: str) -> tuple[list[str], lis
         for d in found
     ]
     if lines:
-        several = len(_distinct([str(d.get("symbol")) for d in found])) > 1
+        # As for `callers`, a name bound through a registration is one class's methods.
+        one = answer.get("resolved_by") == "registration"
+        several = len(_distinct([str(d.get("symbol")) for d in found])) > 1 and not one
         return lines, [], AMBIGUOUS if answer.get("ambiguous") and several else 0
     where = "at that line" if _at_line(target) else "of that name"
     notes = [f"no definition {where} in the index"]
@@ -181,7 +194,7 @@ def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[st
     declined = int(answer.get("unresolved_calls") or 0) + int(answer.get("ambiguous_calls") or 0)
     if declined:
         notes.append(
-            f"{declined} more call sites name it and were left unbound: search the name too"
+            f"call sites that name it and were left unbound: {declined}. Search the name too"
         )
     causes = answer.get("causes")
     notes += [text for cause, text in _FLOOR.items() if cause in (causes or [])]

@@ -130,7 +130,7 @@ def test_def_of_an_ambiguous_name_prints_each_and_exits_3(wired, capsys) -> None
 def test_def_of_a_name_the_index_lacks_exits_4(wired, capsys) -> None:
     wired(_symbols(candidates=[{"path": "README.md"}]))
     assert _run(capsys, "def", "nope") == (4, "", "no definition of that name in the index\n")
-    assert _run(capsys, "def", "a.py:9")[2] == "no definition at that line in the index\n"
+    assert _run(capsys, "def", "a.py:9") == (4, "", "no definition at that line in the index\n")
 
 
 def test_def_of_a_name_a_dependency_defines_names_the_namespace(wired, capsys) -> None:
@@ -201,14 +201,25 @@ def test_a_signature_that_is_no_parameter_text_follows_the_name_after_a_space(
     wired, capsys
 ) -> None:
     query = {**PARSE, "qualified_name": "q1", "kind": "statement", "signature": "SELECT 1"}
-    # A SQL object's signature restates its kind and name, and is left out.
-    table = {**PARSE, "qualified_name": "mod::db.events", "kind": "table"}
-    wired(_outline("schema.sql", [query, {**table, "signature": "table db.events"}]))
-    out = _run(capsys, "outline", "schema.sql")[1]
-    assert out.splitlines() == [
-        "schema.sql:40  statement  q1 SELECT 1",
-        "schema.sql:40  table  mod::db.events",
+    wired(_outline("schema.sql", [query]))
+    assert _run(capsys, "outline", "schema.sql")[1] == "schema.sql:40  statement  q1 SELECT 1\n"
+
+
+def test_an_outline_leaves_out_a_signature_that_restates_kind_and_name(wired, capsys) -> None:
+    # A SQL object's signature is its kind and its name as written: quoted, or under a
+    # database the file names with a macro.
+    named = {
+        "mod::db.events": "table db.events",
+        "mod::Users": 'table "Users"',
+        "mod::t": "table {CLICKHOUSE_DATABASE:Identifier}.t",
+    }
+    rows = [
+        {**PARSE, "qualified_name": name, "kind": "table", "signature": signature}
+        for name, signature in named.items()
     ]
+    wired(_outline("schema.sql", rows))
+    out = _run(capsys, "outline", "schema.sql")[1]
+    assert out.splitlines() == [f"schema.sql:40  table  {name}" for name in named]
 
 
 def test_callers_names_a_definition_that_is_not_the_one_asked_for(wired, capsys) -> None:
@@ -231,6 +242,12 @@ def test_a_class_and_its_own_constructor_are_one_name(wired, capsys) -> None:
     rows = [{**PARSER, "qualified_name": name} for name in seeds]
     server.reply = _symbols(*rows, ambiguous=True)
     assert _run(capsys, "def", "Widget")[0] == 0
+    # A language that joins a member to its class with a dot spells the constructor so.
+    dotted = ["mod::Outer.Widget", "mod::Outer.Widget.Widget"]
+    server.reply = _edges([_edge("W.java", 11, "mod::Use.run", dotted[1])], dotted)
+    assert _run(capsys, "callers", "Widget")[0] == 0
+    server.reply = _symbols(*({**PARSER, "qualified_name": n} for n in dotted), ambiguous=True)
+    assert _run(capsys, "def", "Widget")[0] == 0
     # A class beside another class's constructor is still two names.
     other = ["DB::Gadget", "DB::Widget::Widget"]
     server.reply = _edges([_edge("src/w.cpp", 11, "DB::use", other[1])], other)
@@ -241,6 +258,12 @@ def test_a_class_and_its_own_constructor_are_one_name(wired, capsys) -> None:
     both = ["A::W", "A::W::W", "B::W", "B::W::W"]
     server.reply = _edges([_edge("src/w.cpp", 11, "DB::use", both[1])], both)
     assert _run(capsys, "callers", "W")[2].splitlines()[1:] == ["  A::W", "  B::W"]
+
+
+def test_def_of_a_registered_name_is_one_answer(wired, capsys) -> None:
+    rows = [{**PARSE, "qualified_name": f"DB::SumMap::{m}"} for m in ("create", "execute")]
+    wired(_symbols(*rows, ambiguous=True, resolved_by="registration"))
+    assert _run(capsys, "def", "sumMap")[0] == 0
 
 
 def test_def_of_overloads_of_one_name_is_one_answer(wired, capsys) -> None:
@@ -260,12 +283,13 @@ def test_callers_says_why_the_lines_are_a_floor(wired, capsys) -> None:
     server = wired(_edges([_edge("src/main.py", 12, "main")], ["Parser::parse"], **floor))
     code, out, err = _run(capsys, "callers", "Parser::parse")
     assert (code, out) == (0, "src/main.py:12  main\n")
-    assert err == "3 more call sites name it and were left unbound: search the name too\n"
+    assert err == "call sites that name it and were left unbound: 3. Search the name too\n"
     server.reply = _edges([], ["DB::Widget", "DB::Widget::Widget"], causes=causes)
     code, out, err = _run(capsys, "callers", "Widget")
     assert (code, out) == (4, "")
     assert err.splitlines() == [
-        "files changed since their calls were read: a caller in them may be missing or stale",
+        "files changed since their calls were read (--json names them): a caller in them may be "
+        "missing or stale",
         "calls of a constructor through a factory may be missing: search the class name too",
         "no caller recorded in the index",
     ]
@@ -345,18 +369,18 @@ def test_outline_prints_one_declaration_a_line_with_its_name(wired, capsys) -> N
     assert (op, body["path"]) == ("code.outline", "./src/parser.py")
 
 
-def test_outline_of_a_file_the_index_lacks_exits_4(wired, capsys) -> None:
-    server = wired(_outline("x.md", [], indexed=False, verdict="not_covered"))
-    assert _run(capsys, "outline", "x.md") == (4, "", "the index does not hold that file\n")
+def test_an_empty_outline_says_why_and_exits_4(wired, capsys) -> None:
+    server = wired(_outline("x.py", [], indexed=False, verdict="not_covered"))
+    assert _run(capsys, "outline", "x.py") == (4, "", "the index does not hold that file\n")
     server.reply = _outline("x.md", [], verdict="no_indexed_paths")
     line = "the index lists none of those declarations for that path\n"
     assert _run(capsys, "outline", "x.md") == (4, "", line)
-    server.reply = _outline("x.md", [], verdict="no_match")
+    server.reply = _outline("x.py", [], verdict="no_match")
     line = "the index could not read that file's declarations\n"
-    assert _run(capsys, "outline", "x.md") == (4, "", line)
+    assert _run(capsys, "outline", "x.py") == (4, "", line)
     # A reference fixture answers its head and no verdict.
-    server.reply = _outline("x.md", [], head="1\n")
-    assert _run(capsys, "outline", "x.md") == (4, "", "the outline is empty\n")
+    server.reply = _outline("x.json", [], head="1\n")
+    assert _run(capsys, "outline", "x.json") == (4, "", "the outline is empty\n")
 
 
 def test_json_prints_the_answer_and_keeps_the_exit_code(wired, capsys) -> None:
