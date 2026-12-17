@@ -1011,12 +1011,17 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   checkpoint from before `--point` naming every step; past them `--point` alone decides.
   A later census, a copy without that checkpoint, or no `verified_at` runs every step
   again, which deletes a turn written since that the copy holds. A completed row of the
-  saga that the copy holds from before `--point` is trusted only when it is the last
-  run's, its census that `verified_at` to the second, read against `--point` with no
-  margin for the clocks' skew as every saga's checkpoint is, or when that census, or with no
-  `verified_at` the erasure's time in the file, is as far before `--point`: the recovery
-  worker can resume a saga it listed before a run completed it, and that later run
-  deleted the turns written since. The apply
+  saga that the copy holds from before `--point` is trusted only when that census, or with
+  no `verified_at` the erasure's time in the file, is as far before `--point`: the
+  recovery worker can resume a saga it listed before a run completed it, and that later
+  run deleted the turns written since. Within those 5 seconds of `--point`, before or
+  after it, no clock tells whether the backup copied the session's turns before or after
+  the last run deleted them, and a completed row that names that census shows only that
+  the backup copied the ledger after it. When the copy holds a row of the session, a turn
+  that run deleted or one written since, the entry is not carried and no step runs, so a
+  turn written since stays: the apply exits 3, and an `erasure.request` for the session
+  sent again deletes every row of it the copy holds, that turn too. A copy that holds no
+  row of the session needs no step. The apply
   writes its receipt and completed row in the copy, so the recovery worker resumes no
   checkpoint the backup copied, whose census would count those turns and run the steps
   again. When the receipt or the completed row is not written, the apply fails the entry:

@@ -497,6 +497,7 @@ class _Copy:
         import server.memory.store as memory_repo
         from server.code.app.index import repo_registry
         from server.erasure.app import saga
+        from server.erasure.store import census
         from server.identity.app import grants
         from server.knowledge.store import connected_accounts
         from server.memory.app import blacklist, curation, handlers
@@ -511,6 +512,8 @@ class _Copy:
         self.held: set[tuple[str, ...]] = set()
         self.fail: set[str] = set()
         self.open: list[dict[str, Any]] = []
+        # The rows of each session, by its scope, that the copy's census counts.
+        self.sessions: dict[str, int] = {}
 
         def issuer(name: str, answer: Any = None, *, at: int = 0) -> Any:
             """An in-process op that records its `at`th argument (its keywords when it
@@ -556,6 +559,10 @@ class _Copy:
             self.audits.append((op, kwargs))
             return ""
 
+        async def session_census(org: str, kind: str, scope: Any, **_: Any) -> dict[str, int]:
+            assert kind == "session"
+            return {"loom.conversations": self.sessions.get(str(scope), 0)}
+
         def blacklist_add(input_obj: Any, pattern_id: str) -> None:
             # The author the row is stamped with.
             self.issued.append(("blacklist.author", writer_actor(fallback=input_obj.created_by)))
@@ -567,6 +574,7 @@ class _Copy:
         monkeypatch.setattr(refusals, "insert_clickhouse", issuer("refusals", at=1))
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
+        monkeypatch.setattr(census, "table_residue", session_census)
         monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
         scrubbed = SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
         redact = issuer("redaction", (scrubbed, ()))
@@ -2954,12 +2962,14 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     """The recovery worker can list a session saga before a run completes it and resume it
     once a turn lands: that run deletes the turn. A completed row the copy holds from
     before the point stands for the saga's last run only when that run's census is
-    earlier than the point less the clocks' skew, or when it is that run's, its census the
-    last receipt's to the second, whatever the point: the row follows the census. Else
-    every step runs. With no census time in the file (a receipt of it names none, or the
-    audit log holds no receipt of a saga the ledger holds), the erasure's time there
-    stands for it. The apply's own completed row stands for the run, so the record applied
-    again issues nothing."""
+    earlier than the point less the clocks' skew. Else every step runs. With no census
+    time in the file (a receipt of it names none, or the audit log holds no receipt of a
+    saga the ledger holds), the erasure's time there stands for it. Within the skew of the
+    point, before or after it, the copy's rows of the session may be turns the run deleted
+    or turns written since: a copy that holds any is not carried, and no step runs, even
+    when its completed row names the last census; one that holds none needs no step. The
+    apply's own completed row stands for the run, so the record applied again issues
+    nothing."""
     from server.storage.retention_state import CLOCK_MARGIN_S
 
     completed = [_ledger("completed", []) | {"saga_scope": "session"}]
@@ -2970,39 +2980,61 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
         apply: bool = True,
         again: bool = False,
         census: datetime | None = None,
+        rows: int = 0,
+        rc: int = 0,
     ) -> list[str]:
         held = [row | {"verified_at": census} for row in completed]
         ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", held)
         ch.on("SELECT 1 AS hit FROM loom.erasure_requests", [{"hit": 1}] if again else [])
         copy = _Copy(monkeypatch, _copy(ch))
-        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch) == 0
+        copy.sessions[_SESSION["scope_value"]] = rows
+        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch) == rc
         return copy.names()
 
     later = _erasure(AFTER) | _SESSION | {"verified_at": _iso(POINT + timedelta(minutes=5))}
-    assert applied(later, apply=False) == []
+    assert applied(later, apply=False, rows=3) == []
     assert f"at {_iso(AFTER)}: would issue\n" in capsys.readouterr().out
-    assert applied(later) == ["erasure"]
+    assert applied(later, rows=3) == ["erasure"]
     assert f"at {_iso(AFTER)}: issued, residue 0\n" in capsys.readouterr().out
     assert applied(later, again=True) == []
     assert ": skipped: completed in the copy by an earlier apply\n" in capsys.readouterr().out
     early = POINT - timedelta(seconds=CLOCK_MARGIN_S + 1)
-    assert applied(later | {"verified_at": _iso(early)}) == []
+    assert applied(later | {"verified_at": _iso(early)}, rows=3) == []
     assert ": skipped: completed in the copy\n" in capsys.readouterr().out
-    skewed = POINT - timedelta(seconds=CLOCK_MARGIN_S - 1)
-    assert applied(later | {"verified_at": _iso(skewed)}) == ["erasure"]
-    # The only run completed 3 seconds before the backup started, and a turn was written
-    # in between: the copy's completed row is that run's, which the copy holds the deletes
-    # of, and the turn stays.
+    # The only run completed 3 seconds before the backup started, by a process clock that
+    # may trail the backup's: its completed row names the last census, and the copy holds
+    # turns of the session, a turn written since or one the backup copied before that run
+    # deleted it. No step runs, so a turn written since stays, and the apply exits 3.
+    skewed = POINT - timedelta(seconds=CLOCK_MARGIN_S - 2)
     last = skewed.replace(microsecond=250000)
     exact = skewed.replace(microsecond=0, tzinfo=None)
-    assert applied(later | {"verified_at": _iso(last)}, census=exact) == []
-    assert ": skipped: completed in the copy\n" in capsys.readouterr().out
-    # An earlier run's completed row: a later run deleted the turns written since.
+    for apply in (False, True):
+        near = later | {"verified_at": _iso(last)}
+        assert applied(near, apply=apply, census=exact, rows=2, rc=3) == []
+        out, err = capsys.readouterr()
+        assert "seconds of the point, and the copy holds 2 rows of the session" in out
+        assert "1 erasures are not carried" in err
+    # So with an earlier run's completed row, and with none.
     earlier = exact - timedelta(seconds=1)
-    assert applied(later | {"verified_at": _iso(last)}, census=earlier) == ["erasure"]
+    assert applied(later | {"verified_at": _iso(last)}, census=earlier, rows=2, rc=3) == []
+    completed.clear()
+    assert applied(later | {"verified_at": _iso(last)}, rows=2, rc=3) == []
+    # And after the point, within the skew.
+    after = later | {"verified_at": _iso(POINT + timedelta(seconds=CLOCK_MARGIN_S))}
+    assert applied(after, rows=2, rc=3) == []
+    capsys.readouterr()
+    # A copy that holds no row of the session holds no turn the run deleted: the completed
+    # row stands, and with none the steps run and find nothing to delete.
+    assert applied(later | {"verified_at": _iso(last)}) == ["erasure"]
+    completed.append(_ledger("completed", []) | {"saga_scope": "session"})
+    assert applied(later | {"verified_at": _iso(last)}, census=exact) == []
+    assert ": skipped: completed in the copy, which holds no row of the session\n" in (
+        capsys.readouterr().out
+    )
     older = later | {"verified_at": ""}
-    assert applied(older) == ["erasure"]
-    assert applied(older | {"at": _iso(early)}) == []
+    assert applied(older, rows=2) == ["erasure"]
+    assert applied(older | {"at": _iso(early)}, rows=2) == []
+    assert applied(older | {"at": _iso(last)}, rows=2, rc=3) == []
 
 
 def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(

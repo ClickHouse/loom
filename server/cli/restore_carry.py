@@ -1482,6 +1482,7 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
     if failed := await _steps(path, run):
         print(f"loom restore-carry: {failed} entries failed; run again", file=sys.stderr)
         return 1
+    uncarried += len(run.not_carried)
     if uncarried:
         print(
             f"loom restore-carry: {uncarried} erasures are not carried: send "
@@ -1743,6 +1744,9 @@ class _Apply:
     # The delete of each key that removed the newest version (`_newest_deletes`).
     newest: dict[tuple[str, ...], tuple[int, int | None]] = field(default_factory=dict)
     fingerprints: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
+    # The session erasures this run named not carried, by id (`_erasure`): their removal
+    # is the operator's to send again.
+    not_carried: set[str] = field(default_factory=set)
 
 
 async def _status(carry: Awaitable[str]) -> str:
@@ -2306,26 +2310,37 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     empty, holds its deletes and the turns written since, which it kept: no step runs,
     and its receipt and completed row are written (`saga.complete_session_carried`). A
     completed row of a session saga from before the point stands only for its last run
-    (`_last_run_in_copy`)."""
+    (`_last_run_in_copy`). Within the clocks' skew of the point, the copy's rows of the
+    session may be turns that run deleted or turns written since, and no clock tells
+    which: a copy that holds any is not carried, and no step runs (`_census_near_point`)."""
     from server.erasure.app.saga import (
         audit_namespace,
         complete_session_carried,
         restore_carry_apply,
     )
     from server.erasure.store.ledger import trusted_row
+    from server.storage.retention_state import CLOCK_MARGIN_S
 
     org, erasure_id = str(e["org"]), str(e["id"])
     trusted = await trusted_row(org, erasure_id, before=run.point, actor=run.actor, ch=run.ch)
-    if (
-        trusted is not None
-        and trusted["status"] == "completed"
-        and _last_run_in_copy(run, e, trusted)
-    ):
+    completed = trusted is not None and trusted["status"] == "completed"
+    near = _census_near_point(run, e)
+    if completed and not near and _last_run_in_copy(run, e):
         return "skipped: completed in the copy"
     # The live ledger leaves out a request older than its window, an apply's rows too.
     applied = {"id": erasure_id, "org": org, "actor": run.actor}
     if await run.ch.query_one(_APPLY_COMPLETED, params=applied):
         return "skipped: completed in the copy by an earlier apply"
+    if near and (rows := await _session_rows(run, e)):
+        run.not_carried.add(erasure_id)
+        return (
+            f"not carried: its last census is within {CLOCK_MARGIN_S} seconds of the point, and "
+            f"the copy holds {rows} rows of the session, which the backup may have copied "
+            "before that run deleted them or which were written since: no step runs; send "
+            "`erasure.request` for the session again, which deletes them all"
+        )
+    if near and completed:
+        return "skipped: completed in the copy, which holds no row of the session"
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     verified_at = _verified_before_point(run, e, trusted)
     if not run.apply:
@@ -2372,28 +2387,45 @@ def _verified_before_point(
     return verified_at
 
 
-def _last_run_in_copy(run: _Apply, e: dict[str, Any], trusted: dict[str, Any]) -> bool:
+def _last_run_in_copy(run: _Apply, e: dict[str, Any]) -> bool:
     """Whether the copy holds what the last run of erasure `e` deleted, so that its
-    completed row from before the point, `trusted`, stands for that run. Every saga but a
-    session's fences its scope's writes. A session saga fences none, and the recovery
-    worker can resume one it listed before a run completed it: that later run deletes the
-    turns written since. The copy holds its deletes when its completed row is that run's,
-    its census the last receipt's, to the second as the ledger stores it: the row follows
-    the census, which saw the deletes land, and `trusted_row` reads it from before the
-    point as it does every saga's, with no margin for the clocks' skew: a process clock
-    that trails the backup's by up to that margin, or two runs whose censuses fall in one
-    second, can let a copy that lacks the last deletes pass. It holds them too when the
-    last census is before the point less the clocks' skew. With no census time in the
-    file (a receipt of it names none, or the audit log holds no receipt of a saga the
-    ledger holds), the erasure's time there, which follows every census, stands for it."""
-    if e["scope_type"] != "session":
-        return True
-    census = e.get("verified_at")
-    if census and trusted["verified_at"] is not None:
-        last = datetime.fromisoformat(census).replace(microsecond=0)
-        if as_aware_utc(trusted["verified_at"]) == last:
-            return True
-    return _before_point(run, datetime.fromisoformat(census or e["at"]))
+    completed row from before the point stands for that run. Every saga but a session's
+    fences its scope's writes. A session saga fences none, and the recovery worker can
+    resume one it listed before a run completed it: that later run deletes the turns
+    written since. The copy holds its deletes when the last census is before the point
+    less the clocks' skew. With no census time in the file (a receipt of it names none, or
+    the audit log holds no receipt of a saga the ledger holds), the erasure's time there,
+    which follows every census, stands for it."""
+    return e["scope_type"] != "session" or _before_point(run, _last_census(e))
+
+
+def _census_near_point(run: _Apply, e: dict[str, Any]) -> bool:
+    """Whether the last census of session erasure `e` is within the clocks' skew of the
+    point, before or after it: the backup may have copied the session's turns before or
+    after that run deleted them. A completed row that matches the census proves only that
+    it copied the ledger after the run; a turn written since may be in the copy and kept."""
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    at = _last_census(e)
+    return (
+        e["scope_type"] == "session"
+        and not _before_point(run, at)
+        and at <= run.point + timedelta(seconds=CLOCK_MARGIN_S)
+    )
+
+
+def _last_census(e: dict[str, Any]) -> datetime:
+    """The last census of erasure `e` in the file, else its time there, which follows it."""
+    return datetime.fromisoformat(e.get("verified_at") or e["at"])
+
+
+async def _session_rows(run: _Apply, e: dict[str, Any]) -> int:
+    """The rows of session erasure `e`'s session the copy holds, as its census counts
+    them: every table a step of the saga deletes from."""
+    from server.erasure.store.census import table_residue
+
+    residue = await table_residue(str(e["org"]), "session", str(e["scope_value"]), ch=run.ch)
+    return sum(residue.values())
 
 
 def _before_point(run: _Apply, at: datetime) -> bool:
