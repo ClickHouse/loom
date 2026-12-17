@@ -7802,7 +7802,35 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      decision holds no row stays in their mark rows. **Rollback** as rule 336. The
      mixed-version gate does not check this rule.
 
-401. **A repository file moved to a new id replaces its former document** (no
+401. **A recording source follows Zoom's deletions** (no migration: rule 334's
+     `follow_store` column and a `loom.code_index_state` row per checked source under
+     `knowledge_source_store_check:`): N takes `follow_store` and `start_store_check` on
+     `knowledge.source.set_retention` and `retention.follow_store` on
+     `knowledge.source.add`, serves `follow_store` and an admin's `store_check` on list
+     and inspect, runs the `knowledge_store_check` worker, and its governance pass removes
+     the `store_deleted` candidates. Every write waits on rule 334's gate. A replica that
+     predates this rule names the two `set_retention` fields in `ignored_args` and changes
+     nothing; it drops `retention.follow_store` of an add without naming it, so the
+     dashboard and `loom knowledge source add --follow-store` read the source back and
+     say that the server can't apply it yet. Such a replica reads and writes the
+     `follow_store` column as it is, so it never turns the switch off, and while it holds
+     the workers lease no check advances. While it leads, its governance applies a
+     confirmed `store_check` change, which turns `follow_store` on, and when it settles
+     that change it cancels the check's candidates instead of removing their transcripts;
+     it leaves the follow candidates and the `("recording", "store_deleted")` deferrals
+     waiting. Once N leads, its follow sweeps find the transcripts of those cancelled
+     candidates again within a week, and governance removes them. A source such a
+     replica removes keeps its store check row and its open candidates, since that
+     replica's removal knows neither: N's `knowledge_store_check` worker finds the row,
+     which no active source holds, cancels the candidates of its follow id, its check
+     and the check that one replaced, and empties it, and a check N starts on a source
+     added again under the name cancels them before it writes its own row. **Rollback**:
+     the state rows and the open candidates stay and are ignored; no transcript Zoom
+     deleted is removed until N runs again. `tests/unit/test_store_check.py` and
+     `tests/unit/test_source_set_retention.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+402. **A repository file moved to a new id replaces its former document** (no
      migration, no stored form): when an entry's id changes, N's ingest pass writes each
      file that has a document of the pass under another id, under no legal hold, as a
      write that retires one document, retires that document right after, and names the

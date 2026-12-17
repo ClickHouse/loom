@@ -112,7 +112,8 @@ async def zoom_token(credential: str) -> ZoomToken:
 
 async def zoom_instances(token: str, meeting_id: str) -> list[dict[str, Any]]:
     """A meeting's ended instances (`uuid`, `start_time`); NotFound when the account
-    has no such meeting. `meeting_id` was checked by the caller (`parse_config`)."""
+    has no such meeting. `meeting_id` was checked by the caller (`parse_config`,
+    `sources.meeting_id_of`)."""
     data = await bearer_get(
         get_client(),
         f"{_ZOOM_URL}/past_meetings/{meeting_id}/instances",
@@ -144,6 +145,21 @@ async def zoom_recording(token: str, uuid: str) -> dict[str, Any] | None:
         )
     except NotFound:
         return None
+
+
+async def recording_state(token: str, uuid: str) -> str:
+    """`present` (a completed transcript file), `no_transcript`, or `not_found` (the store
+    answered 404). Every other answer raises (RateLimited, CredentialRefused, VendorError)."""
+    found = await zoom_recording(token, uuid)
+    if found is None:
+        return "not_found"
+    files = [f for f in found.get("recording_files") or [] if isinstance(f, dict)]
+    if any(
+        f.get("file_type") == "TRANSCRIPT" and f.get("status", "completed") == "completed"
+        for f in files
+    ):
+        return "present"
+    return "no_transcript"
 
 
 async def zoom_participants(token: str, uuid: str) -> list[dict[str, Any]]:
@@ -213,6 +229,7 @@ __all__ = [
     "TooLarge",
     "VendorError",
     "ZoomToken",
+    "recording_state",
     "uuid_path",
     "valid_uuid",
     "zoom_download",

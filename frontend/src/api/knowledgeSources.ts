@@ -22,6 +22,7 @@ import type {
   RuleOut,
   RulePreview,
   SourceForm,
+  StoreCheck,
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
@@ -187,6 +188,10 @@ export async function syncKnowledgeSourceNow(
 export interface SetRetentionBody {
   retention_days?: number;
   retention_scope?: "discussions" | "all";
+  /** A recording source: delete copies of transcripts Zoom deleted; on needs a done check. */
+  follow_store?: boolean;
+  /** A recording source: start a Zoom check, or answer the one running; sent alone. */
+  start_store_check?: boolean;
   cancel_pending?: string;
   dry_run?: boolean;
   confirm?: string;
@@ -201,10 +206,13 @@ export interface SetRetentionResult {
   changed: boolean;
   would_delete: WouldDelete | null;
   pending_change: PendingChange | null;
-  previous: { retention_days: number; retention_scope: string } | null;
+  previous: { retention_days: number; retention_scope: string; follow_store?: boolean } | null;
   /** What a cancel kept, as a sentence. */
   restored: string;
   retention_unreadable: boolean;
+  /** Absent from an older server. */
+  follow_store?: boolean;
+  store_check?: StoreCheck | null;
   ignored_args?: string[];
 }
 
