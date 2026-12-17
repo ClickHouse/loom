@@ -196,7 +196,7 @@ def _served(
     )
 
 
-class ClaimLost(OverloadedError):
+class StaleClaim(OverloadedError):
     """Under the Postgres authority, a correction write found its head changed since the
     read it was built from, or its first version already written: the claim expired under
     a slow change and another writer took it. Nothing was written; it answers as a claim
@@ -216,7 +216,7 @@ async def write_version(
     ClickHouse-only inserts it inside the write fence both correction erasers take. Under
     the Postgres authority the version is the correction's head, committed under the org's
     corrections lock (`record_writes.committed`): a first version as an insert, a later
-    one over the head while it is still at `read`'s version; either raises ClaimLost,
+    one over the head while it is still at `read`'s version; either raises StaleClaim,
     writing nothing, when another write got there first."""
     if not pg.enabled():
         await record_writes.fenced_insert(
@@ -244,7 +244,7 @@ async def write_version(
         write=write,
     )
     if not wrote:
-        raise ClaimLost
+        raise StaleClaim
 
 
 def now_ms() -> datetime:

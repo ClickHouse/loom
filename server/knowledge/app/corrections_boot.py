@@ -15,8 +15,6 @@ to before the step passed copies them again at the next boot.
 
 from __future__ import annotations
 
-import functools
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.core import mode_steps
@@ -32,7 +30,10 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     keeps the corrections they only decided, so a copy that left them out would lose them."""
     del unfinished
 
-    def copy(rows: list[dict[str, Any]]) -> Callable[[Any], Awaitable[int]]:
-        return functools.partial(pg_corrections.copy, columns=pg_corrections.copy_columns(rows))
-
-    return mode_steps.heads_step(ch, store.FROZEN, copyable=pg_corrections.copyable, copy=copy)
+    return mode_steps.heads_step(
+        ch,
+        store.FROZEN,
+        copyable=pg_corrections.copyable,
+        encode=pg_corrections.copy_columns,
+        insert=pg_corrections.copy,
+    )

@@ -2566,11 +2566,12 @@ versions.
   `mutations_sync = 2` writes each frozen version's plan without the value, its stages
   without their reasons and empty closing and decision reasons, before the head changes, so
   a failed rewrite leaves the head to retry from ([corrections](corrections.md#storage)).
-  A text longer than one HTTP form field (`http_max_field_value_size`, 128 KiB by
-  default) is bound in parts joined with `concat` (`server/core/ch_params.py`). The
-  parameters travel in the URL (`http_max_uri_size`, 1 MiB by default), so a text several
-  versions share, as a closed plan, is bound once. No mutation is sent once an erasure
-  deleted every frozen version.
+  The parameters travel as form fields in the request's body (`execute(form_params=True)`),
+  since the URL holds 1 MiB at most (`http_max_uri_size`), percent-encoded. A text longer
+  than one form field (`http_max_field_value_size`, 128 KiB by default) is bound in parts
+  joined with `concat` (`server/core/ch_params.py`), and each distinct text is one `multiIf`
+  case with the versions that take it, as a closed plan's, so the statement grows with the
+  distinct texts alone. No mutation is sent once an erasure deleted every frozen version.
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:

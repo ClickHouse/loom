@@ -14,8 +14,6 @@ before the step passed copies them again at the next boot.
 
 from __future__ import annotations
 
-import functools
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.core import mode_steps
@@ -31,7 +29,10 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     keeps the reports they only maintained, so a copy that left them out would lose them."""
     del unfinished
 
-    def copy(rows: list[dict[str, Any]]) -> Callable[[Any], Awaitable[int]]:
-        return functools.partial(pg_reports.copy, columns=pg_reports.copy_columns(rows))
-
-    return mode_steps.heads_step(ch, store.FROZEN, copyable=pg_reports.copyable, copy=copy)
+    return mode_steps.heads_step(
+        ch,
+        store.FROZEN,
+        copyable=pg_reports.copyable,
+        encode=pg_reports.copy_columns,
+        insert=pg_reports.copy,
+    )

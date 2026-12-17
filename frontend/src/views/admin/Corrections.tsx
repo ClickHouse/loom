@@ -112,7 +112,11 @@ export function CorrectionsPanel() {
     loading: loadingMore,
     more: cursor !== "",
     rows: () => openers().map((el) => [el.dataset.key ?? "", el]),
-    fallback: () => null,
+    // A last page after a page with no match can hold none either: no row to land on.
+    fallback: () => {
+      focusViewHeading();
+      return null;
+    },
   });
   const scope = { org: identity.org, namespace: identity.namespace };
   const ask: CorrectionAsk = forReport ? { ...ASK[filter], report_id: forReport } : ASK[filter];

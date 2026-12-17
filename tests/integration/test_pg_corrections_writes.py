@@ -264,10 +264,10 @@ async def test_a_stale_writer_and_a_lost_insert_write_nothing(org: str) -> None:
     read = await _head(org, cid)
     await _stage(org, cid, "read")
     stale = {**read, "version": 2, "reason": "from the old head"}
-    with pytest.raises(app.ClaimLost) as moved:
+    with pytest.raises(app.StaleClaim) as moved:
         await app.write_version(stale, 0, set(read["people"]), read=read)
     assert moved.value.status_code == 503 and moved.value.extra["retry_after_s"] == 1
-    with pytest.raises(app.ClaimLost):
+    with pytest.raises(app.StaleClaim):
         await app.write_version({**read, "version": 1}, 0, set(read["people"]), read=None)
     head = await _head(org, cid)
     assert (head["version"], head["reason"]) == (2, "")
@@ -854,16 +854,22 @@ async def test_a_large_plan_is_copied_as_a_page_alone(
 
 @pytest.mark.parametrize(
     "other",
-    # The long item keeps the redacted plan past ClickHouse's 128 KiB form field.
-    ["Other.", "The refund window's 30 days. " * 10_000],
-    ids=["short plan", "plan past one form field"],
+    [
+        "Other.",
+        # Past ClickHouse's 128 KiB form field.
+        "The refund window's 30 days. " * 10_000,
+        # About 400 KB, 1.2 MB percent-encoded: past the 1 MiB URL.
+        "退款期限为三十天。" * 15_000,
+    ],
+    ids=["short plan", "plan past one form field", "plan past the URL"],
 )
 async def test_redacting_a_copied_correction_rewrites_its_frozen_versions(
     org: str, ch: Any, monkeypatch: pytest.MonkeyPatch, other: str
 ) -> None:
     """A redaction replaces the item's value and the reasons of a copied correction in its
     head and, first, in every frozen ClickHouse version, a plan longer than one form field
-    included; a correction Postgres wrote itself sends no mutation."""
+    or than the URL holds included; a correction Postgres wrote itself sends no
+    mutation."""
     value = "The refund window is 30 days."
     plan = json.dumps(
         [

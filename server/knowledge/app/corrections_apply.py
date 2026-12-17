@@ -264,7 +264,7 @@ async def _store(
     people = {*changed["people"], changed["decided_by"]}
     try:
         await corrections.write_version(changed, started_s, people, read=row)
-    except corrections.ClaimLost:
+    except corrections.StaleClaim:
         raise leases.ClaimExpired("another change of the correction landed first") from None
     return changed
 

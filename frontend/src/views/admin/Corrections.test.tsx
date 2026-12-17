@@ -311,6 +311,24 @@ describe("The Review queue's Corrections tab", () => {
     ]);
   });
 
+  // Fails if the last page after a page with no match, itself holding none, leaves the
+  // focus on nothing once Load more leaves.
+  it("hands the focus to the heading when the last page holds no match either", async () => {
+    stubOps({ list: [page([]), page([], "after-1"), page([])] });
+    seed("admin");
+    // In <main>, as App draws the page: its heading is where the focus goes.
+    render(
+      <main id="main">
+        <ReviewQueue />
+      </main>,
+    );
+    expect(await screen.findByText("No corrections", {}, WAIT)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Interrupted" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText(/No corrections match/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Review queue" })).toHaveFocus();
+  });
+
   // Fails if a link to a report's corrections lists every correction, if boot drops the
   // filter from the address, if the chip does not name the report, or if removing it keeps
   // the filter in the address or the read, or leaves the focus on nothing.

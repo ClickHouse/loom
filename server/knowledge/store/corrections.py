@@ -308,23 +308,27 @@ async def rewrite_frozen(
     text given for it, and every version loses its closing and decision reasons. No build
     writes a later version here that a merge would keep in their place. An UPDATE adds no
     row, so it brings back none an erasure deleted; it is sent only for a copied
-    correction, rarely, and waited for, so the head changes after it. A text longer than
-    one form field is bound in parts (`ch_params.text`), and a text several versions share
-    (a closed plan) once, since the parameters ride the URL."""
+    correction, rarely, and waited for, so the head changes after it.
+
+    The texts go as form fields in the body (`form_params`), since the URL holds 1 MiB at
+    most, and one longer than a field is bound in parts (`ch_params.text`). Each distinct
+    text is one case with the versions that take it (a closed plan has several), so the
+    statement, which ClickHouse takes in one 128 KiB field too, grows with the distinct
+    texts alone."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "id": correction_id}
-    bound: dict[str, str] = {}
     assignments = []
     for column, texts in (("plan", plans), ("stages", stages)):
         if not texts:
             continue
+        by_text: dict[str, list[int]] = {}
+        for version, text in sorted(texts.items()):
+            by_text.setdefault(text, []).append(version)
         cases = []
-        for i, (version, text) in enumerate(sorted(texts.items())):
-            if text not in bound:
-                sql, parts = ch_params.text(text, f"t{len(bound)}")
-                bound[text] = sql
-                params.update(parts)
-            params[f"{column}_v{i}"] = version
-            cases.append(f"version = {{{column}_v{i}:UInt64}}, {bound[text]}")
+        for i, (text, versions) in enumerate(by_text.items()):
+            sql, parts = ch_params.text(text, f"{column}{i}")
+            params.update(parts)
+            params[f"{column}{i}_v"] = versions
+            cases.append(f"version IN {{{column}{i}_v:Array(UInt64)}}, {sql}")
         assignments.append(f"{column} = multiIf({', '.join(cases)}, {column})")
     assignments += ["reason = ''", "decision_reason = ''"]
     await (ch or _default_client()).execute(
@@ -332,4 +336,5 @@ async def rewrite_frozen(
         " WHERE org = {org:String} AND namespace = {ns:String} AND correction_id = {id:String}"
         " SETTINGS mutations_sync = 2",
         params=params,
+        form_params=True,
     )

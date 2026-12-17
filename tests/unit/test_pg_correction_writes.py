@@ -201,7 +201,7 @@ def test_a_change_whose_head_moved_since_its_read_answers_503(
         "close": lambda: _close(cid, "no_correction_needed"),
         "cancel": lambda: _cancel(cid),
     }
-    with pytest.raises(corrections_app.ClaimLost) as busy:
+    with pytest.raises(corrections_app.StaleClaim) as busy:
         calls[change]()
     assert busy.value.status_code == 503 and busy.value.extra["retry_after_s"] == 1
     assert len(pg_store.inserts) == written
@@ -646,40 +646,44 @@ def test_the_copy_is_a_first_boot_step_after_the_reports_copy() -> None:
     assert TABLE_CLASSES["corrections"] == "empty by design"
 
 
+class _RewriteCh:
+    """The ClickHouse client of a frozen rewrite: records the statement it sends."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def execute(self, sql: str, *, params: dict[str, Any], form_params: bool) -> None:
+        # In the URL, the texts would meet its 1 MiB bound.
+        assert form_params
+        self.sent.append((sql, params))
+
+
 def test_the_frozen_rewrite_binds_each_versions_text_and_clears_every_reason() -> None:
-    sent: list[tuple[str, dict[str, Any]]] = []
-
-    class _Ch:
-        async def execute(self, sql: str, *, params: dict[str, Any]) -> None:
-            sent.append((sql, params))
-
-    asyncio.run(
-        corrections_store.rewrite_frozen(ORG, NS, "c1", {2: "P"}, {1: "[]", 2: "S"}, ch=_Ch())
-    )
-    [(sql, params)] = sent
+    ch = _RewriteCh()
+    asyncio.run(corrections_store.rewrite_frozen(ORG, NS, "c1", {2: "P"}, {1: "[]", 2: "S"}, ch=ch))
+    [(sql, params)] = ch.sent
     assert sql.startswith("ALTER TABLE loom.corrections UPDATE plan = multiIf(")
-    assert "plan = multiIf(version = {plan_v0:UInt64}, {t0:String}, plan)" in sql
-    assert "stages = multiIf(version = {stages_v0:UInt64}, {t1:String}," in sql
+    assert "plan = multiIf(version IN {plan0_v:Array(UInt64)}, {plan0:String}, plan)" in sql
+    assert (
+        "stages = multiIf(version IN {stages0_v:Array(UInt64)}, {stages0:String},"
+        " version IN {stages1_v:Array(UInt64)}, {stages1:String}, stages)"
+    ) in sql
     assert "reason = '', decision_reason = ''" in sql and sql.endswith("mutations_sync = 2")
-    assert (params["plan_v0"], params["t0"], params["stages_v1"]) == (2, "P", 2)
+    assert (params["plan0_v"], params["plan0"]) == ([2], "P")
+    assert (params["stages0_v"], params["stages0"], params["stages1_v"]) == ([1], "[]", [2])
 
 
 def test_a_frozen_text_longer_than_one_form_field_is_bound_in_parts_once() -> None:
-    sent: list[tuple[str, dict[str, Any]]] = []
-
-    class _Ch:
-        async def execute(self, sql: str, *, params: dict[str, Any]) -> None:
-            sent.append((sql, params))
-
+    ch = _RewriteCh()
     plan = "p" * (3 * ch_params.FIELD_BYTES)
-    rewrite = corrections_store.rewrite_frozen(ORG, NS, "c1", {2: plan, 3: plan}, {}, ch=_Ch())
+    rewrite = corrections_store.rewrite_frozen(ORG, NS, "c1", {2: plan, 3: plan}, {}, ch=ch)
     asyncio.run(rewrite)
-    [(sql, params)] = sent
-    joined = "concat({t0_0:String}, {t0_1:String}, {t0_2:String})"
-    cases = f"version = {{plan_v0:UInt64}}, {joined}, version = {{plan_v1:UInt64}}, {joined}"
-    assert f"plan = multiIf({cases}, plan)" in sql
-    assert "".join(params[f"t0_{i}"] for i in range(3)) == plan
-    assert sorted(name for name in params if name.startswith("t")) == ["t0_0", "t0_1", "t0_2"]
+    [(sql, params)] = ch.sent
+    joined = "concat({plan0_0:String}, {plan0_1:String}, {plan0_2:String})"
+    assert f"plan = multiIf(version IN {{plan0_v:Array(UInt64)}}, {joined}, plan)" in sql
+    assert params["plan0_v"] == [2, 3]
+    assert "".join(params[f"plan0_{i}"] for i in range(3)) == plan
+    assert sorted(params) == ["id", "ns", "org", "plan0_0", "plan0_1", "plan0_2", "plan0_v"]
 
 
 def test_a_postgres_restore_replay_scrubs_the_plan_item_of_the_publishing_correction(

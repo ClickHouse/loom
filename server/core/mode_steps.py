@@ -136,15 +136,17 @@ def heads_step(
     frozen: Frozen,
     *,
     copyable: Callable[[Mapping[str, Any]], bool],
-    copy: Callable[[list[dict[str, Any]]], Callable[[Any], Awaitable[int]]],
+    encode: Callable[[list[dict[str, Any]]], list[list[Any]]],
+    insert: Callable[[Any, list[list[Any]]], Awaitable[int]],
 ) -> Step:
     """A step that copies the newest version of each key of `frozen` to Postgres, a page
     per transaction: the next keys with their sizes, cut at HEAD_PAGE_ROWS versions and
     PAGE_BYTES (a larger row a page alone, `page_of`), then those keys' rows read FINAL
-    over their range, each page read while the page before commits. `copy(rows)` is the
-    page's insert, built as it is called. A row `copyable` refuses (text Postgres cannot
-    store, a number past bigint) gets no head: it is left in ClickHouse, logged by its
-    key, and counted when the walk ends. The step clears nothing."""
+    over their range, each page read while the page before commits. `encode(rows)` builds
+    what the page's `insert(conn, columns)` binds, with the read. A row `copyable` refuses
+    (text Postgres cannot store, a number past bigint) gets no head: it is left in
+    ClickHouse, logged by its key, and counted when the walk ends. The step clears
+    nothing."""
     skipped = 0
     named = f"{frozen.what}s copy"
 
@@ -177,8 +179,9 @@ def heads_step(
                 frozen.what,
                 tuple(str(row[c]) for c in frozen.key),
             )
+        columns = encode(rows)
         # One JSON string: its ASCII escapes let the jsonb cursor hold any text of a key.
-        return Page(copy(rows), json.dumps(kept[-1]))
+        return Page(lambda conn: insert(conn, columns), json.dumps(kept[-1]))
 
     # A page reads ClickHouse alone, so the next is read while this one commits.
     return Step(page, read_ahead=True)
