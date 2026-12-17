@@ -267,7 +267,7 @@ async def test_a_jvm_note_clear_leaves_a_batch_that_published_since_the_read(
         if published:
             state.publish(jvm_w.WATERMARK, "c" * 40)
         noted: Any = {jvm_w.WATERMARK: {"value": read.commit, "updated_at": None}}
-        clear = jvm_w._rebuild_every_root(state, cfg, noted, read.version)
+        clear = jvm_w._rebuild_every_root(state, cfg, noted, None, read.version)
         if published:
             with pytest.raises(el.BuildSuperseded):
                 await clear

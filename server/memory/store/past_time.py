@@ -30,6 +30,7 @@ from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
 from server.erasure.domain.ledger_sql import (
+    FENCE_SCOPE_VALUE,
     UNFINISHED_REACHING,
     UNFINISHED_SINCE,
     unfinished_reaching_params,
@@ -174,7 +175,7 @@ _DIRECTORY_LEG_SQL = """
 # The erasures that may reach the namespace, in the four columns of the refusal store's
 # sizes leg (`refusal_store.read_sizes_leg`): an empty `kind` marks a row of this leg.
 _LEDGER_LEG_SQL = f"""
-        SELECT toInt64(-1) AS units, scope_type, scope_value, '' AS kind
+        SELECT toInt64(-1) AS units, scope_type, {FENCE_SCOPE_VALUE} AS scope_value, '' AS kind
         FROM loom.erasure_requests FINAL
         WHERE {UNFINISHED_REACHING}
         """

@@ -718,7 +718,8 @@ member's own namespace starts with the team's standing rules without asking for 
 - **Its size.** 400 tokens (1,600 characters) in every mode, split evenly between the
   namespaces served. A guide takes at most half of its namespace's share; a cut one ends
   with `(full text: namespace.guide_get namespace=<namespace>)`. A pinned row that does
-  not fit in what is left of the share is not served, nor are the rows after it, and
+  not fit in what is left of the share is not served, nor are the rows after it, except
+  after a session's hint note (`hint:<session>`), which is left out alone, and
   `section_meta.other_namespaces.pins_cut` names the namespace. One namespace's share
   holds five rows of a line each beside its guide; with three namespaces that each have
   a guide, a share holds about two. `section_token_budgets` changes the size:
@@ -1938,6 +1939,10 @@ session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside
 fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
 in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP handshake and is refused
 `mentor.brief`.
+Of the hints its own arguments and result fire, a narrowed call is not told one that points at an operation the read
+scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
+`set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and
+`memory.record.write`, and at `memory.link`. The next hint that applies takes its place.
 `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
 

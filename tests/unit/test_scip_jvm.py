@@ -522,13 +522,81 @@ _SBT = "scip maven sbt/. 0 "
     ],
     ids=["class", "object", "package-object", "scala3-top-level", "root-scala", "root-java"],
 )
-def test_scala_names_fold_with_the_fast_tier(
-    tmp_path: Path, rel: str, descriptor: str, name: str
-) -> None:
+def test_scala_names(tmp_path: Path, rel: str, descriptor: str, name: str) -> None:
     """A Scala definition is named as the fast tier's Scala lane names it: the document's
     `dotted_scope` (`root.` before an undotted one), then the chain joined by `.`."""
     (entry,) = _converted(tmp_path, _document(rel, [_occ(_SBT + descriptor, 0, 0, 1, 1)]))
     assert [(s["qualified_name"], s["signature"]) for s in entry["symbols"]] == [(name, descriptor)]
+
+
+_SBT_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/scip_jvm"
+_KIND = pb.SymbolInformation.Kind
+# Three sbt fixture sources' definitions as semanticdb_to_scip.py writes them: scalac's
+# descriptors under the root project's package, with their kinds, by fixture and path, each
+# (descriptor, kind, line, start, end). A primary constructor and Scala 3's `<File>$package`
+# object, which no source text names, sit at an empty range.
+_SCALA_DEFS = {
+    ("sbt2", "src/main/scala/example/User.scala"): [
+        ("example/User#", _KIND.Class, 2, 6, 10),
+        ("example/User#`<init>`().", _KIND.Constructor, 2, 10, 10),
+        ("example/User#`<init>`().(name)", _KIND.Parameter, 2, 11, 15),
+        ("example/User#greet().", _KIND.Method, 3, 6, 11),
+    ],
+    ("sbt2", "src/main/scala/com/acme/billing/package.scala"): [
+        ("com/acme/billing/package.", _KIND.Object, 2, 15, 22),
+        ("com/acme/billing/package.toPence().", _KIND.Method, 3, 6, 13),
+        ("com/acme/billing/package.toPence().(pounds)", _KIND.Parameter, 3, 14, 20),
+    ],
+    ("sbt3", "src/main/scala/example/Util.scala"): [
+        ("example/Util$package.", _KIND.Object, 2, 0, 0),
+        ("example/Util$package.helper().", _KIND.Method, 2, 4, 10),
+    ],
+}
+
+
+def test_scala_names_fold_with_the_fast_tier(tmp_path: Path) -> None:
+    """The sbt fixtures' User.scala (a Scala 2 class), package.scala (a Scala 2 package
+    object) and Util.scala (a Scala 3 top-level `def`) as the converter reads them, against
+    the fast tier's Scala lane over the same sources: every name the lane gives a file is a
+    compiler row of that file. The primary constructor is named for its class and the
+    package object is a class named `package`; the parameters and the `$package` object get
+    no row."""
+    pytest.importorskip("tree_sitter_scala")
+    from server.code.app.index.ingest_parse import parse_for_ingest
+
+    documents = (
+        _document(
+            rel,
+            [_occ(_SBT + d, line, start, end, 1) for d, _, line, start, end in defs],
+            [(_SBT + d, kind) for d, kind, *_ in defs],
+        )
+        for (_, rel), defs in _SCALA_DEFS.items()
+    )
+    rows = {
+        e["path"]: {(s["qualified_name"], s["kind"], s["line_start"]) for s in e["symbols"]}
+        for e in _converted(tmp_path, *documents)
+    }
+    user, billing = "src.main.scala.example.User", "src.main.scala.com.acme.billing.package"
+    assert rows == {
+        "src/main/scala/example/User.scala": {
+            (f"{user}::User", "class", 3),
+            (f"{user}::User.User", "function", 3),
+            (f"{user}::User.greet", "function", 4),
+        },
+        "src/main/scala/com/acme/billing/package.scala": {
+            (f"{billing}::package", "class", 3),
+            (f"{billing}::package.toPence", "function", 4),
+        },
+        "src/main/scala/example/Util.scala": {
+            ("src.main.scala.example.Util::helper", "function", 3)
+        },
+    }
+    for fixture, rel in _SCALA_DEFS:
+        pf, err = parse_for_ingest(rel, (_SBT_FIXTURES / fixture / rel).read_bytes())
+        assert pf is not None and not err, err
+        lane = {symbol.qualified_name for symbol in pf.symbols}
+        assert lane, rel
+        assert lane <= {name for name, _, _ in rows[rel]}, rel
 
 
 def test_a_scala_3_top_level_reference_resolves_to_the_file_scope(tmp_path: Path) -> None:
@@ -1370,8 +1438,8 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
             "app.src.main.kotlin.com.acme.build-utils::helper",
         ),
         ("1util.kt", "_1utilKt#helper().", "root.1util::helper"),
-        # kotlinc upper-cases an ASCII letter alone
-        ("über.kt", "überKt#helper().", "root.über::helper"),
+        # kotlinc upper-cases any first letter
+        ("über.kt", "ÜberKt#helper().", "root.über::helper"),
         # the limits: names the fast tier spells otherwise, kept as the descriptor has them
         (_ITEM_KT, "com/acme/ItemKt#slug().", f"{_ITEM_SCOPE}::slug"),
         (

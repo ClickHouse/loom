@@ -5,9 +5,12 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
+import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   SPEAKER_PREVIEW_MS,
+  requestSpeakerErasure,
   speakerPreview,
+  speakerRequestFromPreview,
   type PerDocument,
   type SpeakerPreview,
   type SpeakerPreviewBody,
@@ -19,6 +22,7 @@ import { hasOrgAdminClaim } from "../../lib/role";
 import { ApiError } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { toast } from "../../components/Toast";
 import { Alert, ChoiceGroup, Chip, SectionHeading, TipTarget, type AlertProps } from "../../components/ui";
 
 /** Rows a document group shows at first, and each "Show more" adds. */
@@ -37,6 +41,12 @@ const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
   name_only: "name only",
 };
 const TIMED_OUT = "The preview took too long. Preview fewer namespaces, or try again.";
+const STALE =
+  "This person's words in a selected document changed since the preview. Preview again; your choices are kept.";
+const STARTED = "Erasure started; it shows below as in progress until it ends";
+const ALSO_USER = "Also erase this user's memories…";
+/** The word the admin types to erase. */
+export const CONFIRM_WORD = "erase";
 
 type Where = "here" | "chosen" | "all";
 type Ns = string;
@@ -157,20 +167,138 @@ export function groupsOf(answer: SpeakerPreview): Group[] {
   );
 }
 
-/** The page that previews one person's words in meetings and chats: who, then where their
- *  words are and what an erasure would change. It erases nothing. Identifiers and the
- *  answer stay in component state only: a reload returns to the erasures table. */
-export function SpeakerErasure({ onBack }: { onBack: () => void }) {
+/** The choices made against the answer on screen; none is in the preview's hash. */
+interface Choices {
+  keepTitles: string[];
+  includeNamingDecisions: boolean;
+  retitleLater: boolean;
+}
+
+/** The confirm step's summary, from the answer on screen and the choices made against it. */
+export function confirmSummary(answer: SpeakerPreview, choices: Choices): string[] {
+  const docs = answer.namespaces.flatMap((b) => b.documents);
+  const selected = docs.filter((d) => d.selected_names.length > 0);
+  const titles = answer.namespaces.flatMap((b) =>
+    b.titles_naming.filter((t) => t.can_retitle).map((t) => `${b.namespace}/${t.source_uri}`),
+  );
+  const kept = titles.filter((t) => choices.keepTitles.includes(t)).length;
+  const quoting = answer.namespaces.reduce((n, b) => n + b.decisions_quoting.length, 0);
+  const naming = choices.includeNamingDecisions
+    ? answer.namespaces.reduce((n, b) => n + b.decisions_naming.length, 0)
+    : 0;
+  const decisions = quoting + naming;
+  const lines = [
+    `Erase this person's words? Their turns are removed from ${plural(selected.length, "document", "documents")}, ` +
+      `${plural(titles.length - kept, "title is", "titles are")} rewritten, older versions are purged, and ` +
+      `${plural(decisions, "decision is", "decisions are")} deleted. Later syncs will not bring them back. This cannot be undone.`,
+  ];
+  const names = [...new Set(selected.filter((d) => d.match_basis === "name_only").flatMap((d) => d.selected_names))];
+  if (names.length > 0) {
+    lines.push(
+      `Future meetings will also drop turns by anyone shown as ${names.map((n) => `'${n}'`).join(", ")} unless their email differs.`,
+    );
+  }
+  const held = selected.filter((d) => d.on_hold);
+  if (held.length > 0) {
+    const ids = [...new Set(held.flatMap((d) => d.hold_ids))].sort().join(", ");
+    const turns = held.reduce((n, d) => n + d.turns, 0);
+    lines.push(
+      `Their ${plural(turns, "turn", "turns")} in ${plural(held.length, "document", "documents")} on legal hold ${ids} ` +
+        "stay searchable until the hold is released, then are erased.",
+    );
+  }
+  if (kept > 0) {
+    lines.push(
+      `${plural(kept, "title that names them is", "titles that name them are")} kept, and the erasure record lists ${kept === 1 ? "it" : "them"}.`,
+    );
+  }
+  const gone = selected.filter((d) => d.deleted).length;
+  if (gone > 0) {
+    lines.push(
+      `${plural(gone, "deleted document is", "deleted documents are")} removed for good: ${gone === 1 ? "it" : "they"} can no longer be restored.`,
+    );
+  }
+  for (const b of answer.namespaces) {
+    for (const u of b.unchecked.filter((x) => x.reason === "mirrored_source")) {
+      lines.push(
+        `${u.source_name} keeps its Google Drive files for the people each file is shared with: Meet exports it holds are not changed by this erasure. Later syncs drop this person's turns. Erasing the namespace removes them.`,
+      );
+    }
+  }
+  const outside = answer.namespaces.reduce((n, b) => n + b.decisions_outside_scope, 0);
+  if (outside > 0) {
+    lines.push(
+      `${plural(outside, "decision that quotes", "decisions that quote")} this person ${outside === 1 ? "is" : "are"} in namespaces you don't administer and ${outside === 1 ? "stays" : "stay"}; an org admin's erasure deletes ${outside === 1 ? "it" : "them"}.`,
+    );
+  }
+  return lines;
+}
+
+/** Why the erasure was refused, in the words its page shows; `stale` sends it back to the
+ *  preview with the choices kept. */
+export function erasureRefusal(e: unknown): { text: string; stale: boolean } {
+  if (e instanceof ApiError) {
+    const reason = typeof e.detail["reason"] === "string" ? e.detail["reason"] : "";
+    if (reason === "preview_stale") return { text: STALE, stale: true };
+    if (reason === "suppressions_full")
+      return {
+        text: "This namespace already keeps the words of 10,000 erased people out of later syncs. Remove entries no longer needed under Words kept out, then erase again.",
+        stale: false,
+      };
+    if (e.code === "OVERLOADED") return { text: e.serverMessage || e.message, stale: false };
+    if (e.code === "AUTH_INSUFFICIENT") return { text: "Erasing across namespaces needs an org admin.", stale: false };
+  }
+  return { text: humanizeError(e), stale: false };
+}
+
+/** What the page starts with when an erasure's details open it: the erasure's namespaces
+ *  (an org admin's choice; anyone else previews their namespace) and a user erasure's
+ *  email. The record holds identifiers only as hashes, so nothing else is filled in. */
+export interface SpeakerStart {
+  namespaces?: string[];
+  email?: string;
+}
+
+/** The page that erases one person's words in meetings and chats: who, then where their
+ *  words are and what an erasure would change, then a confirm step whose summary is built
+ *  from the answer on screen. Identifiers and the answer stay in component state only: a
+ *  reload returns to the erasures table. `onAlsoUser`, given to an org admin, is offered
+ *  with the started toast to erase the first email's user across the org. */
+export function SpeakerErasure({
+  onBack,
+  start = {},
+  onAlsoUser,
+}: {
+  onBack: (started?: boolean) => void;
+  start?: SpeakerStart;
+  onAlsoUser?: (userId: string) => void;
+}) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const orgAdmin = hasOrgAdminClaim(whoami);
-  const [where, setWhere] = useState<Where>(orgAdmin && !identity.namespace ? "chosen" : "here");
-  const [chosen, setChosen] = useState<string[]>([]);
-  const [emails, setEmails] = useState("");
+  const startNamespaces = start.namespaces ?? [];
+  const startsHere = startNamespaces.length === 1 && startNamespaces[0] === identity.namespace;
+  const startsChosen = orgAdmin && startNamespaces.length > 0 && !startsHere;
+  const [where, setWhere] = useState<Where>(startsChosen || (orgAdmin && !identity.namespace) ? "chosen" : "here");
+  const [chosen, setChosen] = useState<string[]>(startsChosen ? startNamespaces : []);
+  // The namespaces offered to choose: the caller's, and those the erasure named, so none of
+  // its namespaces is chosen out of sight.
+  const offered = [
+    ...new Set([...(mine ?? []).filter((m) => m.status !== "pending").map((m) => m.namespace), ...startNamespaces]),
+  ];
+  const [emails, setEmails] = useState(start.email ?? "");
   const [slackIds, setSlackIds] = useState("");
   const [names, setNames] = useState("");
+  const [reference, setReference] = useState("");
   const [answer, setAnswer] = useState<SpeakerPreview | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [erasing, setErasing] = useState(false);
+  const [choices, setChoices] = useState<Choices>({
+    keepTitles: [],
+    includeNamingDecisions: false,
+    retitleLater: true,
+  });
   // The namespaces and names the answer's request named: Preview again sends the
   // namespaces again, and adds the names chosen since to the narrowed documents.
   const [asked, setAsked] = useState<string[]>([]);
@@ -218,6 +346,11 @@ export function SpeakerErasure({ onBack }: { onBack: () => void }) {
       setAskedNames(identifiers.speaker_names);
       setSelection(selectionOf(next));
       setChanged(false);
+      // A kept title the new answer no longer lists is dropped with it.
+      const titles = new Set(
+        next.namespaces.flatMap((b) => b.titles_naming.map((t) => `${b.namespace}/${t.source_uri}`)),
+      );
+      setChoices((c) => ({ ...c, keepTitles: c.keepTitles.filter((t) => titles.has(t)) }));
       requestAnimationFrame(() => document.getElementById(headingId)?.focus());
     } catch (e) {
       // Cancel returns to where it came from, every entry and choice kept, with no message.
@@ -242,6 +375,33 @@ export function SpeakerErasure({ onBack }: { onBack: () => void }) {
   const choose = (next: PerDocument<string[]>) => {
     setSelection(next);
     setChanged(true);
+  };
+
+  const erase = async () => {
+    if (!answer) return;
+    setErasing(true);
+    setFailure(null);
+    try {
+      const body = speakerRequestFromPreview(answer, {
+        identifiers: { ...identifiers, speaker_names: askedNames },
+        keepTitles: choices.keepTitles,
+        includeNamingDecisions: choices.includeNamingDecisions,
+        retitleLater: choices.retitleLater,
+        reference: reference.trim(),
+        requester: whoami?.subject || "dashboard",
+      });
+      await requestSpeakerErasure(identity.org, body);
+      const first = identifiers.emails[0];
+      if (onAlsoUser && first) toast(STARTED, "ok", { action: { label: ALSO_USER, run: () => onAlsoUser(first) } });
+      else toast(STARTED, "ok");
+      onBack(true);
+    } catch (e) {
+      const refused = erasureRefusal(e);
+      setFailure(refused.text);
+      if (refused.stale) setConfirming(false);
+    } finally {
+      setErasing(false);
+    }
   };
 
   return (
@@ -306,19 +466,15 @@ export function SpeakerErasure({ onBack }: { onBack: () => void }) {
           {orgAdmin && where === "chosen" && (
             <fieldset className="max-h-48 space-y-1 overflow-y-auto">
               <legend className="text-sm font-medium">Namespaces</legend>
-              {(mine ?? [])
-                .filter((m) => m.status !== "pending")
-                .map((m) => (
-                  <Checkbox
-                    key={m.namespace}
-                    label={m.namespace}
-                    checked={chosen.includes(m.namespace)}
-                    disabled={busy !== null}
-                    onCheckedChange={(on) =>
-                      setChosen((c) => (on === true ? [...c, m.namespace] : c.filter((n) => n !== m.namespace)))
-                    }
-                  />
-                ))}
+              {offered.map((ns) => (
+                <Checkbox
+                  key={ns}
+                  label={ns}
+                  checked={chosen.includes(ns)}
+                  disabled={busy !== null}
+                  onCheckedChange={(on) => setChosen((c) => (on === true ? [...c, ns] : c.filter((n) => n !== ns)))}
+                />
+              ))}
             </fieldset>
           )}
           <Field
@@ -342,10 +498,22 @@ export function SpeakerErasure({ onBack }: { onBack: () => void }) {
             onChange={setNames}
             disabled={busy !== null}
           />
+          <Reference value={reference} onChange={setReference} disabled={busy !== null} />
           <Button type="primary" htmlType="submit" disabled={!ready}>
             Preview
           </Button>
         </form>
+      ) : confirming ? (
+        <ConfirmStep
+          answer={answer}
+          choices={choices}
+          onChoices={setChoices}
+          busy={busy !== null || erasing}
+          erasing={erasing}
+          onErase={() => void erase()}
+          onAgain={() => void run(asked, true)}
+          onBack={() => setConfirming(false)}
+        />
       ) : (
         <PreviewStep
           answer={answer}
@@ -360,6 +528,7 @@ export function SpeakerErasure({ onBack }: { onBack: () => void }) {
           busy={busy !== null}
           onAgain={() => void run(asked, true)}
           onUnchecked={() => void run(answer.unchecked_namespaces.slice(0, MAX_NAMED), false)}
+          onContinue={() => setConfirming(true)}
           onBack={() => void leave()}
         />
       )}
@@ -408,6 +577,18 @@ function Field({
   );
 }
 
+function Reference({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled: boolean }) {
+  const id = useId();
+  return (
+    <div className="space-y-1">
+      <TextField label="Reference" value={value} onChange={onChange} readOnly={disabled} aria-describedby={id} />
+      <p id={id} className="text-xs text-text-muted">
+        The request's ticket id. Don't include the person's name or email.
+      </p>
+    </div>
+  );
+}
+
 function PreviewStep({
   answer,
   selection,
@@ -418,6 +599,7 @@ function PreviewStep({
   busy,
   onAgain,
   onUnchecked,
+  onContinue,
   onBack,
 }: {
   answer: SpeakerPreview;
@@ -429,9 +611,11 @@ function PreviewStep({
   busy: boolean;
   onAgain: () => void;
   onUnchecked: () => void;
+  onContinue: () => void;
   onBack: () => void;
 }) {
   const blocks = answer.namespaces;
+  const helperId = useId();
   const docs = blocks.flatMap((b) => b.documents);
   // With several namespaces a line says which one it is about.
   const where = (ns: Ns) => (blocks.length > 1 ? `${ns}: ` : "");
@@ -524,10 +708,119 @@ function PreviewStep({
           )}
         </ul>
       )}
-      <p className="text-sm">Nothing was erased.</p>
-      <Button type="secondary" htmlType="button" onClick={onBack}>
-        Back to erasures
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="primary"
+          htmlType="button"
+          disabled={changed || busy}
+          aria-describedby={changed ? helperId : undefined}
+          onClick={onContinue}
+        >
+          Continue
+        </Button>
+        <Button type="secondary" htmlType="button" onClick={onBack}>
+          Back to erasures
+        </Button>
+      </div>
+      {changed && (
+        <p id={helperId} className="text-xs text-text-muted">
+          Preview again to see what this selection erases.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The last step: the summary of what the answer on screen erases, the choices none of
+ *  which needs a new preview, and the typed word. Any choice clears the word. */
+function ConfirmStep({
+  answer,
+  choices,
+  onChoices,
+  busy,
+  erasing,
+  onErase,
+  onAgain,
+  onBack,
+}: {
+  answer: SpeakerPreview;
+  choices: Choices;
+  onChoices: (next: Choices) => void;
+  busy: boolean;
+  erasing: boolean;
+  onErase: () => void;
+  onAgain: () => void;
+  onBack: () => void;
+}) {
+  const [typed, setTyped] = useState("");
+  // A new answer (Preview again) rebuilds the summary and clears the word too.
+  useEffect(() => setTyped(""), [answer]);
+  const change = (next: Partial<Choices>) => {
+    onChoices({ ...choices, ...next });
+    setTyped("");
+  };
+  const titles = answer.namespaces.flatMap((b) =>
+    b.titles_naming.filter((t) => t.can_retitle).map((t) => ({ token: `${b.namespace}/${t.source_uri}`, ...t })),
+  );
+  const naming = answer.namespaces.reduce((n, b) => n + b.decisions_naming.length, 0);
+  return (
+    <div className="space-y-4">
+      {confirmSummary(answer, choices).map((line) => (
+        <p key={line} className="text-sm">
+          {line}
+        </p>
+      ))}
+      {titles.length > 0 && (
+        <fieldset className="space-y-1">
+          <legend className="text-sm font-medium">Titles that name this person</legend>
+          {titles.map((t) => (
+            <Checkbox
+              key={t.token}
+              label={`Keep “${t.title}”`}
+              checked={choices.keepTitles.includes(t.token)}
+              disabled={busy}
+              onCheckedChange={(on) =>
+                change({
+                  keepTitles:
+                    on === true ? [...choices.keepTitles, t.token] : choices.keepTitles.filter((x) => x !== t.token),
+                })
+              }
+            />
+          ))}
+        </fieldset>
+      )}
+      {naming > 0 && (
+        <Checkbox
+          label={`Also delete the ${plural(naming, "decision", "decisions")} that name this person without quoting them`}
+          checked={choices.includeNamingDecisions}
+          disabled={busy}
+          onCheckedChange={(on) => change({ includeNamingDecisions: on === true })}
+        />
+      )}
+      <Checkbox
+        label="Rewrite the titles of later meetings that name this person"
+        checked={choices.retitleLater}
+        disabled={busy}
+        onCheckedChange={(on) => change({ retitleLater: on === true })}
+      />
+      <TextField label={`Type ${CONFIRM_WORD} to confirm.`} value={typed} onChange={setTyped} readOnly={busy} />
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="danger"
+          htmlType="button"
+          loading={erasing}
+          disabled={busy || typed.trim() !== CONFIRM_WORD}
+          onClick={onErase}
+        >
+          Erase
+        </Button>
+        <Button type="secondary" htmlType="button" disabled={busy} onClick={onAgain}>
+          Preview again
+        </Button>
+        <Button type="secondary" htmlType="button" disabled={busy} onClick={onBack}>
+          Back
+        </Button>
+      </div>
     </div>
   );
 }

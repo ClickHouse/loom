@@ -21,8 +21,17 @@ _IDEOGRAPHS: Ranges = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x
 # The supplementary variation selectors: after a CJK ideograph one selects a glyph
 # variant; anywhere else it carries bytes no reader sees.
 _SUPPLEMENTARY_SELECTORS: Ranges = ((0xE0100, 0xE01EF),)
-# The tag block and the explicit bidirectional controls.
-_HIDING: Ranges = ((0x202A, 0x202E), (0x2066, 0x2069), (0xE0000, 0xE007F))
+# The tag block. Inside one of the flag sequences below, a tag spells the flag; anywhere
+# else it carries text no reader sees.
+_TAGS: Ranges = ((0xE0000, 0xE007F),)
+# The three emoji tag sequences, the flags of England, Scotland and Wales: a black flag,
+# the subdivision code in tag letters (U+E0000 plus each ASCII letter), a cancel tag.
+_TAG_FLAGS = tuple(
+    (0x1F3F4, *(0xE0000 + ord(c) for c in code), 0xE007F) for code in ("gbeng", "gbsct", "gbwls")
+)
+# The explicit bidirectional controls.
+_BIDI_CONTROLS: Ranges = ((0x202A, 0x202E), (0x2066, 0x2069))
+_HIDING: Ranges = _TAGS + _BIDI_CONTROLS
 # Every other character of category Cf (the three implicit directional marks among them),
 # and the Mongolian and the basic variation selectors.
 _FORMATTING: Ranges = (
@@ -61,13 +70,40 @@ def _set(ranges: Ranges) -> str:
     return "[" + "".join(rf"\U{a:08x}-\U{b:08x}" for a, b in ranges) + "]"
 
 
-# Characters that hide or reorder text: the tag block, the explicit bidirectional
-# controls, and a supplementary variation selector that follows no CJK ideograph.
-HIDDEN = re.compile(f"{_set(_HIDING)}|(?<!{_set(_IDEOGRAPHS)}){_set(_SUPPLEMENTARY_SELECTORS)}")
+def _run(code_points: Sequence[int]) -> str:
+    """A regex of `code_points` in a row, each written as an escape."""
+    return "".join(rf"\U{cp:08x}" for cp in code_points)
+
+
+def _inside(sequences: Sequence[Sequence[int]]) -> str:
+    """A regex that takes a code point of one of `sequences`, past its first, only where
+    the rest of that sequence surrounds it: one branch per position, with the code points
+    before it as a lookbehind (`re` takes only a fixed-width one) and those after it as a
+    lookahead."""
+    return "|".join(
+        f"(?<={_run(seq[:i])}){_run(seq[i : i + 1])}(?={_run(seq[i + 1 :])})"
+        for seq in sequences
+        for i in range(1, len(seq))
+    )
+
+
+# A tag inside one of the flag sequences. The lookahead first keeps the branches off
+# every character that is not a tag.
+_FLAG_TAG = f"(?={_set(_TAGS)})(?:{_inside(_TAG_FLAGS)})"
+# Characters that hide or reorder text: a tag outside the flag sequences, the explicit
+# bidirectional controls, and a supplementary variation selector that follows no CJK
+# ideograph.
+HIDDEN = re.compile(
+    f"(?!{_FLAG_TAG}){_set(_TAGS)}|{_set(_BIDI_CONTROLS)}"
+    f"|(?<!{_set(_IDEOGRAPHS)}){_set(_SUPPLEMENTARY_SELECTORS)}"
+)
 # Every other character of category Cf, the variation selectors HIDDEN does not take
-# (the Mongolian and the basic ones, and a supplementary one after an ideograph).
+# (the Mongolian and the basic ones, and a supplementary one after an ideograph), and the
+# tags of the flag sequences.
 # tests/unit/test_skill_format_rules.py holds HIDDEN and FORMAT to `unicodedata`.
-FORMAT = re.compile(f"{_set(_FORMATTING)}|(?<={_set(_IDEOGRAPHS)}){_set(_SUPPLEMENTARY_SELECTORS)}")
+FORMAT = re.compile(
+    f"{_set(_FORMATTING)}|(?<={_set(_IDEOGRAPHS)}){_set(_SUPPLEMENTARY_SELECTORS)}|{_FLAG_TAG}"
+)
 # Whatever HIDDEN or FORMAT takes, and the fillers: a supplementary selector either way.
 _INVISIBLE = re.compile(_set(_RENDERS_AS_NOTHING))
 _JSON_ESCAPED = re.compile(_set(_RENDERS_AS_NOTHING + _DEL_AND_C1 + _SEPARATORS))
@@ -100,7 +136,8 @@ def json_literal(
 def export_ranges() -> list[tuple[int, int, str]]:
     """(first, last, class) of every range the rule takes, by first code point. A
     supplementary variation selector is class `vs_after_no_ideograph`: hidden unless an
-    ideograph comes before it."""
+    ideograph comes before it. The tag block, flag-sequence tags included, is class
+    `hidden`: the ports escape every class alike."""
     classes: Sequence[tuple[str, Ranges]] = (
         ("hidden", _HIDING),
         ("format", _FORMATTING),

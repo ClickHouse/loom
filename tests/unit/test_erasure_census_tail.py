@@ -355,6 +355,8 @@ async def test_the_terminal_row_keeps_the_last_step_reason_and_the_verify_column
         actor="",  # the ledger row names no actor, and the terminal row keeps none
         requested_at=ledger_row["requested_at"],
         attempts=5,
+        reference="",
+        detail="",
     )
     assert t["failure_reason"] == (
         "max_attempts (5) exceeded; last: external.delete_namespace: ErasureBackendError"

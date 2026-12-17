@@ -108,6 +108,14 @@ describe("Audit rows", () => {
       "Speaker erasure previewed (3 documents)",
     );
     expect(summarize("erasure.speaker_preview", {})).toBe("Speaker erasure previewed");
+    // A speaker erasure's subject holds the person's hashes; the line names none.
+    expect(summarize("erasure.request", { scope_type: "speaker", person_sha256: ["f".repeat(64)] })).toBe(
+      "Speaker erasure",
+    );
+    expect(summarize("speaker.suppressed", { entry_id: "sx_1", turns: 3 })).toBe(
+      "Kept 3 turns of an erased person out of a document",
+    );
+    expect(summarize("knowledge.document.rewritten", {})).toBe("Document rewritten by a speaker erasure");
     expect(summarize("code.scip_ingest", { namespace: "code-acme", seq: 0, total_parts: 3 })).toBe(
       "Received part 1 of 3 of exact cross-file calls for code-acme",
     );

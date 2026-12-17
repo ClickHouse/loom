@@ -354,8 +354,8 @@ from the commit's `gradle.properties`, then `-Xmx<JVM_HEAP_MB>m` when that value
 `-Xmx`, `-Duser.home` and `-Djava.io.tmpdir`) and, with the sandbox's relay, its
 `systemProp.http(s).proxyHost` and `proxyPort`. `GRADLE_OPTS` carries the relay,
 `user.home` and `java.io.tmpdir` for the client JVM, which downloads the wrapper's
-distribution. Without the sandbox `jvm_env.sh` does not run and no `gradle.properties` is
-written.
+distribution. An upload or offline run without the sandbox runs no `jvm_env.sh` and writes
+no `gradle.properties`; the worker's repository job runs it either way.
 
 Each root build gets a directory of its own, `<rw>` (`mktemp -d` under the pass's
 temporary directory), which holds its targetroot, its index and, in job mode, its
@@ -431,8 +431,9 @@ long for a socket's name. A build that sets `semanticdbVersion` keeps it. Every
 (the meta-build), converts with `--prefix <dir>`, since sbt's source root is the root,
 and `--package-name sbt/<project> --package-version 0`, where `<project>` is the
 directory of the sbt project that wrote it (the payload's path before its last
-`target/`) joined to the root's, `.` for the root's own, percent-encoded (`pkg_token`):
-`a/target/…` under the root `svc` converts as `sbt/svc/a`. Each project has its own
+`target/`) joined to the root's directory, the root's directory alone for its own
+`target/` (`.` at the repository root), percent-encoded (`pkg_token`): `a/target/…`
+under the root `svc` converts as `sbt/svc/a`. Each project has its own
 package, as each Maven module has its coordinate, so two projects that define one name
 keep a symbol each; the name depends on directories alone, so it holds from pass to
 pass. The root's `project/build.properties` decides whether it builds: sbt 1.9.0 to

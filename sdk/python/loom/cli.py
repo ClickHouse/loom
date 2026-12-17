@@ -61,8 +61,9 @@ references to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,
 with `--kind` one kind's rows (`loom worklist --help`).
 
 `loom erasure speaker preview` lists where one person's words are in a namespace's
-meetings and chats and what an erasure would change, and changes nothing
-(`loom erasure --help`).
+meetings and chats and what an erasure would change, and changes nothing; `loom erasure
+speaker erase` erases what a saved preview answered, and `loom erasure status` and `list`
+follow the erasures (`loom erasure --help`).
 
 `loom memory apply` previews one change over a set of memories, with the pinned and
 verified rows counted, saves the rows that would change as a plan file with `--out`, and
