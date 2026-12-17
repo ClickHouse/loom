@@ -18,10 +18,9 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   erasure's ClickHouse row reads `failed` with REPLAY_PENDING_REASON while they run, a
   row the recovery worker never resumes, and the saga's `completed` row and
   `erasure.completed` audit row (actor REPLAY_ACTOR) once all ran. After a Postgres restore
-  only the steps with a Postgres side run (`PG_STEPS`, a user's grants and registry rows
-  among them), on the restored copy, which a restore leaves with nothing written after
-  the point, and the `loom.erasure_ledger` row is completed once they ran; ClickHouse's
-  row and audit trail are as they were. The promoted node of a failover may
+  only the Postgres steps run, on the restored copy, which a restore leaves with nothing
+  written after the point, and the `loom.erasure_ledger` row is completed once they ran;
+  ClickHouse's row and audit trail are as they were. The promoted node of a failover may
   hold writes the deployment committed on it before it stopped: the reconcile refuses when
   one is in the scope of an erasure it would run again and was committed after that erasure
   completed (`later_writes`), since running it again would delete what no writer asked to
@@ -32,8 +31,8 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   ClickHouse restore its checkpoint is written again with every step to run but the
   Postgres ones the ledger records as committed (when the restored row shows it ended,
   completed or abandoned, the ledger row is marked so instead); after a Postgres
-  restore its ledger row, and its checkpoint with the steps with a Postgres side the
-  restore undid and both refusal captures reopened.
+  restore its ledger row, and its checkpoint with the Postgres steps the restore undid
+  and both refusal captures reopened.
 - After a Postgres restore, before either runs, the refusal rows the captures of each
   erasure the other store lists recorded, or of one it records as abandoned since the
   point or left pending by a replay, are copied back from ClickHouse's
@@ -100,12 +99,9 @@ async def still_open(restored: Restored) -> list[dict[str, Any]]:
     return await erasure_ledger.still_open()
 
 
-# The steps with a Postgres side, which a Postgres restore undoes: the authority's own; a
-# user's access steps, whose grant and registry rows are Postgres heads; and the replay
-# answers' (a cache with a Postgres copy). Run again, an access step changes only rows that
-# still name the user as a principal, none the user wrote.
-ACCESS_STEPS = frozenset({"grants.revoke", "personal.retire", "collections.forget_owner"})
-PG_STEPS = PG_ONLY_STEPS | ACCESS_STEPS | {"idempotency.delete"}
+# The steps with a Postgres side: the authority's own, and the replay answers' (a cache
+# with a Postgres copy), which a Postgres restore undoes.
+PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"}
 
 # The refusal captures. Under the Postgres authority their rows are Postgres rows, one
 # transaction a page, so a Postgres restore can undo some while ClickHouse's checkpoint

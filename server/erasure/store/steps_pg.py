@@ -53,9 +53,20 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import jobs, lease_writes, org_quota, pg, pg_cursors, usage_counts
+from server.core import (
+    grant_cache,
+    jobs,
+    lease_writes,
+    org_quota,
+    pg,
+    pg_cursors,
+    pg_grants,
+    pg_registry,
+    usage_counts,
+)
 from server.core.datetimes import to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
+from server.core.principals import personal_name
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import ERASED, parse_session_scope
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
@@ -1300,6 +1311,70 @@ async def delete_pg_run_claims_by_user(org: str, user_id: str) -> int:
     return await _erase_run_claims(org, None, user_id)
 
 
+# A user's access heads: the grants naming the user and the registry rows of the collections
+# they made. Each function commits its last write with the step's mark, in the transaction
+# that bumps the org's generations; the ClickHouse step of the same name without `pg_`
+# erases what ClickHouse holds (`server.erasure.store.steps_principals`).
+
+
+async def delete_pg_grants_by_user(org: str, user_id: str) -> int:
+    """The grant rows naming the user (`user:<user_id>`) as subject, once revoked, out of
+    the head."""
+    subject = "user:" + user_id
+    if pg.unstorable((org, subject)):
+        return 0
+    async with grant_cache.writing() as w:
+        deleted = await pg_grants.delete_subject(w, org, subject)
+        await _mark_step(w.conn, org)
+    return deleted
+
+
+async def retire_pg_personal_collection_by_user(org: str, user_id: str) -> int:
+    """The user's personal collection out of the registry head, and the user's id off its
+    row."""
+    if pg.unstorable((org, user_id)):
+        return 0
+    async with grant_cache.writing() as w:
+        retired = await pg_registry.rewrite(
+            w,
+            org,
+            "namespace = $2 AND active",
+            "active = false, owner_email = '', description = '', title = ''",
+            personal_name(org, "user:" + user_id),
+        )
+        await _mark_step(w.conn, org)
+    return len(retired)
+
+
+async def pg_collections_created_by(org: str, user_id: str) -> list[str]:
+    """The collections whose registry head row names the user as their creator."""
+    rows = await pg_registry.select(
+        ["namespace"],
+        "org = $1 AND kind = 'collection' AND owner_email = $2",
+        org,
+        "user:" + user_id,
+        order=["namespace"],
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def forget_pg_collection_owner_by_user(org: str, user_id: str) -> int:
+    """Blank the user as the creator of the collections they made in the registry head. The
+    collections stay."""
+    if pg.unstorable((org, user_id)):
+        return 0
+    async with grant_cache.writing() as w:
+        forgotten = await pg_registry.rewrite(
+            w,
+            org,
+            "kind = 'collection' AND owner_email = $2",
+            "owner_email = ''",
+            "user:" + user_id,
+        )
+        await _mark_step(w.conn, org)
+    return len(forgotten)
+
+
 # A page of a scope's conversation thread heads deleted, picked in key order and locked:
 # `{pred}` binds $2, and `{order}` is the key past it, which the scope's index serves.
 # The lock is taken below the LIMIT, so a head another transaction deleted is passed over
@@ -1545,13 +1620,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespaces": (
         "the namespace registry's head: settings, names, owners, contact addresses and a "
         "description a person writes; no memory or document content. The personal and "
-        "collection steps clear its personal columns (`personal.retire`, "
-        "`collections.forget_owner`), and it is deleted with the org."
+        "collection steps clear its personal columns (`pg_personal.retire`, "
+        "`pg_collections.forget_owner`), and it is deleted with the org."
     ),
     "loom.namespace_grants": (
         "who holds which role on a namespace: subjects, roles, who granted each and when; "
         "no memory or document content. A user erasure deletes the user's own rows and "
-        "rewrites the rows it issued (`grants.revoke`), and it is deleted with the org."
+        "rewrites the rows it issued (`pg_grants.revoke`), and it is deleted with the org."
     ),
     "loom.namespace_write_stamps": (
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
@@ -1900,6 +1975,23 @@ _WRITE_TIMES = {
     "loom.learning_candidates": "greatest(proposed_at, decided_at)",
     "loom.learning_supporters": "created_at",
 }
+# The rows each user access step changes, dated by their last write: a grant's version is
+# its writer's clock in nanoseconds, a registry row's `updated_at` its last change. `$2` is
+# the user as a principal, or the name of their personal collection.
+_ACCESS_WRITES = {
+    "pg_grants.revoke": (
+        "SELECT count(*) FROM loom.namespace_grants WHERE org = $1"
+        " AND (subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3"
+    ),
+    "pg_personal.retire": (
+        "SELECT count(*) FROM loom.namespaces WHERE org = $1 AND namespace = $2 AND active"
+        " AND updated_at > $3"
+    ),
+    "pg_collections.forget_owner": (
+        "SELECT count(*) FROM loom.namespaces WHERE org = $1 AND kind = 'collection'"
+        " AND owner_email = $2 AND updated_at > $3"
+    ),
+}
 
 
 async def pg_written_after(
@@ -1913,7 +2005,8 @@ async def pg_written_after(
     that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
     again would delete that was written then. A user's learnings step also takes the org's
     curator drafts whose report is gone, whatever the user id, so those proposed or decided
-    since count too."""
+    since count too, and a user's access steps change the grants and registry rows naming
+    the user (`_ACCESS_WRITES`)."""
     arg: Any
     if scope_type == "namespace":
         pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)
@@ -1934,10 +2027,19 @@ async def pg_written_after(
             jobs.NAMESPACE_ENQUEUED_AFTER if scope_type == "namespace" else jobs.USER_ENQUEUED_AFTER
         )
         counted.append(f"({enqueued})")
+    access: list[tuple[str, str]] = []
+    if scope_type != "namespace":
+        principal = "user:" + str(scope_value)
+        personal = personal_name(org, principal)
+        access = [
+            (sql, personal if step == "pg_personal.retire" else principal)
+            for step, sql in _ACCESS_WRITES.items()
+            if step in steps
+        ]
     if not held:
-        counted = []  # no row holds what Postgres cannot store
+        counted, access = [], []  # no row holds what Postgres cannot store
     drafts = scope_type != "namespace" and "pg_learnings.delete" in steps
-    if pg.unstorable(org) or not (counted or drafts):
+    if pg.unstorable(org) or not (counted or drafts or access):
         return 0
     # Its own connection, with no statement timeout: it reads every row of the scope, as the
     # steps it stands in for would.
@@ -1947,4 +2049,6 @@ async def pg_written_after(
             total += int(await conn.fetchval(f"SELECT {' + '.join(counted)}", org, arg, after) or 0)
         if drafts:
             total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
+        for sql, named in access:
+            total += int(await conn.fetchval(sql, org, named, after) or 0)
     return total

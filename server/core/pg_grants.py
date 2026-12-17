@@ -62,7 +62,7 @@ _DEFAULTS: dict[str, Any] = {
     "pending_role": None,
     "pending_since": None,
 }
-_VERSION_MAX = 2**63 - 1
+_VERSION_MAX = 2**63 - 1  # not a setting: the largest version a bigint column stores
 # Nanoseconds since the epoch on the Postgres clock, as the writers' `time.time_ns()`.
 _NOW_NS = "(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint"
 
@@ -224,19 +224,16 @@ def _version(grant: Mapping[str, Any]) -> int:
     return version
 
 
-async def delete_subject(org: str, subject: str) -> int:
-    """Delete every row naming `subject` in `org` (a user erasure, once their grants are
-    revoked); how many."""
-    if pg.unstorable((org, subject)):
-        return 0
-    async with grant_cache.writing() as w:
-        gone = await w.conn.fetch(
-            "DELETE FROM loom.namespace_grants WHERE org = $1 AND subject = $2 RETURNING namespace",
-            org,
-            subject,
-        )
-        if gone:
-            w.changing(org, [subject])
+async def delete_subject(w: grant_cache.Writing, org: str, subject: str) -> int:
+    """Delete every row naming `subject` in `org` in the `writing` transaction `w` (a user
+    erasure, once their grants are revoked); how many."""
+    gone = await w.conn.fetch(
+        "DELETE FROM loom.namespace_grants WHERE org = $1 AND subject = $2 RETURNING namespace",
+        org,
+        subject,
+    )
+    if gone:
+        w.changing(org, [subject])
     return len(gone)
 
 

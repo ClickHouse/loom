@@ -2,13 +2,14 @@
 (LOOM_PG_DSN): a write stores the whole row, versioned by Postgres above the row it
 replaces, and moves the org's grants generation; a versioned write keeps its version and
 yields to a newer row; the in-use reads see a live grant, and an org whose only rows are
-grants; SCIM's search of every org reads the indexes the migration made; and, with the test
-ClickHouse (LOOM_CH_*), a user erasure deletes the user's rows, blanks the rows the user
-issued and deletes the frozen ClickHouse rows naming the user, a revoke another process
-writes is refused here within a second with no ClickHouse statement on the grants, and the
-boot copy takes every ClickHouse row, revoked and pending ones too, skips a subject Postgres
-cannot store and leaves the ClickHouse rows, which a copy after a Postgres restore to before
-it takes again."""
+grants; SCIM's search of every org reads the indexes the migration made; the failover check
+counts the grant and registry rows naming a user written after an erasure; and, with the
+test ClickHouse (LOOM_CH_*), a user erasure deletes the user's rows with its step's mark,
+blanks the rows the user issued and deletes the frozen ClickHouse rows naming the user, a
+revoke another process writes is refused here within a second with no ClickHouse statement
+on the grants, and the boot copy takes every ClickHouse row, revoked and pending ones too,
+skips a subject Postgres cannot store and leaves the ClickHouse rows, which a copy after a
+Postgres restore to before it takes again."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import asyncio
 import contextlib
 import multiprocessing as mp
 import time
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
@@ -162,6 +164,49 @@ async def test_scims_search_of_every_org_reads_the_subject_and_owner_indexes(dsn
 # -- with the test ClickHouse -------------------------------------------------------------
 
 
+async def test_the_failover_check_counts_the_access_rows_written_after_an_erasure(
+    dsn: str,
+) -> None:
+    """The grants naming a user as subject or issuer, the user's personal collection and the
+    collections they made are what the access steps, run again on a promoted node, change:
+    the reconcile counts those written after the erasure, by a grant's version and a
+    registry row's write time."""
+    from datetime import timedelta
+
+    from server.core.principals import personal_name
+    from server.erasure.store import steps_pg
+
+    org = unique_org("grants-later")
+    await pg_grants.write(
+        [
+            _grant(org=org, subject="user:u1"),
+            _grant(org=org, subject="bob@example.com", granted_by="user:u1"),
+            _grant(org=org, subject="carol@example.com"),
+        ]
+    )
+    for namespace, kind, owner in (
+        (personal_name(org, "user:u1"), "memory", "user:u1"),
+        ("made", "collection", "user:u1"),
+        ("theirs", "collection", "user:u2"),
+    ):
+        await pg.execute(
+            "INSERT INTO loom.namespaces (org, namespace, kind, owner_email)"
+            " VALUES ($1, $2, $3, $4)",
+            org,
+            namespace,
+            kind,
+            owner,
+        )
+    access = {"pg_grants.revoke", "pg_personal.retire", "pg_collections.forget_owner"}
+    hour = timedelta(hours=1)
+    assert (
+        await steps_pg.pg_written_after(org, "user_id", "u1", datetime.now(UTC) - hour, access) == 4
+    )
+    assert (
+        await steps_pg.pg_written_after(org, "user_id", "u1", datetime.now(UTC) + hour, access) == 0
+    )
+
+
 @pytest.fixture
 async def client(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHClient]:
     conn = CHClient()
@@ -298,7 +343,7 @@ async def _copied(org: str, *sources: dict[str, Any]) -> None:
 async def test_a_user_erasure_deletes_the_users_rows_and_blanks_the_rows_it_issued(
     dsn: str, client: CHClient
 ) -> None:
-    from server.erasure.store import steps_principals
+    from server.erasure.store import mutations, pg_ledger, steps_pg, steps_principals
     from server.identity.app import grants
     from server.identity.store import grants as grants_repo
 
@@ -317,13 +362,27 @@ async def test_a_user_erasure_deletes_the_users_rows_and_blanks_the_rows_it_issu
         issued = await grants_repo.rows_granted_by(org, "user:u1")
         assert [r["subject"] for r in issued] == ["bob@example.com"]
         assert await grants.forget_granter(org, "user:u1") == 1
-        assert await steps_principals.delete_grant_rows_of_user(org, "u1", ch=client) == 2
+        # The Postgres step's delete commits the step's mark with it.
+        erasure_id = str(uuid.uuid4())
+        await pg_ledger.record(
+            {
+                "org": org,
+                "id": erasure_id,
+                "scope_type": "user_id",
+                "scope_value": "u1",
+                "requested_at": datetime.now(UTC),
+            }
+        )
+        with mutations.saga_scope(erasure_id), mutations.step_scope("pg_grants.revoke"):
+            assert await steps_pg.delete_pg_grants_by_user(org, "u1") == 2
+        assert await pg_ledger.pg_steps(org, erasure_id) == {"pg_grants.revoke"}
         heads = await _heads(org)
         assert sorted(heads) == [("team", "bob@example.com"), ("team", "carol@example.com")]
         assert heads[("team", "bob@example.com")]["granted_by"] == ""
         assert heads[("team", "carol@example.com")]["granted_by"] == "admin@example.com"
         assert await _generation(dsn, org) == before + 2
-        # No row naming the user is left in ClickHouse, as subject or issuer.
+        # The ClickHouse step leaves no frozen row naming the user, as subject or issuer.
+        assert await steps_principals.delete_grant_rows_of_user(org, "u1", ch=client) == 3
         assert await _clickhouse_grants(client, org) == [
             {"subject": "carol@example.com", "granted_by": "admin@example.com"}
         ]

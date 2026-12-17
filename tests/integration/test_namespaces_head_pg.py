@@ -138,9 +138,10 @@ async def test_a_rewrite_changes_the_matching_rows_alone_and_owes_their_deliveri
     )
     await _fetch(dsn, "DELETE FROM loom.mirror_deliveries")
     before = await _generation(dsn)
-    rewritten = await pg_registry.rewrite(
-        ORG, "owner_email = $2", "owner_email = '', title = ''", "user:ann"
-    )
+    async with grant_cache.writing() as w:
+        rewritten = await pg_registry.rewrite(
+            w, ORG, "owner_email = $2", "owner_email = '', title = ''", "user:ann"
+        )
     assert rewritten == ["mine"]
     mine, theirs = await pg_registry.row(ORG, "mine"), await pg_registry.row(ORG, "theirs")
     assert mine is not None and (mine["owner_email"], mine["title"]) == ("", "")

@@ -466,23 +466,77 @@ class _Mutations:
 async def test_a_user_erasure_deletes_the_frozen_clickhouse_rows_under_postgres(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
+    """Under Postgres the ClickHouse step deletes the rows the head's copy left frozen that
+    name the user as subject or issuer, and leaves the head to `pg_grants.revoke`."""
     from server.erasure.store import steps_principals
 
-    deleted: list[tuple[str, str]] = []
-
-    async def delete_subject(org: str, subject: str) -> int:
-        deleted.append((org, subject))
-        return 3
-
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    monkeypatch.setattr(pg_grants, "delete_subject", delete_subject)
+    monkeypatch.setattr(pg, "connection", _no_postgres)
     ch = _Mutations()
-    n = await steps_principals.delete_grant_rows_of_user("acme", "u1", ch=ch)  # type: ignore[arg-type]
+    assert await steps_principals.delete_grant_rows_of_user("acme", "u1", ch=ch) == 0  # type: ignore[arg-type]
     ((sql, params),) = ch.sent
     assert params == {"org": "acme", "p": "user:u1"}
     if postgres:
-        assert (n, deleted) == (3, [("acme", "user:u1")])
-        assert "AND (subject = {p:String} OR granted_by = {p:String})" in sql
+        assert sql.endswith(
+            "WHERE org = {org:String} AND (subject = {p:String} OR granted_by = {p:String})"
+        )
     else:
-        assert (n, deleted) == (0, [])
         assert sql.endswith("WHERE org = {org:String} AND subject = {p:String}")
+
+
+def _no_postgres(*a: Any, **k: Any) -> Any:
+    raise AssertionError("a ClickHouse step sent Postgres a statement")
+
+
+class _Deletes:
+    """A `grant_cache.writing` transaction under a user erasure: the delete returns two
+    rows, and the step's mark is an execute on the same connection."""
+
+    def __init__(self) -> None:
+        self.conn = self
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+        self.changes: list[tuple[str, list[str]]] = []
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+        self.sent.append((sql, args))
+        return [{"namespace": "a"}, {"namespace": "b"}]
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.sent.append((sql, args))
+        return "UPDATE 1"
+
+    def changing(self, org: str, subjects: list[str]) -> None:
+        self.changes.append((org, subjects))
+
+
+async def test_the_postgres_step_deletes_the_users_head_rows_with_its_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The delete moves the org's grants generation and commits the step's mark in its
+    transaction, so a restored copy holds both or neither. A user id Postgres cannot store
+    holds no row, and nothing is sent."""
+    from contextlib import asynccontextmanager
+
+    from server.core import grant_cache
+    from server.erasure.store import mutations, steps_pg
+
+    w = _Deletes()
+    opened: list[bool] = []
+
+    @asynccontextmanager
+    async def writing() -> Any:
+        opened.append(True)
+        yield w
+
+    monkeypatch.setattr(grant_cache, "writing", writing)
+    with mutations.saga_scope("00000000-0000-0000-0000-000000000001"):
+        with mutations.step_scope("pg_grants.revoke"):
+            assert await steps_pg.delete_pg_grants_by_user("acme", "u1") == 2
+    (delete, delete_args), (mark, mark_args) = w.sent
+    assert delete.startswith("DELETE FROM loom.namespace_grants WHERE org = $1 AND subject = $2")
+    assert delete_args == ("acme", "user:u1")
+    assert "UPDATE loom.erasure_ledger SET pg_steps" in mark
+    assert mark_args[0] == "acme" and mark_args[2] == "pg_grants.revoke"
+    assert w.changes == [("acme", ["user:u1"])]
+    assert await steps_pg.delete_pg_grants_by_user("acme", "u\x00") == 0
+    assert opened == [True]

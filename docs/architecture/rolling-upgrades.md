@@ -7260,21 +7260,22 @@ full stop covers it.
      grant row in the Postgres head, each write in the transaction that moves the org's
      grants generation (rule 348). The first boot of N copies ClickHouse's rows into the
      head once, revoked and pending ones too; a row whose subject Postgres cannot store is
-     left out and logged, which closes the access it gave. The ClickHouse rows stay,
-     frozen: no statement of N reads or writes them but that copy, an org's deletion and a
-     user erasure, which deletes the rows naming the user as subject or issuer there too.
-     A Postgres restored to a point before the copy ended has no record of it, and
+     left out and logged, which closes the access it gave. The ClickHouse rows stay, frozen:
+     no statement of N reads or writes them but that copy, an org's deletion and a user
+     erasure, which deletes the rows naming the user as subject or issuer there too. A
+     Postgres restored to a point before the copy ended has no record of it, and
      `loom reconcile` (or the next boot) copies the frozen rows again, so the grants come
-     back as they were at the copy, less what an erasure deleted since; a ClickHouse
-     restore needs nothing, since nothing else reads them. The restored head also holds
-     the grants a user erasure after the point revoked, so `loom reconcile` runs each such
-     erasure's `grants.revoke` again, with the registry steps `personal.retire` and
-     `collections.forget_owner` (rule 374), and a requeue reopens them; run again, each
-     changes only rows that still name the user. N-1 reads and writes the ClickHouse
-     table; N is part of the full stop after 1.4, so no N-1 process serves beside it.
-     Under the ClickHouse authority N reads and writes the table as N-1. A rollback is
-     the full stop's restore of both stores. The mixed-version gate does not check this
-     rule.
+     back as they were at the copy, less what an erasure deleted since; a ClickHouse restore
+     needs nothing, since nothing else reads them. A user erasure erases the head and the
+     registry's personal and collection rows (rule 374) in Postgres steps of their own,
+     `pg_grants.revoke`, `pg_personal.retire` and `pg_collections.forget_owner`, each
+     marking itself in `erasure_ledger.pg_steps`, and takes the user off the frozen rows,
+     the invitations and the collection tree in the ClickHouse steps `grants.revoke`,
+     `personal.retire` and `collections.forget_owner`: `loom reconcile` runs only the
+     restored store's steps again. N-1 reads and writes the ClickHouse table; N is part of
+     the full stop after 1.4, so no N-1 process serves beside it. Under the ClickHouse
+     authority N reads and writes the table as N-1. A rollback is the full stop's restore of
+     both stores. The mixed-version gate does not check this rule.
 
 ## What checks them
 

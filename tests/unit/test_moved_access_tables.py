@@ -129,6 +129,7 @@ SITES = {
     "server/erasure/store/retention_restamp.py::pending": "patch: the pass runs again; beside org_retention and retention_restamps",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::pg_holds_org": "pg: org_in_use's Postgres leg",
+    "server/erasure/store/steps_pg.py::pg_written_after": "pg: the failover check's count of later writes",
     "server/erasure/store/steps_principals.py::collections_created_by": "ch_only: the head's writer or reader under Postgres",
     "server/erasure/store/steps_principals.py::forget_collection_owner_by_user": "ch_only: the head's writer or reader under Postgres",
     "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": "ch_only: the head's writer or reader under Postgres",
@@ -287,7 +288,8 @@ GRANT_SITES = {
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::pg_holds_namespace": "pg: in_use's Postgres leg",
     "server/erasure/store/steps_pg.py::pg_holds_org": "pg: org_in_use's Postgres leg",
-    "server/erasure/store/steps_principals.py::_delete_clickhouse_grants": "copy: a user erasure's delete, of the copy's frozen rows too under Postgres",
+    "server/erasure/store/steps_pg.py::pg_written_after": "pg: the failover check's count of later writes",
+    "server/erasure/store/steps_principals.py::delete_grant_rows_of_user": "copy: a user erasure's delete, of the copy's frozen rows too under Postgres",
     "server/identity/app/account_admin.py::_carry_revoked": "ch_only: the head under Postgres",
     "server/identity/app/account_admin.py::_grants_under": "ch_only: the head under Postgres",
     "server/identity/app/account_admin.py::_namespaces_granted": "ch_only: the head under Postgres",
@@ -379,6 +381,9 @@ BRANCHED_BY = {
         "server/knowledge/store/sources.py::failing_sources"
     ),
     "server/observability/budget.py::spend_sql": "server/observability/budget.py::_read",
+    "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": (
+        "server/erasure/app/saga_steps.py::_step_retire_personal_collection_by_user"
+    ),
 }
 
 KINDS = ("orgs", "patch", "skip", "pg", "copy", "ch_only", "gauge", "builder", "mention")
