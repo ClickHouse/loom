@@ -2511,9 +2511,9 @@ class ContextSettings(BaseModel):
     session_brief_window_chars: Annotated[int, LIVE] = Field(default=24_000, ge=2000)
     # Most windows (and model revision calls) per brief save; the last window takes the rest.
     session_brief_max_windows: Annotated[int, LIVE] = 4
-    # Seconds a per-process (org, namespace, agent) mentor profile is cached
-    # (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
-    # section, no call hints, empty mentor.brief).
+    # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
+    # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
+    # the mentor everywhere (no pack section, no call hints, empty mentor.brief).
     mentor_ttl_seconds: Annotated[int, LIVE] = 3600
     # At most this many hints per session, each code once, counted in each namespace
     # the session calls and for each user it names there.
@@ -6622,7 +6622,9 @@ class StorageSettings(BaseModel):
     # Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are
     # kept; 0 = forever. The Postgres authority refuses it.
     retention_memory_embeddings_days: int = 0
-    # Days `loom.conversations` rows are kept; 0 = forever.
+    # Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a
+    # thread's title, metadata and run_id are deleted too, once unchanged for this long
+    # with no turn of the thread left; ClickHouse-only keeps them.
     retention_conversations_days: int = 0
     # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are in
     # use: a table TTL deletes rows a hold keeps.
@@ -6769,7 +6771,8 @@ class StorageSettings(BaseModel):
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
     # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
-    # from Postgres beside its legs; a search of a namespace with more waits for them.
+    # from Postgres beside its legs; a search of a namespace with more waits for the
+    # publication of those not parked.
     pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.

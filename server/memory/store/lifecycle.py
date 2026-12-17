@@ -558,7 +558,7 @@ async def _settle_documents(
                 if (key := pg_publish.document_key(r)) in held
             ]
         )
-    except Exception as e:  # noqa: BLE001 — the commit stands; the worker settles or builds them
+    except Exception as e:  # noqa: BLE001 — the commit stands; a lane settles or stubs them
         _log.warning("documents left owed for the publication lanes: %s", error_summary(e))
 
 

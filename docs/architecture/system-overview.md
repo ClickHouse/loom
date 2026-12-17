@@ -191,7 +191,8 @@ not read for them. A call addressed by a row's id is filed in the namespace that
 row once the handler has admitted the caller on it: `memory.get_by_id`,
 `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
 `decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
-erasure of a namespace or of a session, read with a token. `memory.copy_to` and
+erasure of a namespace or of a session, sent with a token or, on a single-user server, with
+none. `memory.copy_to` and
 `memory.cross_promote` are filed in the namespace they write to. `memory.apply_everywhere`
 by key is filed in the namespace it names, which the gate checks, and keeps its key once
 its handler's check has admitted the caller on that namespace. An op that names a
@@ -229,7 +230,13 @@ keys, so no id, key, path, hash or version the answer states; the counts, flags 
 measurements derived from the answer stay. When the gate admitted the call and it then failed,
 the row keeps the error's code and class and not its message, which can name a namespace, a
 rule or a value the call sent. Which namespace the call acts in, and whether a reader of
-the row may read it, is not known there. Before admission the row takes an `org` or a
+the row may read it, is not known there. The row of a call that fails after its handler's
+check noted another namespace than the one the row is filed in keeps the error's code and
+class and not its message, which can name the noted namespace and its rules. A
+`blacklist.sweep` with a namespace's pattern that names another namespace than the
+pattern's is such a call: its row is filed in the namespace it names, which the gate
+checked, and its handler admits the caller on the pattern's namespace.
+Before admission the row takes an `org` or a
 `namespace` only where the
 op's input has the field, and no `namespace` of an op that names one the gate does not
 check; it takes no org the token may not act in, and a namespace sent with

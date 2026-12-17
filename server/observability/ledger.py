@@ -216,9 +216,10 @@ def emit_agent_event(
     `args.error_class` / `args.error`, so an INTERNAL_ERROR is attributable
     from the ledger without a trace lookup. Ignored on success. `keep_error_message`
     False leaves the line out and keeps the class: the row of a call no check placed in
-    a namespace, whose refusal can name one
-    (`server.transport._common.ledger_keeps_error_message`). `keep_result_names` False
-    keeps, of the answer's identifier entries, the keys such a row keeps of its arguments
+    a namespace, or filed in another namespace than its handler's check noted, whose
+    refusal can name one (`server.transport._common.ledger_keeps_error_message`).
+    `keep_result_names` False keeps, of the answer's identifier entries, the keys a row
+    no check placed keeps of its arguments
     (`server.transport._common.ledger_keeps_result_names`).
     `answered`: the exception the caller was answered with, when `error` is a shortened
     copy of it (HTTP's note for a handler's HTTPException). The request metrics read

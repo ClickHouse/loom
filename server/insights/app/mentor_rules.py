@@ -1109,12 +1109,19 @@ CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# The hint codes a rule tells only on a repository count above none. `mentor.brief` lists
+# one among the codes shown to the agent only for a caller whose own count is above none.
+REPO_COUNT_CODES = frozenset(
+    {"code_index_unused", "search_abstain_code", "search_identifier_query"}
+)
+
 
 __all__ = [
     "CALL_HINT_OPS",
     "CALL_RULES",
     "HINT_CHARS",
     "PLANES",
+    "REPO_COUNT_CODES",
     "Hint",
     "MentorProfile",
     "clip",
