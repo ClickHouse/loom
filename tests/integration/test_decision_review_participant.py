@@ -36,6 +36,8 @@ CY = "cy@acme.com"
 CY_BY_NAME = "Cy Lee"
 # A reader is refused the edit and the mark-wrong a writer makes (`decision.review`).
 WRITER_ONLY = {"correct": "writer_required", "reject": "writer_required"}
+# What a reader who did not take part is told about those two actions.
+EDIT_NEEDS_WRITE = "Editing or marking a decision wrong needs write access to this namespace."
 
 
 @pytest.fixture
@@ -100,7 +102,12 @@ async def test_a_participant_confirms_and_a_person_not_on_the_list_is_told_why(
     assert seen["origin"] == "meeting", seen
     assert (seen["review_actions"], seen["caller_participant"]) == (["confirm"], True)
     assert seen["review_refusals"] == WRITER_ONLY
-    assert set(seen["review_refusal_text"]) == set(WRITER_ONLY)
+    # A participant who may not edit is told to send the decision to someone who can.
+    send_the_link = (
+        "You attended this meeting, but fixing this decision needs write access to this"
+        " namespace. Send its link to someone who can edit there."
+    )
+    assert seen["review_refusal_text"] == {"correct": send_the_link, "reject": send_the_link}
     assert ANA not in str(seen)  # the list is matched, never served
 
     out = await people.call(
@@ -120,6 +127,7 @@ async def test_a_participant_confirms_and_a_person_not_on_the_list_is_told_why(
     assert other["review_refusals"] == {"confirm": "not_participant", **WRITER_ONLY}
     said = other["review_refusal_text"]["confirm"]
     assert CY in said and ANA not in said, said
+    assert other["review_refusal_text"]["correct"] == EDIT_NEEDS_WRITE
     refused = await people.post(
         CY,
         "decision.review",
