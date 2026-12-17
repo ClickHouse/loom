@@ -283,9 +283,10 @@ async def _apply_job(
     """Apply a claimed job's batch and end the job under its token: done, or failed for
     good; False when the run was handed back at the pass's end. A run that loses the job
     (an erasure fenced it, its renewals failed), or that a store did not answer before its
-    last allowed run, leaves it to its lease, and one whose batch waits for its tier's rows
-    or its fence (`_apply_held`) keeps it running, its namespace's later batches behind
-    it, until a lease passes (`pg_scip_jobs.hold`)."""
+    last allowed run, leaves it to its lease, as does one that failed while its tier's
+    `applying_key` still names the batch (`_named`), and one whose batch waits for its
+    tier's rows or its fence (`_apply_held`) keeps it running, its namespace's later
+    batches behind it, until a lease passes (`pg_scip_jobs.hold`)."""
     from server.code.store.index import pg_scip_jobs
 
     batch_id = str(job.payload["batch_id"])
@@ -312,7 +313,10 @@ async def _apply_job(
                 text = caller_text(e)
                 result.errors.append(f"{batch_id}: {text}")
                 pass_context.note_failure(e, job.namespace)
-                if isinstance(e, _PASSING) and _runs(held.job) < _ATTEMPTS:
+                # one its tier's key still names began its apply, and its rows stand
+                # unmarked (`_named`): it runs again, as a store that did not answer does
+                again = isinstance(e, _PASSING) or await _named(repo, _batch_of(held.job))
+                if again and _runs(held.job) < _ATTEMPTS:
                     logger.warning("code_scip_apply: batch %s runs again later: %s", batch_id, text)
                     await _back_off(held.job)
                     return True
@@ -477,7 +481,8 @@ async def _apply_held(
     dates its rows, all outliving its parts and its record (`entry_lock.named_batch`,
     `named_detail`). Before it replaces another batch's
     key whose move is owed, it marks that batch's files stale (`_named_before`), and it
-    gives its own up once it is recorded applied (`_give_key_up`). One whose apply or
+    gives its own up once it is recorded applied (`_give_key_up`), or under the Postgres
+    authority once its watermark moved, before its job ends (`_apply_job`). One whose apply or
     move fails marks its files stale and gives the key up before it is recorded failed
     (`_keep_stale`), as no claim waits for a failed batch, unless its move landed
     (`_moved`); a batch the key still names when it fails stays pending (`_named`). Each
@@ -560,8 +565,12 @@ async def _named_before(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> N
 async def _give_key_up(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> None:
     """Empty the tier's `applying_key` once the batch is recorded applied, under its rows
     lease: an ID the key holds is then a batch whose move is owed, and one whose record is
-    gone, as every record is 30 days on, reads expired (`named_batch`). A write that fails
-    is logged, and the key keeps the ID, which the tier's next batch replaces."""
+    gone, as every record is 30 days on, reads expired (`named_batch`). Under the Postgres
+    authority it is emptied once the watermark moved, before the job ends, while the
+    job's lease bounds the write: a run stopped between the two applies the batch again,
+    as a late batch, whose move marks the rows a pass wrote since that its commit lacks.
+    A write that fails is logged, and the key keeps the ID, which the tier's next batch
+    replaces."""
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         await repo.set_state(org, ns, applying_key(watermark_key_for(tier)), "")

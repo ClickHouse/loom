@@ -123,6 +123,9 @@ class _ClickHouse:
     async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
         return self.rows.get((ns, key))
 
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return str((self.rows.get((ns, key)) or {}).get("value") or "")
+
     async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
         self.marks.update(rows)
 
@@ -607,6 +610,30 @@ async def test_a_batch_held_for_its_tiers_rows_keeps_its_job_without_counting_th
     assert (await _apply_pass()).batches_applied == 2
     assert [commit for _, _, commit in ch.states] == [SHA, "b" * 40]
     assert (await _job(older))["attempts"] == 2  # one run counted
+
+
+async def test_a_run_that_fails_while_its_tiers_key_names_the_batch_runs_again(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply fails after the batch named itself under its tier's `applying_key`, and
+    the marks that would keep its files stale do not land: the key still names it, so
+    the run backs off as one a store did not answer does, and the job stays running."""
+    batch = _batch()
+    delta = {"commit": SHA, "files": [{"path": "src/a.cpp"}]}
+    await _upload(batch, 0, total=1, payload=json.dumps(delta))
+
+    async def fails(*a: Any, **kw: Any) -> None:
+        raise ValidationError("the delta's rows did not apply")
+
+    async def unmarked(*a: Any, **kw: Any) -> None:
+        raise TimeoutError("insert timed out")
+
+    monkeypatch.setattr(scip_delta, "apply_delta", fails)
+    monkeypatch.setattr(ch, "set_states", unmarked)
+    result = await _apply_pass()
+    assert (result.batches_failed, result.batches_applied, len(result.errors)) == (0, 0, 1)
+    assert (await _job(batch))["state"] == "running"
+    assert ch.applying == [(NS, "scip_commit_applying", batch)] and ch.states == []
 
 
 async def test_the_batch_a_tiers_key_names_is_read_from_its_job(ch: _ClickHouse) -> None:

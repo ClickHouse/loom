@@ -2810,13 +2810,14 @@ servers' clock margin), as it does for a batch the key names that a previous bui
 recorded failed, then clears the watermark and the key, and the pass logs a warning and
 notes `cleared: an uploaded batch's parts or record expired before its move; the next
 pass indexes in full` in its skipped list; the next pass indexes in full. A native pass
-names its own apply under the key too, before its first row (`pass:` and its commit), and
-its move gives the key up: when its move does not follow (the file-rows fence held, a
-failed write, a stopped process), the next claim reads the key so and marks and clears
-the same way, noting `cleared: a pass's apply was not followed by its move; the next pass
-indexes in full`, unless that pass applies the same window from the same watermark, as a
-retry on an unmoved branch does, which takes the name as its own. A file another build wrote since is marked too, and
-every mark stands under a later move until a delta that applies the file ends it. A later batch
+names its own apply under the key too, before its first row (`pass:` and its commit),
+but for an apply of the commit its watermark holds, and its move gives the key up. When
+its move does not follow (the file-rows fence held, a failed write, a stopped process),
+the next claim, or a batch, marks the same files at that commit and gives the key up, and
+the pass goes on: a file its own window applies is built again and its mark ended, and
+one it does not, as a change the branch reverted since, reads stale until a delta of the
+tier applies it. A file another build wrote since is marked too, and every mark stands
+under a later move until a delta that applies the file ends it. A later batch
 of the tier that finds the key naming such a batch, or another batch still pending with
 every part in whose move was held, marks the same files before it names itself; the
 pending one applies again later, and its delta ends the marks of the files it lists. A
@@ -2886,8 +2887,9 @@ the next pass applies them again (`batches_held` in the pass's outcome). A nativ
 that cannot take it skips the entry, its watermark unmoved and its tier's record as it was
 (`file-rows fence held; the watermark moves next pass` in the pass's skipped list): a
 TypeScript or Go pass before it builds, a C++ or Python delta pass after it applied its
-delta, which the next pass applies again, and a C++ or Python pass that finds its tier
-current before it restamps. A full run's move, the C++ tier's or a Python
+delta, which the next pass applies again while the branch stays (once it moved, that
+pass's claim marks the files the applied delta wrote, above), and a C++ or Python pass
+that finds its tier current before it restamps. A full run's move, the C++ tier's or a Python
 pass with no watermark yet, takes the fence again five seconds after each wait of up to 30
 seconds, for as long as a fence an unanswered insert left can live and one wait more
 (about three minutes with the default `ch_timeout_write_s`), and then fails the pass: a

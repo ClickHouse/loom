@@ -1594,8 +1594,8 @@ async def test_a_batch_past_an_expired_one_that_only_ended_a_mark_leaves_its_fil
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("next_head", ["c", "b"], ids=["moved", "same-window"])
-async def test_a_pass_past_an_apply_its_move_did_not_follow_indexes_the_tier_in_full(
+@pytest.mark.parametrize("next_head", ["c", "b", "a"], ids=["moved", "same-window", "back"])
+async def test_a_pass_past_an_apply_its_move_did_not_follow_leaves_its_files_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, next_head: str
 ) -> None:
     """At `a` the Python file calls `oldTarget`, `b` changes the call to `newTarget`, and
@@ -1603,13 +1603,14 @@ async def test_a_pass_past_an_apply_its_move_did_not_follow_indexes_the_tier_in_
     fence held for its move (`FileRowsHeld`): the watermark stays at `a`, where the
     window from `a` to `c` holds no Python change and the file's rows are `b`'s. The
     pass's apply named it under the tier's `applying_key`, so the next pass's claim marks
-    the file stale at `b`, clears the watermark and builds nothing (`PassUnmoved`), and
-    the pass after it indexes the tree in full at `c`, which ends the mark. A next pass
-    whose branch is still at `b` applies the same window again, takes the name and moves
-    the watermark to `b`."""
+    the file stale at `b` and gives the key up, and the pass moves the watermark to `c`
+    with the file stale, where it would read `newTarget` as current. A next pass whose
+    branch is still at `b` applies the same window again, which ends the mark, and one
+    whose branch went back to `a` finds its tier current and marks the file the same
+    way before it restamps."""
     from server.code.app.index import gitrepo
     from server.code.app.index import scip_delta as delta_module
-    from server.code.app.index.entry_lock import PassUnmoved, tier_rows
+    from server.code.app.index.entry_lock import tier_rows
     from server.code.store.index.base import FileRowsHeld
     from server.code.workers import scip_py_delta as py_worker
 
@@ -1653,23 +1654,15 @@ async def test_a_pass_past_an_apply_its_move_did_not_follow_indexes_the_tier_in_
         with pytest.raises(FileRowsHeld):
             await native_pass(c["b"])
     assert await repo.get_state(org, ns, key) == c["a"]
-    if next_head == "b":
-        await native_pass(c["b"])
-        assert builds == [(c["a"], c["b"])] * 2
-        assert await repo.get_state(org, ns, key) == c["b"]
-        assert await repo.get_state(org, ns, f"{key}_applying") == ""
-        assert await repo.scip_stale_paths(org, ns, [PY]) == set()
-        return
-    with pytest.raises(PassUnmoved):
-        await native_pass(c["c"])
-    assert await repo.get_state(org, ns, key) == ""
-    assert await repo.scip_stale_marks(org, ns, "python", value=c["b"]) == {PY}
-    assert await repo.scip_stale_paths(org, ns, [PY]) == {PY}
-    await native_pass(c["c"])
-    assert builds == [(c["a"], c["b"]), (c["a"], c["c"]), ("--full", c["c"])]
-    assert await repo.get_state(org, ns, key) == c["c"]
+    assert await repo.get_state(org, ns, f"{key}_applying") == f"pass:{c['b']}"
+    await native_pass(c[next_head])
+    built = [] if next_head == "a" else [(c["a"], c[next_head])]
+    assert builds == [(c["a"], c["b"]), *built]
+    assert await repo.get_state(org, ns, key) == c[next_head]
     assert await repo.get_state(org, ns, f"{key}_applying") == ""
-    assert await repo.scip_stale_paths(org, ns, [PY]) == set()
+    stale = set() if next_head == "b" else {PY}
+    assert await repo.scip_stale_marks(org, ns, "python", value=c["b"]) == stale
+    assert await repo.scip_stale_paths(org, ns, [PY]) == stale
 
 
 @pytest.mark.asyncio

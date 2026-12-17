@@ -1031,7 +1031,7 @@ class _Applying:
         ("scip_commit_ts_applying", None, 0, True),
         ("scip_commit_ts_applying", "failed", 2, True),
         ("scip_commit_ts_applying", "applied", 2, False),
-        ("scip_commit_ts_applying", "pass", 0, True),
+        ("scip_commit_ts_applying", "pass", 0, False),
         ("scip_commit_py_applying", "pending", 2, False),
         ("", "", 0, False),
     ],
@@ -1050,11 +1050,12 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     row written since the key named it, from the servers' clock margin before, which a
     later batch's move leaves in force, clears the watermark, one version past the row
     the pass built from, and the key, so the next pass indexes in full, and gives the
-    build up. A native pass's apply that its move did not follow reads so too, and the
-    claim also marks each file whose mark of the tier was written since, as an apply that
-    finds a file's rows unchanged ends its mark and writes no row. Once it is applied the
-    claim gives the key up, which the batch did not, and goes on, as it does for another
-    tier's batch or none. The claim holds to the end of the run either way."""
+    build up. The claim also marks each file whose mark of the tier was written since, as
+    an apply that finds a file's rows unchanged ends its mark and writes no row. A native
+    pass's apply that its move did not follow is marked the same way, and the claim gives
+    the key up and goes on. Once it is applied the claim gives the key up, which the
+    batch did not, and goes on, as it does for another tier's batch or none. The claim
+    holds to the end of the run either way."""
     from server.code.app.index import entry_lock as el
     from server.code.domain.index.compiler_tiers import PASS_APPLY
 
@@ -1075,72 +1076,29 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     given_up = [("scip_commit_ts_applying", "", None)]
     cleared = [("marks", ended, None), ("marks", marks, None), ("scip_commit_ts", "", 5)]
     expected = [*cleared, *given_up] if expired else given_up if status == "applied" else []
+    if status == "pass":
+        expected = [("marks", ended, None), ("marks", marks, None), *given_up]
     assert repo.writes == expected
-
-
-class _PassNamed(_Applying):
-    """The tier's `applying_key` names a native pass's apply of `c` that its move did not
-    follow, built from the watermark at `b`, the commit the watermark still holds."""
-
-    def __init__(self) -> None:
-        from server.code.domain.index.compiler_tiers import PASS_APPLY
-
-        super().__init__("scip_commit_ts_applying", PASS_APPLY + "c" * 40, None, 0, total=0)
-
-    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
-        from server.code.app.index.entry_lock import named_detail
-
-        if key == self.key:
-            detail = named_detail("c" * 40, None, base="b" * 40)
-            return {"value": self.batch, "detail": detail, "version": _NAMED_AT}
-        return await super().get_state_entry(org, ns, key)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("applies", ["c" * 40, "d" * 40, ""], ids=["same", "another", "none"])
-async def test_a_pass_that_applies_an_unmoved_passs_window_again_takes_its_name(
-    applies: str,
-) -> None:
-    """A pass whose first apply applies the commit an earlier pass applied without its
-    move, from the same watermark, applies that window again: it takes the name, writes
-    nothing until its move gives it up. One that applies another commit, or claims before
-    its first read of the marks, marks the files the earlier apply may have written and
-    clears the watermark for a full run."""
-    from server.code.app.index import entry_lock as el
-
-    repo = _PassNamed()
-    cfg = repo_config(org="o", namespace="n")
-    async with el.tier_rows("scip_commit_ts", "o", "n"):
-        await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")  # type: ignore[arg-type]
-        if applies != "c" * 40:
-            with pytest.raises(el.PassUnmoved):
-                await el.claim_tier_rows(repo, "o", "n", applies=applies)  # type: ignore[arg-type]
-        else:
-            await el.claim_tier_rows(repo, "o", "n", applies=applies)  # type: ignore[arg-type]
-            await el.name_pass_apply(repo, "o", "n", applies)  # type: ignore[arg-type]
-            assert repo.writes == []  # the name, its version kept, is the pass's own
-            await el.give_pass_apply_up(repo, "o", "n")  # type: ignore[arg-type]
-    given_up = ("scip_commit_ts_applying", "", None)
-    if applies == "c" * 40:
-        assert repo.writes == [given_up]
-    else:
-        assert repo.writes[-2:] == [("scip_commit_ts", "", 5), given_up]
 
 
 @pytest.mark.asyncio
 async def test_a_pass_names_its_apply_once_and_its_move_gives_the_name_up() -> None:
     """A native pass's first apply names it under its tier's `applying_key` after the
-    claim, once; its move gives the name up, once. Outside a pass, or for another
-    entry, neither writes."""
+    claim, once; its move gives the name up, once. Outside a pass, for another entry, or
+    for an apply of the commit the watermark the pass built from holds, whose rows that
+    watermark vouches for, neither writes."""
     from server.code.app.index import entry_lock as el
     from server.code.domain.index.compiler_tiers import PASS_APPLY
 
     repo = _Applying("", "", None, 0, total=0)
     commit = "c" * 40
+    cfg = repo_config(org="o", namespace="n")
     await el.name_pass_apply(repo, "o", "n", commit)  # type: ignore[arg-type]
     async with el.tier_rows("scip_commit_ts", "o", "n"):
+        await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")  # type: ignore[arg-type]
         await el.claim_tier_rows(repo, "o", "n")  # type: ignore[arg-type]
         await el.name_pass_apply(repo, "o", "other", commit)  # type: ignore[arg-type]
+        await el.name_pass_apply(repo, "o", "n", "b" * 40)  # type: ignore[arg-type]
         for _ in range(2):
             await el.name_pass_apply(repo, "o", "n", commit)  # type: ignore[arg-type]
         for _ in range(2):
@@ -1286,17 +1244,16 @@ async def test_a_watermark_the_pass_wrote_itself_is_the_one_it_builds_from() -> 
         ("BuildSuperseded", "BUILD_SUPERSEDED"),
         ("BatchPending", "BATCH_PENDING"),
         ("BatchExpired", "BATCH_EXPIRED"),
-        ("PassUnmoved", "PASS_UNMOVED"),
     ],
-    ids=["moved", "pending", "expired", "pass-unmoved"],
+    ids=["moved", "pending", "expired"],
 )
 async def test_a_tier_pass_whose_build_a_batch_superseded_skips_the_entry(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: str, note: str
 ) -> None:
     """A superseded build is no failure, nor one a batch waits to move past: the entry is
     skipped with its record kept, and the next pass builds from the batch's watermark. A
-    watermark the claim cleared for a batch whose parts expired, or for a pass's apply
-    that its move did not follow, is skipped too, with a warning."""
+    watermark the claim cleared for a batch whose parts expired is skipped too, with a
+    warning."""
     from server.code.app.index import entry_lock as el
     from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
 
@@ -1320,8 +1277,7 @@ async def test_a_tier_pass_whose_build_a_batch_superseded_skips_the_entry(
         )
     assert result.skipped == [f"n: scip_commit_py {getattr(compiler_tier, note)}"]
     skips = [r for r in caplog.records if "skipped" in r.getMessage()]
-    expired = error in ("BatchExpired", "PassUnmoved")
-    assert [r.levelname for r in skips] == ["WARNING" if expired else "INFO"]
+    assert [r.levelname for r in skips] == ["WARNING" if error == "BatchExpired" else "INFO"]
     assert result.errors == []
     record.assert_not_awaited()
     success.assert_not_awaited()

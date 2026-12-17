@@ -513,7 +513,7 @@ async def _clear_for_module_failure(
     cleared = await repo.set_state(
         cfg.org, cfg.namespace, WATERMARK, "", detail="module failure", past=past
     )
-    built_from(WATERMARK, cfg.org, cfg.namespace, cleared)  # the row this pass builds from
+    built_from(WATERMARK, cfg.org, cfg.namespace, cleared, base="")  # the row it builds from
     return kept, cleared
 
 

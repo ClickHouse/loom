@@ -302,7 +302,7 @@ async def apply_delta(
     round, the stale marks, each constructor-call record) runs in `leased()`: a caller
     that holds a job renews it there and bounds the phase's inserts by the renewed
     lease."""
-    await claim_tier_rows(repo, org, ns, applies=delta.commit)
+    await claim_tier_rows(repo, org, ns)
     await name_pass_apply(repo, org, ns, delta.commit)
     stats = ScipApplyStats()
     skipped_paths = set(delta.skipped_files)

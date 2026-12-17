@@ -78,6 +78,7 @@ class _Uploads:
         # the versions the key rows take, ten minutes apart, as the rows of `rows_at` do
         self.clock = 10**18
         self.uploaded: dict[str, datetime] = {}  # a batch's `created_at`, where a test sets one
+        self.marks_at: dict[str, int] = {}  # the version of a path's newest mark row
         self.rows_at: dict[str, int] = {}  # the version of a file's newest compiler row
         self.gone: set[str] = set()  # the batches whose record expired
 
@@ -173,6 +174,12 @@ class _Uploads:
     ) -> list[str]:
         rows = (p for p in self.rows if p.lower().endswith(suffixes) and p > after)
         return sorted(p for p in rows if self.rows_at.get(p, 0) >= version)[:limit]
+
+    async def scip_marks_written_since(
+        self, org: str, ns: str, tier: str, version: int, *, limit: int, after: str = ""
+    ) -> list[str]:
+        marked = (p for p, at in self.marks_at.items() if at >= version and p > after)
+        return sorted(marked)[:limit]
 
     async def file_revisions(
         self, org: str, ns: str, paths: list[str], *, held_to: datetime | None = None
@@ -555,7 +562,7 @@ OLDER = "a" * 40
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("named", ["parts-expired", "record-expired", "unmarked"])
+@pytest.mark.parametrize("named", ["parts-expired", "record-expired", "mark-ended", "unmarked"])
 async def test_a_later_batch_marks_the_rows_of_an_expired_one_the_key_names_before_it_moves(
     monkeypatch: pytest.MonkeyPatch, named: str
 ) -> None:
@@ -567,8 +574,9 @@ async def test_a_later_batch_marks_the_rows_of_an_expired_one_the_key_names_befo
     of the tier with a row written since the key named the first, from the servers' clock
     margin before, before it names itself: its move leaves `a.ts`, whose edges are the
     older commit's, reading stale, and `near.ts`, written within the margin, too; `old.ts`,
-    written before, is not marked. Recorded applied, it gives the key up. When the marks
-    do not land it stays pending, and the key names the first batch still."""
+    written before, is not marked. A file whose mark the first batch ended, its rows
+    unchanged, is marked first. Recorded applied, it gives the key up. When the marks do
+    not land it stays pending, and the key names the first batch still."""
     older = ScipDelta(commit=OLDER, files=[ScipFile(path="a.ts")])
     later = ScipDelta(commit=C, files=[ScipFile(path="other.ts")])
     rows = {"a.ts", "near.ts", "old.ts", "other.ts"}
@@ -584,6 +592,8 @@ async def test_a_later_batch_marks_the_rows_of_an_expired_one_the_key_names_befo
     del repo.payloads["b0"]  # the next poll finds the later batch alone
     if named == "record-expired":
         repo.gone.add("b0")
+    elif named == "mark-ended":
+        repo.marks_at = {"ended.ts": named_at + 5, "before.ts": 1}
     elif named == "unmarked":
         repo.set_states = AsyncMock(side_effect=TimeoutError("insert timed out"))  # type: ignore[method-assign]
     result = await _run(monkeypatch, repo)
@@ -592,7 +602,8 @@ async def test_a_later_batch_marks_the_rows_of_an_expired_one_the_key_names_befo
         assert repo.applying == {"scip_commit_ts_applying": "b0"} and repo.writes == []
         return
     marks = {"scip_stale:typescript:a.ts": OLDER, "scip_stale:typescript:near.ts": OLDER}
-    assert repo.writes == [("marks", marks), ("scip_commit_ts", C)]
+    ended = [("marks", {"scip_stale:typescript:ended.ts": OLDER})] if named == "mark-ended" else []
+    assert repo.writes == [*ended, ("marks", marks), ("scip_commit_ts", C)]
     assert repo.applying == {"scip_commit_ts_applying": ""} and repo.statuses == ["b1 applied"]
 
 

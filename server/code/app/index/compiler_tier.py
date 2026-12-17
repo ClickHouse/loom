@@ -31,7 +31,6 @@ from server.code.app.index.entry_lock import (
     BuildSuperseded,
     EntryLockHeld,
     EntryLockLost,
-    PassUnmoved,
     built_from,
     built_version,
     check_held,
@@ -50,7 +49,13 @@ from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES, watermark_key_for
+from server.code.domain.index.compiler_tiers import (
+    CLOCK_MARGIN,
+    PASS_APPLY,
+    SUFFIXES,
+    applying_key,
+    watermark_key_for,
+)
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.code.store.index import pg_scip_jobs
@@ -88,8 +93,6 @@ BATCH_EXPIRED = (
     "cleared: an uploaded batch's parts or record expired before its move; the next pass"
     " indexes in full"
 )
-# ... or for a native pass's apply that its move did not follow (`PassUnmoved`)
-PASS_UNMOVED = "cleared: a pass's apply was not followed by its move; the next pass indexes in full"
 
 # The exit code every tier harness gives when the window's base commit is
 # not in the checkout (history rewritten, a squashed or force-pushed branch):
@@ -269,9 +272,7 @@ async def _run_entry[R: TierResult](
         level = logging.WARNING if expired else logging.INFO
         logger.log(level, "%s: %s skipped: %s", worker, cfg.namespace, e)
         note = (
-            PASS_UNMOVED
-            if isinstance(e, PassUnmoved)
-            else BATCH_EXPIRED
+            BATCH_EXPIRED
             if expired
             else BATCH_PENDING
             if isinstance(e, BatchPending)
@@ -897,9 +898,12 @@ async def restamp_current(
     build's first apply does), and reads the batches again under the claim: no batch
     applies from there to the write, the claim finds the row read unmoved or gives the
     restamp up (`BuildSuperseded`), and a batch whose apply began before the claim, whose
-    move waits, holds it (`BatchPending`). The caller took and gave up the file-rows fence
-    after it chose `stamp` (`settle_file_rows`), so the rows stamped before it have
-    landed, and the reads see them on any replica (`own_write_reads`). The restamp keeps
+    move waits, holds it (`BatchPending`). A pass's apply that its move did not follow
+    (`entry_lock.name_pass_apply`) is claimed first, which marks the files it wrote, as
+    the branch may have gone back to the watermark's commit since. The caller took and
+    gave up the file-rows fence after it chose `stamp` (`settle_file_rows`), so the rows
+    stamped before it have landed, and the reads see them on any replica
+    (`own_write_reads`). The restamp keeps
     the entry's detail and writes one version past the entry it read (`set_state`'s
     `past`): a batch that publishes after the read writes past that and keeps its commit
     and its batch id. It writes only once every write that took that version has landed
@@ -916,6 +920,12 @@ async def restamp_current(
         entry = await repo.get_state_entry(org, ns, watermark)
         if not entry or entry.get("value") != target:
             return
+        named = await repo.get_state_entry(org, ns, applying_key(watermark)) or {}
+    if str(named.get("value") or "").startswith(PASS_APPLY):
+        # a pass's apply its move did not follow, as where the branch went back to the
+        # watermark's commit since: the claim marks the files it wrote (`claim_tier_rows`)
+        await claim_tier_rows(repo, org, ns)
+    with own_write_reads():
         past = int(entry.get("version") or 0)
         if not _landed_by(past + 1, read_at):
             return

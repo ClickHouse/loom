@@ -8153,14 +8153,16 @@ writes those tables in ClickHouse as before.
      land, or the key could not be given up after them, its move landed before its
      record failed, or it failed before its apply (at the stamp read, or a retry whose
      earlier attempt left its rows). An N native pass names its own apply there too
-     before its first row (`pass:` and its commit, with the commit it built from), and
-     its move gives the key up: a pass whose move does not follow leaves it, which N reads
-     as a batch whose parts expired, unless the next pass applies the same window from
-     the same watermark, which takes the name as its own. A pass whose claim finds the
-     named batch's parts or record expired marks stale each file of the tier with a row
-     written, or a mark of the tier set or ended, since the batch's upload, which the key
-     holds beside the ID, then clears the watermark and the key, so the next pass
-     indexes in full; an N batch that finds the key so, or naming a batch still
+     before its first row (`pass:` and its commit), but for an apply of the commit its
+     watermark holds, and its move gives the key up: a pass whose move does not follow
+     leaves it, and the next N claim, or an N batch, marks the files that apply wrote
+     or ended a mark of, as below, and gives the key up, and the claim's pass goes on.
+     N-1's passes neither name nor mark, so a native move N-1 runs after an N pass's
+     unmoved apply can leave such a file reading current, as before. A pass whose claim
+     finds the named batch's parts or record expired marks stale each file of the tier
+     with a row written, or a mark of the tier set or ended, since the batch's upload,
+     which the key holds beside the ID, then clears the watermark and the key, so the
+     next pass indexes in full; an N batch that finds the key so, or naming a batch still
      pending with every part in, marks them before it names itself, and gives the key
      up once it is recorded applied. Under the Postgres authority the batch is a job
      (rule 408): N reads the named batch from it, gives the key up before the job ends,

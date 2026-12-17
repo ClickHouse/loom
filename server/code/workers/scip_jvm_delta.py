@@ -681,7 +681,7 @@ async def _rebuild_every_root(
         updated_at=at,
         past=past,
     )
-    built_from(WATERMARK, cfg.org, cfg.namespace, cleared)  # the row this pass builds from
+    built_from(WATERMARK, cfg.org, cfg.namespace, cleared, base="")  # the row it builds from
     logger.info(
         "code_scip_jvm_delta: %s note inputs %s: %s cleared for a full run",
         cfg.namespace,
