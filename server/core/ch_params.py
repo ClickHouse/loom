@@ -63,22 +63,21 @@ def chunks[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> Iterator[list
 
 def bound_rows(
     params: dict[str, Any],
-    key: str,
+    param: str,
     columns: Sequence[str],
     types: Sequence[str],
     rows: Sequence[tuple[Any, ...]],
 ) -> str:
     """`rows` as a table a statement reads: a SELECT of `columns`, of the ClickHouse
-    `types`, per chunk that fits one form field (`chunks`), joined by UNION ALL, each
-    chunk bound in `params` as `key` and its number. No rows bind one empty chunk."""
+    `types`, per chunk that fits one form field (`chunks`), joined by UNION ALL, chunk `n`
+    bound in `params` as `{param}{n}`. No rows bind one empty chunk."""
     tuple_type = ", ".join(types)
     picks = ", ".join(f"tupleElement(p, {i}) AS {c}" for i, c in enumerate(columns, 1))
     parts = []
     for n, some in enumerate(list(chunks(rows)) or [[]]):
-        params[f"{key}{n}"] = some
-        parts.append(
-            f"SELECT {picks} FROM (SELECT arrayJoin({{{key}{n}:Array(Tuple({tuple_type}))}}) AS p)"
-        )
+        params[f"{param}{n}"] = some
+        bound = f"{{{param}{n}:Array(Tuple({tuple_type}))}}"
+        parts.append(f"SELECT {picks} FROM (SELECT arrayJoin({bound}) AS p)")
     return " UNION ALL ".join(parts)
 
 

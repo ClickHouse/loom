@@ -123,10 +123,10 @@ async def page(lo: str, hi: tuple[str, str] | None, limit: int) -> list[dict[str
     return await pg.fetch_rows(f"{sql} ORDER BY org LIMIT ${len(args) + 1}", *args, limit)
 
 
-async def source(params: dict[str, Any], key: str, columns: Sequence[str], where: str) -> str:
+async def source(params: dict[str, Any], param: str, columns: Sequence[str], where: str) -> str:
     """What a ClickHouse statement reads for `loom.org_retention FINAL`: that table under
     ClickHouse-only; under Postgres `columns` of the rows matching `where` (a predicate on
-    the table's columns, no arguments), bound in `params` as `key` and a number
+    the table's columns, no arguments), bound in `params` as `{param}{n}`
     (`ch_params.bound_rows`)."""
     if not pg.enabled():
         return "loom.org_retention FINAL"
@@ -136,7 +136,7 @@ async def source(params: dict[str, Any], key: str, columns: Sequence[str], where
         tuple(_ch_time(r[c]) if isinstance(r[c], datetime) else r[c] for c in columns) for r in rows
     ]
     types = [TYPES[c] for c in columns]
-    return "(" + ch_params.bound_rows(params, key, columns, types, values) + ")"
+    return "(" + ch_params.bound_rows(params, param, columns, types, values) + ")"
 
 
 async def copy_rows(conn: Any, found: Sequence[Mapping[str, Any]]) -> int:
