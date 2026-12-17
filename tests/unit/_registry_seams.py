@@ -19,9 +19,9 @@ def flat(sql: str) -> str:
 
 class Seams:
     """`ch` holds each ClickHouse statement and `params` its parameters; `pg` each Postgres
-    statement, and any Postgres connection a read opens another way. A Postgres read
-    answers `rows`, and a ClickHouse `query_all` the rows `answers` holds for the first
-    fragment its statement holds."""
+    statement, and any Postgres connection a read opens another way. A Postgres read answers
+    `rows`. A ClickHouse read answers from `answers`, by the first fragment its statement
+    holds: `query_all` with those rows, `query_one` with the first of them."""
 
     def __init__(self) -> None:
         self.ch: list[str] = []
