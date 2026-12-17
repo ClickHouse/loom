@@ -249,12 +249,5 @@ async def test_a_key_names_its_org_and_namespace_as_text(
     await _counted(_list(**(_LIST_BASE | {"org": "beta"})))
     await _counted(_list(**(_LIST_BASE | {"namespace": "other"})))
     assert len(query._list_counts_cache) == 3
-    assert (
-        len(
-            {
-                facts._traverse_key(_walk(**kw))
-                for kw in ({}, {"org": "beta"}, {"namespace": "other"})
-            }
-        )
-        == 3
-    )
+    others: tuple[dict[str, Any], ...] = ({}, {"org": "beta"}, {"namespace": "other"})
+    assert len({facts._traverse_key(_walk(**kw)) for kw in others}) == 3
