@@ -529,19 +529,39 @@ def _outside_entries(
     return _entries_outside_directory(config, directory, checkout, data, seen)
 
 
-def _local_directory_entry(checkout: Path, config: Path, known: list[str]) -> str | None:
-    """Checkout-relative directory of a kept project no member owns: its local
-    documents are unowned outside documents of the member whose merge keeps it.
-    A directory holding a member scope is not any member's directory as a whole
-    — its entry would also cover the sibling members' files, so it contributes
-    nothing and those files keep the unowned full-set fallback."""
+def _local_directory_entries(checkout: Path, config: Path, known: list[str]) -> list[str]:
+    """Checkout-relative entries of a kept project no member owns whose local
+    documents the merge keeps: the directory itself, or — when it holds member
+    scopes (an ancestor like the packages root a member references with `../`)
+    — one entry per child directory that holds no member scope. The ancestor's
+    own local files stay unowned outside documents of the member whose merge
+    keeps it; a child holding a member scope belongs to that member as a
+    whole, so its files keep that owner rather than reading as unowned. Files
+    directly in the ancestor's own directory keep the unowned full-set
+    fallback: no entry can name them without also naming a member scope."""
     try:
         rel = posix_path(str(config.parent.relative_to(checkout)))
     except ValueError:
-        return None
-    if any(project_owns(project, rel) or project_owns(rel, project) for project in known):
-        return None
-    return rel
+        return []
+    if any(project_owns(project, rel) for project in known):
+        # A member owns this directory as a whole (a root project is inside
+        # every member): its files are that member's, never unowned here.
+        return []
+    held = [project for project in known if project_owns(rel, project)]
+    if not held:
+        return [rel]
+    parent = checkout / rel
+    if not parent.is_dir():
+        return []
+    out: list[str] = []
+    for child in sorted(parent.iterdir()):
+        if not child.is_dir():
+            continue
+        entry = posix_path(child.relative_to(checkout).as_posix())
+        if any(project_owns(entry, project) for project in held):
+            continue
+        out.append(entry)
+    return out
 
 
 def _member_outside_entries(
@@ -596,9 +616,10 @@ def _member_outside_entries(
         )
         if entries is None:
             return False
-        local = _local_directory_entry(base, config, known)
-        if local is not None and local not in entries:
-            entries.append(local)
+        local = _local_directory_entries(base, config, known)
+        for entry in local:
+            if entry not in entries:
+                entries.append(entry)
         for entry in entries:
             if entry not in out:
                 out.append(entry)

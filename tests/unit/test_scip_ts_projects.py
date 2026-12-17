@@ -1731,14 +1731,14 @@ def test_delta_dropped_reference_rebuilds_competing_emitters(tmp_path: Path) -> 
     ) == ["alpha", "zeta"]
 
 
-def test_delta_ancestor_reference_keeps_the_full_set_for_an_unowned_file(
+def test_delta_ancestor_reference_covers_files_outside_the_member_scopes(
     tmp_path: Path,
 ) -> None:
     """app references its parent packages, whose own config includes shared, so
     the merge keeps packages' project for app. packages is an ancestor of both
-    members, not a directory either of them owns as a whole: its local files
-    must not cover the sibling member's files, so the unowned shared/util.ts
-    keeps the full set — a narrower set would write fewer `calls` edges."""
+    members: its child directories that hold no member scope stay unowned
+    outside documents of app's merged index, so a change there selects app,
+    while the sibling's own files keep the sibling as their owner."""
     projects = ["packages/app", "packages/other"]
     _write(
         tmp_path,
@@ -1752,7 +1752,35 @@ def test_delta_ancestor_reference_keeps_the_full_set_for_an_unowned_file(
         projects,
         ["packages/shared/util.ts", "packages/app/src/a.ts"],
         checkout=tmp_path,
+    ) == ["packages/app"]
+    assert select_projects_for_delta(projects, ["packages/other/src/b.ts"], checkout=tmp_path) == [
+        "packages/other"
+    ]
+    assert select_projects_for_delta(
+        projects,
+        ["packages/shared/util.ts", "packages/other/src/b.ts"],
+        checkout=tmp_path,
     ) == ["packages/app", "packages/other"]
+
+
+def test_delta_ancestor_reference_selects_the_keeping_member_for_a_lone_file(
+    tmp_path: Path,
+) -> None:
+    """The same parent project kept for app: a window holding only the file
+    under packages/shared is not unowned — app's merged index contains it — so
+    the delta reindexes app rather than selecting no member at all."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src"], "references": [{"path": ".."}]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/tsconfig.json", json.dumps({"include": ["shared"]}))
+    _write(tmp_path, "packages/shared/util.ts", "export {}\n")
+    assert select_projects_for_delta(projects, ["packages/shared/util.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
 
 
 def test_delta_glob_star_at_component_start_never_consumes_a_leading_dot(
