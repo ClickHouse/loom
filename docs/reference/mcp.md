@@ -805,7 +805,12 @@ arguments."` followed by each field error, every unknown key with the field
   [unknown fields](./http-api.md#unknown-and-removed-fields)). A name that cannot be
   listed is given as `(name not shown)`, or its field is left out: an unknown tool's
   refusal then has no `tool` field and an unsupported protocol version's error no
-  `requested` field. Two messages hold fixed words where the method stands:
+  `requested` field. A message that quotes the name writes it between single quotes, with
+  each quote mark, backslash, control character, separator and character that renders as
+  nothing written as an escape, and gives a name whose quoted form is more than 2,046
+  bytes as `(name not shown)`
+  ([the error envelope](./errors.md#the-error-envelope-over-http)). Two messages hold
+  fixed words where the method stands:
   `The request 'params' must be an object` and
   `missing bearer token (the request requires auth …)`.
 

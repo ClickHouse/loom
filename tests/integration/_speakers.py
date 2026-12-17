@@ -2,8 +2,8 @@
 Meet export and a Slack thread written as their sources' sync passes write them, and a
 decision the extractor holds from a transcript with one located quote.
 
-Every call runs inside `_in_process.run`, with this process's ClickHouse client
-connected."""
+Every call runs with this process's ClickHouse client connected: inside
+`_in_process.stores()` in an async test, or `_in_process.run` from a sync one."""
 
 from __future__ import annotations
 

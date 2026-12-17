@@ -1723,8 +1723,8 @@ The Library (`/library`) holds knowledge documents. There a person can:
   retired or deleted for good and how many would stay because a person stood behind
   them (`knowledge.inspect` `decisions_of`; `knowledge.source.inspect` `decisions`), and
   a restore's notice counts the decisions it brought back;
-- list a namespace's or a collection's deleted documents with **Recently deleted**
-  beside the sort (`knowledge.list` `deleted_only`; on All documents it stays in view,
+- list a namespace's or a collection's deleted documents with **Recently deleted**, an
+  icon beside **Dates** (`knowledge.list` `deleted_only`; on All documents it stays in view,
   unavailable with its reason): newest first, each with why it was deleted, by whom for
   a writer, and what a restore brings back of its decisions, with a search over the
   rows read and **Load more**. **Restore** brings one back; **Restore…** first says the
