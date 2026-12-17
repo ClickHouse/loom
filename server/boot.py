@@ -1372,6 +1372,9 @@ def register_readiness_checks(ch: Any) -> None:
     # Only where an assistant is configured: a missing check means none is.
     if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)
+        readiness.register(
+            "assistant_provider", assistant_service.provider_readiness_check, required=False
+        )
     if settings.ready_requires_mirrors:
         readiness.register("mirrors", mirrors.readiness_check, ttl_s=5.0)
 

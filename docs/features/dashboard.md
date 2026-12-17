@@ -996,7 +996,7 @@ leaves out **Add document** and the top bar's **New**, file drop and upload,
 **Sources**, **New collection**, row selection and every row write (**Replace
 content**, **Edit details**, **Move to…**, **Stewardship…**, **Place legal hold…**,
 **Delete**), **Restore** and **Let back in…** in **Recently
-deleted**, and in the preview **Edit content**, **Re-upload**, the replaced documents,
+deleted**, and in the preview **Edit content**, the replaced documents,
 **Leave out of checks**, **Schema check** and **Report a problem…**. All documents keeps
 to memory namespaces and collections.
 **Publish**, **Reject** and the review's note, and **Still accurate** on a callout and
@@ -1710,8 +1710,13 @@ The Library (`/library`) holds knowledge documents. There a person can:
 - add a folder, which becomes a collection with its folders nested inside it; on My
   files or a namespace, the person picks a top-level collection or files kept with their
   folder paths ([a folder](knowledge.md#a-folder-from-the-dashboard));
-- add pasted text;
-- preview and download a document and edit its metadata;
+- add pasted text, at the source URI typed or, left empty, at one made from the title;
+  pasted Markdown's frontmatter `title` and `tags` fill those fields until they are typed
+  in. The empty Library names the kinds of file the deployment reads
+  (`knowledge.formats`); where it reads none, it says that a document is added by pasting
+  its text, offers no drop target, and **Add document** opens on **Paste text**;
+- preview and download a document and edit its metadata; a document with no original
+  file, such as pasted text, opens on its text;
 - move documents with **Move to…** on a row or a selection (`knowledge.move`), to a
   collection the person adds to, My files or the namespace at the top ([moving
   documents](knowledge.md#moving-documents)); beside the tree, a row dragged onto a
@@ -1784,9 +1789,11 @@ when the scope changes), each row saying where it lives; All documents always se
 everywhere.
 
 A collection's path from the top runs on one line above the list (beside the tree, it
-ends with the collection's title): the place above, the ones above the parent folded
-into a dots button, and the parent, each a link (a parent the person cannot read shows
-as a dots button, which gives its address when tapped). From 640 px wide the collections
+ends with the collection's title): the collections above the parent folded into a dots
+button, and the parent, each a link (a parent the person cannot read shows as a dots
+button, which gives its address when tapped). A top-level collection's path is its title
+alone: a collection is a place of its own, granted apart, and sits in no namespace, the
+one picked at the top included. From 640 px wide the collections
 inside the one shown sit as a row of folder chips above its documents (on a phone the
 select lists them), and, where the tree is not shown, on **My files** and on a
 namespace, below the documents **Collections** lists the person's own top-level ones
@@ -1815,7 +1822,8 @@ and pinned memories at session start (`namespace.list_mine`); one not taken up o
 and **All documents** say nothing of it.
 
 **Share**, beside **Add document** (its icon alone on a phone), opens the collection's
-members in place for its admins (`grants.*`), with who else can see it through each
+members in place for its admins (`grants.*`), titled with the collection's title and
+adding a member as a viewer unless another role is picked, with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
 who**, the same dialog with its controls unavailable. Besides **Take it up**, the
 collection's menu holds **Budget…** and **Regression suites**, both unavailable below
@@ -1839,7 +1847,7 @@ header, with their last sync; the [sources table](knowledge.md#document-sources)
 who changes them.
 
 A document's row says whether its sections are possibly stale, with the **Possibly
-stale** and **Mine to act on** filters, and a marked document opens on its text with a
+stale** and **Assigned to me** filters, and a marked document opens on its text with a
 callout above each marked section. A row a live document replaces names it (**Replaced
 by …**), property filters and **Hide replaced** narrow the list (`property_equals`,
 `exclude_replaced`), and the document view adds the **Built from**, **Built into** and
@@ -1870,7 +1878,7 @@ Each Library write of one document stores only over the document the person open
 - **Add**, of a file or of pasted text, creates only: nothing is stored where a document
   is live. A file's address is checked before its bytes are sent, and its ingest carries
   the same guard, which a write that lands first fails.
-- **Replace content** (**Edit content** and **Re-upload** in the preview), **Edit
+- **Replace content** (**Edit content** in the preview), **Edit
   details** and **Delete** store only over the revision the preview loaded, else the one
   read as the dialog opens or as the delete is confirmed. The dialog's title,
   description, tags and source link come from the document's row in the list, which can
@@ -2118,9 +2126,10 @@ page line it was asked with, after it ended or was stopped. An answer that faile
 one sentence: "The answer stopped before it finished. Your question is kept." for a stream
 cut short, and the server's reason when the answer itself failed inside the stream ("The
 assistant could not finish this answer: the model provider answered HTTP 400. Your
-question is kept."), with **Retry** inside the alert where sending it again may pass (the server marks
-the error retryable, or the connection was lost); its partial text keeps its numbers,
-unlinked. **Edit question**, an icon button on the last question, puts it in the field while
+question is kept."), with **Retry** inside the alert where sending it again may pass: the
+server marks the error retryable (a provider that failed or could not be reached, not one
+that refused the request itself, such as an HTTP 400), or the connection was lost. Its
+partial text keeps its numbers, unlinked. **Edit question**, an icon button on the last question, puts it in the field while
 the field is empty; Ask then replaces its answer (with sources when it was asked with them),
 and **Cancel edit** empties the field; while an edit is open, Ask again and Ask again with
 sources are not offered. Enter in the field asks and Shift+Enter adds a line. A label that
@@ -2353,7 +2362,10 @@ card, nothing asked.
 
 **Each question says which page it is asked from**, and shows it: a chip above the field,
 "Includes: Memories", sends one leading line with the question (`Context: Memories page`),
-which the transcript shows as the chip, not as text. Its remove button, **Don't include this
+which the transcript shows as the chip, not as text. The answer reads the line, but the
+assistant's first reads search for the question and the item it names, never the page's
+name, so a question asked on the Review queue page reads the worklist only when it asks
+about what waits. A follow-up question searches with the question asked before it, so "And what if renewal fails?" searches with the subject asked about before. Its remove button, **Don't include this
 page**, sends nothing about the page for that question; the next question, or another page,
 carries the chip again. The chip's tooltip says the question names the page and that ×
 leaves it out. **Ask about this** adds the item to the chip for one question ("Includes:
@@ -2428,13 +2440,18 @@ configuration fails or its token state is out of date; a read that takes over 10
 failed, and the chat route's refusal then decides), and the chat route's refusals by their
 `detail.reason`: an org-wide or narrowed token (also read from the token's own claims), a token
 that expires before an answer could finish, and model calls switched off for the org (see [the
-assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). **Try again**
+assistant identity checks](../architecture/assistant.md#each-callers-own-identity)). A model
+provider that failed the server's last assistant call (the `assistant_provider` check's
+`provider_failing`) blocks no question: only an answer that succeeds clears it, and an answer that fails says why. **Try again**
 reads readiness again and asks a refused question again once nothing refuses it, with what
 the chip shows then; when the chip's line would make it longer than the route accepts it
 sends nothing, leaving the question in the field, which says why, or, with other text there,
 saying why in the panel. **Health** shows the same check as its Assistant row, once
 readiness can be read: to platform admins always, and to anyone else who opens Health while
-the assistant sets up or fails.
+the assistant sets up or fails. For `provider_failing` the row says the assistant's last model
+call on this server failed (the provider refused or failed it, or the answer passed its
+output bound), that questions can still be asked and that the next answer that succeeds
+clears it.
 
 **The header search answers a question in place.** Its results end with an **Ask AI about
 "<the text>"** option, with a visible **Ask**, under an **Ask AI** label; for text that

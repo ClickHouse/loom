@@ -42,6 +42,26 @@ from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role, grant_rank
 
 
+def _refuse_outside_role_map(op: str, org: str, namespace: str) -> None:
+    """Refuse a token with a role map (`ns_roles`) that names no role on (org, namespace):
+    it is its own ceiling, and acts on its subject's membership only where its map names
+    the namespace. The map is the bound, not the gate's capped check: these ops change the
+    subject's grant rows there (`mark_seen` its `loom.namespace_visits` row), and a pending
+    request caps the claim at no access while the token must still withdraw it. Raised
+    before anything is read, so the answer is the same for a namespace that exists and one
+    that does not."""
+    from server.auth.context import current_auth
+    from server.core.errors import AuthInsufficientError
+    from server.core.listed_names import quoted_scope
+
+    auth = current_auth()
+    if auth is not None and auth.has_ns_roles() and auth.effective_role(org, namespace) is None:
+        raise AuthInsufficientError(
+            f"scoped token: {op} acts only on a namespace the token's namespace roles name, "
+            f"and they name none on {quoted_scope(org, namespace)}"
+        )
+
+
 async def handle_namespace_join(
     input: NamespaceJoinInput,
 ) -> NamespaceJoinOutput:
@@ -72,6 +92,7 @@ async def handle_namespace_join(
     """
     from server.core.errors import ValidationError
 
+    _refuse_outside_role_map("namespace.join", input.org, input.namespace)
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
     caller = _registry.resolve_subject(input.subject)
@@ -422,6 +443,7 @@ async def handle_namespace_leave(
     claim, so when a concurrent change stops a later row, the namespace keeps an admin and
     a row dropped before it stays dropped.
     """
+    _refuse_outside_role_map("namespace.leave", input.org, input.namespace)
     caller = _registry.resolve_subject(input.subject)
     with own_write_reads():
         held = [
@@ -553,6 +575,7 @@ async def handle_namespace_cancel_request(
     claim, since the admins' bell lists a request on any of them. A row under another
     spelling, or one of several, is audited as its write lands (`_drop`). Answers with the
     first request cleared."""
+    _refuse_outside_role_map("namespace.cancel_request", input.org, input.namespace)
     caller = _registry.resolve_subject(input.subject)
     out = NamespaceCancelRequestOutput(cancelled=False, namespace=input.namespace)
     asking = [
@@ -1122,6 +1145,7 @@ async def handle_namespace_mark_seen(
 ) -> NamespaceMarkSeenOutput:
     """Record that the caller has visited `namespace`. Clears the
     `is_new` indicator on subsequent list_mine calls."""
+    _refuse_outside_role_map("namespace.mark_seen", input.org, input.namespace)
     ch = get_client()
     caller = _registry.resolve_subject(input.subject)
     now = datetime.now(UTC).replace(tzinfo=None)
