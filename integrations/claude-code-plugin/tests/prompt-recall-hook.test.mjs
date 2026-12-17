@@ -96,6 +96,16 @@ test("first-prompt recall emits an accepted answer once", async (t) => {
   assert.equal(requests.length, 1);
 });
 
+test("a recalled memory is printed with what is not drawn escaped", async (t) => {
+  const rendered = "- use the unit suite \u202e\u{e0049} kept";
+  const { run } = await fixture(t, { ...PACK, blocks: [{ ...PACK.blocks[0], rendered }] });
+  const { code, out, err } = await run("why did this test fail?");
+  assert.equal(code, 0, err);
+  const text = JSON.parse(out).hookSpecificOutput.additionalContext;
+  assert.ok(text.includes("- use the unit suite \\u202e\\u{e0049} kept\n"), text);
+  assert.doesNotMatch(text, /[\u202e\u{e0049}]/u);
+});
+
 test("a record of code before a commit in the checkout's history is not recalled", async (t) => {
   const response = {
     section_meta: { memories: { abstain: false, retrieval_confidence: 0.8, session_changes: {} } },

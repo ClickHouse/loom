@@ -2,7 +2,8 @@
 // it in its own process, and before each tool call its `execute.before` hook
 // hands the call to lib/adapters/opencode.mjs and lib/code-policy.mjs, as the
 // entry (hooks/loom-code-shunt.mjs) does for every other client. A refusal is
-// the error it throws, which OpenCode gives the model as the call's result;
+// the error it throws, which OpenCode gives the model as the call's result,
+// its text written with what is not drawn as its escape (lib/host-text.mjs);
 // anything else, a failure or a hang included, lets the call run.
 //
 // As in the entry, a call of a session off the record is neither judged nor
@@ -79,7 +80,12 @@ export default {
       const judged = previous.then(() => (Date.now() < judgeCtx.deadline ? policy.judge(call, judgeCtx) : null));
       previous = judged.catch(() => {});
       const out = reply((await byDeadline(judged, deadline)) ?? policy.ALLOW);
-      if (out.throw) throw new Error(out.throw);
+      if (!out.throw) return;
+      // Loaded where a refusal is thrown, inside the call's deadline: a module
+      // that fails or is late lets the call run, as a policy that does.
+      const shown = import("../lib/host-text.mjs").then(({ hostText }) => hostText(out.throw));
+      const text = await byDeadline(shown, deadline);
+      if (text) throw new Error(text);
     });
     return dispose;
   },

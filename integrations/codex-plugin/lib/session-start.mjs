@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { WEEK_MS, durableStateDir, markWeekly, noticeLineOf, tokensOf, weeklyShownAt } from "./attention.mjs";
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { hookClient } from "./hook-client.mjs";
+import { hostText } from "./host-text.mjs";
 import { envNumber, envSwitch, planeEnabled, pluginDefaults, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
@@ -179,11 +180,15 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * gives way to BUNDLE_PAST_TEXT_LINE, so the rest of the primer is shown
  * whole; a sentence no longer than that line, which stands in for a bundle,
  * stays.
+ *
+ * The answer is the text as the host gets it, what is not drawn written as
+ * its escape (lib/host-text.mjs), and PRIMER_TEXT_MAX counts that text: the
+ * host counts what it is handed.
  */
 export function renderPrimer(parts) {
-  const text = primerText(parts);
+  const text = hostText(primerText(parts));
   return text.length > PRIMER_TEXT_MAX && parts.bundle?.length > BUNDLE_PAST_TEXT_LINE.length
-    ? primerText({ ...parts, bundle: BUNDLE_PAST_TEXT_LINE })
+    ? hostText(primerText({ ...parts, bundle: BUNDLE_PAST_TEXT_LINE }))
     : text;
 }
 
@@ -235,11 +240,14 @@ function dropLastLine(lines) {
 
 /** What the SessionStart hook prints: the primer as plain text, or, with a
  *  notice for the person, Claude Code's JSON with the notice as its
- *  systemMessage and the primer as the context it adds. */
+ *  systemMessage and the primer as the context it adds. Either form holds
+ *  both texts with what is not drawn written as its escape
+ *  (lib/host-text.mjs). */
 export function sessionStartOutput(primer, notice = "") {
-  if (!notice) return primer;
-  const output = { systemMessage: notice };
-  if (primer) output.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: primer };
+  const context = hostText(primer);
+  if (!notice) return context;
+  const output = { systemMessage: hostText(notice) };
+  if (context) output.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: context };
   return `${JSON.stringify(output)}\n`;
 }
 

@@ -129,6 +129,32 @@ test("the plugin registers execute.before; a deny throws the refusal, anything e
   }
 });
 
+test("a refusal is thrown with what is not drawn escaped; when that text cannot be written the call runs", async () => {
+  const deny = (call) => ({ action: "deny", text: `no ${call.read.path}\u200b at f\u202e0\tkept`, events: [] });
+  spyOn(deny);
+  const plugin = await load();
+  try {
+    assert.deepEqual(await plugin.run(ev("read")), { threw: "no src/a.cpp\\u200b at f\\u202e0\tkept" });
+  } finally {
+    plugin.cleanup();
+  }
+  // The module that writes the text fails to load: no refusal is thrown, raw or otherwise.
+  spyOn(deny);
+  const copy = pluginCopy({
+    "lib/code-policy.mjs": SPY_POLICY,
+    "lib/host-text.mjs": "throw new Error('host text failed to load');\n",
+  });
+  try {
+    const hooks = [];
+    const ctx = { location: { directory: CWD }, tool: { hook: async (name, fn) => void hooks.push([name, fn]) } };
+    const { default: broken } = await import(pathToFileURL(copy.opencode).href);
+    await broken.setup(ctx);
+    assert.equal(await hooks[0][1](ev("read")), undefined);
+  } finally {
+    copy.cleanup();
+  }
+});
+
 test("a shell command is judged with its segments; one that reads and searches nothing is not", async () => {
   const spy = spyOn(() => ALLOW);
   const plugin = await load();

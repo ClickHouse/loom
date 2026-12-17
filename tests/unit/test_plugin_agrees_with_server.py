@@ -16,6 +16,9 @@ request: which token a header carries, and how a repository address is read. Eac
 has one table under tests/fixtures/ that the plugin's own tests read; here the
 `loom` commands and the Python SDK are held to the token table (the address table
 is held in tests/unit/test_checkout.py).
+
+A third table holds the text a hook hands its host: the characters a hook writes as
+escapes are the ones the MCP transport writes as escapes in a tool result.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from typing import get_args
 from loom.credentials import _header_text
 
 from server.cli._client import _NOT_HEADER_TEXT, token_refusal
+from server.core.invisible_chars import json_literal
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
     KnowledgeSearchInput,
@@ -90,11 +94,15 @@ _SEARCH_VERDICT = ("request_id", "op", "abstain_code", "term_leg", "retrieval_ri
 _WORD = re.compile(r"[a-z_]+")
 _OP_NAME = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
 _FIELD_VALUE = re.compile(r'([a-z_]+): "([^"]*)"')
-# The rows a client carries or refuses as a header value, and the rows a repository
-# address is read by: the plugin's tests read both files.
+# The rows a client carries or refuses as a header value, the rows a repository
+# address is read by and the rows a hook's text is written by: the plugin's tests
+# read the three files.
 FIXTURES = ROOT / "tests" / "fixtures"
 TOKEN_ROWS = FIXTURES / "header_token_rows.json"
 REFERENCE_ROWS = FIXTURES / "repo_reference_rows.json"
+HOOK_TEXT_ROWS = FIXTURES / "hook_text_rows.json"
+# The controls a hook's text keeps: the tab and the two line ends.
+_KEPT_CONTROLS = "\t\n\r"
 # Where the paragraph on why a memory no longer appears at session start opens and
 # closes: the same text on the extraction page and in the plugin README.
 WHY_UNDECIDED_START = "A memory a coding session stored"
@@ -571,13 +579,14 @@ def test_the_plugin_refuses_a_token_in_the_commands_sentence() -> None:
 
 
 def test_the_plugin_tests_read_the_shared_tables() -> None:
-    """Fails when the plugin's test of its token rule or of its repository address rule
-    stops reading the table the server's and the SDK's rules are held to, so the plugin
-    could keep a table of its own."""
+    """Fails when the plugin's test of its token rule, of its repository address rule or
+    of the text a hook hands its host stops reading the table the server's and the SDK's
+    rules are held to, so the plugin could keep a table of its own."""
     tests = PLUGIN / "tests"
     for table, readers in (
         (TOKEN_ROWS, ("plugin-options.test.mjs",)),
         (REFERENCE_ROWS, ("code-shunt.test.mjs", "repo-identity.test.mjs")),
+        (HOOK_TEXT_ROWS, ("host-text.test.mjs",)),
     ):
         assert table.is_file()
         for reader in readers:
@@ -588,8 +597,51 @@ def test_the_plugin_tests_read_the_shared_tables() -> None:
 def test_the_shared_tables_write_every_odd_character_as_an_escape() -> None:
     """Fails when a line of a shared table holds a raw character outside printable
     ASCII: one that is drawn as a space or as nothing reads as another row."""
-    for table in (TOKEN_ROWS, REFERENCE_ROWS):
+    for table in (TOKEN_ROWS, REFERENCE_ROWS, HOOK_TEXT_ROWS):
         # Split at line feeds alone: `splitlines` would also cut at a raw U+0085 or U+2028.
         lines = table.read_text(encoding="utf-8").split("\n")
         raw = [n for n, line in enumerate(lines, 1) if not re.fullmatch(r"[\x20-\x7e]*", line)]
         assert raw == [], f"{table.name}: lines {raw}"
+
+
+def _escaped_in_a_tool_result(char: str) -> bool:
+    """Whether the text of a tool result holds `char` as an escape: a C0 control, which
+    JSON itself escapes, or a character `json_literal` escapes where JSON writes it raw."""
+    return ord(char) < 0x20 or json_literal(char) != json.dumps(char, ensure_ascii=False)
+
+
+def _hook_escape(char: str) -> str:
+    """`char` as the plugins' hooks write an escape: `\\uXXXX`, or `\\u{...}` past U+FFFF."""
+    return f"\\u{{{ord(char):x}}}" if ord(char) > 0xFFFF else f"\\u{ord(char):04x}"
+
+
+def test_a_hook_text_row_escapes_what_the_mcp_transport_escapes() -> None:
+    """Fails when a row of the hook text table writes a character as an escape that the
+    MCP transport writes raw in a tool result, or writes raw one the transport escapes,
+    the tab and the two line ends apart: a memory would then read one way through a tool
+    and another through a hook."""
+    rows = json.loads(HOOK_TEXT_ROWS.read_text(encoding="utf-8"))["rows"]
+
+    def escapes(char: str) -> bool:
+        return char not in _KEPT_CONTROLS and _escaped_in_a_tool_result(char)
+
+    for text, shown in rows:
+        expected = "".join(_hook_escape(c) if escapes(c) else c for c in text)
+        assert shown == expected, ascii(text)
+    escaped = {c for text, _ in rows for c in text if escapes(c)}
+    # One row at least for each kind the transport escapes, and rows that stay as written.
+    for kind in (
+        "\u202e",
+        "\u200b",
+        "\U000e0049",
+        "\ufe0f",
+        "\ufeff",
+        "\x85",
+        "\x7f",
+        "\x1b",
+        "\u2028",
+    ):
+        assert kind in escaped, ascii(kind)
+    kept = {c for text, shown in rows if text == shown for c in text}
+    assert set(_KEPT_CONTROLS) <= kept
+    assert any(ord(c) > 0x7E for c in kept)

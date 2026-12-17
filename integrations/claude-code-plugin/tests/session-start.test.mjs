@@ -24,6 +24,7 @@ import {
   indexStatusBody,
   instructionsRouteCode,
   localFirstBlock,
+  matchNoteLine,
   notIndexedLine,
   opensConversation,
   ownsMcpEntry,
@@ -76,6 +77,7 @@ import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
 import { autoBriefKey } from "../lib/session-brief.mjs";
+import { renderCollectionsLine } from "../lib/collections-line.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mjs";
 
@@ -612,6 +614,46 @@ test("the hook prints plain text without a notice, and Claude Code's JSON with o
     hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "primer\n" },
   });
   assert.deepEqual(JSON.parse(sessionStartOutput("", "Notice.")), { systemMessage: "Notice." });
+});
+
+test("the session start prints a server's text and an index's name with what is not drawn escaped", () => {
+  const odd = "\u202e\u{e0049}";
+  const shown = "\\u202e\\u{e0049}";
+  const note = matchNoteLine(
+    {
+      indexed: true,
+      matchedVia: "fork_of",
+      repo: `acme/api${odd}`,
+      namespace: `code-${odd}api`,
+      checkoutSlug: "me/api",
+    },
+    [{ name: "origin", slug: "me/api" }],
+  );
+  // The joiner inside an emoji is one the collections line keeps on purpose.
+  const collections = renderCollectionsLine({
+    collections: [{ namespace: "col-guides", role: "viewer", description: "\u{1f469}\u200d\u{1f4bb} guides" }],
+  });
+  assert.ok(collections.includes("\u{1f469}\u200d\u{1f4bb} guides"));
+  const primer = renderPrimer({
+    project: "api",
+    rendered: `- a fact ${odd} kept\tas written`,
+    codeBlock: note,
+    lines: [collections],
+  });
+  const json = JSON.parse(sessionStartOutput(primer, `Notice ${odd}.`));
+  for (const out of [sessionStartOutput(primer), json.hookSpecificOutput.additionalContext]) {
+    assert.ok(out.includes(`# Loom code index: origin is a fork of acme/api${shown} → code-${shown}api\n`), out);
+    assert.ok(out.includes(`\n- a fact ${shown} kept\tas written\n`), out);
+    assert.ok(out.includes("\u{1f469}\\u200d\u{1f4bb} guides"), out);
+    assert.doesNotMatch(out, /[\u202e\u200d\u{e0049}]/u);
+  }
+  assert.equal(json.systemMessage, `Notice ${shown}.`);
+  // A text the writer is handed raw, in each form.
+  assert.equal(sessionStartOutput(`a line ${odd}\n`), `a line ${shown}\n`);
+  assert.deepEqual(JSON.parse(sessionStartOutput(`a line ${odd}\n`, "Notice.")), {
+    systemMessage: "Notice.",
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `a line ${shown}\n` },
+  });
 });
 
 test("a primer without a repository invents no tag", () => {
@@ -2798,6 +2840,24 @@ test("a sentence in place of a bundle stays in a primer already past what Claude
     assert.ok(out.startsWith(`${bundle}\n\n# Loom memory primer — project: app\n\n`), out.slice(0, 200));
     assert.equal(out.includes(BUNDLE_PAST_TEXT_LINE), false);
   }
+});
+
+test("a primer is held to the host's limit by the text it prints", () => {
+  const parts = { project: "app", rendered: "Deploys go out on Tuesdays." };
+  const head = "# Loom code bundle: 1 file\n";
+  const rest = renderPrimer({ ...parts, bundle: head }).length - head.length;
+  /** A bundle with `marks` byte order marks that makes a primer of `total` characters as it is built. */
+  const sized = (marks, total) => head + "\ufeff".repeat(marks) + "x".repeat(total - rest - head.length - marks);
+  // Three characters under the limit as built; five escapes of six characters over it as printed.
+  const over = sized(5, PRIMER_TEXT_MAX - 3);
+  assert.equal(rest + over.length, PRIMER_TEXT_MAX - 3);
+  const out = renderPrimer({ ...parts, bundle: over });
+  assert.ok(out.startsWith(`${BUNDLE_PAST_TEXT_LINE}\n\n# Loom memory primer — project: app\n\n`), out.slice(0, 200));
+  assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
+  // A bundle whose printed text is the limit itself stays, its mark as an escape.
+  const kept = renderPrimer({ ...parts, bundle: sized(1, PRIMER_TEXT_MAX - 5) });
+  assert.equal(kept.length, PRIMER_TEXT_MAX);
+  assert.ok(kept.startsWith(`${head}\\ufeffxxx`), kept.slice(0, 60));
 });
 
 /** A checkout of x/y with src/a.py and src/b.py committed, and its HEAD. */

@@ -140,6 +140,54 @@ test("healthPayload: the line rides a block-once reason, nothing else", () => {
   });
 });
 
+test("a Stop prints the audit's line with what is not drawn in a finding's code escaped", async () => {
+  const { spawn } = await import("node:child_process");
+  const fs = await import("node:fs");
+  const http = await import("node:http");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { hostEnv } = await import("./host-env.mjs");
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-nshealth-shown-")));
+  const report = { namespace: "personal-dev", findings: [finding("exact\u202e\u{e0049}_key", "critical", 12)] };
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(req.url === "/v1/namespace.audit" ? report : {}));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const env = hostEnv({
+    PATH: process.env.PATH,
+    HOME: tmp,
+    TMPDIR: tmp,
+    LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    LOOM_API_KEY: "test-token",
+    LOOM_ORG: "acme",
+    LOOM_NAMESPACE: "personal-dev",
+  });
+  const hook = fileURLToPath(new URL("../hooks/loom-namespace-health.mjs", import.meta.url));
+  try {
+    const out = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [hook, "Stop"], { cwd: tmp, env });
+      let text = "";
+      child.stdout.on("data", (c) => (text += c));
+      child.on("close", () => resolve(text));
+      child.stdin.end(JSON.stringify({ session_id: "s1", cwd: tmp }));
+    });
+    assert.deepEqual(JSON.parse(out), {
+      decision: "block",
+      reason:
+        "loom: namespace personal-dev has 1 critical usage finding (exact\\u202e\\u{e0049}_key) — run /loom-optimize",
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // --- the capture-review line at a Stop ---------------------------------------------------
 
 test("a Stop with the namespace audit off sends the session's one capture-review line, at a boundary, once", async () => {

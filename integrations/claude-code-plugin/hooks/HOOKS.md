@@ -32,6 +32,24 @@ is JSON on stdin.
 - **It asks the configured server only.** No request follows a redirect: a
   3xx answer is a failed request, so nothing a hook sends goes on to another
   host.
+- **Its text shows every character.** In every text a hook hands its host
+  (the session start's primer and notice, the context a prompt or a tool
+  call gets, a Stop's reason, the code hook's refusal under every client), a
+  character that is not drawn is written as its escape, `\uXXXX`, or `\u{…}`
+  past U+FFFF (`lib/host-text.mjs`): one that renders as nothing (a
+  zero-width or formatting character, a bidirectional control, a tag, a
+  variation selector), U+007F, a C1 control, U+2028, U+2029, and a C0
+  control other than a tab or a line end. Those are the characters the
+  server's MCP transport writes as escapes in a tool result. Tabs, line ends
+  and every other character stay as they are. The joiner and the variation
+  selector inside an emoji and the non-joiner between letters, which the
+  collections line keeps in a description, are escaped like any other. A
+  tool input a hook replaces (`updatedInput`) is written as given, and
+  nothing a hook sends, stores or writes to stderr changes. Nothing is cut,
+  and a length a hook holds its text to counts the escapes: the primer's
+  bundle gives way, and a prompt's answer drops scripts' contexts beside a
+  workstream brief, by the text as printed. The code hook's refusal is the
+  exception: its 9,000 characters are counted before the escapes.
 - **A recording script does not hold the session.** The scripts that only
   send data print nothing the host reads. Claude Code's wiring starts them
   through `loom-record`. At a prompt, after a tool call, at Stop and at
