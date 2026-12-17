@@ -232,19 +232,42 @@ _NUMBER_ONLY = [
 ]
 
 
-@pytest.mark.parametrize(("old", "new"), _NUMBER_ONLY)
-def test_a_word_and_its_plural_are_the_same_content_word(old: str, new: str) -> None:
+# Other forms of one word: a verb's tenses (one whose base ends in "ing" or "ed" too),
+# and plurals of words ending in a vowel, "e" after "ch", or "ie".
+_OTHER_FORMS = [
+    ("The nightly job deletes expired sessions", "The nightly job deleted expired sessions"),
+    ("The importer brings the history in", "The importer is bringing the history in"),
+    ("The pass exceeds its budget", "The pass exceeded its budget"),
+    ("The worker retries the failed job", "The worker retried the failed job"),
+    ("The script creates the bucket", "The script is creating the bucket"),
+    ("The rule applies to every namespace", "The rule applied to every namespace"),
+    ("The dashboard menu lists the reports", "The dashboard menus list the reports"),
+    ("The public api returns JSON", "The public apis return JSON"),
+    ("Clear the cache after each deploy", "Clear the caches after each deploy"),
+    ("The session cookie expires after an hour", "The session cookies expire after an hour"),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), _NUMBER_ONLY + _OTHER_FORMS)
+def test_forms_of_one_word_are_the_same_content_word(old: str, new: str) -> None:
     from server.memory.domain.conflicts import same_content_words, templated_substitution
 
     assert same_content_words(old, new) and same_content_words(new, old)
-    # the same statement in another number has no other fill
+    # the same statement with another form of a word has no other fill
     assert not templated_substitution(old, new)
 
 
-def test_an_acronym_ending_in_s_is_not_a_plural() -> None:
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("Serve the dashboard over http", "Serve the dashboard over https"),  # an acronym
+        ("The new feed loads first", "The news feed loads first"),
+    ],
+)
+def test_a_final_s_that_makes_another_word_is_kept(old: str, new: str) -> None:
     from server.memory.domain.conflicts import same_content_words
 
-    assert not same_content_words("Serve the dashboard over http", "Serve the dashboard over https")
+    assert not same_content_words(old, new)
 
 
 @pytest.mark.asyncio

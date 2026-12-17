@@ -42,8 +42,8 @@ so an override for one session is never merged into, a duplicate of or retired b
 the standing rule it sets aside, nor the other way round. Each write is judged:
 
 - A canonical-form match is a **merge**: nothing is written.
-- Cosine at or above the duplicate threshold, with the same content words (a word and
-  its plural count as one) and no differing values, is a **duplicate**; a value update
+- Cosine at or above the duplicate threshold, with the same content words (a regular
+  plural or tense counts as the word) and no differing values, is a **duplicate**; a value update
   falls through to the conflict check.
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through

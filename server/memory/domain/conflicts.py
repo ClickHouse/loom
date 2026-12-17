@@ -230,11 +230,11 @@ _VOWELS = frozenset("aeiouy")
 
 
 def _singular(word: str) -> str:
-    """`word` without its plural or third-person "s", so that a word and its plural read
-    alike: "services" / "service", "jobs" / "job", "policies" / "policy", "batches" /
-    "batch", "runs" / "run". A word of three letters or fewer, one ending in "ss", "us"
-    or "is", and one with no vowel before its "s" (an acronym: "https") keep it."""
-    if len(word) <= 3 or not word.endswith("s") or word.endswith(("ss", "us", "is")):
+    """`word` without its plural or third-person "s": "jobs" / "job", "menus" / "menu",
+    "policies" / "policy", "batches" / "batch". A word of three letters or fewer, one
+    ending in "ss", one with no vowel before its "s" (an acronym: "https") and "news"
+    keep it."""
+    if len(word) <= 3 or not word.endswith("s") or word.endswith("ss") or word == "news":
         return word
     if _VOWELS.isdisjoint(word[:-1]):
         return word
@@ -245,21 +245,32 @@ def _singular(word: str) -> str:
     return word[:-1]
 
 
+def _word_stem(word: str) -> str:
+    """The form every form of `word` meets at: `_singular`, then without its "-ing" and
+    "-ed" tails, then, past four letters, without a final "e" and with a final "y" read
+    as "i". "create", "creates", "created" and "creating" all read "creat"; "apply",
+    "applies" and "applied" read "appli"; "service" and "services" read "servic". The
+    tails are cut while one is left, so "bringing" meets "brings" and "exceeded" meets
+    "exceeds", whose base already ends in one."""
+    w = _singular(word)
+    while len(w) > 4 and w.endswith(("ing", "ed")):
+        w = w[:-3] if w.endswith("ing") else w[:-2]
+    if len(w) > 4 and w.endswith("e"):
+        return w[:-1]
+    if len(w) > 4 and w.endswith("y"):
+        return w[:-1] + "i"
+    return w
+
+
 def _content_word_set(text: str) -> set[str]:
-    """The content words of `text`: canonical form, function words and words under three
-    letters dropped (a number of any length is a content word: "26" vs "27"), each word
-    singular (`_singular`) and then without an "-ing" or "-ed" tail."""
-    out: set[str] = set()
-    for w in canonical(text or "").split():
-        if (len(w) < 3 and not w.isdigit()) or w in _CONTENT_STOP:
-            continue
-        w = _singular(w)
-        for suf in ("ing", "ed"):
-            if len(w) > 4 and w.endswith(suf):
-                w = w[: -len(suf)]
-                break
-        out.add(w)
-    return out
+    """The content words of `text`, each as its `_word_stem`: canonical form, function
+    words and words under three letters dropped (a number of any length is a content
+    word: "26" vs "27")."""
+    return {
+        _word_stem(w)
+        for w in canonical(text or "").split()
+        if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
+    }
 
 
 def templated_substitution(a: str, b: str) -> bool:
