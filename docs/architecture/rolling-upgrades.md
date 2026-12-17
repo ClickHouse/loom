@@ -7959,9 +7959,13 @@ those tables in ClickHouse as before.
      and of each batch that failed, which `loom code scip-retry` can still apply; their
      parts stay in `code_scip_parts`. An applied batch is not carried, and
      `code.scip_status` answers 404 for it, as for a batch past its 30 days. After the step
-     N reads no `code_scip_batches` row. Under the ClickHouse authority the tables, the
-     statements and the worker are N-1's. A rollback leaves the jobs, which N-1 does not
-     read: batches uploaded to N are uploaded again.
+     N reads no `code_scip_batches` row. With `document_object_store=s3` N keeps a new
+     job's parts in the document bucket under `<document_s3_prefix>-scip/`, each hash row
+     naming the put that stored its part (Postgres migration `088_job_part_hash_puts.sql`,
+     `put_id`); N-1 reads none of them. Under the ClickHouse authority the tables, the
+     statements and the worker are N-1's, with or without a bucket. A rollback leaves the
+     jobs and their objects, which N-1 does not read: batches uploaded to N are uploaded
+     again, and the bucket's lifecycle rule expires the objects.
 
 409. **A namespace's release keeps a bot's claim until its save of that bot has landed
      or stopped** (no migration, no stored form): N's release holds the claim of each
@@ -8251,7 +8255,7 @@ those tables in ClickHouse as before.
 
 423. **The checks a stored answer records** (migrations
      `265_idempotency_handler_checks.sql` and, under the Postgres authority,
-     `088_idempotency_handler_checks.sql`: one `handler_checks` column on
+     `089_idempotency_handler_checks.sql`: one `handler_checks` column on
      `loom.idempotency` in each store, the empty map or null for none): N stores, with
      the answer of a keyed call, each namespace the call's handler was admitted on
      beside the ones a repeat is checked on anyway, with the highest role it was
