@@ -41,7 +41,10 @@ full stop covers it.
 That release also moves tables from ClickHouse to Postgres under the Postgres authority
 without dual writes or a flip: its Postgres migrations create them, and a one-time step of
 the new build's first boot copies each one's live ClickHouse rows before the process serves
-or leads workers (rule 335, [how a table moves](storage-layout.md#how-a-table-moves)).
+or leads workers (rule 335, [how a table moves](storage-layout.md#how-a-table-moves)). The
+KeeperMap `oauth_signin_state` is read by one streamed statement cut into pages, since every
+read of it lists the whole table in Keeper, and each page's keys are dropped from Keeper
+once Postgres holds them, so a step cut short reads only the keys not yet moved.
 ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 ## The rules
@@ -6542,18 +6545,19 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names seven steps: `queue_carried:delete_version_checks`,
+     the start runs them first. N names eight steps: `queue_carried:delete_version_checks`,
      which carries the owed delete_version checks into Postgres jobs (rule 323),
      `run_claims_copied`, which copies the run id claims (rule 343),
      `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
      `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
-     383), and `table_copied:auth_attempts`, which copies the attempt counts each kind still
-     counts into Postgres `auth_attempts`. A step may be added only by a release whose
-     upgrade is a full stop: a process of the build before it would run sagas while the step
-     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N's first boot.
+     383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
+     counts into Postgres `auth_attempts`, and `table_copied:oauth_signin_state`, which
+     copies the KeeperMap's unexpired sign-in keys into Postgres and drops every key from
+     Keeper. A step may be added only by a release whose upgrade is a full stop: a process
+     of the build before it would run sagas while the step copies. N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7639,7 +7643,72 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_scope_ended.py` checks N's side; the mixed-version gate does not
      check this rule.
 
-394. **A refusal names the scope a request sent as one quoted name** (no migration, no
+394. **Removal requests** (migration 262: the `resolution_action` and `remove_what`
+     columns of `loom.knowledge_reports`): rules 2 and 3. A report's row is replaced whole
+     and each build names the columns it writes, and N-1's `ReportKindWire` does not list
+     `remove`. N files a removal request, stores a `resolution_action` and takes a
+     request with a speaker erasure only once every live replica runs migration 262
+     (`reports.require_fleet(REMOVAL_REQUEST_MIGRATION)`); until then
+     `knowledge.reports.request_removal`, `knowledge.reports.update` with
+     `resolution_action` and `erasure.request` with `report_id` answer 503 `OVERLOADED`
+     with `retry_after_s` 30, and write nothing. N-1 has no
+     `knowledge.reports.request_removal`. It refuses `resolution_action` on
+     `knowledge.reports.update` with 422 `UNKNOWN_ARGUMENT` and writes nothing, so the
+     same call succeeds once it reaches an N replica. It ignores `report_id` on
+     `erasure.request` and names it in `ignored_args`: the erasure runs, the request
+     stays as it was, and an admin records the erasure on it with **Done by a speaker
+     erasure…** or `loom reports resolve --removal speaker_erasure --removal-ref <id>`.
+     N-1 serves no `remove_what`, `resolution_action`, `requester_email` or
+     `cited_document`, and the Ask to remove… control is N's. After a rollback N-1 answers
+     500 on a list or a read that holds a removal request, and its next write of one
+     drops both columns; before a rollback the operator deletes the rows of kind
+     `remove`. `tests/unit/test_knowledge_reports.py` and
+     `tests/unit/test_removal_requests.py` check the gate and the N-1 refusal; the
+     mixed-version gate does not check this rule.
+
+395. **History rules and the ledger row of an op whose namespace only its handler
+     checks** (no migration, no stored form, no statement): N asks the history rules of
+     a namespace the role gate does not check in the op's handler, once the handler has
+     admitted the caller on it, and not at the transports' gate: for `memory.verify` by
+     key, `audit.list`, `extraction_policy.get` by an admin of the namespace and
+     `namespace.register` of a registered namespace the namespace the call names, for
+     `code.why`, `code.catch_up` and `code.draft_targets` the code namespace the call
+     reads, and for `code.draft_doc` the namespace it writes to. N asks no rule for an
+     op of this kind whose handler admits the caller on no single namespace
+     ([history policies](../features/tasks-and-decisions.md#history-policies) lists
+     them). N files the ledger row of a call to such an op under no namespace until its
+     handler has admitted the caller on one, a call refused before the gate admitted it
+     included, and files the row of `code.draft_doc` in the namespace it writes to once
+     its handler has admitted the caller as a writer there. N's row that no check placed
+     in a namespace keeps none of its answer's names. N leaves the
+     `namespace.restricted_access` row of a restricted namespace for `code.draft_doc`,
+     for an admin's `namespace.register` of it and for a call a rule refuses in its
+     handler, and its row of a namespace admin's `extraction_policy.get` carries the
+     transport that served the call. A call is judged and filed by the
+     build of the replica it reaches, so this holds for every call once every replica
+     runs N. The ledger rows, decision rows and audit rows are ordinary ones: a rollback
+     needs no step. `tests/unit/test_unchecked_namespace_admission.py` checks N's side,
+     and the mixed-version gate does not check this rule.
+
+396. **The names an org-wide listing leaves out are bound in as many parameters as they
+     need** (no migration): N's `namespace.list`, `namespace.browse` with `query`,
+     `admin.users`, `erasure.list`, `erasure.export`, the `sources_without_reader` of
+     `erasure.status`, the rollups scoped to every namespace of an org and the
+     platform-admin diagnostics bind the restricted namespaces they leave out in one
+     statement: a list that fits one parameter as one, a longer list in as many
+     parameters as it needs. The repositories the configuration restricts stay one
+     parameter in `namespace.browse`. A call is answered by the build of the replica it
+     reaches, so this holds for every call once every replica runs N. The cursor of the
+     org-wide legal-hold list (`knowledge.legal_hold.list` naming `["*"]`) is bound to
+     the parameters of its filter, so where N binds the names it leaves out in more than
+     one parameter and N-1 binds them in one, each build refuses the cursor the other
+     issued and a client paging it starts again; no other cursor of these listings is
+     bound to its parameters, so neither build refuses one the other issued. Nothing is
+     stored, so a rollback needs no step. `tests/unit/test_ch_params.py` and
+     `tests/unit/test_context_restricted_resolution.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+397. **A refusal names the scope a request sent as one quoted name** (no migration, no
      stored form): N's role, collection, member claim, history policy and code or
      tracker index refusals name the org and namespace the request sent as
      `'<org>/<namespace>'`, quoted and escaped, and as `(name not shown)` when the pair

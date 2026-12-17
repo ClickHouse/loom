@@ -277,6 +277,7 @@ def notice_text(
         )
     sentences.append(
         "To have a thread excluded or your words removed, reply to the person who posted this."
+        " If you use Loom, you can also choose Ask to remove… on the thread."
     )
     return " ".join(sentences)
 

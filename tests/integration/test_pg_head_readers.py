@@ -5,6 +5,7 @@ whose `row` repeats the typed columns and from one whose `row` leaves them out."
 from __future__ import annotations
 
 import contextlib
+import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
@@ -16,7 +17,7 @@ from server.core import pg
 from server.erasure.store import consent, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, restore_backlog
 from server.memory.store.reads import _GUIDANCE_COLUMNS
 from tests.integration._pg_database import own_database
 
@@ -111,6 +112,24 @@ async def _same_for_slim_heads(conn: Any, read: Callable[[], Awaitable[Any]]) ->
     return full
 
 
+async def _backlog_heads(conn: Any) -> list[dict[str, Any]]:
+    """The heads a republication after a ClickHouse restore streams on `conn`, opened as it
+    opens them before its insert (`restore_backlog._stream`, `_opened`)."""
+    lines: list[dict[str, Any]] = []
+
+    @contextlib.asynccontextmanager
+    async def on_conn(**_: Any) -> AsyncIterator[Any]:
+        yield conn
+
+    async def insert(data: bytes) -> None:
+        lines.extend(json.loads(line) for line in restore_backlog._opened(data).splitlines())
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(pg, "dedicated", on_conn)
+        await restore_backlog._stream(restore_backlog._HEADS, (), insert)
+    return sorted(lines, key=lambda line: str(line["memory_id"]))
+
+
 _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
     "head_by_key": lambda c: pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE),
     "head_by_key under any agent": lambda c: pg_memory.head_by_key(
@@ -139,7 +158,7 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
     ),
     "live_heads_of": lambda c: pg_memory.live_heads_of("o", "n", "a", "u1", "k"),
     "guidance_heads": lambda c: pg_memory.guidance_heads([KEY, OTHER], _GUIDANCE_COLUMNS),
-    "head_page": lambda c: pg_memory.head_page(None, 10),
+    "restore_backlog heads": _backlog_heads,
 }
 
 

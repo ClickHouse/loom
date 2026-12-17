@@ -288,18 +288,20 @@ async def _checkpoint_running(row: RequestRow, completed: set[str]) -> None:
 
 
 async def begin_erasure(
-    input: ErasureRequestInput,
+    input: ErasureRequestInput, *, erasure_id: str | None = None
 ) -> tuple[ErasureRequestInput, RequestRow, str, datetime]:
     """Register a saga: normalise a `namespace_list` scope, write the
     `in_progress` checkpoint and the `erasure.started` audit row. Returns what
     `run_saga` needs. Authorization is the caller's — `erasure.request`
     checks admin on the target first; `code.repo.remove` has
     already passed the transport's ADMIN gate on the namespace it retires, and
-    `code.repo.remove_all` checks ADMIN on each branch's namespace."""
+    `code.repo.remove_all` checks ADMIN on each branch's namespace. `erasure_id`:
+    an id the caller generated to name the saga before it exists (a removal request
+    taken for it), else a new one."""
     # A CLI process configured for another deployment's Postgres is refused here,
     # before the ledger row a recovery worker would later run.
     await pg.verify_deployment()
-    erasure_id = str(uuid.uuid4())
+    erasure_id = erasure_id or str(uuid.uuid4())
     now = datetime.now(UTC).replace(tzinfo=None)
     if input.scope_type == "namespace_list":
         # An `external` already inside the scope_value object wins over the field
@@ -374,7 +376,7 @@ def _detached_done(task: asyncio.Task[Any]) -> None:
         log.warning("erasure: detached saga ended with %s: %s", type(exc).__name__, exc)
 
 
-async def run_erasure_detached(input: ErasureRequestInput) -> str:
+async def run_erasure_detached(input: ErasureRequestInput, *, erasure_id: str | None = None) -> str:
     """Register the saga and run it in the background; the
     caller gets the erasure id at once. Every step checkpoints, so a process
     that dies mid-saga leaves an `in_progress` row the erasure_recovery worker
@@ -387,9 +389,9 @@ async def run_erasure_detached(input: ErasureRequestInput) -> str:
     erasure_recovery, which resumes it once the row is stale. Nor is the
     registration refused past the call's write deadline (`write_deadline`): a
     retry would find no repository to purge. The saga is held to it
-    (`run_saga`)."""
+    (`run_saga`). `erasure_id` as `begin_erasure` takes it."""
     with pg.background_waits(), write_deadline.lifted():
-        input, row, erasure_id, now = await begin_erasure(input)
+        input, row, erasure_id, now = await begin_erasure(input, erasure_id=erasure_id)
 
     run = run_on_saga_session(
         lambda: run_saga(
@@ -734,7 +736,8 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
 
 async def _record_completed(run: _Run) -> ErasureRequestOutput:
     """The terminal rows of a run whose steps all ran: the webhook event, the completed
-    row, the Postgres ledger row and the audit receipt."""
+    row, the Postgres ledger row and the audit receipt; then a speaker saga's removal
+    requests."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     # After the census and before the checkpoint: a crash in between reopens the saga,
     # which announces again under the same event id. The event names the erasure only,
@@ -756,6 +759,9 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         await _complete_ledger_row(input.org, erasure_id, completed_at)
 
     await _audit_completed(input, row, erasure_id, run.steps, census)
+    # After the receipt: the requests the saga answers wait on it, never the other way.
+    if input.scope_type == "speaker":
+        await speaker_saga.after_saga(input.org, erasure_id)
 
     return ErasureRequestOutput(
         erasure_id=erasure_id,

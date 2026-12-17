@@ -47,9 +47,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   handler's own check admitted the caller on, where `admitted` wrote none for it: a call
   addressed by a row's id, and an op whose namespace only its handler checks.
 - `policy`: the history policy gate on the authorized identity (raises
-  PolicyForbiddenError). It keeps the call for the handler that finds the namespace
-  of the row it acts on, which asks the gate for that namespace
-  (`policy_gate.gate_row`).
+  PolicyForbiddenError): the namespace the role gate checked, and none for an op that
+  skips that check. It keeps the call for the handler that finds the namespace of the
+  row it acts on, or admits the caller on the namespace the call names, which asks
+  the gate for that namespace (`policy_gate.gate_row`).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
   request), resolved once and bound for the handler's store reads.
 - `traffic_class` and `rate_limit`: availability controls. Both FAIL OPEN on
@@ -143,8 +144,7 @@ class Target:
     rate limiter's namespace tier keys on it where the gate authorized it, so a
     call that names none never draws a plane's shared bucket. `register_namespace`:
     the namespace the call acts in, named or the plane's default, authorized or not
-    (the reserved-name refusal and the policy gate read it; a first write registers
-    `namespace`)."""
+    (a first write registers `namespace`, never this one)."""
 
     org: str | None
     namespace: str | None
@@ -605,10 +605,14 @@ async def policy(
     op: Operation, target: Target, input_obj: Any, raw_args: dict[str, Any], *, request_id: str
 ) -> None:
     """The history policy gate, after authorization and before the handler, on the identity
-    the handler reads: the authorized org, the namespace the request names, and the
-    validated input's agent / user / session. Raises PolicyForbiddenError when an enforcing
-    rule denies; a no-op with `LOOM_POLICY_MODE=off` or no rule. Its reads are a wait the
-    op's budget does not price (`request_work.gate_wait`).
+    the role gate authorized: the org, the namespace the role gate checked the caller's
+    role on, and the validated input's agent / user / session. Raises PolicyForbiddenError
+    when an enforcing rule denies; a no-op with `LOOM_POLICY_MODE=off` or no rule. Its
+    reads are a wait the op's budget does not price (`request_work.gate_wait`).
+
+    For an op that skips the role gate's namespace check that is no namespace, and no rule
+    is read here: a namespace the call names, or the plane's default, judges the call only
+    once the handler's own check has admitted the caller on it (`policy_gate.gate_row`).
 
     Unless the mode is `off`, the call is kept with the pair asked here and the agent,
     user and session its ledger row is filed under (`ledger_identity`): a handler that
@@ -618,7 +622,7 @@ async def policy(
 
     identity = {
         "org": target.org or "-",
-        "namespace": target.register_namespace or "-",
+        "namespace": target.namespace or "-",
         **{k: str(getattr(input_obj, k, None) or "-") for k in ("agent", "user_id", "session_id")},
     }
     if policy_gate.keeps_calls():
