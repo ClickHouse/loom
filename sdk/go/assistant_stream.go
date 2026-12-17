@@ -31,11 +31,12 @@ type AssistantEvent struct {
 
 // AssistantAnswer is the completed answer and its checked evidence.
 type AssistantAnswer struct {
-	Text         string
-	RunID        string
-	Model        string
-	Mirrored     bool
-	Citations    []AssistantCitation
+	Text      string
+	RunID     string
+	Model     string
+	Mirrored  bool
+	Citations []AssistantCitation
+	// Support is unchecked when the server sends no known support value.
 	Support      string
 	UnknownNames []string
 	Steps        []AssistantStep
@@ -307,25 +308,33 @@ func (s *AssistantStream) fold(data []byte) (terminal bool, err error) {
 	if raw := fields["object"]; raw != nil && json.Unmarshal(raw, &object) != nil {
 		return false, s.protocolError(errors.New("invalid Assistant event kind"))
 	}
-	if s.hasCitations && (object == "loom.citations" || object == "chat.completion.chunk") {
+	// A delta or usage chunk can arrive without a completion object label.
+	chunk := object == "chat.completion.chunk" || object != "loom.step" && (fields["choices"] != nil || fields["usage"] != nil)
+	if s.hasCitations && (object == "loom.citations" || chunk) {
 		return false, s.protocolError(errors.New("Assistant event followed final citations"))
 	}
-	switch object {
-	case "loom.citations":
+	switch {
+	case object == "loom.citations":
 		var final struct {
 			ID           string               `json:"id"`
 			Citations    *[]AssistantCitation `json:"citations"`
-			Support      string               `json:"support"`
 			UnknownNames []string             `json:"unknown_names"`
 			Steps        []AssistantStep      `json:"steps"`
 		}
 		if json.Unmarshal(data, &final) != nil || final.Citations == nil {
 			return false, s.protocolError(errors.New("invalid Assistant citations event"))
 		}
-		s.answer.Citations, s.answer.Support = *final.Citations, final.Support
+		var support string
+		_ = json.Unmarshal(fields["support"], &support)
+		switch support {
+		case "supported", "unsupported", "unchecked", "none":
+		default:
+			support = "unchecked"
+		}
+		s.answer.Citations, s.answer.Support = *final.Citations, support
 		s.answer.UnknownNames, s.answer.Steps = final.UnknownNames, final.Steps
 		s.answer.RunID, s.hasCitations = final.ID, true
-	case "chat.completion.chunk":
+	case chunk:
 		return false, s.foldChunk(data)
 	}
 	return false, nil

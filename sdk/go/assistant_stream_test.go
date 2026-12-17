@@ -152,6 +152,7 @@ func TestAssistantStreamRequiresCheckedCompletion(t *testing.T) {
 		{"unframed marker", assistantFinal + "data: [DONE]\n", CodeInvalidResponse, 200, io.ErrUnexpectedEOF},
 		{"marker without evidence", assistantDone, CodeInvalidResponse, 200, io.ErrUnexpectedEOF},
 		{"more text after evidence", assistantFinal + assistantDelta + assistantDone, CodeInvalidResponse, 200, nil},
+		{"untyped text after evidence", assistantFinal + "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n" + assistantDone, CodeInvalidResponse, 200, nil},
 		{"text done only", "data: {\"object\":\"loom.text_done\"}\n\n", CodeInvalidResponse, 200, io.ErrUnexpectedEOF},
 		{"malformed JSON", "data: {\n\n", CodeInvalidResponse, 200, nil},
 		{"malformed UTF-8", "data: {\"text\":\"\xff\"}\n\n", CodeInvalidResponse, 200, nil},
@@ -181,6 +182,63 @@ func TestAssistantStreamRequiresCheckedCompletion(t *testing.T) {
 				failure.Status != test.status || failure.RequestID != "answer-error" || failure.Retryable ||
 				(test.cause != nil && !errors.Is(stream.Err(), test.cause)) || capture.Snapshot() != nil {
 				t.Fatalf("err = %+v, metadata = %+v", stream.Err(), capture.Snapshot())
+			}
+		})
+	}
+}
+
+func TestAssistantStreamReadsDeltasWithoutCompletionObject(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeAssistantEvent(w,
+			"data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"content\":\"Seven \"}}]}\n\n",
+			"data: {\"id\":\"chatcmpl-1\",\"object\":\"agent.delta\",\"choices\":[{\"delta\":{\"content\":\"memories.\"}}]}\n\n",
+			"data: {\"id\":\"chatcmpl-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":100}}\n\n",
+			"data: {\"id\":\"chatcmpl-1\",\"object\":\"loom.citations\",\"citations\":[],\"support\":\"none\"}\n\n",
+			assistantDone,
+		)
+	}))
+	defer server.Close()
+	stream, err := assistantTestClient(server).Assistant.Stream(context.Background(), "Question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	for _, want := range []string{"Seven ", "memories."} {
+		if !stream.Next() || stream.Event() != (AssistantEvent{Text: want}) {
+			t.Fatalf("wanted %q, got %+v, %v", want, stream.Event(), stream.Err())
+		}
+	}
+	if !stream.Next() || stream.Event().Answer == nil {
+		t.Fatalf("missing final answer: %v", stream.Err())
+	}
+	answer := stream.Event().Answer
+	if answer.Text != "Seven memories." || answer.RunID != "chatcmpl-1" || answer.Support != "none" ||
+		answer.Usage == nil || *answer.Usage != (AssistantUsage{PromptTokens: 1000, CompletionTokens: 100}) {
+		t.Fatalf("answer = %+v", answer)
+	}
+	if stream.Next() || stream.Err() != nil {
+		t.Fatalf("unexpected event after final answer: %+v, %v", stream.Event(), stream.Err())
+	}
+}
+
+func TestAssistantStreamDefaultsUnknownSupport(t *testing.T) {
+	for _, test := range []struct{ name, field string }{
+		{"missing", ""}, {"unrecognized", `,"support":"future"`}, {"not a string", `,"support":42`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeAssistantEvent(w,
+					`data: {"object":"loom.citations","id":"answer-1","citations":[]`+test.field+"}\n\n", assistantDone,
+				)
+			}))
+			defer server.Close()
+			stream, err := assistantTestClient(server).Assistant.Stream(context.Background(), "Question")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+			if !stream.Next() || stream.Event().Answer == nil || stream.Event().Answer.Support != "unchecked" {
+				t.Fatalf("expected unchecked support, got %+v, %v", stream.Event().Answer, stream.Err())
 			}
 		})
 	}
