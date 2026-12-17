@@ -47,6 +47,7 @@ class _Uploads:
         written: list[str] = _WRITTEN,
     ) -> None:
         self.payloads = {f"b{i}": d.model_dump_json() for i, d in enumerate(batches)}
+        self.commits = {f"b{i}": d.commit for i, d in enumerate(batches)}
         self.producer = producer
         self.written = written  # the fast tier's rows newer than the watermark
         self.written_before = written  # the same, against the watermark the pass found
@@ -67,8 +68,14 @@ class _Uploads:
         self.calls: list[tuple[str, bool]] = []  # each call, and whether a fence was held
         # the commit and blob of the fast tier's row of a file, where a test names one
         self.revisions: dict[str, tuple[str, str]] = {}
-        # the batch each tier's `applying_key` names, written apart from the watermarks
+        # the batch each tier's `applying_key` names, written apart from the watermarks,
+        # and the commit beside it
         self.applying: dict[str, str] = {}
+        self.applying_at: dict[str, str] = {}
+        self.named_at: dict[str, int] = {}  # the version of each key's row
+        self.clock = 10**18  # the versions the key rows and the rows of `rows_at` take
+        self.rows_at: dict[str, int] = {}  # the version of a file's newest compiler row
+        self.gone: set[str] = set()  # the batches whose record expired
 
     @asynccontextmanager
     async def fence(
@@ -87,12 +94,15 @@ class _Uploads:
         row = {"org": "o", "namespace": "n", "commit_sha": C, "base_sha": "", "total_parts": 1}
         producers = self.producers or [self.producer] * len(self.payloads)
         return [
-            {**row, "batch_id": b, "producer": producer, "created_at": None}
+            {**row, "batch_id": b, "commit_sha": self.commits[b], "producer": producer}
+            | {"created_at": None}
             for b, producer in zip(self.payloads, producers, strict=True)
         ]
 
-    async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, object]:
+    async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, object] | None:
         """The batch's last recorded status; pending until a pass records one."""
+        if batch_id in self.gone:
+            return None
         recorded = [s.split()[1] for s in self.statuses if s.split()[0] == batch_id]
         return {"batch_id": batch_id, "status": (recorded or ["pending"])[-1], "total_parts": 1}
 
@@ -138,9 +148,27 @@ class _Uploads:
             written = self.late if self.fenced else []
         return sorted(p for p in written if p.lower().endswith(suffixes) and p > after)[:limit]
 
-    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any]:
-        """The watermark the pass found, stamped before every row of `written`."""
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
+        """The watermark the pass found, stamped before every row of `written`, or the
+        batch an `applying_key` names, with its commit."""
+        if key.endswith("_applying"):
+            if (named := self.applying.get(key)) is None:
+                return None
+            return {"value": named, "detail": self.applying_at[key], "version": self.named_at[key]}
         return {"value": C, "detail": "", "updated_at": FOUND_AT, "version": 1}
+
+    async def scip_paths_written_since(
+        self,
+        org: str,
+        ns: str,
+        version: int,
+        suffixes: tuple[str, ...],
+        *,
+        limit: int,
+        after: str = "",
+    ) -> list[str]:
+        rows = (p for p in self.rows if p.lower().endswith(suffixes) and p > after)
+        return sorted(p for p in rows if self.rows_at.get(p, 0) >= version)[:limit]
 
     async def file_revisions(
         self, org: str, ns: str, paths: list[str], *, held_to: datetime | None = None
@@ -187,7 +215,9 @@ class _Uploads:
         past: int | None = None,
     ) -> None:
         if key.endswith("_applying"):
-            self.applying[key] = value
+            self.applying[key], self.applying_at[key] = value, detail
+            self.clock += 1
+            self.named_at[key] = self.clock
             return
         self.calls.append((key, self.fenced))
         self.writes.append((key, value))
@@ -477,6 +507,7 @@ async def test_a_native_pass_builds_nothing_past_a_batch_whose_apply_began_and_m
     assert repo.marks == ({"scip_stale:go:b/y.go": C} if batch == "failed" else {})
     if batch == "expired":
         repo.payloads.clear()
+        repo.rows_at = {"b/y.go": repo.clock + 1}  # its apply wrote the row after its key
     if batch == "moved":
         result = await _run(monkeypatch, repo)
         assert (result.batches_applied, repo.statuses) == (1, ["b0 applied"])
@@ -488,8 +519,8 @@ async def test_a_native_pass_builds_nothing_past_a_batch_whose_apply_began_and_m
         with pytest.raises(entry_lock.EntryLockHeld):  # held to the end of the run either way
             async with entry_lock.batch_held("go", "o", "n"):
                 pass
-    if batch == "expired":  # cleared for a full run, and the key with it
-        assert repo.writes[-1] == ("scip_commit_go", "")
+    if batch == "expired":  # its files marked, cleared for a full run, and the key with it
+        assert repo.writes[-2:] == [("marks", {"scip_stale:go:b/y.go": C}), ("scip_commit_go", "")]
         assert repo.applying == {"scip_commit_go_applying": ""}
 
 
@@ -508,6 +539,55 @@ async def test_a_later_batch_of_the_tier_waits_behind_one_whose_stale_marks_did_
     result = await _run(monkeypatch, repo)
     assert (result.batches_failed, result.batches_applied, repo.statuses) == (1, 0, [])
     assert repo.applying == {"scip_commit_go_applying": "b0"} and publish.await_count == 1
+
+
+# the commit of a delayed upload, older than the watermark's
+OLDER = "a" * 40
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", ["parts-expired", "record-expired", "pending", "unmarked"])
+async def test_a_later_batch_marks_the_rows_of_an_expired_one_the_key_names_before_it_moves(
+    monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """A delayed upload from an older commit applies `a.ts` and its move finds the fence
+    held: the tier's `applying_key` names it, with its commit, and a retry keeps the
+    version it named it at. Its parts expire, or its record, before a native pass runs,
+    and the next upload changes only `other.ts`: no pass applies the first batch again,
+    and the list of its files went with its parts. The later batch marks stale each file
+    of the tier with a row written since the key named the first, from the servers' clock
+    margin before, before it names itself: its move leaves `a.ts`, whose edges are the
+    older commit's, reading stale, and `near.ts`, written within the margin, too; `old.ts`,
+    written before, is not marked. While the first batch is still pending with every part
+    in, as when another host's pass took it, the later one waits behind it, and so it does
+    when the marks do not land."""
+    older = ScipDelta(commit=OLDER, files=[ScipFile(path="a.ts")])
+    later = ScipDelta(commit=C, files=[ScipFile(path="other.ts")])
+    rows = {"a.ts", "near.ts", "old.ts", "other.ts"}
+    repo = _Uploads([older, later], "typescript", rows=rows, written=[])
+    repo.refusals = [FenceUnavailableError("still settling", kind="busy")] * 2
+    for _ in range(2):  # held, and its retry held again
+        first = await _run(monkeypatch, repo)
+        assert (first.batches_held, first.batches_applied, repo.statuses) == (1, 0, [])
+    named_at = repo.named_at["scip_commit_ts_applying"]
+    assert (repo.applying_at, named_at) == ({"scip_commit_ts_applying": OLDER}, 10**18 + 1)
+    minute = 60 * 10**9
+    repo.rows_at = {"a.ts": named_at + 5, "near.ts": named_at - minute, "old.ts": 1}
+    del repo.payloads["b0"]  # the next poll finds the later batch alone
+    if named == "record-expired":
+        repo.gone.add("b0")
+    elif named == "pending":
+        repo.scip_parts_received = AsyncMock(return_value=1)  # type: ignore[method-assign]
+    elif named == "unmarked":
+        repo.set_states = AsyncMock(side_effect=TimeoutError("insert timed out"))  # type: ignore[method-assign]
+    result = await _run(monkeypatch, repo)
+    if named in ("pending", "unmarked"):
+        assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+        assert repo.applying == {"scip_commit_ts_applying": "b0"} and repo.writes == []
+        return
+    marks = {"scip_stale:typescript:a.ts": OLDER, "scip_stale:typescript:near.ts": OLDER}
+    assert repo.writes == [("marks", marks), ("scip_commit_ts", C)]
+    assert repo.applying == {"scip_commit_ts_applying": "b1"} and repo.statuses == ["b1 applied"]
 
 
 @pytest.mark.asyncio

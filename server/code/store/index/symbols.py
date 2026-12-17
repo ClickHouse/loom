@@ -649,6 +649,52 @@ class SymbolsMixin(CodeRepoBase):
             rowed |= {str(r["path"]) for r in rows}
         return rowed
 
+    async def scip_paths_written_since(
+        self,
+        org: str,
+        ns: str,
+        version: int,
+        suffixes: tuple[str, ...],
+        *,
+        limit: int,
+        after: str = "",
+    ) -> list[str]:
+        """The paths ending in one of `suffixes` in any case (`owns_path`'s test) that hold
+        a compiler-tier row version, a symbol or an edge from the file, live or a
+        tombstone, at `version` or later: the files an uploaded batch may have written
+        since it named itself under its tier's `applying_key`, once the list of them went
+        with its parts (`entry_lock.mark_unmoved_rows`). Read without `FINAL`: a version
+        merged into a later one is read through it. At most `limit`, in path order from
+        past `after`: the last path of a full page is the next page's `after`."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path FROM (
+                SELECT DISTINCT path
+                FROM loom.code_symbols
+                WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                  AND version >= {since:UInt64} AND path > {after:String}
+                  AND arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)})
+                UNION DISTINCT
+                SELECT DISTINCT path
+                FROM loom.code_edges
+                WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                  AND version >= {since:UInt64} AND path > {after:String}
+                  AND arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)})
+            )
+            ORDER BY path
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "since": max(0, int(version)),
+                "suffixes": list(suffixes),
+                "after": after,
+                "limit": int(limit),
+            },
+        )
+        return [str(r["path"]) for r in rows]
+
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
         wrote the file's row after the time the watermark of the tier that owns the file
@@ -658,7 +704,8 @@ class SymbolsMixin(CodeRepoBase):
         watermark moved past a change to the file without applying it, a build found the
         row indexed past the build's commit with other bytes, or could not tie it to its
         commit (`scip_delta.uncovered_of`), or an uploaded batch that names the file failed
-        after its apply began (`scip_apply._keep_stale`).
+        after its apply began (`scip_apply._keep_stale`), or one that may have written its
+        rows expired before its move (`entry_lock.mark_unmoved_rows`).
         The fast tier writes a file row when the file's bytes change, so a row newer than
         that time is content the compiler tier's build may not have seen; a deleted or unknown file
         is a tree the compiler tier's rows no longer describe; a marked file holds the rows

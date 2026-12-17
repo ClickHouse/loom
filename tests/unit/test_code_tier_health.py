@@ -308,6 +308,9 @@ class _StateRepo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        return {"value": self.state[key], "detail": ""} if key in self.state else None
+
     async def set_state(
         self, org: str, ns: str, key: str, value: str, detail: str = "", **_kw: Any
     ) -> None:

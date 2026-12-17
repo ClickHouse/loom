@@ -35,6 +35,7 @@ from server.workers import pass_context
 from server.workers.status import record_pass
 
 if TYPE_CHECKING:
+    from server.code.app.index.entry_lock import NamedBatch
     from server.code.app.index.scip_delta import ScipApplyStats, ScipDelta
     from server.code.store.index import CodeRepo
     from server.code.store.index.scip_staging import PendingScipBatch
@@ -212,7 +213,11 @@ async def _apply_held(
     before the batch is recorded applied, or the move is held. Before its first row the
     batch names itself under `applying_key`: a native pass that claims the rows while it
     is still pending, its apply cut or its move held, builds nothing past its rows
-    (`entry_lock.BatchPending`). One whose apply or move fails marks its files stale and
+    (`entry_lock.BatchPending`); the key holds its commit beside its ID, and its row's
+    version, which a later attempt of the batch keeps, dates its rows, both outliving its
+    parts and its record (`entry_lock.named_batch`). It replaces another batch's key only
+    once that one's move is not owed (`_named_before`). One whose apply or move fails
+    marks its files stale and
     gives the key up before it is recorded failed (`_keep_stale`), as no claim waits for a
     failed batch, unless its move landed (`_moved`); a batch the key still names when it
     fails stays pending (`_named`)."""
@@ -227,8 +232,12 @@ async def _apply_held(
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         async with batch_held(tier, org, ns):
-            key = applying_key(watermark_key_for(tier))
-            await repo.set_state(org, ns, key, str(batch["batch_id"]))
+            if (named := await _named_before(repo, batch, tier)) is None:
+                return None
+            if named.batch_id != str(batch["batch_id"]):
+                key = applying_key(watermark_key_for(tier))
+                commit = _fixed_str(batch.get("commit_sha"))
+                await repo.set_state(org, ns, key, str(batch["batch_id"]), detail=commit)
             # the move reads the rows from this stamp, though a pass moves it before the
             # move (`watermark_stamp`); a tier dated by indexed_at reads none
             held_to = (
@@ -249,6 +258,37 @@ async def _apply_held(
     except (EntryLockUnavailable, EntryLockLost) as e:
         logger.warning("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
     return None
+
+
+async def _named_before(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> NamedBatch | None:
+    """The batch its tier's `applying_key` names, read under the rows lease, once this
+    one can name itself there: the key names this one, as an earlier attempt of it left
+    it, or none, or a batch whose move is not owed (`named_batch`). Behind another batch
+    whose apply began and that is pending with every part in, it waits. Before it
+    replaces one whose parts or record expired, which no pass applies again, it marks the
+    files that batch may have written stale (`mark_unmoved_rows`), as a native pass's
+    claim does: its own move would read their rows current. None, the batch left
+    pending, when it waits, or when the key or the marks cannot be read or written."""
+    from server.code.app.index.entry_lock import mark_unmoved_rows, named_batch
+
+    org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
+    watermark = watermark_key_for(tier)
+    try:
+        named = await named_batch(repo, org, ns, watermark)
+        if named.batch_id in ("", batch_id) or not named.owed:
+            return named
+        if named.owed == "pending":
+            logger.info(
+                "code_scip_apply: batch %s waits for batch %s, whose apply began",
+                batch_id,
+                named.batch_id,
+            )
+            return None
+        await mark_unmoved_rows(repo, org, ns, watermark, named)
+    except Exception as e:  # noqa: BLE001 — unread or unmarked, the rows could read current
+        logger.warning("code_scip_apply: batch %s waits for its tier's key: %s", batch_id, e)
+        return None
+    return named
 
 
 class BatchUnmarked(RuntimeError):

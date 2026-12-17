@@ -252,6 +252,9 @@ class _Uploads:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.states.get(key, "")
 
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        return {"value": self.states[key], "detail": ""} if key in self.states else None
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("older", [True, False])

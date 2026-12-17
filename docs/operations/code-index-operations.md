@@ -2764,8 +2764,9 @@ the batch's watermark as it is. In such a full run a module this host cannot bui
 as one whose private dependency only the uploading producer can fetch, has every file with
 compiler rows marked stale until its next batch applies. A native pass and a batch of its
 tier never write the entry's compiler rows at once, on one host or on two: from its first
-apply, or from before its first read of the marks when it applies nothing, to the end of
-its run the pass holds them, through the lease `scip_rows:<watermark>:<org>/<namespace>`
+apply, or from before its first read of the marks when it applies nothing, or before its
+restamp reads the pending batches when it finds its tier current, to the end of its run
+the pass holds them, through the lease `scip_rows:<watermark>:<org>/<namespace>`
 (a key of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
 a batch waits for a later `code_scip_apply` pass (`batches_held` in its outcome), and while
 a batch holds the lease to apply and move the watermark the pass's first apply waits for
@@ -2782,9 +2783,17 @@ state key `<watermark>_applying` before its first row; one that has not begun it
 as where `LOOM_CODE_SCIP_APPLY_ENABLED` is off, holds no pass. The skipped list names the
 watermark and `waits for an uploaded batch's move`, and the next pass builds from the
 watermark the batch moves. When the named batch's parts expired first (after seven days),
-no pass can apply it again: the claim clears the watermark and the key instead, and the
-pass logs a warning and notes `cleared: an uploaded batch's parts expired before its
-move; the next pass indexes in full` in its skipped list; the next pass indexes in full.
+or its record (after 30 days), no pass can apply it again, and the list of its files went
+with its parts: the claim marks stale, at the batch's commit, which the key holds beside
+its ID, each file of the tier with a compiler row written or removed since the batch named
+itself there (from a minute before, the servers' clock margin), then clears the watermark
+and the key, and the pass logs a warning and notes `cleared: an uploaded batch's parts or
+record expired before its move; the next pass indexes in full` in its skipped list; the
+next pass indexes in full. A file another build wrote in that minute is marked too, and
+every mark stands under a later move until a delta that applies the file ends it. A later batch
+of the tier that finds the key naming such a batch marks the same files before it names
+itself; one that finds it naming another batch still pending with every part in waits
+behind it.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still

@@ -66,7 +66,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import quote
 
 from server.code.app.index.repo_modes import prepare_lock_file
@@ -307,8 +307,22 @@ class BatchPending(BuildSuperseded):
 
 class BatchExpired(BatchPending):
     """The batch the claim found pending, its apply begun, had its parts expire before its
-    move: no pass applies it again, so the claim cleared the tier's watermark and the key
+    move, or its record: no pass applies it again, so the claim marked the files it may
+    have written stale (`mark_unmoved_rows`), cleared the tier's watermark and the key
     (`_no_batch_unmoved`), and the next pass indexes in full."""
+
+
+class NamedBatch(NamedTuple):
+    """The batch a tier's `applying_key` names (`named_batch`): its ID, "" for none, the
+    commit it applies, `owed`, whether its move is still owed ("pending" while it is
+    pending with every part in, "expired" once a part or its record expired before its
+    move, "" when it was recorded applied or failed), and the version of the key's row,
+    which the batch wrote before its first row and an attempt after its first keeps."""
+
+    batch_id: str
+    commit: str
+    owed: str
+    version: int = 0
 
 
 class _RowsClaim:
@@ -402,32 +416,88 @@ async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
 
 async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
     """`BatchPending` when the batch the tier's `applying_key` names is still pending with
-    every part in, as the apply worker takes a batch (`pending_scip_batches`). One whose
-    parts expired is applied by no pass again, and its rows, which no move vouched for and
-    no mark keeps stale, could stand under any later watermark: the claim clears the
-    watermark, one version past the row the pass built from (`built_from`), and the key,
-    so the next pass indexes in full, and gives the build up (`BatchExpired`)."""
+    every part in, as the apply worker takes a batch (`named_batch`). One whose parts or
+    record expired is applied by no pass again, and its rows, which no move vouched for
+    and no mark keeps stale, could stand under any later watermark: the claim marks the
+    files it may have written stale (`mark_unmoved_rows`), which a later batch's move
+    leaves in force, then clears the watermark, one version past the row the pass built
+    from (`built_from`), and the key, so the next pass indexes in full, and gives the
+    build up (`BatchExpired`)."""
+    from server.code.domain.index.compiler_tiers import applying_key
+
+    watermark, org, namespace = claim.key
+    named = await named_batch(repo, org, namespace, watermark)
+    if named.owed == "pending":
+        raise BatchPending(
+            f"{watermark} waits for the move of batch {named.batch_id}, whose apply began"
+        )
+    if named.owed != "expired":
+        return
+    check_held()
+    await mark_unmoved_rows(repo, org, namespace, watermark, named)
+    detail = "an uploaded batch's apply began and its parts or record expired before its move"
+    await repo.set_state(org, namespace, watermark, "", detail=detail, past=claim.version)
+    await repo.set_state(org, namespace, applying_key(watermark), "")
+    raise BatchExpired(
+        f"{watermark} cleared for a full run: batch {named.batch_id} began its apply and its"
+        " parts or record expired before its move"
+    )
+
+
+async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) -> NamedBatch:
+    """The batch the `applying_key` of the tier `watermark` names, with the commit the key
+    holds beside it, and whether its move is owed (`NamedBatch`): pending with every part
+    in, as the apply worker takes a batch (`pending_scip_batches`), or expired, pending
+    with a part gone or with no record left, the ID kept: no pass applies it again."""
     from server.code.domain.index.compiler_tiers import applying_key
     from server.core.ch import own_write_reads
 
-    watermark, org, namespace = claim.key
-    key = applying_key(watermark)
     with own_write_reads():
-        batch_id = await repo.get_state(org, namespace, key)
-        batch = await repo.get_scip_batch(org, namespace, batch_id) if batch_id else None
-        if batch is None or str(batch.get("status")) != "pending":
-            return
+        entry = await repo.get_state_entry(org, namespace, applying_key(watermark)) or {}
+        batch_id, commit = str(entry.get("value") or ""), str(entry.get("detail") or "")
+        version = int(entry.get("version") or 0)
+        if not batch_id:
+            return NamedBatch("", "", "")
+        batch = await repo.get_scip_batch(org, namespace, batch_id)
+        if batch is None:
+            return NamedBatch(batch_id, commit, "expired", version)
+        if str(batch.get("status")) != "pending":
+            return NamedBatch(batch_id, commit, "", version)
         received = await repo.scip_parts_received(org, namespace, batch_id)
-    if received and received >= int(batch.get("total_parts") or 0):
-        raise BatchPending(f"{watermark} waits for the move of batch {batch_id}, whose apply began")
-    check_held()
-    detail = "an uploaded batch's apply began and its parts expired before its move"
-    await repo.set_state(org, namespace, watermark, "", detail=detail, past=claim.version)
-    await repo.set_state(org, namespace, key, "")
-    raise BatchExpired(
-        f"{watermark} cleared for a full run: batch {batch_id} began its apply and its parts"
-        " expired before its move"
-    )
+    complete = received and received >= int(batch.get("total_parts") or 0)
+    return NamedBatch(batch_id, commit, "pending" if complete else "expired", version)
+
+
+async def mark_unmoved_rows(
+    repo: CodeRepo, org: str, namespace: str, watermark: str, named: NamedBatch
+) -> None:
+    """Mark stale, at the commit of `named`, an expired batch the tier's `applying_key`
+    names (`named_batch`), each file of the tier `watermark` moves with a compiler row
+    version written since the key named it (`scip_paths_written_since`), a tombstone
+    included, `MARKS_PAGE` at a time: the files the batch may have written, whose list
+    went with its parts. The key's version is on ClickHouse's clock and a row's on its
+    writer's, so the read starts the servers' clock margin before it, and a file another
+    build wrote in that minute is marked too. A mark stands under any later move, until a
+    delta of the tier applies or deletes the file."""
+    from server.code.domain.index.compiler_tiers import SUFFIXES, TIERS
+    from server.code.domain.index.state import MARKS_PAGE, SCIP_STALE_PREFIX
+    from server.core.ch import own_write_reads
+    from server.core.past_time import CLOCK_MARGIN_S
+
+    tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
+    prefix, after = f"{SCIP_STALE_PREFIX}{tier}:", ""
+    since = named.version - CLOCK_MARGIN_S * 1_000_000_000
+    value = named.commit or named.batch_id  # a mark holds a value; an empty one is none
+    while True:
+        with own_write_reads():
+            page = await repo.scip_paths_written_since(
+                org, namespace, since, SUFFIXES[tier], limit=MARKS_PAGE, after=after
+            )
+        if page:
+            await repo.set_states(org, namespace, {prefix + p: value for p in page})
+        if len(page) < MARKS_PAGE:
+            return
+        after = page[-1]
 
 
 async def check_unmoved(repo: CodeRepo, org: str, namespace: str) -> None:

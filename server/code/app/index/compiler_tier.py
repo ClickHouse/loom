@@ -80,9 +80,11 @@ FILE_ROWS_HELD = "file-rows fence held; the watermark moves next pass"
 # (`BuildSuperseded`), or one a batch waits to move (`BatchPending`)
 BUILD_SUPERSEDED = "moved while the pass built; the next pass builds from it"
 BATCH_PENDING = "waits for an uploaded batch's move; the next pass builds from it"
-# ... or one the claim cleared for a batch whose parts expired first (`BatchExpired`)
+# ... or one the claim cleared for a batch whose parts or record expired first
+# (`BatchExpired`)
 BATCH_EXPIRED = (
-    "cleared: an uploaded batch's parts expired before its move; the next pass indexes in full"
+    "cleared: an uploaded batch's parts or record expired before its move; the next pass"
+    " indexes in full"
 )
 
 # The exit code every tier harness gives when the window's base commit is

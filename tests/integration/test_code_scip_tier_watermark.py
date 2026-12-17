@@ -323,6 +323,50 @@ async def test_the_files_written_after_a_watermark_are_read_a_page_at_a_time(
 
 
 @pytest.mark.asyncio
+async def test_the_files_with_a_compiler_row_written_since_a_version_are_read_a_page_at_a_time(
+    ch_client: Any,
+) -> None:
+    """A compiler-tier symbol or edge from a file of the tier's suffixes, at the version or
+    past it, counts the file, a tombstone too, in path order from past `after`: one only
+    before it, a fast-tier symbol or another tier's suffix does not."""
+    org, ns = unique_org("scip-written-since"), "code-written-since"
+    repo = await _repo()
+    since, gone = 10**18, _ago(5).replace(tzinfo=UTC)
+    symbols = [
+        ("scip", "a.ts", None, since + 1),
+        ("scip", "c.TS", gone, since + 5),  # its removal
+        ("scip", "d.ts", None, since - 1),
+        ("treesitter", "g.ts", None, since + 1),
+        ("scip", "h.go", None, since + 1),
+    ]
+    ch_client.insert(
+        "loom.code_symbols",
+        [[org, ns, tier, p, f"sym:{p}", p, dead, v] for tier, p, dead, v in symbols],
+        column_names=["org", "namespace", "tier", "qualified_name", "symbol_id", "path"]
+        + ["tombstoned_at", "version"],
+    )
+    edges = [("b.ts", since + 1), ("f.ts", since - 10), ("f.ts", since + 2), ("i.ts", since - 5)]
+    ch_client.insert(
+        "loom.code_edges",
+        [[org, ns, "scip", "calls", "sym:x", f"from:{p}", p, 1, v] for p, v in edges],
+        column_names=["org", "namespace", "tier", "edge_kind", "to_symbol_id", "from_symbol_id"]
+        + ["path", "line", "version"],
+    )
+
+    async def page(version: int, after: str = "", limit: int = 2) -> list[str]:
+        return await repo.scip_paths_written_since(
+            org, ns, version, (".ts", ".tsx"), limit=limit, after=after
+        )
+
+    assert [await page(since), await page(since, "b.ts"), await page(since, "f.ts")] == [
+        ["a.ts", "b.ts"],
+        ["c.TS", "f.ts"],
+        [],
+    ]
+    assert await page(0, limit=10) == ["a.ts", "b.ts", "c.TS", "d.ts", "f.ts", "i.ts"]
+
+
+@pytest.mark.asyncio
 async def test_the_marks_of_given_paths_are_read_under_their_tier_or_every_tier() -> None:
     org, ns = unique_org("scip-marks-of-paths"), "code-marks-of-paths"
     repo = await _repo()
@@ -342,12 +386,19 @@ async def test_the_marks_of_given_paths_are_read_under_their_tier_or_every_tier(
 
 
 async def _upload(
-    repo: CodeRepo, org: str, ns: str, commit: str, *paths: str, producer: str = "go"
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    commit: str,
+    *paths: str,
+    producer: str = "go",
+    files: list[ScipFile] | None = None,
 ) -> str:
     """The batch the Go producer uploads for a module it built (`run_go_monorepo_delta.sh`
     in upload mode): the module's full index at `commit`, staged as `code.scip_ingest`
-    stages it. Returns the batch's id."""
-    payload = ScipDelta(commit=commit, files=[_go_file(p) for p in paths]).model_dump_json()
+    stages it, with `files` beside a symbol of each of `paths`. Returns the batch's id."""
+    held = [*(_go_file(p) for p in paths), *(files or [])]
+    payload = ScipDelta(commit=commit, files=held).model_dump_json()
     batch = uuid.uuid4().hex
     digest = hashlib.sha256(payload.encode()).hexdigest()
     await repo.insert_scip_part(org, ns, batch, 0, payload, digest)
@@ -1442,6 +1493,55 @@ async def test_a_native_pass_moves_no_watermark_past_a_batch_that_waits_for_its_
     assert builds == [(c["b"], c["c"]), (c["a"], c["c"])]
     assert await repo.get_state(org, ns, key) == c["c"]
     assert await repo.scip_stale_paths(org, ns, [TS]) == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lost", "change"),
+    [("parts", "target"), ("record", "target"), ("parts", "dropped")],
+    ids=["parts", "record", "parts-dropped"],
+)
+async def test_a_batch_past_an_expired_one_whose_apply_began_leaves_its_files_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lost: str, change: str
+) -> None:
+    """As above, the watermark is at `b`, the file's row newer, and a late batch of `a`
+    applies `a`'s rows to it, another symbol than `b`'s, or none, removing `b`'s, and finds
+    the fence held for its move. Its parts expire, or its record, before a native pass
+    runs, and an upload of `c` changes another file alone. No pass applies the late batch
+    again: the upload first marks, at `a`, the commit the tier's `applying_key` holds
+    beside the late batch's ID, the files with a compiler row written or removed since the
+    key named it, then moves the watermark to `c`. The file stays stale, where its row,
+    `b`'s bytes, would read current over `a`'s rows."""
+    key, other = "scip_commit_ts", "web/other.ts"
+    git_dir, c, blobs = _history(tmp_path, [TS, "README.md"])
+    mirror = Path(git_dir).parent
+    (mirror / "README.md").write_text("// c\n")
+    _git(mirror, "commit", "-qam", "c")
+    c["c"] = _git(mirror, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-ts-expired-batch"), "code-ts-expired-batch"
+    _entry(monkeypatch, org, ns, git_dir, scip_producer="typescript")
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["b"], blobs["b"])
+    delta = ScipDelta(commit=c["b"], files=[_go_file(TS)])
+    await apply_delta(repo, org, ns, delta, tier="typescript")
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=c["b"])
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(60), c["b"], blobs["b"])
+    symbols = [ScipSymbol(qualified_name="oldTarget", line_start=1, line_end=2)]
+    late_file = ScipFile(path=TS, symbols=symbols if change == "target" else [])
+    late = await _upload(repo, org, ns, c["a"], producer="typescript", files=[late_file])
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_publish", AsyncMock(return_value=False))  # fence held
+        await _apply_uploads(org, monkeypatch, None)
+    table = "code_scip_parts" if lost == "parts" else "code_scip_batches"
+    ch_client.command(
+        f"DELETE FROM loom.{table} WHERE org = {{org:String}} AND batch_id = {{batch:UUID}}",
+        parameters={"org": org, "batch": late},
+    )
+    await _upload(repo, org, ns, c["c"], other, producer="typescript")
+    await _apply_uploads(org, monkeypatch, None)
+    assert await repo.get_state(org, ns, key) == c["c"]
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
 
 
 @pytest.mark.asyncio

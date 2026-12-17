@@ -41,7 +41,9 @@ def _lock_dir(monkeypatch, tmp_path, request):
 def _store() -> AsyncMock:
     """A code store whose state rows are all unset: no batch names itself under its tier's
     `applying_key`, so a pass's claim finds none whose apply began."""
-    return AsyncMock(get_state=AsyncMock(return_value=""))
+    return AsyncMock(
+        get_state=AsyncMock(return_value=""), get_state_entry=AsyncMock(return_value=None)
+    )
 
 
 def _Cfg(namespace: str) -> Any:
@@ -705,6 +707,9 @@ class _IndexRepo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return ""  # no state row: no uploaded batch began its apply (`applying_key`)
 
+    async def get_state_entry(self, org: str, ns: str, key: str) -> None:
+        return None
+
 
 def _delta() -> Any:
     from server.code.app.index.scip_delta import ScipDelta
@@ -941,29 +946,54 @@ async def test_a_pass_whose_watermark_a_batch_moved_while_it_built_applies_nothi
                 pass
 
 
-class _Applying:
-    """The watermark a pass read, the batch the `applying_key` of a tier names, that
-    batch's status, and how many of its `total` parts are still stored."""
+# the version of the `applying_key` row: the batch named itself then
+_NAMED_AT = 10**18
+_MINUTE = 60 * 10**9
 
-    def __init__(self, key: str, batch: str, status: str, parts: int, total: int) -> None:
+
+class _Applying:
+    """The watermark a pass read, the batch the `applying_key` of a tier names with the
+    commit beside it, that batch's status (no record for None), how many of its `total`
+    parts are still stored, and the version of each file's newest compiler row."""
+
+    def __init__(self, key: str, batch: str, status: str | None, parts: int, total: int) -> None:
         self.key, self.batch, self.status, self.parts, self.total = key, batch, status, parts, total
-        self.writes: list[tuple[str, str, int | None]] = []
+        self.writes: list[tuple[str, Any, int | None]] = []
+        # `b.ts` inside the servers' clock margin before the key, `c.ts` before it
+        self.rows = {
+            "a.ts": _NAMED_AT + 1,
+            "b.ts": _NAMED_AT - _MINUTE // 2,
+            "c.ts": _NAMED_AT - 2 * _MINUTE,
+            "x.py": _NAMED_AT + 1,
+        }
 
     async def set_state(
         self, org: str, ns: str, key: str, value: str, detail: str = "", **kw: Any
     ) -> None:
         self.writes.append((key, value, kw.get("past")))
 
-    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any]:
+    async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
+        self.writes.append(("marks", rows, None))
+
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
+        if key.endswith("_applying"):
+            named = {"value": self.batch, "detail": "c" * 40, "version": _NAMED_AT}
+            return named if key == self.key else None
         return {"value": "b" * 40, "version": 5}
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.batch if key == self.key else ""
 
     async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
-        if batch_id != self.batch:
+        if batch_id != self.batch or self.status is None:
             return None
         return {"batch_id": batch_id, "status": self.status, "total_parts": self.total}
+
+    async def scip_paths_written_since(
+        self, org: str, ns: str, version: int, suffixes: tuple[str, ...], *, limit: int, after: str
+    ) -> list[str]:
+        held = (p for p, at in self.rows.items() if at >= version and p.endswith(suffixes))
+        return sorted(p for p in held if p > after)[:limit]
 
     async def scip_parts_received(self, org: str, ns: str, batch_id: str) -> int:
         return self.parts if batch_id == self.batch else 0
@@ -976,22 +1006,27 @@ class _Applying:
         ("scip_commit_ts_applying", "pending", 2, True),
         ("scip_commit_ts_applying", "pending", 1, True),
         ("scip_commit_ts_applying", "pending", 0, True),
+        ("scip_commit_ts_applying", None, 0, True),
         ("scip_commit_ts_applying", "applied", 2, False),
         ("scip_commit_py_applying", "pending", 2, False),
         ("", "", 0, False),
     ],
-    ids=["pending", "a-part-expired", "parts-expired", "applied", "another-tier", "none"],
+    ids=["pending", "a-part-expired", "parts-expired", "record-expired", "applied"]
+    + ["another-tier", "none"],
 )
 async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
-    key: str, status: str, parts: int, held: bool
+    key: str, status: str | None, parts: int, held: bool
 ) -> None:
     """The batch its tier's `applying_key` names began its apply. While that batch is
     pending with every part in, its rows may stand under a watermark that does not vouch
-    for them, and the pass's claim gives the build up. Once its parts expired no apply
-    pass takes it again: the claim clears the watermark, one version past the row the pass
-    built from, and the key, so the next pass indexes in full, and gives the build up.
-    Once it is applied, and for another tier's batch or none, the claim goes on. The claim
-    holds to the end of the run either way."""
+    for them, and the pass's claim gives the build up. Once its parts or its record
+    expired no apply pass takes it again: the claim marks stale, at the commit the key
+    holds beside the ID, each file of the tier with a row written since the key named it,
+    from the servers' clock margin before, which a later batch's move leaves in force,
+    clears the watermark, one version past the row the pass built from, and the
+    key, so the next pass indexes in full, and gives the build up. Once it is applied, and
+    for another tier's batch or none, the claim goes on. The claim holds to the end of the
+    run either way."""
     from server.code.app.index import entry_lock as el
 
     repo = _Applying(key, "b1" if key else "", status, parts, total=2)
@@ -1005,8 +1040,9 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
         with pytest.raises(EntryLockHeld):
             async with el.batch_held("typescript", "o", "n"):
                 pass
-    cleared = [("scip_commit_ts", "", 5), ("scip_commit_ts_applying", "", None)]
-    assert repo.writes == (cleared if expired else [])
+    marks = {"scip_stale:typescript:a.ts": "c" * 40, "scip_stale:typescript:b.ts": "c" * 40}
+    cleared = [("marks", marks, None), ("scip_commit_ts", "", 5)]
+    assert repo.writes == ([*cleared, ("scip_commit_ts_applying", "", None)] if expired else [])
 
 
 class _Restamping(_Applying):
@@ -1019,9 +1055,11 @@ class _Restamping(_Applying):
         super().__init__("scip_commit_ts_applying", "", "pending", 2, total=2)
         self.upload = upload
 
-    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any]:
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
         from datetime import datetime
 
+        if key.endswith("_applying"):
+            return await super().get_state_entry(org, ns, key)
         stamped = datetime(2026, 1, 1)
         return {"value": "b" * 40, "version": 5, "detail": "", "updated_at": stamped}
 
@@ -1358,7 +1396,7 @@ async def test_a_batch_write_after_its_rows_lease_lapsed_names_the_rows_lease(
     batch: Any = {"org": "o", "namespace": "n", "batch_id": "b1", "producer": "go"}
     with caplog.at_level("WARNING", logger="loom.workers.code_scip_apply"):
         stats = await scip_apply._apply_held(
-            AsyncMock(), batch, ScipDelta(commit="c" * 40), tier="go", at=None
+            _store(), batch, ScipDelta(commit="c" * 40), tier="go", at=None
         )
     assert stats is None and keeper.keys == {}
     assert f"waits for its tier: lease {_ROWS} lost" in caplog.text

@@ -31,6 +31,7 @@ class FakeApplyRepo:
         self.states_at: list[tuple[str, object]] = []
         self.fail_mark: set[str] = set()
         self.applying: dict[str, str] = {}  # the batch each tier's `applying_key` names
+        self.applying_at: dict[str, str] = {}  # and the commit beside it
 
     async def pending_scip_batches(self, **kw):
         self.polls.append(kw)
@@ -48,9 +49,26 @@ class FakeApplyRepo:
     async def get_state(self, org, ns, key):
         return self.applying.get(key, "")
 
+    async def get_state_entry(self, org, ns, key):
+        if key not in self.applying:
+            return None
+        return {"value": self.applying[key], "detail": self.applying_at.get(key, "")}
+
+    async def get_scip_batch(self, org, ns, batch_id):
+        """The batch's last recorded status; pending while the poll returns it."""
+        polled = [b for b in self.batches if b["batch_id"] == batch_id]
+        recorded = [status for _, b, status in self.upserts if b == batch_id]
+        if not polled and not recorded:
+            return None
+        total = polled[0]["total_parts"] if polled else 1
+        return {"batch_id": batch_id, "status": (recorded or ["pending"])[-1], "total_parts": total}
+
+    async def scip_parts_received(self, org, ns, batch_id):
+        return next((b["total_parts"] for b in self.batches if b["batch_id"] == batch_id), 0)
+
     async def set_state(self, org, ns, key, value, detail="", *, updated_at=None, past=None):
         if key.endswith("_applying"):
-            self.applying[key] = value
+            self.applying[key], self.applying_at[key] = value, detail
             return
         self.states.append((ns, key, value))
         self.states_at.append((key, updated_at))

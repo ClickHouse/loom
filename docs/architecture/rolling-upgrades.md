@@ -7923,7 +7923,11 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      land, or the key could not be given up after them, its move landed before its
      record failed, or it failed before its apply (at the stamp read, or a retry whose
      earlier attempt left its rows). A pass whose claim finds the named batch's parts
-     expired clears the watermark and the key, so the next pass indexes in full. While
+     or record expired marks stale each file of the tier with a row written since the
+     key named the batch, then clears the watermark and the key, so the next pass
+     indexes in full; an N batch that finds the key so marks them before it names
+     itself, and waits behind a named batch still pending with every part in. A pass that
+     finds its tier current restamps under its claim. While
      N-1 runs beside N, an N-1 apply worker can take a batch N named and record it
      failed with no marks, and an N-1 native pass ignores the key, so either can leave
      such a batch's rows read current, as N-1's passes and batches can always overlap
