@@ -1408,8 +1408,8 @@ async def _insert(
         then = (
             "to keep the document, add it first at another address with a key that fits, as "
             "another user where its user id is named; then change or remove a source that "
-            "writes it there, and delete it under the ClickHouse authority once no legal hold "
-            "keeps it"
+            "writes it at the refused address, and delete it there under the ClickHouse authority "
+            "once no legal hold keeps it"
         )
         raise _too_long(where, e, "a document's key", overlong(scope, rows), then) from None
     return sum(digest(r) for r in rows)

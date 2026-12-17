@@ -251,8 +251,8 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
     then = (
         "to keep the document, add it first at another address with a key that fits, as "
         "another user where its user id is named; then change or remove a source that "
-        "writes it there, and delete it under the ClickHouse authority once no legal hold "
-        "keeps it"
+        "writes it at the refused address, and delete it there under the ClickHouse authority "
+        "once no legal hold keeps it"
     )
     error = 'index row size 2720 exceeds btree version 4 maximum 2704 for index "k"'
     key = "a document's key is longer than a Postgres index entry holds"
@@ -651,10 +651,12 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
 ) -> None:
     """Fails when Postgres's refusal of a refusal's index entry, which names no row, reaches
     the operator without the org and the key, names a key whose text fits an entry
-    uncompressed, or names a scope and user twice or with other than its longest key's
-    bytes. With the org's text, a value's keys are read by kind: its `anchor` key is three
-    bytes over the bound, its `anchored` key five and its `text` key one, and another user's
-    key is at it: a skipped refusal would let a write it refuses through."""
+    uncompressed, names a scope and user twice or with other than its longest key's bytes,
+    or names one for two scope kinds, two scopes or two users. With the org's text, a
+    value's keys are read by kind: its `anchor` key is three bytes over the bound, its
+    `anchored` key five and its `text` key one, and another user's key is at it; the same
+    value and user under `erased_identity`, another user of the value and another value of
+    the user are over it too: a skipped refusal would let a write it refuses through."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -671,14 +673,26 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     first = over | {"kind": "anchor", "digest": "ef" * 32}
     again = over | {"kind": "anchored", "digest": "cd" * 32}
     at = _refusal(scope_value="s" * 1_262, user_id="u" * 1_261)
-    rows = _insert("memory_refusals", over, first, again, at)
+    erased = over | {"scope_kind": "erased_identity"}
+    other_user = _refusal(scope_value="s" * 1_262, user_id="v" * 1_262)
+    other_scope = _refusal(scope_value="t" * 1_262, user_id="u" * 1_262)
+    rows = _insert("memory_refusals", over, first, again, at, erased, other_user, other_scope)
     ch = LocalCH("USE loom", ddl("memory_refusals"), rows)
     with pytest.raises(mover.Refused) as refused:
         await mover.copy_refusals(ch, "o", {}, 1, mover.ServerPin())
     text = str(refused.value)
     error = 'index row size 2912 exceeds btree version 4 maximum 2704 for index "k"'
     key = "a refusal's key is longer than a Postgres index entry holds"
-    named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,605 bytes of index text)"
+    s, t, u, v = (c * 100 for c in "stuv")
+    # In key order, each with its longest key's bytes.
+    named = ", ".join(
+        [
+            f"erased_identity {s!r} of user {u!r} (2,608 bytes of index text)",
+            f"identity {s!r} of user {u!r} (2,605 bytes of index text)",
+            f"identity {s!r} of user {v!r} (2,601 bytes of index text)",
+            f"identity {t!r} of user {u!r} (2,601 bytes of index text)",
+        ]
+    )
     kept = (
         "the Postgres authority cannot keep it, and only the org's deletion removes a refusal, so "
         "the deployment stays on the ClickHouse authority while it stands"
