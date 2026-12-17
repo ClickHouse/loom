@@ -1,6 +1,7 @@
 """A root process in the host's initial PID namespace proves a removed container's
 run and its descendants exited: no process left in the recorded PID namespace or one
-nested under it (server/core/provider_process.py `namespace_census`)."""
+nested under it, or a live namespace with the recorded number, which the kernel reuses,
+whose init started after the run (server/core/provider_process.py `namespace_census`)."""
 
 from __future__ import annotations
 
@@ -15,6 +16,11 @@ import pytest
 from server.core import provider_process as pp
 from server.core import retirement
 from server.insights.store import provider_participants as store
+
+
+def _stat(pid: int, start: int, threads: int = 1) -> str:
+    """A `stat` line: the state (field 3), the thread count (20) and the start (22)."""
+    return f"{pid} (py thon) S {'0 ' * 16}{threads} 0 {start} 0 0\n"
 
 
 class FakeProc:
@@ -73,6 +79,7 @@ class FakeProc:
         inner: int | None = None,
         start: int = 100,
         time: str | None = "host-time",
+        threads: int = 1,
     ) -> Path:
         """`inner`: its pid in its own namespace; `time`: its time namespace, None on a
         kernel without time namespaces."""
@@ -84,8 +91,7 @@ class FakeProc:
             os.link(self.nsfs / time, d / "ns" / "time_for_children")
             offset = self.OFFSETS[time]
             (d / "timens_offsets").write_text(f"monotonic 0 0\nboottime {offset}\n")
-        # Fields 3 to 21 after the command, then the start (field 22).
-        (d / "stat").write_text(f"{pid} (py thon) S {'0 ' * 18}{start} 0 0\n")
+        (d / "stat").write_text(_stat(pid, start, threads))
         nspid = str(pid) if inner is None else f"{pid}\t{inner}"
         (d / "status").write_text(f"Name:\tpython\nNSpid:\t{nspid}\n")
         return d
@@ -321,22 +327,58 @@ def test_an_init_that_does_not_prove_a_later_namespace_refuses(
     assert _census(fake, "reused") is None
 
 
-def test_a_process_in_the_namespace_on_another_clock_refuses(fake: FakeProc) -> None:
+# run: the participant itself; nested: a descendant it started in a nested namespace.
+@pytest.mark.parametrize("where", ["run", "nested"])
+def test_a_process_in_or_under_the_namespace_on_another_clock_refuses(
+    fake: FakeProc, where: str
+) -> None:
     """A user namespace can own a time namespace whose clock runs behind, where seccomp
     lets a container create one: a participant started in it records a start that
-    reads before its own init's on this process's clock. Every process left in the
-    namespace, a live participant among them, must be on this process's clock."""
+    reads before its own init's on this process's clock. Every process left in or
+    under the namespace, a live participant among them, must be on this clock."""
     fake.namespace("run", "host")
+    fake.namespace("nested", "run")
     fake.process(3, "run", inner=1, start=RUN_START + 1)  # the init, on the host's clock
-    # The participant, 500 s behind: it read RUN_START.
-    fake.process(4, "run", inner=7, start=RUN_START + 500 * 100, time="shifted-time")
+    # 500 s behind: the participant read RUN_START.
+    fake.process(4, where, inner=7, start=RUN_START + 500 * 100, time="shifted-time")
     assert _census(fake, "run") is None
 
 
-def test_a_process_that_exited_before_its_clock_was_read_is_skipped(fake: FakeProc) -> None:
+@pytest.mark.parametrize(("threads", "census"), [(1, 5), (2, None)])
+def test_a_process_with_no_time_namespace_counts_as_exited_only_alone(
+    fake: FakeProc, threads: int, census: int | None
+) -> None:
+    """A process loses its time namespace as it exits; a leader that exits before its
+    threads loses it while they run on, so it refuses."""
     _replacement(fake, RUN_START + 1)
     for name in ("ns/time", "ns/time_for_children", "timens_offsets"):
         (fake.proc / "4" / name).unlink()
+    (fake.proc / "4" / "stat").write_text(_stat(4, RUN_START + 6, threads))
+    assert _census(fake, "reused") == census
+
+
+def _offsets_read_empty(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
+    (fake.proc / "4" / "timens_offsets").write_text("")
+
+
+def _offsets_esrch(fake: FakeProc, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_open = open
+
+    def esrch(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(path) == f"{fake.proc}/4/timens_offsets":
+            raise ProcessLookupError(errno.ESRCH, "exited")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(pp, "open", esrch, raising=False)
+
+
+@pytest.mark.parametrize("exiting", [_offsets_read_empty, _offsets_esrch])
+def test_a_process_exiting_while_its_clock_is_read_is_skipped(
+    fake: FakeProc, monkeypatch: pytest.MonkeyPatch, exiting: Any
+) -> None:
+    """A replacement's short-lived processes (a health check) exit mid-census."""
+    _replacement(fake, RUN_START + 1)
+    exiting(fake, monkeypatch)
     assert _census(fake, "reused") == 5
 
 

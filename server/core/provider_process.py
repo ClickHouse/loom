@@ -280,7 +280,8 @@ def namespace_census(pidns: str, start: str, proc: str = "/proc") -> int | None:
     replaces a removed one usually gets its PID namespace's number. A number names one
     live namespace at a time, and a namespace's init starts no later than any process
     in it: the processes of a live namespace whose init started after `start` are not
-    the run's, whose namespace is gone (`_born_after`)."""
+    the run's, whose namespace is gone (`_born_after`), when every process in or under
+    it reads start times on this process's clock (`_on_this_clock`)."""
     root = _host_pidns(proc)
     if root is None or not pidns.isdecimal() or not start.isdecimal():
         return None
@@ -288,8 +289,8 @@ def namespace_census(pidns: str, start: str, proc: str = "/proc") -> int | None:
     if target == root:
         return None  # the host's own namespace is never empty
     known = {root: False}
-    found = False
-    inside: list[str] = []  # the processes in the namespace numbered `pidns` itself
+    found: list[str] = []  # the processes in or under the namespace numbered `pidns`
+    inside: list[str] = []  # the processes in it itself
     count = 0
     try:
         entries = os.listdir(proc)
@@ -306,7 +307,7 @@ def namespace_census(pidns: str, start: str, proc: str = "/proc") -> int | None:
             return None  # EACCES, an AppArmor denial: an unreadable process refuses
         try:
             if _nested_in(fd, target, known):
-                found = True
+                found.append(name)
                 st = os.fstat(fd)
                 if (st.st_dev, st.st_ino) == target:
                     inside.append(name)
@@ -315,25 +316,48 @@ def namespace_census(pidns: str, start: str, proc: str = "/proc") -> int | None:
         finally:
             os.close(fd)
         count += 1
-    if found and not _born_after(inside, target, start, proc):
+    if found and not (_on_this_clock(found, proc) and _born_after(inside, target, start, proc)):
         return None
     return count
 
 
-def _born_after(inside: list[str], target: tuple[int, int], start: str, proc: str) -> bool:
-    """Whether the init of the live PID namespace `target`, found among the processes
-    `inside` it, started after `start`. Not found or unreadable answers no.
-
-    A process reads every start on its own clock: the boot time shifted by its time
-    namespace's boottime offset. The recorded start was read on the participant's
-    clock, so every process left in the namespace, a live participant among them,
-    must be on this process's clock, the init included. A container runtime may give
-    each container its own time namespace on the host's clock."""
+def _on_this_clock(found: list[str], proc: str) -> bool:
+    """Whether every process of `found` that is left reads start times on this
+    process's clock: the boot time shifted by its time namespace's boottime offset.
+    The recorded start was read on the participant's clock, and a live participant
+    is among them. A container runtime may give each container its own time
+    namespace on the host's clock."""
     try:
         own = _boottime_offset(f"{proc}/self")
-        if any(_boottime_offset(f"{proc}/{pid}") not in (None, own) for pid in inside):
-            return False
-    except (OSError, StopIteration, IndexError):
+        if own is None:
+            return True  # a kernel without time namespaces has one clock
+        for pid in found:
+            clock = _boottime_offset(f"{proc}/{pid}")
+            if clock != own and (clock is not None or not _gone(pid, proc)):
+                return False
+    except (OSError, IndexError):
+        return False
+    return True
+
+
+def _gone(pid: str, proc: str) -> bool:
+    """Whether process `pid`, read with no time namespace, exited: it is gone, or its
+    one thread is exiting. A leader that exits before its threads loses the time
+    namespace while they run on."""
+    try:
+        with open(f"{proc}/{pid}/stat", encoding="ascii", errors="replace") as f:
+            return f.read().rsplit(")", 1)[1].split()[17] == "1"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+def _born_after(inside: list[str], target: tuple[int, int], start: str, proc: str) -> bool:
+    """Whether the init of the live PID namespace `target`, found among the processes
+    `inside` it, started after `start`, read on this process's clock. Not found or
+    unreadable answers no."""
+    try:
+        own = _boottime_offset(f"{proc}/self")
+    except OSError:
         return False
     for pid in inside:
         try:
@@ -361,16 +385,17 @@ def _innermost_pid(pid: str, proc: str = "/proc") -> str:
 
 def _boottime_offset(process: str) -> list[str] | None:
     """The boottime offset of the time namespace `process` runs in; None when it has
-    none: it exited, or the kernel has no time namespaces. Raises when its children
-    get another, whose offsets `timens_offsets` shows."""
+    none: it is exiting or exited (`_gone` tells which), or the kernel has no time
+    namespaces. Raises when its children get another, whose offsets
+    `timens_offsets` shows."""
     try:
         own = os.stat(f"{process}/ns/time").st_ino
         if os.stat(f"{process}/ns/time_for_children").st_ino != own:
             raise OSError(f"{process} starts its children in another time namespace")
         with open(f"{process}/timens_offsets", encoding="ascii") as f:
             return next(line for line in f if line.startswith("boottime ")).split()[1:]
-    except FileNotFoundError:
-        return None
+    except (FileNotFoundError, ProcessLookupError, StopIteration):
+        return None  # StopIteration: an exiting process's `timens_offsets` reads empty
 
 
 def _census_record(boot: str, pidns: str, start: str) -> str | None:
