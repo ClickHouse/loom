@@ -576,6 +576,149 @@ def test_a_tree_read_reindexes_a_blobless_row_it_cannot_verify():
     assert res2.stale == [] and res2.gone == [], "verifiable and unchanged: untouched"
 
 
+def test_a_tree_retired_path_is_never_also_handed_out_as_stale():
+    """QA D20-1: a blobless path the tree lacks whose diff RUNS CLEAN and reports the
+    deletion landed in BOTH lists — the heal reindexes a file the head no longer holds,
+    `owed` double-counts it, and the batch's prefix bookkeeping shifts. The tree's
+    absence retires it, once."""
+    rows3 = [("src/a.py", HEAD, "b1"), ("src/deleted.py", "c1", "")]
+    tree = {"src/a.py": "b1"}  # the deleted path is absent
+
+    async def ls_tree_blobs(git_dir, sha):
+        return dict(tree)
+
+    # the diff runs and reports the deletion as a change to that path
+    diff = _diff_factory({"c1": {"src/deleted.py"}}, [])
+    res = asyncio.run(
+        find_stale_paths(
+            _RepoWithBlobs(rows3),
+            "/git",
+            "o",
+            "n",
+            HEAD,
+            diff_files=diff,
+            ls_tree_blobs=ls_tree_blobs,
+            in_scope=lambda p: True,
+        )
+    )
+    assert res.gone == ["src/deleted.py"]
+    assert res.stale == [], "a retired path is not also reindexed"
+    assert len(set(res.gone) & set(res.stale)) == 0, "owed counts each path once"
+
+
+def test_a_real_repository_judges_gone_and_stale_once_each(tmp_path):
+    """The QA sibling on a REAL single-file-shaped repo: `only.py` stands, `deleted.py`
+    (removed at head, its old commit diffable) is gone only, `ghost.py` (never present,
+    unknown commit) is gone only — with the real `ls_tree_blobs` and `diff_files`."""
+    import subprocess
+
+    from server.code.app.index.gitrepo import diff_files as real_diff
+    from server.code.app.index.gitrepo import ls_tree_blobs as real_ls
+
+    repo_dir = tmp_path / "src"
+    repo_dir.mkdir()
+    env = {
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+        "HOME": str(tmp_path),
+        "PATH": __import__("os").environ["PATH"],
+    }
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(repo_dir), *args], check=True, env=env, capture_output=True
+        )
+
+    git("init", "-q")
+    (repo_dir / "only.py").write_text("x = 1\n")
+    (repo_dir / "deleted.py").write_text("y = 2\n")
+    git("add", "only.py", "deleted.py")
+    git("commit", "-qm", "first")
+    first = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    (repo_dir / "deleted.py").unlink()
+    git("add", "-A")
+    git("commit", "-qm", "second")
+    head = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    rows3 = [
+        ("only.py", first, ""),  # blobless, old commit: the diff runs clean, it stands
+        ("deleted.py", first, ""),  # blobless, old commit: the diff reports the deletion
+        ("ghost.py", "g" * 40, ""),  # blobless, unknown commit, never in any tree
+    ]
+    res = asyncio.run(
+        find_stale_paths(
+            _RepoWithBlobs(rows3),
+            str(repo_dir / ".git"),  # the callers name the git dir, as a bare clone does
+            "o",
+            "n",
+            head,
+            diff_files=real_diff,
+            ls_tree_blobs=real_ls,
+            in_scope=lambda p: True,
+        )
+    )
+    assert res.tree_ok and res.commits_failed == 1
+    assert res.gone == ["deleted.py", "ghost.py"], "the tree's absence retires, once"
+    assert res.stale == [], "no reindex of a file the head no longer holds"
+
+
+def test_the_tree_arms_stay_mutually_exclusive_across_shapes():
+    """Regression across the sibling arms: blobless + in tree + failed diff → stale
+    only; blobless + in tree + clean diff → neither; blob row deleted → gone only;
+    blob row modified → stale only; a mixed batch sums owed without double counting."""
+    tree = {"src/keep.py": "x", "src/mod.py": "b-new", "src/live.py": "b1"}
+
+    async def ls_tree_blobs(git_dir, sha):
+        return dict(tree)
+
+    def run(rows3, changed):
+        return asyncio.run(
+            find_stale_paths(
+                _RepoWithBlobs(rows3),
+                "/git",
+                "o",
+                "n",
+                HEAD,
+                diff_files=_diff_factory(changed, []),
+                ls_tree_blobs=ls_tree_blobs,
+                in_scope=lambda p: True,
+            )
+        )
+
+    # blobless, in tree, diff FAILS: stale only (reindexed, never retired)
+    r = run([("src/keep.py", "gone", "")], {})
+    assert r.stale == ["src/keep.py"] and r.gone == []
+    # blobless, in tree, clean diff: neither
+    r = run([("src/keep.py", "c1", "")], {"c1": set()})
+    assert r.stale == [] and r.gone == []
+    # blob row deleted from the tree: gone only, never diffed
+    r = run([("src/gone.py", "c1", "b-old")], {"c1": {"src/gone.py"}})
+    assert r.gone == ["src/gone.py"] and r.stale == []
+    # blob row modified: stale only
+    r = run([("src/mod.py", "c1", "b-old")], {})
+    assert r.stale == ["src/mod.py"] and r.gone == []
+    # mixed: one gone (absent, clean diff reports it), one stale (modified blob) —
+    # owed sums the two paths exactly once each
+    r = run(
+        [("src/gone.py", "c1", ""), ("src/mod.py", "c1", "b-old"), ("src/live.py", HEAD, "b1")],
+        {"c1": {"src/gone.py"}},
+    )
+    assert r.gone == ["src/gone.py"] and r.stale == ["src/mod.py"]
+    assert len(r.stale) + len(r.gone) == len(set(r.stale) | set(r.gone)) == 2
+
+
 def test_find_stale_paths_falls_back_to_diffs_when_head_cannot_be_listed():
     rows3 = [("src/a.cpp", "c1", "b1"), ("src/b.cpp", "c1", "b2")]
 
