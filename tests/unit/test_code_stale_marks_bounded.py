@@ -10,9 +10,10 @@ import pytest
 
 from server.code.app.index.packs import _envelope_line
 from server.code.app.symbol.coverage import MARKS_UNREAD, _marked_stale
+from server.code.app.symbol.graph import _stale_note
 from server.code.domain.index.compiler_tiers import TIERS
 from server.code.store.index import CodeRepo
-from server.code.store.index.symbols import STALE_SAMPLE, STALE_SHOWN
+from server.code.store.index.symbols import STALE_SAMPLE, STALE_SHOWN, UNMOVED_APPLY
 from server.observability import degradations
 
 _MARKED_WHOLE = 5000
@@ -22,8 +23,12 @@ class _CH:
     """Answers the marks read as ClickHouse would: every mark of a namespace a full pass
     marked, cut at the query's own LIMIT when it has one."""
 
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(
+        self, *, fail: bool = False, marked: int = _MARKED_WHOLE, applying: bool = False
+    ) -> None:
         self.fail = fail
+        self.marked = marked
+        self.applying = applying
         self.reads: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(
@@ -32,9 +37,11 @@ class _CH:
         self.reads.append((sql, dict(params or {})))
         if self.fail:
             raise RuntimeError("down")
-        if "keys" in (params or {}):  # the tiers' watermarks and keys: none names an apply
-            return []
-        rows = [{"path": f"src/f{i:05d}.cpp"} for i in range(_MARKED_WHOLE)]
+        if "keys" in (params or {}):  # the tiers' watermarks and applying keys
+            keys = [k for k in (params or {})["keys"] if k.endswith("_applying")]
+            named = {"state_value": "pass:" + "b" * 40, "detail": "", "version": 1}
+            return [{"state_key": k, **named} for k in keys] if self.applying else []
+        rows = [{"path": f"src/f{i:05d}.cpp"} for i in range(self.marked)]
         if "LIMIT {limit:UInt32}" in sql:
             return rows[: int((params or {})["limit"])]
         return rows
@@ -66,6 +73,24 @@ async def test_a_namespace_marked_whole_is_read_with_a_limit() -> None:
     # one more than the note names, so the note can tell that there are more
     assert len(marked) == STALE_SAMPLE == STALE_SHOWN + 1 == 4
     assert MARKS_UNREAD not in marked
+
+
+@pytest.mark.asyncio
+async def test_an_apply_its_move_did_not_follow_counts_as_one_entry_without_a_row_scan() -> None:
+    """A tier's key names an apply: the sample counts it as one entry, which the callers
+    note names apart from the files, after the marks read and one point read of the keys,
+    and reads no compiler row. Marks that fill the sample leave the keys unread."""
+    ch = _CH(marked=1, applying=True)
+    marked = await _marked_stale(CodeRepo(ch), "o", "n")  # type: ignore[arg-type]
+    assert marked == {"src/f00000.cpp", UNMOVED_APPLY}
+    assert [("keys" in params) for _sql, params in ch.reads] == [False, True]
+    _assert_bounded(ch)
+    note = _stale_note(marked)
+    assert "src/f00000.cpp" in note and UNMOVED_APPLY not in note
+    assert "has not moved its watermark" in note
+    full = _CH(applying=True)
+    assert UNMOVED_APPLY not in await _marked_stale(CodeRepo(full), "o", "n")  # type: ignore[arg-type]
+    assert not any("keys" in params for _sql, params in full.reads)
 
 
 @pytest.mark.asyncio

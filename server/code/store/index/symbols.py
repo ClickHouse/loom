@@ -14,7 +14,6 @@ from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.domain.index.compiler_tiers import (
     INDEXED_AT_TIERS,
-    SUFFIXES,
     TIERS,
     applying_key,
     named_detail_of,
@@ -46,6 +45,10 @@ FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 # note can tell whether there are others.
 STALE_SHOWN = 3
 STALE_SAMPLE = STALE_SHOWN + 1
+# Stands in the stale sample for the files of an apply a tier's `applying_key` names, its
+# move not followed (`scip_stale_sample`): they read stale by `scip_stale_paths`, which
+# binds the paths it reads them for, and naming them would scan the tier's rows.
+UNMOVED_APPLY = "(an apply its move did not follow)"
 # The watermarks of the tiers dated by indexed_at, which `scip_stale_paths` reads by age
 # and commit (`INDEXED_AT_TIERS`)
 _DATED_KEYS = [t.watermark_key for t in TIERS if t.producer in INDEXED_AT_TIERS]
@@ -1044,32 +1047,19 @@ class SymbolsMixin(CodeRepoBase):
         store stops at `limit`: the answer to "is any file marked stale" (a non-empty set)
         and the files a note can name, without fetching every mark of a namespace a full
         pass marked whole. An emptied mark is no row here either (`_marks_in_force`).
-        While a tier's `applying_key` names an apply its move did not follow, the files of
-        the tier the claim would mark count too, as `scip_stale_paths` reads them: each
-        with a compiler row written, or its mark of the tier ended, since the key
-        (`_unmoved_applies`, `scip_marks_written_since`, `scip_paths_written_since`), up to
-        `limit` all told."""
+        While that leaves room, a point read of the asked tiers' watermarks and keys
+        follows (`_unmoved_applies`): an apply one of those keys names, its move not
+        followed, counts as one more entry, `UNMOVED_APPLY`, as its files read stale."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
         rows = await self._ch.query_all(
             _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",
             {"org": org, "ns": ns, "mark": prefix, "limit": limit},
         )
         sample = {str(r["path"]) for r in rows}
-        tiers = [t for t in TIERS if tier in (None, t.producer)]
-        unmoved = await self._unmoved_applies(org, ns, {t.watermark_key for t in tiers})
-        for t in tiers:
-            if t.watermark_key not in unmoved:
-                continue
-            since = unmoved[t.watermark_key]
-            if (left := limit - len(sample)) > 0:
-                sample.update(
-                    await self.scip_marks_written_since(org, ns, t.producer, since, limit=left)
-                )
-            if (left := limit - len(sample)) > 0:
-                suffixes = SUFFIXES[t.producer]
-                sample.update(
-                    await self.scip_paths_written_since(org, ns, since, suffixes, limit=left)
-                )
+        if len(sample) < limit:
+            tiers = {t.watermark_key for t in TIERS if tier in (None, t.producer)}
+            if await self._unmoved_applies(org, ns, tiers):
+                sample.add(UNMOVED_APPLY)
         return sample
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:

@@ -114,13 +114,14 @@ EXPANDED_UNREAD = "(expanded files unread)"
 async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
     """Files any compiler tier holds marked stale in the namespace: a delta skipped
     their document, the Go watermark moved past a change to them without applying it, or
-    a build found their fast-tier row indexed past its commit with other bytes, or could not
-    tie it to its commit, or an apply its move did not follow wrote it (its tier's
-    `applying_key` names the apply), so each may hold a call no edge shows, to a seed
-    neither it nor any served edge path names. An incoming answer (callers, an impact
-    radius, the tests linked through callers) is not exact while one is. One bounded read
-    per query (a sample of the marked files, enough to say whether any is and to name a
-    few), never cached: a delta may mark a file at any time. Fail-open to UNPROVEN: a
+    a build found their fast-tier row indexed past its commit with other bytes, or could
+    not tie it to its commit, or an apply its move did not follow wrote them (its tier's
+    `applying_key` names the apply: `UNMOVED_APPLY`), so each may hold a call no edge
+    shows, to a seed neither it nor any served edge path names. An incoming answer
+    (callers, an impact radius, the tests linked through callers) is not exact while one
+    is. Two bounded reads per query at most (a sample of the marked files, enough to say
+    whether any is and to name a few, then the tiers' keys while it has room), never
+    cached: a delta may mark a file at any time. Fail-open to UNPROVEN: a
     failed read counts as a mark and is named in `degraded`."""
     try:
         return await repo.scip_stale_sample(org, ns)
