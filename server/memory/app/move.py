@@ -82,7 +82,6 @@ from server.memory.domain.upstream import WATCHED, counted
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import operator_edges, upstream_reads
 from server.memory.store.rows import serves_unread_text, version_over
-from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
     from server.memory.store import MemoryRow
@@ -369,7 +368,7 @@ async def _tombstone_source(source: MemoryRow, dest_id: str) -> None:
         await _mem._retire_derived(source, version=version, op="memory.move")
     finally:
         if await webhooks.announce([("memory.tombstoned", memory_change(source, version))]):
-            note_budget_shape("webhook")
+            _mem.note_webhook_shape()
 
 
 async def _destination_id(set_out: Any, set_input: Any, source: MemoryRow) -> str:

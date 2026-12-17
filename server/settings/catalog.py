@@ -8714,26 +8714,33 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.for_file": {"own_namespaces": 550, "documents": 200},
     "memory.append_batch": {"webhook": 350},
     "memory.apply_everywhere": {"webhook": 300},
-    "memory.bulk_set": {"webhook": 350},
-    # "experiment": the deleted row is an experiment, so the liveness hook reads the kinds
-    # gate and the experiment's evidence edges and recomputes the hypotheses they point
-    # at: one writing recompute, 27 statements on ClickHouse in a namespace that holds
-    # earlier deletes' refusal rows (the status mirror's refusal check reads their
-    # anchors), 67 in all. "webhook_experiment": the same delete announced to a webhook.
+    # "kinds": the write changed a hypothesis's evidence (an experiment row that starts or
+    # stops counting, a hypothesis row live over no live row or brought back), so the
+    # liveness hook reads the kinds gate and the experiments' evidence edges and
+    # recomputes the hypotheses, which `lifecycle.hear_kind_changes` notes. Priced as the
+    # op's base budget plus memory.delete's measured "kinds" price; not measured.
+    "memory.bulk_set": {"webhook": 350, "kinds": 3000},
+    # "kinds": the deleted row is an experiment, so the liveness hook reads the kinds gate
+    # and the experiment's evidence edges and recomputes the hypotheses they point at: one
+    # writing recompute, 27 statements on ClickHouse in a namespace that holds earlier
+    # deletes' refusal rows (the status mirror's refusal check reads their anchors), 67 in
+    # all. "webhook_kinds": the same delete announced to a webhook, noted after the hook.
     # Against a local server, timed over HTTP after 20 warm-up calls, 200 deletes of
     # experiments that each refuted a hypothesis measured p50 978 ms and p99 1,584 ms (67
     # statements, statement p99 40 ms), and with a webhook p50 961 ms and p99 1,485 ms
     # (68 statements, statement p99 39 ms). Priced as statements times the statement p99:
     # 67 at 40 ms, about 2,700 ms, and 68 at 40 ms, about 2,750 ms.
-    "memory.delete": {"webhook": 80, "experiment": 2700, "webhook_experiment": 2750},
-    "memory.delete_version": {"webhook": 130},
-    # "evidence": an experiment's supports, validates, refutes or tests edge, which adds
-    # the kinds gate's fleet read, the planned check's read of the experiment's rows and
-    # one writing recompute of the target (26 statements on ClickHouse, 30 in all).
-    # Against a local server, timed over HTTP after 20 warm-up calls, 200 links of one
-    # experiment to another hypothesis each measured p50 449 ms and p99 690 ms, at a
-    # statement p99 of 40 ms. Priced as statements times the statement p99: 30 at 40 ms,
-    # 1,200 ms.
+    "memory.delete": {"webhook": 80, "kinds": 2700, "webhook_kinds": 2750},
+    # "kinds" and "webhook_kinds": as memory.delete's, over this op's base budgets; not
+    # measured.
+    "memory.delete_version": {"webhook": 130, "kinds": 2800, "webhook_kinds": 2850},
+    # "evidence": a supports, validates, refutes or tests edge from any key, which adds the
+    # kinds gate's fleet read, for an outcome relation the planned check's read of the
+    # source's rows, and one recompute of the target (26 statements on ClickHouse when it
+    # writes, 30 in all). Against a local server, timed over HTTP after 20 warm-up calls,
+    # 200 links of one experiment to another hypothesis each measured p50 449 ms and p99
+    # 690 ms, at a statement p99 of 40 ms. Priced as statements times the statement p99:
+    # 30 at 40 ms, 1,200 ms.
     "memory.link": {"evidence": 1200},
     # "definition": the namespace's claim around a definition's strong read and writes.
     "memory.demote": {"definition": 150},
@@ -8795,7 +8802,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
-    "memory.restore": {"undo": 130, "webhook": 130},
+    # "kinds" of these five: as memory.bulk_set's. memory.move's "webhook_kinds": its
+    # source's tombstone announced to a webhook after the hook, as memory.delete's.
+    "memory.restore": {"undo": 130, "webhook": 130, "kinds": 2800},
+    "memory.move": {"kinds": 3100, "webhook_kinds": 3150},
+    "memory.set": {"kinds": 2950},
+    "memory.clear": {"kinds": 3300},
+    "namespace.rollback": {"kinds": 12700},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},
     # "decision": a decision's verify, under its review lease (take and release): the fleet

@@ -41,8 +41,10 @@ from typing import Any
 from server.core.ch import sequential_reads
 from server.core.datetimes import end_of_second
 from server.core.error_summary import error_summary
+from server.core.errors import BackendUnavailableError, LoomServerError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_kinds import StatusSet
+from server.memory.app.provenance import writer_actor
 from server.memory.domain.record_kinds import (
     EVIDENCE,
     EVIDENCE_RELATIONS,
@@ -246,9 +248,11 @@ async def after_experiments(
         return 0
     targets = set(hypotheses)
     if keys:
-        rows = await operator_edges.edge_rows_out(
-            org, namespace, list(keys), relations=EVIDENCE_RELATIONS
-        )
+        # Read sequentially: a lagging replica could miss an edge linked just before.
+        with sequential_reads():
+            rows = await operator_edges.edge_rows_out(
+                org, namespace, list(keys), relations=EVIDENCE_RELATIONS
+            )
         targets |= {str(r["to_key"]) for r in rows if r["tombstoned_at"] is None}
     changed = 0
     for part in batched(sorted(targets), operator_edges.EDGE_KEYS):
@@ -256,20 +260,41 @@ async def after_experiments(
     return changed
 
 
-lifecycle.on_experiment_liveness(after_experiments)
+async def _heard(
+    org: str, namespace: str, keys: Collection[str], *, hypotheses: Collection[str], actor: str
+) -> int:
+    """`after_experiments` for the writes `lifecycle` hears, as the request's principal;
+    the first changed row's `actor`, which a copy keeps from the row it copies, only where
+    none writes (a worker)."""
+    return await after_experiments(
+        org, namespace, keys, hypotheses=hypotheses, actor=writer_actor(fallback=actor)
+    )
+
+
+lifecycle.on_experiment_liveness(_heard)
+
+
+class WaitsForErasure(BackendUnavailableError):
+    """The status `after_erased_user` sets waits for another unfinished erasure that may
+    reach the hypothesis rows: the saga runs the step again once it ends, and that erasure
+    never waits for this one (`refusals.within_erasure`)."""
 
 
 async def after_erased_user(org: str, user_id: str, *, actor: str) -> int:
     """Recompute the hypotheses an erased user's experiments assessed, namespace by
     namespace, once the user's rows are tombstoned: their assessments no longer count. The
     rows changed. Called by that user's erasure saga, while the erasure is unfinished: its
-    status versions, of other writers' rows, do not wait for it (`refusals.within_erasure`)."""
-    changed = 0
+    status versions, of other writers' rows, wait for neither it nor another user's
+    erasure (`refusals.within_erasure`). A namespace that fails for the moment (a 503: an
+    erasure that may reach its rows is unfinished, a store is down) is raised once every
+    namespace ran, so the saga runs the step again, `WaitsForErasure` for an erasure;
+    another failure is logged."""
+    changed, retry = 0, None
     for namespace, keys in await experiment_keys_of_user(org, user_id):
         try:
             with refusals.within_erasure("user_id", user_id):
                 changed += await after_experiments(org, namespace, keys, actor=actor)
-        except Exception as e:  # noqa: BLE001 — one namespace's status never stops the erasure
+        except Exception as e:  # noqa: BLE001 — one namespace's failure never stops the others
             log.warning(
                 "hypothesis status after erasing %s in %s/%s failed: %s",
                 user_id,
@@ -277,6 +302,12 @@ async def after_erased_user(org: str, user_id: str, *, actor: str) -> int:
                 namespace,
                 error_summary(e),
             )
+            if retry is None and isinstance(e, LoomServerError) and e.status_code == 503:
+                retry = e
+    if isinstance(retry, refusals.ErasureUnfinished):
+        raise WaitsForErasure(str(retry)) from retry
+    if retry is not None:
+        raise retry
     return changed
 
 

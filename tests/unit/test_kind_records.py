@@ -5,7 +5,8 @@ tags dropped; the gate and a key of another type refused before any write; and a
 hypothesis's status recomputed when it was stated, or when the writer's row was not live
 and assessed before. An experiment's evidence edges: one insert for every change, a
 planned experiment refused an outcome, a tested key the caller cannot read reported
-missing, and a restated edge a hypothesis does not read (a recompute failed) set again.
+missing, a restated edge a hypothesis does not read (a recompute failed) set again, and a
+rerun told by what the live edge asserts, so a resend after a failed insert restates it.
 The memory.set stub stores the tags `carry_state` gives over the head, so the
 state a write carries is what is checked."""
 
@@ -58,6 +59,7 @@ class _World:
         self.unreadable: set[str] = set()  # tested keys the caller cannot read
         self.hypothesis_tags: dict[str, list[str]] = {}  # each tested key's row, by key
         self.edge_reads = 0
+        self.sequential: list[tuple[str, bool]] = []  # each edge and heads read, sequential
         self.link_calls: list[list[dict[str, Any]]] = []
         self.link_fails = False
 
@@ -125,9 +127,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         org: str, ns: str, keys: list[str], *, relations: Any, ch: Any = None
     ) -> list[dict[str, Any]]:
         w.edge_reads += 1
+        w.sequential.append(("edges", sequential_reads_active()))
         return [r for r in w.held if r["from_key"] in keys and r["relation"] in relations]
 
     async def kind_heads(org: str, ns: str, keys: list[str], *, scope: Any) -> list[Any]:
+        w.sequential.append(("heads", sequential_reads_active()))
         return [
             SimpleNamespace(
                 memory_key=k,
@@ -210,12 +214,26 @@ def _experiment(**kw: Any) -> Any:
     return asyncio.run(kind_records.handle_experiment_record(ExperimentRecordInput(**body)))
 
 
-def _held(to_key: str, relation: str, *, tombstoned: bool = False) -> dict[str, Any]:
+def _assessed(result: str = "p99 was 80 ms", refs: str = "") -> str:
+    return kind_records._assessed({"result": result, "evidence_refs": refs})
+
+
+def _held(
+    to_key: str,
+    relation: str,
+    *,
+    tombstoned: bool = False,
+    result: str = "p99 was 80 ms",
+    linked: bool = False,
+) -> dict[str, Any]:
+    """A stored edge out of the experiment, written by an experiment.record call whose
+    result was `result`, or with `linked` by memory.link, which asserts none."""
     at = datetime(2026, 1, 1)
     return {
         "from_key": EXP,
         "to_key": to_key,
         "relation": relation,
+        "evidence": [] if linked else ["experiment.record", _assessed(result)],
         "created_at": at,
         "declared_at": at,
         "tombstoned_at": at if tombstoned else None,
@@ -423,9 +441,18 @@ def test_an_experiment_row_holds_its_status_and_writes_its_evidence(world: _Worl
     assert values["status"] == "done" and values["evidence_refs"] == "run-7"
     assert values["tests"] == '[{"key": "hyp:a", "outcome": "refutes"}]'
     assert _edges(world.edges) == [("hyp:a", "refutes", False)]
-    assert world.edges[0]["evidence"] == ["experiment.record"]
+    # The edge names what it asserts, as a digest: no text of the call.
+    assert world.edges[0]["evidence"] == ["experiment.record", _assessed(refs="run-7")]
     assert world.recomputed == [["hyp:a"]]
     assert out.edges_written == 1 and out.tests_missing == []
+
+
+def test_experiment_record_reads_its_edges_and_tested_heads_sequentially(
+    world: _World,
+) -> None:
+    # Both decide what it writes: a lagging replica could miss an edge or a hypothesis.
+    _experiment(tests=[{"key": "hyp:a", "outcome": "refutes"}])
+    assert world.sequential == [("edges", True), ("heads", True)]
 
 
 def test_an_inconclusive_outcome_is_a_tests_edge(world: _World) -> None:
@@ -522,7 +549,7 @@ def test_a_rerun_with_a_new_result_reasserts_its_outcome(world: _World) -> None:
     assert _edges(world.edges) == [("hyp:a", "refutes", False)]
     assert world.edges[0]["declared_at"] > world.held[0]["declared_at"]
     assert world.recomputed == [["hyp:a"]] and out.edges_written == 1
-    # New evidence behind the same result is a rerun too; a planned prior is not.
+    # New evidence behind the same result is a rerun too.
     world.edges.clear()
     world.prior_fields = {"status": "done", "result": "p99 was 95 ms", "evidence_refs": ""}
     _experiment(
@@ -531,6 +558,42 @@ def test_a_rerun_with_a_new_result_reasserts_its_outcome(world: _World) -> None:
         tests=[{"key": "hyp:a", "outcome": "refutes"}],
     )
     assert _edges(world.edges) == [("hyp:a", "refutes", False)]
+
+
+def test_a_rerun_resent_after_a_failed_insert_writes_its_edge(world: _World) -> None:
+    # The rerun's record lands, then its edge insert fails. The resend supersedes that
+    # record, which holds the new result already, but the live edge still asserts the old
+    # one: the outcome is written again.
+    world.held = [_held("hyp:a", "refutes")]
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    world.link_fails = True
+    rerun = {"result": "p99 was 95 ms", "tests": [{"key": "hyp:a", "outcome": "refutes"}]}
+    with pytest.raises(RuntimeError):
+        _experiment(**rerun)
+    world.link_fails = False
+    world.prior_fields = {"status": "done", "result": "p99 was 95 ms", "evidence_refs": ""}
+    world.link_calls.clear()
+    out = _experiment(**rerun)
+    assert [_edges(call) for call in world.link_calls] == [[("hyp:a", "refutes", False)]]
+    assert world.edges[0]["evidence"] == ["experiment.record", _assessed("p99 was 95 ms")]
+    assert world.recomputed == [["hyp:a"]] and out.edges_written == 1
+    # Once the edge asserts it, the same body writes nothing.
+    world.held = [_held("hyp:a", "refutes", result="p99 was 95 ms")]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:refuted", f"kind-status-by:{EXP}"]}
+    world.link_calls.clear()
+    assert _experiment(**rerun).edges_written == 0 and world.link_calls == []
+
+
+def test_an_edge_memory_link_wrote_is_restated_on_a_changed_record(world: _World) -> None:
+    # Such an edge asserts no result: the record this call superseded tells a rerun.
+    world.held = [_held("hyp:a", "refutes", linked=True)]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:refuted", f"kind-status-by:{EXP}"]}
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    tests = [{"key": "hyp:a", "outcome": "refutes"}]
+    assert _experiment(tests=tests).edges_written == 0 and world.link_calls == []
+    assert _experiment(result="p99 was 95 ms", tests=tests).edges_written == 1
 
 
 def test_a_changed_outcome_tombstones_and_writes_in_one_insert(world: _World) -> None:

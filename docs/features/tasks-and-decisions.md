@@ -925,7 +925,10 @@ nothing. Each tested key the caller cannot read, or with no live row, is listed 
 removes the experiment's other evidence link to that hypothesis in the same insert, and a
 hypothesis the call leaves out keeps its links. An outcome recorded again with the same
 result writes nothing; a `done` experiment recorded again with a new `result` or
-`evidence_refs` ran again, so each outcome it names is a new assessment, dated now. A
+`evidence_refs` ran again, so each outcome it names is a new assessment, dated now. Each
+link the record writes names in its `evidence`, beside `experiment.record`, a digest of the
+result and `evidence_refs` it asserts (`assessed-sha256:` and 16 hex digits), so the same
+call sent again after its links failed to land still writes them. A
 `planned` experiment takes only `inconclusive`, and is refused over a live `supports`,
 `validates` or `refutes` link of its own (422 `planned_has_outcome`): remove that link
 first with `memory.link(tombstone=true)`, or record the experiment `done`. `memory.link`

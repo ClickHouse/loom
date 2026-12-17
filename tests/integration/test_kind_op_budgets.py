@@ -60,8 +60,8 @@ ADDED = {
     # The liveness hook's gate read and its read of the experiment's evidence edges; the
     # status mirror's refusal check also reads the anchors of the refusal rows the earlier
     # deletes left in the namespace.
-    ("memory.delete", "experiment"): 3 + RECOMPUTE,
-    ("memory.delete", "webhook_experiment"): 3 + RECOMPUTE,
+    ("memory.delete", "kinds"): 3 + RECOMPUTE,
+    ("memory.delete", "webhook_kinds"): 3 + RECOMPUTE,
 }
 SEEDED = WARM_UP + MEASURED  # one key a timed call
 # requirement.record with one depends_on and one derived_from, on ClickHouse: the kinds
@@ -333,7 +333,7 @@ async def test_deleting_an_experiment_meets_its_budget(writer: _Writer, ch_clien
     for i in (0, SEEDED - 1):
         got = (await writer.call("memory.get", memory_key=f"d:hyp-{i}")).json()
         assert got["kind_state"]["status"] == "open", (i, got["kind_state"])
-    _checked(writer, ch_client, op, "experiment", timing, base)
+    _checked(writer, ch_client, op, "kinds", timing, base)
 
 
 async def test_deleting_an_experiment_with_a_webhook_meets_its_budget(
@@ -368,7 +368,7 @@ async def test_deleting_an_experiment_with_a_webhook_meets_its_budget(
     timing = await writer.timed(op, lambda n: {"memory_key": f"w:exp-{n}"})
     got = (await writer.call("memory.get", memory_key=f"w:hyp-{SEEDED - 1}")).json()
     assert got["kind_state"]["status"] == "open", got["kind_state"]
-    _checked(writer, ch_client, op, "webhook_experiment", timing, base)
+    _checked(writer, ch_client, op, "webhook_kinds", timing, base)
 
 
 async def _until_announced(w: _Writer, admin: str) -> None:

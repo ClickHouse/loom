@@ -1116,6 +1116,7 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
                 semantic=True,
                 documents=[embedding_row],
             )
+        w.inserted = True
         pg_admission.remember(identity_key(memory_row), int(memory_row["version"]), w.embedding)
         try:
             wait = not _answers_at_commit(w)
@@ -1201,7 +1202,8 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
         # afterwards (`settled`).
         w.pending = e
     except BaseException:  # acknowledged rows still owe their receipt when publication is cancelled
-        if w.inserted:
+        # Under Postgres the commit holds the receipt.
+        if w.inserted and not pg.enabled():
             verdict = "duplicate" if w.memory_row.get("duplicate_of") else conflict_result.verdict
             await finish_followups(_receipt_for_set(w, ch, verdict), name="memory.set.receipt")
         raise

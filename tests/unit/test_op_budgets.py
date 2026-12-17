@@ -36,9 +36,20 @@ def test_an_evidence_write_is_priced_by_its_shape() -> None:
     assert by_name["experiment.record"].budget_p99_ms == OP_BUDGETS_P99_MS["experiment.record"]
     assert set(by_name["memory.link"].shape_budgets_p99_ms) == {"evidence"}
     delete = by_name["memory.delete"].shape_budgets_p99_ms
-    assert set(delete) == {"webhook", "experiment", "webhook_experiment"}
+    assert set(delete) == {"webhook", "kinds", "webhook_kinds"}
     # A delete that announces and recomputes is noted last as both, priced above either.
-    assert delete["webhook_experiment"] >= max(delete["webhook"], delete["experiment"])
+    assert delete["webhook_kinds"] >= max(delete["webhook"], delete["kinds"])
+    # Every write whose recompute `lifecycle.hear_kind_changes` prices, above its base.
+    for name in (
+        "memory.set",
+        "memory.bulk_set",
+        "memory.restore",
+        "memory.move",
+        "memory.clear",
+        "memory.delete_version",
+        "namespace.rollback",
+    ):
+        assert by_name[name].shape_budgets_p99_ms["kinds"] > by_name[name].budget_p99_ms
 
 
 def test_a_long_poll_budget_is_its_wait_plus_three_seconds() -> None:

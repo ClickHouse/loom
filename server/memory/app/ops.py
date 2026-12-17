@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core import usage_counters, write_deadline
+from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import RequestDeadlineError, ValidationError
 from server.core.naming import named
@@ -737,12 +738,12 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
     evidence = relation in EVIDENCE_RELATIONS
     gate = evidence and await kinds_open()
     if gate and relation in OUTCOME_RELATIONS and not input.tombstone:
-        # Only the rows the caller can read: a refusal never tells of another's row.
-        rows = [
-            h
-            for h in await kind_heads(input.org, input.namespace, [from_key], scope=request_scope())
-            if h.memory_type == "experiment"
-        ]
+        # Only the rows the caller can read: a refusal never tells of another's row. Read
+        # sequentially: a lagging replica could still show an experiment just recorded done
+        # as planned.
+        with own_write_reads():
+            heads = await kind_heads(input.org, input.namespace, [from_key], scope=request_scope())
+        rows = [h for h in heads if h.memory_type == "experiment"]
         if rows and all(planned_experiment(h.memory_type, h.tags) for h in rows):
             raise ValidationError(
                 PLANNED_HAS_OUTCOME, reason="planned_has_outcome", field="relation"

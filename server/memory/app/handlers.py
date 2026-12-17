@@ -82,6 +82,7 @@ from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock, pg_delete_checks
 from server.memory.store.delete_checks import checked_state_sha256
 from server.memory.store.inserts import insert_memory_versions
+from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
@@ -91,7 +92,7 @@ from server.memory.store.rows import (
     version_over,
 )
 from server.observability import degradations
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -843,6 +844,13 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
     return MemoryUnpinOutput(unpinned=True, memory_id=str(head.memory_id), version=version)
 
 
+def note_webhook_shape() -> None:
+    """The shape of a delete announced to a webhook: `webhook_kinds` when its tombstone
+    recomputed hypotheses first (`lifecycle.hear_kind_changes` noted `kinds`), since the
+    last shape noted is the one judged."""
+    note_budget_shape("webhook_kinds" if current_budget_shape() == "kinds" else "webhook")
+
+
 async def handle_memory_delete(
     input: MemoryDeleteInput, *, expected_version: int | None = None
 ) -> MemoryDeleteOutput:
@@ -902,11 +910,6 @@ async def handle_memory_delete(
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
-    # An experiment's tombstone recomputes the hypotheses it assessed (the liveness hook
-    # of `insert_versions_over_heads`), which its delete is priced with.
-    experiment = existing.memory_type == "experiment"
-    if experiment:
-        note_budget_shape("experiment")
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
@@ -922,8 +925,7 @@ async def handle_memory_delete(
         # The tombstone is in: a retry finds no live row and returns found=False, so the
         # event is recorded whatever fails while retiring what was derived from it.
         if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
-            # The last shape noted is the one judged: name the recompute's too.
-            note_budget_shape("webhook_experiment" if experiment else "webhook")
+            note_webhook_shape()
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
@@ -1128,7 +1130,7 @@ async def finish_delete_check(
         # Here, where every finish of the delete passes (the call itself, a retry of
         # a deferred one, the delete_version_check worker).
         if await webhooks.announce([("memory.tombstoned", memory_change(existing, tombstone))]):
-            note_budget_shape("webhook")
+            note_webhook_shape()
     try:
         await _close_check(check)
     except Exception as e:  # noqa: BLE001 — a check left open runs again, harmlessly
@@ -1472,7 +1474,11 @@ async def _write_above(row: Any, *, tombstone: int, source_trace: str | None = N
     import server.memory.store as memory_repo
 
     if not pg.enabled():
-        await insert_memory_versions([_copy_above(row, tombstone, source_trace)], ch=get_client())
+        copy = _copy_above(row, tombstone, source_trace)
+        await insert_memory_versions([copy], ch=get_client())
+        # Over this delete's tombstone, as under Postgres `insert_versions_over_heads`
+        # hears it: an experiment counts again, a hypothesis is live over no live row.
+        await hear_new_rows([copy])
         return
     head = await _strong_head(row)
     if head is None or head.version != tombstone or head.tombstoned_at is None:

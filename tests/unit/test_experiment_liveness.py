@@ -4,10 +4,13 @@ that starts or stops counting as evidence and for a hypothesis row made live ove
 head or reinstated by a rollback, also when a follow-up fails once the rows are in;
 `memory.set` and bulk set (`kind_status.after_set`) add a hypothesis row over a row of
 another type and leave it to a caller that sets its status itself. memory.clear hears each
-page it tombstones, and a copy or a snapshot restore hears its rows as new. A status write,
-a set-aside or a retype that changes no evidence calls nothing, a failing hook leaves the
-write, an experiment's delete is priced with its recompute, and the erasure step
-recomputes the erased user's experiments, namespace by namespace."""
+page it tombstones, and a copy or a snapshot restore hears its rows as new; a set or bulk
+set hears its landed rows when a follow-up then fails, and memory.delete_version's copy
+above its tombstone is heard on ClickHouse. A status write, a set-aside or a retype that
+changes no evidence calls nothing, a failing hook leaves the write, the hook writes as the
+request's principal and prices the call by its `kinds` shape, and the erasure step
+recomputes the erased user's experiments, namespace by namespace, raising a failure of the
+moment once each ran."""
 
 from __future__ import annotations
 
@@ -208,9 +211,68 @@ def test_importing_the_registry_registers_the_hook() -> None:
         "import server.operations.registry\n"
         "from server.memory.app import kind_status\n"
         "from server.memory.store import lifecycle\n"
-        "assert lifecycle._experiment_hook is kind_status.after_experiments\n"
+        "assert lifecycle._experiment_hook is kind_status._heard\n"
     )
     subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, check=True)
+
+
+def test_the_hook_writes_as_the_requests_principal(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A tombstone keeps its row's actor: that names the writer only where none writes.
+    seen: list[str] = []
+
+    async def after_experiments(
+        org: str, ns: str, keys: Any, *, hypotheses: Any, actor: str
+    ) -> int:
+        seen.append(actor)
+        return 0
+
+    monkeypatch.setattr(kind_status, "after_experiments", after_experiments)
+    for principal, expected in (("user:maya", "user:maya"), ("", "agent:a")):
+        monkeypatch.setattr(
+            kind_status, "writer_actor", lambda fallback="", p=principal: p or fallback
+        )
+        asyncio.run(kind_status._heard("o", "n", [EXP], hypotheses=[], actor="agent:a"))
+        assert seen[-1] == expected
+
+
+def test_the_hook_prices_the_call_by_its_kinds_shape(heard: _Heard) -> None:
+    from server.observability.budget_shape import current_budget_shape
+
+    async def shape_after(rows: list[dict[str, Any]], read: list[Any]) -> str:
+        await lifecycle.insert_versions_over_heads(rows, read)
+        return current_budget_shape()
+
+    live = _head("experiment", tags=["kind-status:done"])
+    assert asyncio.run(shape_after([_over(live, tombstoned_at=NOW)], [live])) == "kinds"
+    fact = _head("semantic", "fact:sla")
+    assert asyncio.run(shape_after([_over(fact, tombstoned_at=NOW)], [fact])) == ""
+
+
+def test_the_hook_reads_the_experiments_edges_sequentially(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.ch import sequential_reads_active
+    from server.memory.app import kind_records
+    from server.memory.store import operator_edges
+
+    reads: list[bool] = []
+
+    async def kinds_open() -> bool:
+        return True
+
+    async def edge_rows_out(org: str, ns: str, keys: Any, *, relations: Any) -> list[Any]:
+        reads.append(sequential_reads_active())
+        return [{"to_key": HYP, "tombstoned_at": None}]
+
+    async def recompute(org: str, ns: str, keys: Any, *, actor: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
+    monkeypatch.setattr(operator_edges, "edge_rows_out", edge_rows_out)
+    monkeypatch.setattr(kind_status, "recompute", recompute)
+    asyncio.run(kind_status.after_experiments("o", "n", [EXP], actor="agent:a"))
+    # An edge linked just before the experiment's write is not missed.
+    assert reads == [True]
 
 
 def test_memory_set_retyping_an_experiment_calls_after_experiments(heard: _Heard) -> None:
@@ -485,7 +547,10 @@ class _Embedder:
         return [[0.1, 0.2, 0.3] for _ in texts]
 
 
-def test_bulk_set_hears_its_batch_once(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("follow_up_fails", [False, True])
+def test_bulk_set_hears_its_batch_once(
+    monkeypatch: pytest.MonkeyPatch, follow_up_fails: bool
+) -> None:
     from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
     from server.memory.app import bulk_set, session_summary
     from server.memory.app.extract import handler
@@ -513,37 +578,105 @@ def test_bulk_set_hears_its_batch_once(monkeypatch: pytest.MonkeyPatch) -> None:
     async def after_set(rows: Any, heads: Any) -> None:
         heard.append(([r["memory_key"] for r in rows], list(heads)))
 
+    async def follow_ups(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the graph write failed")
+
     monkeypatch.setattr(kind_status, "after_set", after_set)
+    if follow_up_fails:
+        monkeypatch.setattr(bulk_set, "_bulk_follow_ups", follow_ups)
     entries = [
         _BulkSetEntry(memory_key=f"note:{i}", memory_type="semantic", value=f"Deploys run {i}")
         for i in range(3)
     ]
-    out = asyncio.run(
-        handler.handle_memory_bulk_set(
-            MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=entries)
-        )
-    )
-    assert len(out.written) == 3
+    body = MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=entries)
+    if follow_up_fails:
+        with pytest.raises(RuntimeError):
+            asyncio.run(handler.handle_memory_bulk_set(body))
+    else:
+        assert len(asyncio.run(handler.handle_memory_bulk_set(body)).written) == 3
+    # Once the rows are in, whether a follow-up failed or not: a retry finds them as heads.
     assert heard == [(["note:0", "note:1", "note:2"], [None, None, None])]
+
+
+@pytest.mark.parametrize("landed", [False, True])
+def test_memory_set_hears_its_row_once_it_landed(
+    monkeypatch: pytest.MonkeyPatch, landed: bool
+) -> None:
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+
+    planned = _head("experiment", tags=["kind-status:planned"])
+    row = _over(planned, tags=["kind-status:done"])
+    heard: list[tuple[list[Any], list[Any]]] = []
+
+    async def resolve(inp: Any) -> tuple[Any, str, str]:
+        return inp, "experiment", ""
+
+    async def fetch(inp: Any) -> tuple[None, Any]:
+        return None, planned
+
+    async def expiry(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def review(w: Any, ch: Any) -> tuple[bool, dict[Any, Any]]:
+        return False, {}
+
+    async def decided(w: Any, *_a: Any, **_k: Any) -> Any:
+        # The row lands, then a follow-up fails; or the write fails before it.
+        w.memory_row, w.inserted = row, landed
+        raise RuntimeError("the graph follow-up failed")
+
+    async def after_set(rows: Any, heads: Any) -> None:
+        heard.append((list(rows), list(heads)))
+
+    monkeypatch.setattr(write, "get_client", lambda: None)
+    monkeypatch.setattr(write, "_set_resolve_type", resolve)
+    monkeypatch.setattr(write, "_set_fetch_existing", fetch)
+    monkeypatch.setattr(write, "_guard_existing_row", lambda *_a: (False, None))
+    monkeypatch.setattr(write, "_set_expiry", expiry)
+    monkeypatch.setattr(write, "_review_outcome", review)
+    monkeypatch.setattr(write, "_set_decided", decided)
+    monkeypatch.setattr(write.pg, "enabled", lambda: False)
+    monkeypatch.setattr(kind_status, "after_set", after_set)
+    body = MemorySetInput(org="o", namespace="n", agent="a", memory_key=EXP, value="Ran it")
+    with pytest.raises(RuntimeError):
+        asyncio.run(write._memory_set_once(body))
+    assert heard == ([([row], [planned])] if landed else [])
+
+
+def test_a_copy_above_a_tombstone_is_heard_on_clickhouse(
+    heard: _Heard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """memory.delete_version that lost a race writes the newer row back above its
+    tombstone: the experiment counts again, as under Postgres."""
+    from server.memory.app import handlers
+
+    async def inserted(rows: list[dict[str, Any]], **_k: Any) -> None:
+        heard.inserted += rows
+
+    monkeypatch.setattr(handlers, "insert_memory_versions", inserted)
+    monkeypatch.setattr(handlers, "get_client", lambda: None)
+    monkeypatch.setattr(handlers.pg, "enabled", lambda: False)
+    live = _head("experiment", tags=["kind-status:done"])
+    asyncio.run(handlers._write_above(live, tombstone=live.version + 1))
+    assert [r["memory_key"] for r in heard.inserted] == [EXP]
+    assert heard.calls == [("n", "agent:a", [EXP], [])]
 
 
 class _Delete:
     def __init__(self) -> None:
         self.announces = False
-        self.shapes: list[str] = []
 
 
 @pytest.fixture
-def delete(monkeypatch: pytest.MonkeyPatch) -> _Delete:
+def delete(heard: _Heard, monkeypatch: pytest.MonkeyPatch) -> _Delete:
+    """memory.delete over the hook: the tombstone lands and is heard."""
     from server.memory.app import handlers, webhooks
 
     w = _Delete()
 
     async def get_by_key(identity: Any, key: str, **_k: Any) -> Any:
         return _head("experiment" if key.startswith("exp:") else "semantic", key)
-
-    async def nothing(*_a: Any, **_k: Any) -> None:
-        return None
 
     async def retired(*_a: Any, **_k: Any) -> tuple[int, int]:
         return 0, 0
@@ -552,7 +685,7 @@ def delete(monkeypatch: pytest.MonkeyPatch) -> _Delete:
         return w.announces
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    monkeypatch.setattr(handlers, "_write_tombstone_row", nothing)
+    monkeypatch.setattr(handlers, "get_client", lambda: None)
     monkeypatch.setattr(handlers, "_retire_derived", retired)
     monkeypatch.setattr(webhooks, "announce", announce)
     return w
@@ -572,22 +705,25 @@ def _delete_shape(key: str) -> str:
     return asyncio.run(run())
 
 
-def test_deleting_an_experiment_notes_the_experiment_shape(delete: _Delete) -> None:
-    assert _delete_shape(EXP) == "experiment"
+def test_deleting_an_experiment_notes_the_kinds_shape(delete: _Delete) -> None:
+    assert _delete_shape(EXP) == "kinds"
     assert _delete_shape("fact:sla") == ""
 
 
-def test_an_experiment_delete_that_announces_notes_webhook_experiment_last(
+def test_an_experiment_delete_that_announces_notes_webhook_kinds_last(
     delete: _Delete,
 ) -> None:
     delete.announces = True
-    assert _delete_shape(EXP) == "webhook_experiment"
+    assert _delete_shape(EXP) == "webhook_kinds"
     assert _delete_shape("fact:sla") == "webhook"
 
 
-def test_the_erasure_step_recomputes_each_namespace_of_the_user(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+def _erasure_step(
+    monkeypatch: pytest.MonkeyPatch, fails: dict[str, Exception]
+) -> tuple[list[tuple[str, list[str], str]], Any]:
+    """Run the erasure step over three namespaces of alice's experiments; each namespace
+    in `fails` raises its error. The namespaces recomputed, and the step's answer or the
+    error it raised."""
     from server.erasure.app import saga_steps
 
     recomputed: list[tuple[str, list[str], str]] = []
@@ -600,14 +736,26 @@ def test_the_erasure_step_recomputes_each_namespace_of_the_user(
         # Its status versions do not wait for the erasure the step runs in.
         assert refusals._own_erasure.get() == ("user_id", "alice")
         recomputed.append((ns, keys, actor))
-        if ns == "b":
-            raise RuntimeError("ClickHouse is down")
+        if ns in fails:
+            raise fails[ns]
         return len(keys)
 
     monkeypatch.setattr(kind_status, "experiment_keys_of_user", keys_of_user)
     monkeypatch.setattr(kind_status, "after_experiments", after_experiments)
-    changed = asyncio.run(saga_steps._step_recompute_kinds_of_user("o", "alice"))
-    # One namespace's failure never stops the others; the process actor, never a token's.
+    try:
+        return recomputed, asyncio.run(saga_steps._step_recompute_kinds_of_user("o", "alice"))
+    except Exception as e:  # noqa: BLE001 — the test reads the error the step raised
+        return recomputed, e
+
+
+def test_the_erasure_step_recomputes_each_namespace_of_the_user(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.erasure.app import saga_steps
+
+    recomputed, changed = _erasure_step(monkeypatch, {"b": RuntimeError("a bug")})
+    # A failure no retry clears never stops the others, nor the erasure; the process
+    # actor, never a token's.
     assert changed == 3
     actor = saga_steps._INDEX_RESET_ACTOR
     assert recomputed == [
@@ -616,3 +764,26 @@ def test_the_erasure_step_recomputes_each_namespace_of_the_user(
         ("c", ["exp:4"], actor),
     ]
     assert "hypothesis status after erasing alice in o/b failed" in caplog.text
+
+
+def test_the_erasure_step_waiting_for_another_erasure_runs_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another unfinished erasure that may reach a namespace's hypothesis rows refuses its
+    status versions: every namespace still runs, then the step raises, so the saga runs
+    it again and gives the attempt back; a store that is down is raised as it is."""
+    from server.core.errors import BackendUnavailableError
+    from server.erasure.app import saga
+    from server.erasure.app.saga_steps import ErasureStepError
+
+    waits = refusals.ErasureUnfinished("Memory intake waits for an unfinished erasure")
+    recomputed, raised = _erasure_step(
+        monkeypatch, {"a": waits, "b": BackendUnavailableError("ClickHouse is down")}
+    )
+    assert [ns for ns, _, _ in recomputed] == ["a", "b", "c"]
+    assert isinstance(raised, kind_status.WaitsForErasure) and raised.__cause__ is waits
+    assert saga._gives_back_attempt(ErasureStepError("kinds.recompute", raised))
+    down = BackendUnavailableError("ClickHouse is down")
+    _, raised = _erasure_step(monkeypatch, {"c": down})
+    assert raised is down
+    assert not saga._gives_back_attempt(ErasureStepError("kinds.recompute", raised))

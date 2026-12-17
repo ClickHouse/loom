@@ -107,7 +107,9 @@ def on_experiment_liveness(hook: ExperimentHook) -> None:
 
 
 class KindChange(NamedTuple):
-    """The keys one namespace's writes changed the evidence of, and who wrote first."""
+    """The keys one namespace's writes changed the evidence of, and the `actor` of the
+    first row changed: a copy keeps its row's, so the hook takes the request's principal
+    and this only where none writes (a worker)."""
 
     experiments: list[str]
     hypotheses: list[str]
@@ -150,10 +152,12 @@ def kind_changes(
 
 
 async def hear_kind_changes(changes: Mapping[tuple[str, str], KindChange]) -> None:
-    """Hand each namespace's `changes` to the registered hook. A failure is logged: the
+    """Hand each namespace's `changes` to the registered hook, noting the request's
+    `kinds` shape: the recompute it runs prices the call. A failure is logged: the
     versions stand, and the next evidence write on the hypotheses sets their status."""
-    if _experiment_hook is None:
+    if _experiment_hook is None or not changes:
         return
+    note_budget_shape("kinds")
     for (org, namespace), change in changes.items():
         try:
             await _experiment_hook(

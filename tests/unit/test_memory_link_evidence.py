@@ -321,6 +321,7 @@ class _Evidence:
         self.heads: list[SimpleNamespace] = []
         self.recomputed: list[list[str]] = []
         self.gate_reads = 0
+        self.sequential: list[bool] = []  # each read of the source's rows, sequential
 
 
 @pytest.fixture
@@ -335,6 +336,9 @@ def evidence(monkeypatch: pytest.MonkeyPatch) -> _Evidence:
         return w.open
 
     async def kind_heads(org: str, ns: str, keys: list[str], *, scope: Any) -> list[Any]:
+        from server.core.ch import sequential_reads_active
+
+        w.sequential.append(sequential_reads_active())
         return list(w.heads)
 
     async def recompute(org: str, ns: str, keys: list[str], *, actor: str) -> list[StatusSet]:
@@ -442,6 +446,13 @@ def test_an_outcome_from_a_source_that_is_not_all_planned_is_written(
     fake = _FakeCH()
     _link(fake, from_key="exp:a", to_key="hyp:x", relation="refutes")
     assert len(fake.rows) == 1 and evidence.recomputed == [["hyp:x"]]
+
+
+def test_the_planned_check_reads_the_source_sequentially(evidence: _Evidence) -> None:
+    # A lagging replica could still show an experiment just recorded done as planned.
+    evidence.heads = [_head("kind-status:done")]
+    _link(_FakeCH(), from_key="exp:a", to_key="hyp:x", relation="refutes")
+    assert evidence.sequential == [True]
 
 
 def test_link_tests_from_a_planned_experiment_is_written(evidence: _Evidence) -> None:
