@@ -2061,7 +2061,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "skip checkout + scip-clang and apply this delta.json (from --keep-delta); scip_commit is set to the delta's commit. Exits 75, applying nothing, while an uploaded C++ batch whose apply began waits for its move, and once when it clears scip_commit for such a batch whose parts expired",
+           "help": "skip checkout + scip-clang and apply this delta.json (from --keep-delta); scip_commit is set to the delta's commit. Exits 75, applying nothing, while an uploaded C++ batch whose apply began waits for its move, and once when it clears scip_commit for such a batch whose parts or record expired",
            "metavar": null
           },
           {

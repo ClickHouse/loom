@@ -215,12 +215,12 @@ async def _apply_held(
     is still pending, its apply cut or its move held, builds nothing past its rows
     (`entry_lock.BatchPending`); the key holds its commit beside its ID, and its row's
     version, which a later attempt of the batch keeps, dates its rows, both outliving its
-    parts and its record (`entry_lock.named_batch`). It replaces another batch's key only
-    once that one's move is not owed (`_named_before`). One whose apply or move fails
-    marks its files stale and
-    gives the key up before it is recorded failed (`_keep_stale`), as no claim waits for a
-    failed batch, unless its move landed (`_moved`); a batch the key still names when it
-    fails stays pending (`_named`)."""
+    parts and its record (`entry_lock.named_batch`). Before it replaces another batch's
+    key whose move is owed, it marks that batch's files stale (`_named_before`), and it
+    gives its own up once it is recorded applied (`_give_key_up`). One whose apply or
+    move fails marks its files stale and gives the key up before it is recorded failed
+    (`_keep_stale`), as no claim waits for a failed batch, unless its move landed
+    (`_moved`); a batch the key still names when it fails stays pending (`_named`)."""
     from server.code.app.index.entry_lock import (
         EntryLockHeld,
         EntryLockLost,
@@ -245,14 +245,16 @@ async def _apply_held(
             )
             try:
                 stats = await apply_delta(repo, org, ns, delta, tier=tier)
-                if await _publish(repo, batch, delta, tier=tier, held_to=held_to, at=at):
-                    return stats
+                published = await _publish(repo, batch, delta, tier=tier, held_to=held_to, at=at)
             except EntryLockLost:
                 raise  # pending: a claim waits for it
             except Exception as e:
                 if not await _moved(repo, batch, tier):
                     await _keep_stale(repo, org, ns, delta, tier, after=e)
                 raise
+            if published:
+                await _give_key_up(repo, batch, tier)
+                return stats
     except EntryLockHeld as e:
         logger.info("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
     except (EntryLockUnavailable, EntryLockLost) as e:
@@ -263,32 +265,38 @@ async def _apply_held(
 async def _named_before(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> NamedBatch | None:
     """The batch its tier's `applying_key` names, read under the rows lease, once this
     one can name itself there: the key names this one, as an earlier attempt of it left
-    it, or none, or a batch whose move is not owed (`named_batch`). Behind another batch
-    whose apply began and that is pending with every part in, it waits. Before it
-    replaces one whose parts or record expired, which no pass applies again, it marks the
-    files that batch may have written stale (`mark_unmoved_rows`), as a native pass's
-    claim does: its own move would read their rows current. None, the batch left
-    pending, when it waits, or when the key or the marks cannot be read or written."""
+    it, or none, or a batch whose move is not owed (`named_batch`). Before it
+    replaces one whose move is owed, it marks the files that batch may have written stale
+    (`mark_unmoved_rows`), as a native pass's claim marks an expired one: its own move
+    would read their rows current. One whose parts or record expired is applied by no
+    pass again; one pending with every part in, its move held, applies again and its
+    delta ends the marks of the files it lists, so this one waits behind no batch, whose
+    place in the poll may be past it. None, the batch left pending, when the key or the
+    marks cannot be read or written."""
     from server.code.app.index.entry_lock import mark_unmoved_rows, named_batch
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     watermark = watermark_key_for(tier)
     try:
         named = await named_batch(repo, org, ns, watermark)
-        if named.batch_id in ("", batch_id) or not named.owed:
-            return named
-        if named.owed == "pending":
-            logger.info(
-                "code_scip_apply: batch %s waits for batch %s, whose apply began",
-                batch_id,
-                named.batch_id,
-            )
-            return None
-        await mark_unmoved_rows(repo, org, ns, watermark, named)
+        if named.batch_id not in ("", batch_id) and named.owed:
+            await mark_unmoved_rows(repo, org, ns, watermark, named)
     except Exception as e:  # noqa: BLE001 — unread or unmarked, the rows could read current
         logger.warning("code_scip_apply: batch %s waits for its tier's key: %s", batch_id, e)
         return None
     return named
+
+
+async def _give_key_up(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> None:
+    """Empty the tier's `applying_key` once the batch is recorded applied, under its rows
+    lease: an ID the key holds is then a batch whose move is owed, and one whose record is
+    gone, as every record is 30 days on, reads expired (`named_batch`). A write that fails
+    is logged, and the key keeps the ID, which the tier's next batch replaces."""
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    try:
+        await repo.set_state(org, ns, applying_key(watermark_key_for(tier)), "")
+    except Exception as e:  # noqa: BLE001 — the batch is applied either way
+        logger.warning("code_scip_apply: batch %s keeps its tier's key: %s", batch["batch_id"], e)
 
 
 class BatchUnmarked(RuntimeError):

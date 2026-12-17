@@ -66,7 +66,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 from urllib.parse import quote
 
 from server.code.app.index.repo_modes import prepare_lock_file
@@ -302,7 +302,8 @@ class BatchPending(BuildSuperseded):
     watermark the pass read would vouch for them; or its move landed and its applied
     record failed (`_moved`), so it applies and moves again. The pass applies, marks and
     moves nothing, and its next one builds from the watermark the batch moves, or in full
-    when the claim cleared it for a batch whose parts expired (`_no_batch_unmoved`)."""
+    when the claim cleared it for a batch whose parts or record expired
+    (`_no_batch_unmoved`)."""
 
 
 class BatchExpired(BatchPending):
@@ -321,7 +322,7 @@ class NamedBatch(NamedTuple):
 
     batch_id: str
     commit: str
-    owed: str
+    owed: Literal["pending", "expired", ""]
     version: int = 0
 
 
@@ -471,14 +472,14 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
 async def mark_unmoved_rows(
     repo: CodeRepo, org: str, namespace: str, watermark: str, named: NamedBatch
 ) -> None:
-    """Mark stale, at the commit of `named`, an expired batch the tier's `applying_key`
-    names (`named_batch`), each file of the tier `watermark` moves with a compiler row
-    version written since the key named it (`scip_paths_written_since`), a tombstone
-    included, `MARKS_PAGE` at a time: the files the batch may have written, whose list
-    went with its parts. The key's version is on ClickHouse's clock and a row's on its
-    writer's, so the read starts the servers' clock margin before it, and a file another
-    build wrote in that minute is marked too. A mark stands under any later move, until a
-    delta of the tier applies or deletes the file."""
+    """Mark stale, at the commit of `named`, a batch the tier's `applying_key` names whose
+    move is owed (`named_batch`), each file of the tier `watermark` moves with a compiler
+    row version written since the key named it (`scip_paths_written_since`), a tombstone
+    included, `MARKS_PAGE` at a time: the files the batch may have written, whose list an
+    expired one's parts took with them. The key's version is on ClickHouse's clock and a
+    row's on its writer's, so the read starts the servers' clock margin before it, and a
+    file another build wrote in that minute is marked too. A mark stands under any later
+    move, until a delta of the tier applies or deletes the file."""
     from server.code.domain.index.compiler_tiers import SUFFIXES, TIERS
     from server.code.domain.index.state import MARKS_PAGE, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads

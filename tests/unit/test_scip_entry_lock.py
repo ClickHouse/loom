@@ -820,6 +820,16 @@ def test_entry_lock_wrapper_hands_its_command_the_lease_holder(keeper, tmp_path)
 # ---------------------------------------------------------------------------
 
 
+def _watermark_row(repo: AsyncMock, row: dict[str, Any]) -> None:
+    """`repo` answers the watermark's row with `row`, and an `applying_key` with none: no
+    batch named itself there."""
+
+    async def entry(org: str, ns: str, key: str) -> dict[str, Any] | None:
+        return None if key.endswith("_applying") else row
+
+    repo.get_state_entry.side_effect = entry
+
+
 async def _blocked(claim: Any) -> bool:
     """Whether `claim` is still waiting a moment after it started."""
     try:
@@ -931,13 +941,13 @@ async def test_a_pass_whose_watermark_a_batch_moved_while_it_built_applies_nothi
     from server.code.app.index import entry_lock as el
 
     repo = _store()
-    repo.get_state_entry.return_value = {"value": "a" * 40, "version": 5}
+    _watermark_row(repo, {"value": "a" * 40, "version": 5})
     cfg = repo_config(org="o", namespace="n")
     async with el.tier_rows("scip_commit_ts", "o", "n"):
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")
         async with el.batch_held("typescript", "o", "n"):  # the pass builds: a batch publishes
             if moved:
-                repo.get_state_entry.return_value = {"value": "b" * 40, "version": 9}
+                _watermark_row(repo, {"value": "b" * 40, "version": 9})
         claim = el.claim_tier_rows(repo, "o", "n")
         with pytest.raises(el.BuildSuperseded) if moved else contextlib.nullcontext():
             await claim
@@ -1124,12 +1134,12 @@ async def test_a_native_move_that_applied_nothing_claims_the_tier_first(
     marked = AsyncMock()
     monkeypatch.setattr(scip_delta, "mark_uncovered", marked)
     repo = _store()
-    repo.get_state_entry.return_value = {"value": "a" * 40, "version": 5}
+    _watermark_row(repo, {"value": "a" * 40, "version": 5})
     cfg = repo_config(org="o", namespace="n")
     async with el.tier_rows("scip_commit_ts", "o", "n"):
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")
         if moved:  # a batch published while the pass read its window
-            repo.get_state_entry.return_value = {"value": "b" * 40, "version": 9}
+            _watermark_row(repo, {"value": "b" * 40, "version": 9})
         move = scip_delta.move_watermark(
             repo, "o", "n", "typescript", "c" * 40, stamp=datetime(2026, 1, 1), past=5
         )
@@ -1149,13 +1159,13 @@ async def test_a_watermark_the_pass_wrote_itself_is_the_one_it_builds_from() -> 
     from server.code.workers import scip_go_delta
 
     repo = _store()
-    repo.get_state_entry.return_value = {"value": "a" * 40, "version": 5}
+    _watermark_row(repo, {"value": "a" * 40, "version": 5})
     repo.set_state.return_value = 7
     cfg = repo_config(org="o", namespace="n")
     async with el.tier_rows("scip_commit_go", "o", "n"):
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_go")
         await scip_go_delta._clear_for_module_failure(repo, cfg, "a" * 40, [], 5)
-        repo.get_state_entry.return_value = {"value": "", "version": 7}
+        _watermark_row(repo, {"value": "", "version": 7})
         await el.claim_tier_rows(repo, "o", "n")
 
 

@@ -7925,8 +7925,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      earlier attempt left its rows). A pass whose claim finds the named batch's parts
      or record expired marks stale each file of the tier with a row written since the
      key named the batch, then clears the watermark and the key, so the next pass
-     indexes in full; an N batch that finds the key so marks them before it names
-     itself, and waits behind a named batch still pending with every part in. A pass that
+     indexes in full; an N batch that finds the key so, or naming a batch still
+     pending with every part in, marks them before it names itself, and gives the key
+     up once it is recorded applied. A pass that
      finds its tier current restamps under its claim. While
      N-1 runs beside N, an N-1 apply worker can take a batch N named and record it
      failed with no marks, and an N-1 native pass ignores the key, so either can leave

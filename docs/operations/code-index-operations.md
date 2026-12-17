@@ -2791,9 +2791,10 @@ and the key, and the pass logs a warning and notes `cleared: an uploaded batch's
 record expired before its move; the next pass indexes in full` in its skipped list; the
 next pass indexes in full. A file another build wrote in that minute is marked too, and
 every mark stands under a later move until a delta that applies the file ends it. A later batch
-of the tier that finds the key naming such a batch marks the same files before it names
-itself; one that finds it naming another batch still pending with every part in waits
-behind it.
+of the tier that finds the key naming such a batch, or another batch still pending with
+every part in whose move was held, marks the same files before it names itself; the
+pending one applies again later, and its delta ends the marks of the files it lists. A
+batch gives the key up once it is recorded applied.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still

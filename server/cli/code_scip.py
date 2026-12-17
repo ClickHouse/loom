@@ -135,8 +135,8 @@ async def _scip_apply_recorded(
     except BuildSuperseded as e:
         # a batch of the tier waits for its move, its apply begun (the run read no
         # watermark, so none moved since), or the claim cleared scip_commit for one whose
-        # parts expired (`BatchExpired`): not failed, the record stays, and the kept delta
-        # is not applied, so the caller runs this again
+        # parts or record expired (`BatchExpired`): not failed, the record stays, and the
+        # kept delta is not applied, so the caller runs this again
         again = "" if isinstance(e, BatchExpired) else " once it moved"
         print(f"not applied: {e}; run this again{again}", file=sys.stderr)
         _note(head=delta.commit[:12], skipped=_skip_kind(e))
@@ -227,8 +227,8 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
         return 1
     except BuildSuperseded as e:
         # a batch published while the run built, or waits to move with its apply begun,
-        # or the claim cleared scip_commit for one whose parts expired (`BatchExpired`):
-        # not failed, its record stays
+        # or the claim cleared scip_commit for one whose parts or record expired
+        # (`BatchExpired`): not failed, its record stays
         print(f"skip {ns}: {e}", file=sys.stderr)
         _note(head=git_head[:12], skipped=_skip_kind(e))
         return 0
@@ -250,7 +250,7 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
 def _skip_kind(e: Exception) -> str:
     """What a run's note says it skipped for: a batch that moved the watermark while it
     built, one whose apply began and whose move waits (`BatchPending`), or one whose parts
-    expired first, for which the claim cleared the watermark (`BatchExpired`)."""
+    or record expired first, for which the claim cleared the watermark (`BatchExpired`)."""
     from server.code.app.index.entry_lock import BatchExpired, BatchPending
 
     if isinstance(e, BatchExpired):

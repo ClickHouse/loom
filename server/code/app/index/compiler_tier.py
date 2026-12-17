@@ -258,7 +258,8 @@ async def _run_entry[R: TierResult](
         # Held, or its watermark written since it read it, as a batch that published
         # while it built writes it, or one a batch waits to move: not failed, the record
         # stays and the next pass moves the watermark. One the claim cleared for a batch
-        # whose parts expired is logged as a warning, and the next pass indexes in full.
+        # whose parts or record expired is logged as a warning, and the next pass indexes
+        # in full.
         # The versions the claim read are logged.
         expired = isinstance(e, BatchExpired)
         level = logging.WARNING if expired else logging.INFO

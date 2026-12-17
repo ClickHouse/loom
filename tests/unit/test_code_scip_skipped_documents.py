@@ -286,7 +286,8 @@ async def test_an_upload_that_skipped_a_document_waits_for_a_worker_that_marks_i
     else:
         assert repo.statuses == ["applied: "]
         assert repo.marks == {"scip_stale:clang:src/bad.cpp": "c" * 40}
-        assert repo.states == {"scip_commit_applying": "b1", "scip_commit": "c" * 40}
+        # named before its apply, and given up once it is recorded applied
+        assert repo.states == {"scip_commit_applying": "", "scip_commit": "c" * 40}
 
 
 def test_an_upload_applies_for_the_tier_whose_watermark_it_moves() -> None:
