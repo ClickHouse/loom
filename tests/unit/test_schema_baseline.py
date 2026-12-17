@@ -321,7 +321,8 @@ def test_the_journal_files() -> None:
         "258_memory_suggestions.sql",
         "259_code_pr_decision_reads.sql",
         "260_knowledge_source_rules.sql",
-        "261_session_erasure_receipts.sql",
+        "261_speaker_suppressions.sql",
+        "262_session_erasure_receipts.sql",
     ]
 
 

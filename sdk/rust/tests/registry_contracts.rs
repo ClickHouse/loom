@@ -5851,6 +5851,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:recording_links"
     );
     assert_eq!(
+        encoded["optout_reaction"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:optout_reaction"
+    );
+    assert_eq!(
         encoded["participants"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:participants"
@@ -6033,6 +6038,11 @@ fn knowledge_source_update() {
         encoded["notice"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.update:notice"
+    );
+    assert_eq!(
+        encoded["optout_reaction"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:optout_reaction"
     );
     assert_eq!(
         encoded["recording_links"],
@@ -8644,6 +8654,56 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:holds_partial"
     );
+    assert_eq!(
+        encoded["reference"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.status:reference"
+    );
+    assert_eq!(
+        encoded["documents_rewritten"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:documents_rewritten"
+    );
+    assert_eq!(
+        encoded["turns_removed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:turns_removed"
+    );
+    assert_eq!(
+        encoded["titles_rewritten"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:titles_rewritten"
+    );
+    assert_eq!(
+        encoded["titles_kept"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:titles_kept"
+    );
+    assert_eq!(
+        encoded["decisions_purged"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:decisions_purged"
+    );
+    assert_eq!(
+        encoded["decisions_outside_scope"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:decisions_outside_scope"
+    );
+    assert_eq!(
+        encoded["found_after_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:found_after_preview"
+    );
+    assert_eq!(
+        encoded["name_only_not_erased"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:name_only_not_erased"
+    );
+    assert_eq!(
+        encoded["deleted_documents_purged"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:deleted_documents_purged"
+    );
 }
 #[test]
 fn erasure_export() {
@@ -8693,6 +8753,35 @@ fn erasure_speaker_preview() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "erasure.speaker_preview:unchecked_namespaces"
     );
+}
+#[test]
+fn erasure_suppressions_list() {
+    let value: clickhouse_loom::ErasureSuppressionsListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ErasureSuppressionsListOutput =
+        serde_json::from_str("{\"entries\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.suppressions_list:next_cursor"
+    );
+}
+#[test]
+fn erasure_suppressions_remove() {
+    let value: clickhouse_loom::ErasureSuppressionsRemoveInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"entry_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ErasureSuppressionsRemoveOutput =
+        serde_json::from_str("{\"removed\":false,\"returns\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn cost_summary() {

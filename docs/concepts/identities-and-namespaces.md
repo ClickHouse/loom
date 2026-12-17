@@ -352,10 +352,13 @@ than `namespace`:
   published it for every reader of the namespace ([governed definitions in
   search](#governed-definitions-in-search)).
 - Among the `context.pack` legs the scope cannot bound, conversations, which carry no
-  user, the runs manifest, which reads every session of a user, and the mentor's section,
-  whose profile counts every user's calls under the agent, answer nothing. A response's
-  mentor hint comes from the call's own arguments and result, and its session's earlier
-  calls for the same user.
+  user, the runs manifest, which reads every session of a user, the mentor's section,
+  whose profile counts every user's calls under the agent, and the namespace health
+  section, whose checks count every user's rows and calls in the namespace, answer
+  nothing. A response's mentor hint comes from the call's own arguments and result, and
+  its session's earlier calls for the same user; a hint that points at an operation the
+  read scope list refuses to a token narrowed to one user or session
+  (`AUTH_INSUFFICIENT`) is not sent.
 - `context.pack` keeps its memories, decisions and procedures sections to the request's
   `session_id` under `own_session` only. Under `own_user`, as under `namespace`, the
   session names the reader (its working memory and the pack's ledger rows), and those
@@ -391,7 +394,10 @@ than `namespace`:
   rather than run as user `-`. Under `own_session`, ops with no session field
   (`cost.summary`, `memory.outcome`) are therefore always refused. The code-index ops
   (`code.*`) carry a user for attribution only and are admitted; a memory read inside
-  them is refused. The agent-use ops (`code.agent_use`, `code.agent_sessions`,
+  them is refused or not made: `code.history` and `code.review_brief` list no linked
+  run, and the `rationale` of `code.review_brief` reads no decision or constraint row
+  ([runs linked to a PR](../features/code-index/history-and-prs.md#runs-linked-to-a-pr)).
+  The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
   belong to a principal, not to one user. So are `code.repo.remove` and
   `code.repo.remove_all`: retiring an index erases every user's rows in its namespace.

@@ -259,6 +259,8 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         actor="drill",
         requested_at=datetime.now(UTC).replace(tzinfo=None),
         attempts=1,
+        reference="",
+        detail="",
     )
     every = sorted([name for name, _ in authority_steps(SESSION_STEPS)] + ["verify.residue"])
     await saga.checkpoint(

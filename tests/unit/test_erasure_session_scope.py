@@ -381,7 +381,7 @@ async def test_the_answer_cache_and_originals_never_wait_for_a_session_saga(
 async def test_a_session_saga_never_holds_back_a_collection_write() -> None:
     class _Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            assert "scope_type NOT IN ('user_id', 'session')" in sql
+            assert "scope_type NOT IN ('user_id', 'session', 'speaker')" in sql
             return [{"scope_type": "session", "scope_value": _scope()}]
 
     assert not await ledger_reads.namespace_erasure_open_on(_Conn(), ORG, NS)
@@ -646,6 +646,8 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
         actor=f"{erasure_ledger.APPLY_ACTOR_PREFIX}x",
         requested_at=asked,
         attempts=1,
+        reference="",
+        detail="",
     )
     verified = datetime(2026, 1, 2, 3, 4, 5, 678000)
     with pytest.raises(BackendUnavailableError):
@@ -754,7 +756,13 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
     input = _request(_scope(), purge=True)
     row = saga.request_row_template(
-        erasure_id=erasure_id, input=input, actor=applier, requested_at=asked, attempts=1
+        erasure_id=erasure_id,
+        input=input,
+        actor=applier,
+        requested_at=asked,
+        attempts=1,
+        reference="",
+        detail="",
     )
     verified = datetime(2026, 1, 2, 3, 4, 5)
     with pytest.raises(BackendUnavailableError):
@@ -854,7 +862,13 @@ async def test_the_carried_head_is_the_saga_s_latest_row_an_apply_wrote(
 
     async def write(name: str, status: str, census: datetime | None, actor: str = applier) -> None:
         row = saga.request_row_template(
-            erasure_id=ids[name], input=input, actor=actor, requested_at=asked, attempts=1
+            erasure_id=ids[name],
+            input=input,
+            actor=actor,
+            requested_at=asked,
+            attempts=1,
+            reference="",
+            detail="",
         )
         extra = {"verified_at": census} if census else None
         steps = sorted(STEP_NAMES)

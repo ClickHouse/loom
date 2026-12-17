@@ -305,7 +305,7 @@ _BLACKLIST = (
 # export appends `LIVE_LEDGER` to this `WHERE`.
 _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
-    "requested_at, status, completed_at, verified_at AS census_at "
+    "reference, requested_at, status, completed_at, verified_at AS census_at "
     "FROM loom.erasure_requests FINAL WHERE "
 )
 # The session erasures each org completed, by the audit row of their completion, which
@@ -2218,6 +2218,9 @@ def _ledger_row(e: dict[str, Any], actor: str) -> tuple[Any, Any]:
         requested_at=requested,
         attempts=1,
         mirror_marked=bool(e["mirror_marked"]),
+        reference=str(e.get("reference") or ""),
+        # A speaker saga's counts are of its runs in the store: one in the copy starts its own.
+        detail="",
     )
     return input_obj, row
 

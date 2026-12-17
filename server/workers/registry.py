@@ -273,6 +273,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.erasure.workers.recovery",
         "erasure_recovery_enabled",
         "erasure_recovery_interval_seconds",
+        max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Erases the orgs org.delete moved to `deleting`.
     _Worker(
@@ -360,9 +361,9 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="postgres",
     ),
     # Postgres retention: idempotency keys, deletion evidence, settled deliveries,
-    # delete-version check jobs and expired ingestion jobs. Always on under the Postgres
-    # authority, whatever pg_delivery_enabled says: switching delivery off must not stop
-    # retention.
+    # delete-version check jobs, expired ingestion jobs and attempt counts. Always on under
+    # the Postgres authority, whatever pg_delivery_enabled says: switching delivery off must
+    # not stop retention.
     _Worker(
         "pg_retention_sweep",
         "server.memory.workers.pg_retention_sweep",
@@ -374,6 +375,14 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker(
         "knowledge_pg_retention_sweep",
         "server.knowledge.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
+    ),
+    _Worker(
+        "auth_pg_retention_sweep",
+        "server.auth.pg_retention_sweep",
         None,
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
@@ -1200,6 +1209,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "namespace_gc": "erases idle bench namespaces: a deletion",
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
+    "auth_pg_retention_sweep": "deletes rows past their retention, by age",
     "pg_payload_clear": "drops payloads ClickHouse's history holds: a deletion",
     "pg_journal_partitions": (
         "adds and drops the journal's hourly partitions, carrying forward the rows a delivery "
@@ -1424,10 +1434,12 @@ LANE_PICKS = _picks(
 NOT_PICKS: dict[str, str] = {
     "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
+    "server.core.jobs._ERASE_FINISHED_NAMESPACES": "deletes an erased scope's finished jobs",
+    "server.core.jobs._ERASE_FINISHED_USER": "deletes an erased scope's finished jobs",
     "server.core.jobs._SWEEP_ENQUEUED": "deletes jobs enqueued before their retention",
     "server.core.jobs._SWEEP_EXPIRED": "deletes jobs a retention past their expiry",
     "server.core.jobs._SWEEP_FINISHED": "deletes jobs finished before their retention",
-    "server.core.jobs._TAKE": "takes by id what `jobs.claim` picked past the refused orgs",
+    "server.core.jobs._TAKE": "takes by id what `jobs.claim`, `claim_keys` or `claim_ids` picked",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
@@ -1439,6 +1451,11 @@ NOT_PICKS: dict[str, str] = {
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
     "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
+    "server.tasks.store.pg_tasks._DELETE_ENDED": "deletes tasks ended past their retention",
+    "server.tasks.store.pg_tasks._PULL": "claims an inbox's tasks for a request's pull",
+    "server.tasks.store.pg_tasks._RESUME": (
+        "the resume sweep's batch, which leaves out the refused orgs; no worker sends it yet"
+    ),
 }
 
 _MEMORY_RETENTION = ("server.memory.workers.pg_retention_sweep",)
@@ -1526,6 +1543,8 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.memory.store.pg_memory.fail_outbox": "(b) under a `claim_outbox` claim",
     "server.core.jobs._TAKE": "(b) a job's claim: a run writes under the job's token",
     "server.core.jobs.renewed": "(b) a run's writes, each under the job's token",
+    "server.core.jobs._ERASE_FINISHED_NAMESPACES": "(a) an erasure's step, a request's too",
+    "server.core.jobs._ERASE_FINISHED_USER": "(a) an erasure's step, a request's too",
     "server.knowledge.store.pg_jobs._TAKE": "(b) a job's claim, by its lease",
     "server.cli.instance_jobs._run": "(b) a ledger transfer's run, under its lease",
     "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",
@@ -1534,4 +1553,9 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "once skips the drops, and a later one finds each partition gone"
     ),
     "server.core.scan_slots.CLAIM_SQL": "no leader write: a search's scan slot",
+    "server.tasks.store.pg_tasks._PULL": "no leader write: a request's pull",
+    "server.tasks.store.pg_tasks._RESUME": "(b) each row's lock and its 'deferred' guard",
+    "server.tasks.store.pg_tasks._DELETE_ENDED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
 }

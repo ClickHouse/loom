@@ -44,6 +44,9 @@ export const PAGE_OP_MIN_ROLE = {
   // The speaker erasure page's preview: the registry's writer; the handler asks admin on
   // each namespace it names.
   "erasure.speaker_preview": "writer",
+  // The Erasures tab's Words kept out after erasures panel and its Remove: namespace admins.
+  "erasure.suppressions_list": "admin",
+  "erasure.suppressions_remove": "admin",
   // A legal hold's panel and its writes: namespace admins only.
   "knowledge.legal_hold.get": "admin",
   "knowledge.legal_hold.place": "admin",

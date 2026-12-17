@@ -33,6 +33,7 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import speaker_suppressions
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
@@ -334,6 +335,13 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.scrub_decision_reviews_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
+    """Under the Postgres authority, the reminder tasks whose brief names the user and the
+    questions addressed to them or posted by their token, under every spelling the
+    directory ties to them."""
+    return await pg_steps.delete_pg_tasks_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
@@ -867,6 +875,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
+    ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
     ("events.delete", ledger_steps.delete_events_by_namespace),
     ("memory_drops.delete", ledger_steps.delete_memory_drops_by_namespace),
@@ -934,6 +943,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_learnings.delete",
         "pg_run_claims.delete",
         "pg_schema_checks.erase",
+        "pg_tasks.delete",
         "pg_vector_state.delete",
     }
 )
@@ -975,6 +985,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The jobs carrying the user's content, before any ClickHouse step: it waits out the
     # leases of the runs it fences.
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_user),
+    # The reminder and question tasks that name the user, before `tasks.person_delete`
+    # deletes ClickHouse's.
+    ("pg_tasks.delete", _step_delete_pg_tasks_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
@@ -1097,6 +1110,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_namespace),
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_namespace),
+    ("pg_tasks.delete", pg_steps.delete_pg_tasks_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
     ("memory.tombstone", memory_steps.delete_memory_by_namespace),
     ("memory_embeddings.tombstone", memory_steps.delete_embeddings_by_namespace),
@@ -1190,10 +1204,16 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
 
 
 def steps_for(scope_type: str) -> tuple[tuple[str, Any], ...]:
-    """The Loom steps of a scope's saga, in saga order: a user's, a session's, and a
-    namespace's for every namespace scope (one name or a list)."""
+    """The Loom steps of a scope's saga, in saga order: a user's, a session's, a speaker's
+    (each takes the run, `speaker_saga.SpeakerRun`), and a namespace's for every namespace
+    scope (one name or a list)."""
     if scope_type == "user_id":
         return USER_STEPS
     if scope_type == "session":
         return SESSION_STEPS
+    if scope_type == "speaker":
+        # It reaches the knowledge plane's writers, some of which import this module.
+        from server.erasure.app import speaker_saga
+
+        return speaker_saga.SPEAKER_STEPS
     return NAMESPACE_STEPS

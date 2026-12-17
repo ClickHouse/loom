@@ -147,6 +147,27 @@ def _decision_links_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_speaker_suppressions() -> Iterator[None]:
+    """Every discussion write reads its namespace's speaker suppressions; here a namespace
+    has none, with no read. A test of suppression replaces them with
+    `monkeypatch.setattr(speaker_entries, "active_entries", ...)` (and `entry_ids`).
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.erasure.app import speaker_entries
+
+    async def no_entries(org: str, namespace: str) -> tuple[Any, ...]:
+        return ()
+
+    async def no_ids(org: str, namespace: str) -> frozenset[str]:
+        return frozenset()
+
+    real = (speaker_entries.active_entries, speaker_entries.entry_ids)
+    speaker_entries.active_entries = no_entries  # type: ignore[assignment]
+    speaker_entries.entry_ids = no_ids  # type: ignore[assignment]
+    yield
+    speaker_entries.active_entries, speaker_entries.entry_ids = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_vector_index_state() -> Iterator[None]:
     """A knowledge write asks which namespaces have a vector index, and the answer is
     kept per org for a cache period: without this a test would be served the state

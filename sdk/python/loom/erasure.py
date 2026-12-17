@@ -5,15 +5,103 @@ result = await admin.erasure.request_user_id(
     "alice@example.com", requester="ops@example.com",
 )
 assert result["status"] == "completed"
+
+# Erase one person's words in meetings and chats: preview, then erase what it answered
+ids = {"emails": ["ana@acme.com"], "slack_user_ids": [], "speaker_names": []}
+answer = await admin.erasure.speaker_preview(namespaces=["eng"], emails=ids["emails"])
+started = await admin.erasure.request_speaker_from_preview(
+    {"request": {"identifiers": ids}, "answer": answer}, requester="dana@acme.com",
+)
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import json
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from loom.agent import Agent
+
+_IDENTIFIER_KEYS = ("emails", "slack_user_ids", "speaker_names")
+
+
+def _added(values: Sequence[str], more: Sequence[str]) -> list[str]:
+    """`values` then each of `more` not already among them, order kept."""
+    out: list[str] = []
+    for v in [*values, *more]:
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def speaker_request_from_preview(
+    preview: Mapping[str, Any],
+    *,
+    requester: str,
+    keep_titles: Collection[str] = (),
+    include_naming_decisions: bool = False,
+    retitle_later: bool = True,
+    reference: str = "",
+) -> dict[str, Any]:
+    """The erasure.request body (without `org`) that erases what a speaker preview
+    answered. `preview` is {"request": <the speaker_preview body>, "answer": <its answer>},
+    the shape `loom erasure speaker preview --save` writes (extra keys ignored); of the
+    request only `identifiers` is read. `keep_titles` holds NS/ADDRESS tokens of titles
+    the erasure keeps; every other title it may rewrite is rewritten (a Slack channel's
+    name is never sent: Slack owns it). The scope names the namespaces the answer
+    checked, never those it left unchecked, and each listed document with the names
+    selected in it ([] leaves it out). ValueError for a token that names no title of the
+    preview, before anything is sent."""
+    request = preview.get("request") or {}
+    answer = preview.get("answer") or {}
+    given = request.get("identifiers") or {}
+    identifiers = {k: _added(list(given.get(k) or []), []) for k in _IDENTIFIER_KEYS}
+    namespaces: list[str] = []
+    selection: dict[str, dict[str, list[str]]] = {}
+    preview_turns: dict[str, dict[str, list[str]]] = {}
+    titles: dict[str, dict[str, str]] = {}
+    listed: set[str] = set()
+    for block in answer.get("namespaces") or []:
+        ns = str(block["namespace"])
+        namespaces.append(ns)
+        # Every namespace answered, documents or not: the preview's hash covers each.
+        selection[ns], preview_turns[ns] = {}, {}
+        for r in block.get("resolved") or []:
+            identifiers["slack_user_ids"] = _added(
+                identifiers["slack_user_ids"], list(r.get("member_ids") or [])
+            )
+        for d in block.get("documents") or []:
+            names = list(d.get("selected_names") or [])
+            selection[ns][d["source_uri"]] = names
+            if names:
+                preview_turns[ns][d["source_uri"]] = list(d.get("turn_sha256s") or [])
+        for t in block.get("titles_naming") or []:
+            token = f"{ns}/{t['source_uri']}"
+            listed.add(token)
+            if t.get("can_retitle"):
+                choice = "keep" if token in keep_titles else "retitle"
+                titles.setdefault(ns, {})[t["source_uri"]] = choice
+    for token in keep_titles:
+        if token not in listed:
+            raise ValueError(f"keep_titles names no title of this preview: {token}")
+    scope = {
+        "namespaces": namespaces,
+        "identifiers": identifiers,
+        "selection": selection,
+        "preview_turns": preview_turns,
+        "titles": titles,
+        "include_naming_decisions": include_naming_decisions,
+        "retitle_later": retitle_later,
+    }
+    return {
+        "scope_type": "speaker",
+        # Compact, in this key order, as the dashboard's builder writes it.
+        "scope_value": json.dumps(scope, separators=(",", ":"), ensure_ascii=False),
+        "requester": requester,
+        "preview_sha256": str(answer.get("preview_sha256") or ""),
+        "reference": reference,
+    }
 
 
 class ErasureClient:
@@ -27,8 +115,11 @@ class ErasureClient:
         scope_value: str,
         requester: str,
         urgency: str = "normal",
+        reference: str = "",
     ) -> dict[str, Any]:
-        """Submit an erasure request. Returns the request payload with steps."""
+        """Submit an erasure request. Returns the request payload with steps. `reference`
+        is the request's ticket id, which status and list show; never the person's name
+        or email."""
         payload = {
             "org": self._agent.org,
             "scope_type": scope_type,
@@ -36,7 +127,35 @@ class ErasureClient:
             "requester": requester,
             "urgency": urgency,
         }
+        if reference:
+            payload["reference"] = reference
         return await self._agent.transport.post("/v1/erasure.request", payload)
+
+    async def request_speaker_from_preview(
+        self,
+        preview: Mapping[str, Any],
+        *,
+        requester: str,
+        keep_titles: Collection[str] = (),
+        include_naming_decisions: bool = False,
+        retitle_later: bool = True,
+        reference: str = "",
+    ) -> dict[str, Any]:
+        """Erase the words a speaker preview answered: posts
+        `speaker_request_from_preview(...)`. The answer is `in_progress`; follow it with
+        `status`. PRECONDITION_FAILED `preview_stale` when the person's words in a
+        selected document changed since the preview: preview again."""
+        body = speaker_request_from_preview(
+            preview,
+            requester=requester,
+            keep_titles=keep_titles,
+            include_naming_decisions=include_naming_decisions,
+            retitle_later=retitle_later,
+            reference=reference,
+        )
+        return await self._agent.transport.post(
+            "/v1/erasure.request", {"org": self._agent.org, **body}
+        )
 
     async def request_user_id(
         self,
@@ -149,3 +268,62 @@ class ErasureClient:
             if value:
                 payload[key] = {ns: dict(by_uri) for ns, by_uri in value.items()}
         return await self._agent.transport.post("/v1/erasure.speaker_preview", payload)
+
+    async def suppressions_list(
+        self,
+        *,
+        namespace: str,
+        person_email: str = "",
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """The words speaker erasures keep out of `namespace`'s later syncs: one entry per
+        erased person, newest first, with its erasure, date, reference and counts, never
+        an identifier. `person_email` lists only that person's entry (Loom matches the
+        email's hash). Pass the answer's `next_cursor` as `cursor` for the next page."""
+        payload: dict[str, Any] = {"org": self._agent.org, "namespace": namespace, "limit": limit}
+        if person_email:
+            payload["person_email"] = person_email
+        if cursor:
+            payload["cursor"] = cursor
+        return await self._agent.transport.post("/v1/erasure.suppressions_list", payload)
+
+    async def suppressions_remove(
+        self, *, namespace: str, entry_id: str, confirm: str
+    ) -> dict[str, Any]:
+        """Stop keeping one erased person's words out of `namespace`'s later syncs.
+        `confirm` is the entry id again. Documents already rewritten stay as they are;
+        the answer's `returns` says what comes back. `removed` is False for an entry
+        already removed."""
+        return await self._agent.transport.post(
+            "/v1/erasure.suppressions_remove",
+            {
+                "org": self._agent.org,
+                "namespace": namespace,
+                "entry_id": entry_id,
+                "confirm": confirm,
+            },
+        )
+
+    # Last in the class: below it `list` names this method in annotations.
+    async def list(
+        self,
+        *,
+        limit: int = 50,
+        status: str | None = None,
+        cursor: str | None = None,
+        person_email: str = "",
+    ) -> dict[str, Any]:
+        """Recent erasures, newest first. `person_email` finds the speaker erasures of the
+        person with this email (admins; Loom matches the email's hash)."""
+        payload: dict[str, Any] = {"org": self._agent.org, "limit": limit}
+        if status:
+            payload["status"] = status
+        if cursor:
+            payload["cursor"] = cursor
+        if person_email:
+            payload["person_email"] = person_email
+        return await self._agent.transport.post("/v1/erasure.list", payload)
+
+
+__all__ = ["ErasureClient", "speaker_request_from_preview"]

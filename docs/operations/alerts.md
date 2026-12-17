@@ -99,7 +99,8 @@ Then the slow op's request rows in `loom.agent_events` with `latency_ms > budget
 work keys in their `args` (`out_ch_elapsed_ms`, `out_ch_share_wait_ms`, `out_pg_wait_ms`)
 say where the time went, and `log_comment` in `system.query_log` names the op's slowest
 statements ([query attribution](monitoring.md#logs-traces-and-query-attribution)).
-`POST /v1/admin/budget.violations` gives the same requests per namespace, sampled. A Loom
+`POST /v1/admin/budget.violations` gives the same requests per namespace, sampled, without
+the restricted namespaces the caller may not read. A Loom
 far from its ClickHouse misses every budget by the round trip:
 `LOOM_LATENCY_BUDGET_MULTIPLIER` scales them.
 
@@ -640,6 +641,18 @@ keeps it ([the journal](../architecture/storage-authority.md#the-journal-and-the
 One that nothing keeps waits on its detach, which waits for every snapshot older than it:
 the oldest snapshot's holder (LoomSnapshotHeld, the oldest `xact_start` in
 `pg_stat_activity`), or a lock on the journal as for LoomJournalPartitionRefused.
+
+## LoomTaskEventLateCommit
+
+Under the Postgres authority a task write's COMMIT returned more than `LAG_SECONDS` (3 s)
+after the stamp of an event it wrote, so a cursor reading 3 s behind the clock may have
+passed the event's seq before the event became visible, and skipped it. The write checks
+its oldest stamp before its COMMIT, so the time went to the COMMIT itself, most often a
+synchronous standby's acknowledgement.
+
+First step: the process's `a task event became visible` warning, which names the org,
+inbox, task and seq of each such event, then the standby's replication lag
+(`pg_stat_replication`).
 
 ## LoomSearchWaitDeadline
 

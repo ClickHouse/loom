@@ -696,10 +696,10 @@ async def _input_with_readable_run(call: _AdmittedCall) -> BaseModel:
 # under that run's id (decisions_for_runs matches run ids exactly). Every other op keeps
 # the session run.
 CLAIM_FIRST_OPS: Final = frozenset({"decision.record"})
-# (MCP session, token subject, org, namespace, claimed run) → the run was the caller's
-# active run when checked. A session id is the client's choice, so the subject is part
-# of the key: another token sending the same id is checked on its own.
-_CLAIMED: TtlCache[tuple[str, str, str, str, str], bool] = TtlCache(
+# (the caller's MCP session, org, namespace, claimed run) → the run was the caller's
+# active run when checked. A session id is the client's choice, so the caller is part
+# of the key: another caller sending the same id is checked on its own.
+_CLAIMED: TtlCache[tuple[_mcp_runs.CallerSession, str, str, str], bool] = TtlCache(
     _mcp_runs.CHECK_INTERVAL_S, name="transport.mcp_claimed_runs", maxsize=_mcp_runs.SESSION_RUN_CAP
 )
 
@@ -710,7 +710,7 @@ async def _input_with_claimed_run(
     """The admitted input of a CLAIM_FIRST_OPS call that named no run: it takes the run
     the header claims, in place of the session run stamped into it or of none, when that
     run is an active run of the caller in the connection's default namespace. A positive
-    check is kept CHECK_INTERVAL_S per MCP session and token; a negative one is never
+    check is kept CHECK_INTERVAL_S for the caller's MCP session; a negative one is never
     kept, so a run begun a moment later is found on the next call."""
     if call.op.name not in CLAIM_FIRST_OPS or not defaults:
         return call.input_obj
@@ -722,7 +722,7 @@ async def _input_with_claimed_run(
     if not claimed:
         return call.input_obj
     org, ns = defaults.get("org", ""), defaults.get("namespace", "")
-    key = (call.mcp_session_id, _mcp_runs.subject_of(call.auth), org, ns, claimed)
+    key = (_mcp_runs.caller_session(call.auth, call.mcp_session_id), org, ns, claimed)
     if key not in _CLAIMED:
         try:
             if not await claimed_active_run(org, ns, claimed):

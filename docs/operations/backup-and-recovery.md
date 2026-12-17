@@ -672,7 +672,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite
-  ([storage authority](../architecture/storage-authority.md#erasure)).
+  ([storage authority](../architecture/storage-authority.md#erasure));
+- after a restore of either store, once the erasures ran: resets every document vector index
+  with the reason `restore`, in one Postgres statement; the listing, in the dry run too,
+  prints how many. The index's state is in Postgres and its partitions in ClickHouse, so a
+  restore of one leaves the other out of step; searches scan until each index is built
+  again ([the state table](../architecture/clickhouse.md#the-index-row-is-written-first)).
+  The reset is written over a user erasure's `drop: pending` reset too, which a Postgres
+  restore brings back when its point falls between the erasure's two resets: the build
+  drops every partition of the namespace before it copies the chunks again, as that drop
+  would. An open erasure's resumed drop still finds the user's namespaces by the user's
+  rows in `loom.chunk_vectors`.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an
@@ -885,7 +895,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are
   left out: its deletion erased the sessions, and an org a restore brings back is deleted
-  again (the table above). A build from migration `205_session_erasure.sql` to 260 wrote
+  again (the table above). A build from migration `205_session_erasure.sql` to 261 wrote
   both audit rows after the ledger's and passed a failed write, so a session it erased may
   have neither once the ledger drops the saga: the file holds session erasures from the
   last beat of such a build's process in `loom.instances`, which keeps it for good, plus
@@ -1194,11 +1204,11 @@ another time is a [one-store restore](#restoring-one-store). Carry these:
   Every row names its bucket, and Loom has no tool to rewrite it: a copy under another
   name leaves every download and erasure pointed at the old one.
 
-Everything else comes back from ClickHouse: document originals stored in it, signing keys,
-runtime overrides, the supervisor lease (in Postgres under the Postgres authority),
-revocations, sign-in attempt counts and graph-walk invalidation marks. Git mirrors re-clone
-from their recorded remotes on the next ingest pass, or on the first history read on the new
-host.
+Everything else comes back from the stores: from ClickHouse, document originals stored in
+it, signing keys, runtime overrides and revocations; the supervisor lease, sign-in attempt
+counts and graph-walk invalidation marks from ClickHouse, or from Postgres under the
+Postgres authority. Git mirrors re-clone from their recorded remotes on the next ingest
+pass, or on the first history read on the new host.
 
 Bounded exceptions:
 

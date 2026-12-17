@@ -122,7 +122,12 @@ export interface TransportOptions {
   consumer?: string;
   /** Act on behalf of another subject (X-Loom-On-Behalf-Of); needs the impersonation grant. */
   onBehalfOf?: string;
-  /** Extra headers on every request. */
+  /**
+   * Extra headers on every request: an object of header names and values, read by its own
+   * properties, or left out (`undefined` or `null`). An array of pairs, a `Headers` object,
+   * a `Map`, another iterable or a value that is not an object is refused when the transport
+   * is built.
+   */
   headers?: Record<string, string>;
   /** Injected fetch (tests, custom agents). Default: globalThis.fetch. */
   fetch?: FetchLike;
@@ -198,6 +203,23 @@ function checkHeaders(op: string, headers: Record<string, string>): void {
     const kind = e instanceof Error ? e.name : "Error";
     throw classed(new LoomError(`${op}: not sent: ${refusedHeader(headers)} (${kind})`, { op }), "input", false);
   }
+}
+
+/**
+ * The `headers` option as the object of names and values it is read as, by its own
+ * properties; none for `undefined` and `null`. A value that is not an object, or that is
+ * iterable, is refused, with any own property it holds; `op` is the request it was passed
+ * for, when there is one. The refusal holds no part of the option.
+ */
+function headersOption(headers: unknown, op?: string): Record<string, string> {
+  if (headers === undefined || headers === null) return {};
+  if (typeof headers === "object" && !(Symbol.iterator in headers)) return headers as Record<string, string>;
+  const said =
+    "headers must be an object of header names and values; " +
+    "an array of pairs, a Headers object, a Map or another iterable is not read";
+  const err =
+    op === undefined ? new LoomError(`Transport: ${said}`) : new LoomError(`${op}: not sent: ${said}`, { op });
+  throw classed(err, "input", false);
 }
 
 export interface RateState {
@@ -317,7 +339,7 @@ export class Transport {
       Accept: "application/json",
       "X-Loom-SDK": SDK_IDENT,
       "X-Loom-Runtime": runtimeIdent(),
-      ...(opts.headers ?? {}),
+      ...headersOption(opts.headers),
     };
     // Browsers forbid setting User-Agent on fetch; everywhere else it names the SDK.
     if (!isBrowser() && !("User-Agent" in this.#headers)) this.#headers["User-Agent"] = SDK_IDENT;
@@ -444,6 +466,8 @@ export class Transport {
     const payload = JSON.stringify(body);
     if (!path.startsWith("/") || path.startsWith("//"))
       throw classed(new LoomError(`not a path on ${this.baseUrl}: ${path}`), "input", false);
+    // Refused before a token is asked for and before a request is built.
+    const extra = headersOption(opts.headers, path);
     const url = `${this.baseUrl}${path}`;
     const requestId = randomId();
     const aborted = (cause?: unknown) =>
@@ -454,7 +478,7 @@ export class Transport {
     for (;;) {
       const headers: Record<string, string> = {
         ...this.#headers,
-        ...(opts.headers ?? {}),
+        ...extra,
         Accept: "text/event-stream",
         "X-Request-Id": requestId,
       };

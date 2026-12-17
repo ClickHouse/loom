@@ -7,6 +7,12 @@ import {
   restorableChoiceBody,
   seriesBody,
   type WouldDelete,
+  noticeChangedLead,
+  okChannelNames,
+  optoutConfirmBody,
+  optoutConfirmTitle,
+  optoutName,
+  optoutRow,
   ruleCountLine,
   ruleLabel,
   stopDeletionBody,
@@ -25,9 +31,12 @@ import {
   returnsAtNextSync,
   returnsNowLine,
   RULE_CHOICES,
+  RULE_WORDS,
   ruleRemovalLine,
+  rulesErrorLine,
   rulesInOrder,
 } from "./sourceRules";
+import { ApiError } from "./errors";
 
 const RULE = (over: Partial<RuleOut> = {}): RuleOut => ({
   rule_id: "r_14",
@@ -108,6 +117,7 @@ describe("the Exclusion rules section's words", () => {
       gdrive: ["title_contains", "participant"],
       notion: ["title_contains"],
       linear: ["title_contains"],
+      slack: ["title_contains", "participant", "thread"],
     });
   });
 
@@ -288,5 +298,39 @@ describe("Exclude from its source…'s words", () => {
       value: { address: "zoom/board" },
       note: "Board prep",
     });
+  });
+});
+
+describe("a Slack source's opt-out reaction and rules in words", () => {
+  // Fails when the dashboard sends a reaction the server stores otherwise.
+  it("names a reaction as the server stores it", () => {
+    expect(optoutName(" :No_Entry_Sign: ")).toBe("no_entry_sign");
+    expect(optoutName(" : ")).toBe("");
+  });
+
+  // Fails when the typed-name step or the Excluded row loses its words or its count.
+  it("words the confirm step, the update line and the Excluded row", () => {
+    expect(optoutConfirmTitle("no_entry_sign")).toBe("Set :no_entry_sign: as the opt-out reaction?");
+    expect(optoutConfirmBody("x", 1)).toContain("This source holds 1 document; Loom cannot count");
+    expect(optoutConfirmBody("x", 1234)).toContain("This source holds 1,234 documents;");
+    expect(noticeChangedLead(["design", "eng"])).toBe("The notice changed. Post the new text in #design and #eng:");
+    expect(noticeChangedLead([])).toBe("The notice changed. Post the new text in each channel:");
+    expect(optoutRow("no_entry_sign")).toBe("Threads with the :no_entry_sign: reaction");
+    const at = "2026-12-01T00:00:00Z";
+    expect(
+      okChannelNames([
+        { id: "C0123ABCD", name: "design", status: "ok", read_from: at },
+        { id: "C0456EFGH", name: "", status: "", read_from: at },
+        { id: "C0789IJKL", name: "old", status: "archived", read_from: at },
+      ]),
+    ).toEqual(["design", "C0456EFGH"]);
+  });
+
+  // Fails when a Slack source's missing scope is worded as Zoom's, or Zoom's loses its words.
+  it("shows a Slack scope refusal as the server words it", () => {
+    const message = "This source cannot check people by name: its Slack app lacks the users:read scope.";
+    const e = new ApiError({ status: 422, code: "RULE_UNCHECKABLE", message, detail: {} });
+    expect(rulesErrorLine(e, "slack")).toBe(message);
+    expect(rulesErrorLine(e, "recording")).toBe(RULE_WORDS.uncheckable);
   });
 });

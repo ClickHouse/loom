@@ -23,7 +23,11 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
-from server.erasure.domain.ledger_sql import LEDGER_TTL_DAYS, LIVE_LEDGER_DAYS
+from server.erasure.domain.ledger_sql import (
+    LEDGER_TTL_DAYS,
+    LIVE_LEDGER_DAYS,
+    PG_FENCE_SCOPE_VALUE,
+)
 from server.erasure.store.ledger import LIVE_LEDGER
 from server.settings import settings
 
@@ -273,14 +277,15 @@ async def uncompleted_scopes() -> list[Any]:
 
 async def open_namespace_scopes_on(conn: Any, org: str, namespace: str, limit: int) -> list[Any]:
     """Up to `limit` of the org's unfinished erasures, on the caller's transaction, whose
-    scope is not a user's or a session's (neither deletes a collection-owned row) and may
+    scope is not a user's, a session's or a speaker's (none deletes a collection-owned row:
+    a speaker saga's later writes go through the suppressor) and may
     name `namespace`: a namespace list is judged by the caller, and an unknown scope type
     is returned."""
     return list(
         await conn.fetch(
             "SELECT scope_type, scope_value FROM loom.erasure_ledger "
             "WHERE org = $1 AND completed_at IS NULL AND abandoned_at IS NULL "
-            "AND scope_type NOT IN ('user_id', 'session') "
+            "AND scope_type NOT IN ('user_id', 'session', 'speaker') "
             "AND (scope_type <> 'namespace' OR scope_value = $2) "
             "LIMIT $3",
             org,
@@ -303,7 +308,8 @@ _UNFINISHED = (
 # the user scopes of $5 (of every user for NULL), and every other scope; an abandoned one
 # left out when $3.
 _REACHING = (
-    f"SELECT scope_type, scope_value FROM loom.erasure_ledger WHERE {_UNFINISHED} "
+    f"SELECT scope_type, {PG_FENCE_SCOPE_VALUE} AS scope_value "
+    f"FROM loom.erasure_ledger WHERE {_UNFINISHED} "
     "AND NOT ($3 AND abandoned_at IS NOT NULL) "
     "AND ((scope_type = 'namespace' AND scope_value = $4) "
     "OR (scope_type = 'user_id' AND ($5::text IS NULL OR scope_value = $5)) "
@@ -324,7 +330,7 @@ async def unfinished_since(
     (every one for None). Each row has `erasure_id`, `scope_type`, `scope_value` and
     `state`: `completed`, `failed` for an abandoned one, else `in_progress`."""
     rows = await pg.fetch(
-        "SELECT id::text AS erasure_id, scope_type, scope_value, CASE "
+        f"SELECT id::text AS erasure_id, scope_type, {PG_FENCE_SCOPE_VALUE} AS scope_value, CASE "
         "WHEN completed_at IS NOT NULL THEN 'completed' "
         "WHEN abandoned_at IS NOT NULL THEN 'failed' ELSE 'in_progress' END AS state "
         f"FROM loom.erasure_ledger WHERE {_UNFINISHED} LIMIT $3",

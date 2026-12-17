@@ -1036,7 +1036,7 @@ def test_gradle_jvmargs_reads_the_commit(tmp_path: Path) -> None:
 
 _MISSING = "sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR"
 _OLD_SBT = "sbt 1.8.3 is older than 1.9.0, the first sbt that runs on JDK 21"
-_SBT_NO_SCALA = "no Scala source outside project/; Java under sbt is not indexed"
+_SBT_NO_SCALA = "no Scala source outside project/ and resources; Java under sbt is not indexed"
 
 
 def _sbt(version: str | None, d: str = "") -> dict[str, str | bytes]:
@@ -2267,7 +2267,7 @@ _END = "# root rules: end\n"
 # ROOT_RULES and the digest of the block it counts. An edit to the block fails
 # test_root_rules_pinned until the new digest is recorded here; raise ROOT_RULES with it
 # when a root an earlier release skipped can now build, or a skip reason changed.
-PINNED = (3, "8a8bd793a94855457a6c712d8f0df6d291be2a9992bc24cfc59e12f6ef57ddb4")
+PINNED = (3, "7cf78351172e25cc71fb46e98af22ee072079b7f3acaa225466357f04369f03a")
 
 
 def _rules_digest(text: str) -> str:

@@ -31,6 +31,10 @@ from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
+# The pass deadline: one speaker saga's run (`speaker_saga.SPEAKER_RUN_S`, 600 s) and its
+# terminal rows fit, resumed rows run one after another, so no two copies of one run.
+MAX_PASS_SECONDS = 900
+
 
 @dataclass(frozen=True)
 class RecoveryConfig:
@@ -217,6 +221,8 @@ async def _resume_one(
             requested_at=row["requested_at"],
             attempts=new_attempts,
             mirror_marked=bool(row.get("mirror_marked")),
+            reference=str(row.get("reference") or ""),
+            detail=str(row.get("detail") or ""),
         )
 
         skipped = previously_completed
@@ -372,6 +378,8 @@ async def _abandon(
             requested_at=row["requested_at"],
             attempts=attempts,
             mirror_marked=bool(row.get("mirror_marked")),
+            reference=str(row.get("reference") or ""),
+            detail=str(row.get("detail") or ""),
         ),
         status="failed",
         steps_completed=sorted(completed),

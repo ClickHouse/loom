@@ -24,6 +24,7 @@ from server.auth.passwords import hash_password_off_loop
 from server.core import ch_names, org_admins
 from server.core.ch import get_client
 from server.core.errors import OrgExistsError
+from server.core.principals import USER, end_user_revocation_subject
 from server.identity.api.models_org import (
     OrgCreateInput,
     OrgGetInput,
@@ -141,6 +142,21 @@ async def test_removing_an_org_admin_ends_only_that_orgs_org_admin_tokens() -> N
     # The removal is listed under the subject, with its org.
     listed = await revocation.list_active("john")
     assert ("org_admin", org) in [(r["kind"], r.get("org")) for r in listed]
+    # The statement names the removal's org: a listing kept to another org leaves the
+    # removal out, and one kept to its org lists it.
+    assert org in await revocation.named_orgs("john")
+    elsewhere_only = await revocation.list_active("john", orgs=[other])
+    assert "org_admin" not in [r["kind"] for r in elsewhere_only]
+    here = await revocation.list_active("john", orgs=[org])
+    assert ("org_admin", org) in [(r["kind"], r.get("org")) for r in here]
+    # An end user's key names its org too: a listing kept to another org leaves its row
+    # out, and one kept to its org lists it.
+    end_user = end_user_revocation_subject(org, USER + "u-1")
+    await revocation.revoke(end_user, revoked_by="admin:ops")
+    assert await revocation.named_orgs(end_user) == [org]
+    assert await revocation.list_active(end_user, orgs=[other]) == []
+    listed = await revocation.list_active(end_user, orgs=[org])
+    assert [(r["kind"], r["jti"]) for r in listed] == [("revocation", end_user)]
 
 
 async def test_a_name_in_use_is_refused_to_a_sign_up_and_registered_by_a_create() -> None:

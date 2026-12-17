@@ -22,6 +22,7 @@ from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.observability import degradations
+from server.transport.mcp_runs import caller_session
 from tests.unit.ch_fake import RecordingCH
 
 # These tests answer the page's document read themselves.
@@ -263,7 +264,9 @@ def _lines(hit: _SearchHit, **arguments: Any) -> list[str]:
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    answer = mcp_tools.search_answer(payload, {"query": "lamp", **arguments}, "team", "")
+    answer = mcp_tools.search_answer(
+        payload, {"query": "lamp", **arguments}, "team", caller_session(None, "")
+    )
     lines: list[str] = answer["content"][0]["text"].splitlines()
     return lines
 

@@ -380,6 +380,7 @@ def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
         op=OPERATIONS_BY_NAME["search.query"],
         arguments={"query": "q"},
         rl_ns="team",
+        auth=None,
         mcp_session_id="",
     )
     D.begin()
