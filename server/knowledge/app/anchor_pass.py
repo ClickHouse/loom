@@ -104,6 +104,7 @@ class AnchorPassResult:
     links_busy: int = 0  # links leg: pages another holder kept, queued for the reconcile
     replaced_closed: int = 0  # mark parts closed `replaced`
     links_cycles: int = 0  # links leg: full cycles over every org's edges finished
+    decision_parts_closed: int = 0  # settle focus items: decision parts closed
     errors: list[str] = field(default_factory=list)
     # repositories left alone because this host has no mirror of them, each with why
     skipped: list[str] = field(default_factory=list)

@@ -1065,6 +1065,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Record a standing requirement with its reasons, source and exception. Not a run's "
         "requirement (run.begin): this one stays until it is revised or deleted."
     ),
+    "memory.set_aside": (
+        "Set aside a requirement, hypothesis, experiment or decision the team no longer "
+        "pursues, with a reason (priority, constraint, scope, premise, other) and a note. The "
+        "row stays served and findable with a set-aside label; it is not deleted and not "
+        "refuted. restore: true takes it back."
+    ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
         "semantic search over past decisions (optionally within a category), "

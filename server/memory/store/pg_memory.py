@@ -80,6 +80,7 @@ from server.memory.domain.pg_followers import (
     lock_late_sql,
     lock_markers_sql,
 )
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     Version,
@@ -4153,8 +4154,9 @@ async def revisions_at(
 
 
 def _scrubbed(row: MemoryRow, redaction: Mapping[str, Any]) -> MemoryRow:
-    """`row` with the text a redaction clears (`_SCRUB_VALUES`) cleared, and the
-    redaction's time and reason from its `memory_redactions` row."""
+    """`row` with the text a redaction clears (`_SCRUB_VALUES`) cleared and its set-aside
+    note tag dropped, and the redaction's time and reason from its `memory_redactions`
+    row."""
     return row.model_copy(
         update={
             "value": parse_memory_value(REDACTED_VALUE),
@@ -4164,6 +4166,7 @@ def _scrubbed(row: MemoryRow, redaction: Mapping[str, Any]) -> MemoryRow:
             "rejection_reason": "",
             "entities": [],
             "concepts": [],
+            "tags": [t for t in row.tags if not t.startswith(SET_ASIDE_NOTE)],
             "redacted_at": to_naive_utc_second(redaction["redacted_at"]),
             "redaction_reason": redaction["redaction_reason"],
         }
@@ -4888,11 +4891,17 @@ _SCRUB_VALUES = {
 
 def _scrubbed_row(row: str) -> str:
     """`row` with the columns the ClickHouse scrub clears cleared, a sealed row's
-    ciphertext with them, and the redaction's time and reason ($10, $11)."""
+    ciphertext with them, its set-aside note tag dropped (`redaction._NOTE_DROPPED`), and
+    the redaction's time and reason ($10, $11)."""
+    kept = (
+        "coalesce((SELECT jsonb_agg(t.tag ORDER BY t.at) "
+        f"FROM jsonb_array_elements_text({row}->'tags') WITH ORDINALITY AS t(tag, at) "
+        f"WHERE NOT starts_with(t.tag, '{SET_ASIDE_NOTE}')), '[]'::jsonb)"
+    )
     return (
         f"({row} - '{SEALED}' - '{VALUE_LEN}') || jsonb_build_object("
         + "".join(f"'{col}', {value}, " for col, value in _SCRUB_VALUES.items())
-        + "'redacted_at', $10::text, 'redaction_reason', $11::text)"
+        + f"'tags', {kept}, 'redacted_at', $10::text, 'redaction_reason', $11::text)"
     )
 
 

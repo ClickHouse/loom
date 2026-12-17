@@ -637,6 +637,23 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 80.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 20,
+   "max_pass_seconds": null,
+   "name": "doc_decision_links",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.doc_decision_links:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -1877,6 +1894,23 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.doc_anchors:run_reconcile_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 80.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 20,
+   "max_pass_seconds": null,
+   "name": "doc_decision_links",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.doc_decision_links:run_pass"
    },
    "sharded": false
   },
@@ -3229,6 +3263,23 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 80.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 20,
+   "max_pass_seconds": null,
+   "name": "doc_decision_links",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.doc_decision_links:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -4520,6 +4571,23 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.doc_anchors:run_reconcile_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 80.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 20,
+   "max_pass_seconds": null,
+   "name": "doc_decision_links",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.doc_decision_links:run_pass"
    },
    "sharded": false
   },

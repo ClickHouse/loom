@@ -618,6 +618,14 @@ _WORKERS: tuple[_Worker, ...] = (
         pass_attr="run_reconcile_pass",
         max_pass_attr="RECONCILE_PASS_S",
     ),
+    # Marks the documents resting on a decision that changed; a namespace whose memory
+    # and record writes, rests_on edges and lapses have not moved costs no statement.
+    _Worker(
+        "doc_decision_links",
+        "server.knowledge.workers.doc_decision_links",
+        "code_doc_anchors_enabled",
+        "code_doc_decision_links_interval_seconds",
+    ),
     _Worker(
         "memory_expiry_sweep",
         "server.memory.workers.expiry_sweep",
@@ -1376,6 +1384,14 @@ ORG_PICKS: dict[str, OrgPicks] = {
         (
             "server.knowledge.app.anchor_reconcile.reconcile",
             "server.knowledge.app.link_pass._step",
+        ),
+    ),
+    "doc_decision_links": _picks(
+        "server.knowledge.store.document_links.rests_on_namespaces",
+        (
+            "server.knowledge.app.decision_link_pass.check_namespace",
+            "server.knowledge.app.decision_link_pass.backfill_step",
+            "server.knowledge.app.decision_link_pass.sweep_step",
         ),
     ),
     "memory_expiry_sweep": _picks(
