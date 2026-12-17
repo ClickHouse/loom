@@ -1267,7 +1267,8 @@ jobs:
           tests/integration/test_instructions.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
-      # and so do the history policy's cases of an update by id and of a cap by agent.
+      # and so do the history policy's cases of an update by id, of a cap by agent and of a
+      # breadth leaf by agent after a marked call.
       - name: Boot control plane with the history policy enforced
         id: policy_on
         if: matrix.part == 'isolation' && !cancelled() && steps.migrate.outcome == 'success'
@@ -1283,7 +1284,7 @@ jobs:
           echo "policy-enforcing control plane never became healthy"
           tail -100 server-policy.log
           exit 1
-      - name: pytest usage meter, history policy by id and by agent (history policy enforced)
+      - name: pytest usage meter, history policy by id, by agent and after a marked call (history policy enforced)
         if: matrix.part == 'isolation' && !cancelled() && steps.policy_on.outcome == 'success'
         env:
           LOOM_BASE_URL: http://localhost:7779
@@ -1292,6 +1293,7 @@ jobs:
           pytest -q tests/integration/test_usage_meter_requests.py
           tests/integration/test_policy.py::test_an_update_by_id_is_judged_by_the_rules_of_the_rows_namespace
           tests/integration/test_policy.py::test_a_cap_by_agent_counts_the_calls_of_an_op_whose_input_takes_no_agent
+          tests/integration/test_policy.py::test_a_marked_call_makes_a_breadth_leaf_keyed_by_agent_unknown_for_the_agent_it_is_recorded_under
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
