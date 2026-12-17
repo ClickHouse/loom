@@ -156,6 +156,7 @@ def test_the_mentor_line_does_not_send_the_agent_to_the_skill() -> None:
     from server.insights.app import mentor, mentor_rules
 
     class P:
+        facts: dict[str, object] = {}
         hints = [
             mentor_rules.Hint(
                 code="facts_graph_unused",
@@ -166,7 +167,7 @@ def test_the_mentor_line_does_not_send_the_agent_to_the_skill() -> None:
             )
         ]
 
-    line = mentor.render_pack_section(P())  # type: ignore[arg-type]
+    line = mentor.pack_section(P())[0]  # type: ignore[arg-type]
     assert line and "skill" not in line and "mentor.brief" in line
 
 
