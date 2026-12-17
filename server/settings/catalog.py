@@ -7687,6 +7687,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Namespace blocks four at a time under one 20 s deadline, Slack lookups before them.
     "erasure.speaker_preview": 20000,
     "erasure.status": 25,
+    # One page of entries (FINAL over the namespace's key prefix), their drops from the
+    # namespace's speaker.suppressed audit rows, one keyed ledger read for the requesters,
+    # and the view reads that decide who sees them.
+    "erasure.suppressions_list": 1000,
+    # A point read of the entry and a synchronous insert of its next version.
+    "erasure.suppressions_remove": 1000,
     # A point read, a sync insert when the scope holds a policy, the audit row, then two
     # point reads, or for scope org one point read and the org's namespace policies.
     "extraction_policy.clear": 100,

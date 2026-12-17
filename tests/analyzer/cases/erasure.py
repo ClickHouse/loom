@@ -503,6 +503,21 @@ async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The Words kept out list: a page of a namespace's active entries, with Find by
+    email and after a cursor, what each entry kept out (its `speaker.suppressed` audit
+    rows), and the requesters of the page's erasures."""
+    from server.erasure.store import ledger
+    from server.erasure.store import speaker_suppressions as store
+
+    after = (datetime(2026, 12, 3, 10, 12), "sx_41a2c9e0b7d1")
+    for email_hash in ("", "f" * 64):
+        for cursor in (None, after):
+            await store.page(ORG, "n", limit=51, after=cursor, email_hash=email_hash, ch=ch)
+    await store.dropped_counts(ORG, "n", ["sx_41a2c9e0b7d1", "sx_0b7d141a2c9e"], ch=ch)
+    await ledger.speaker_requesters(ORG, [_ID], ch=ch)
+
+
 def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     if "SELECT erasure_id, source_uri, version FROM loom.erasure_hold_waits" in sql:
         return [{"erasure_id": _ID, "source_uri": "doc://a", "version": 1}]
@@ -593,5 +608,11 @@ def cases() -> list[Case]:
             _hold_waits,
             {},
             rows=_wait_rows,
+        ),
+        Case(
+            "erasure.speaker_suppressions",
+            "server.erasure.store.speaker_suppressions",
+            _speaker_suppressions,
+            {},
         ),
     ]

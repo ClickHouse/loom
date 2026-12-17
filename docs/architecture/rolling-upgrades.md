@@ -7572,7 +7572,18 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_namespace_release_bot_registry.py` checks N's side; the
      mixed-version gate does not check this rule.
 
-390. **A sender's credential and body go only to the address it was given** (no
+390. **Words kept out after speaker erasures** (no migration): N serves
+     `erasure.suppressions_list` and `erasure.suppressions_remove`; N-1 answers both as an
+     unknown operation, which the SDKs, the CLI and the dashboard show in the server's
+     words. A removal writes the entry's next version with `state` `removed`, a value the
+     column already holds; N-1's suppressor and gate read only `state = 'active'` entries
+     under `FINAL`, so an entry N removed lets the person's turns back in on both builds,
+     and N-1's release of a hold still reads the entry in any state. Nothing new is
+     stored, so a rollback needs no step: entries N removed stay removed.
+     `tests/unit/test_erasure_suppressions.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+391. **A sender's credential and body go only to the address it was given** (no
      migration, no stored form, no wire field): N's shared provider and source clients
      follow a redirect only within the scheme, host and port of the request it answers,
      and N's score post to `LOOM_LANGFUSE_URL` follows none. On N a model, embedding or

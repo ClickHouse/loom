@@ -110,10 +110,14 @@ def scope_text(scope_type: str, scope_value: str) -> str:
     if scope_type != "speaker":
         return _line(scope_value)
     try:
-        ids = json.loads(scope_value).get("identifiers") or {}
-        counts = [int(ids.get(k) or 0) for k in ("emails", "slack_user_ids", "speaker_names")]
+        return person_text(json.loads(scope_value).get("identifiers") or {})
     except (ValueError, AttributeError, TypeError):
         return "a person"
+
+
+def person_text(identifiers: Mapping[str, Any]) -> str:
+    """How many identifiers of each kind name a person: "a person (1 email, 1 name)"."""
+    counts = [int(identifiers.get(k) or 0) for k in ("emails", "slack_user_ids", "speaker_names")]
     words = (("email", "emails"), ("Slack ID", "Slack IDs"), ("name", "names"))
     parts = [_plural(n, *w) for n, w in zip(counts, words, strict=True) if n]
     return f"a person ({', '.join(parts)})" if parts else "a person"
@@ -418,6 +422,7 @@ __all__ = [
     "add_erase_parser",
     "add_saga_parsers",
     "list_lines",
+    "person_text",
     "run_erase",
     "run_list",
     "run_status",
