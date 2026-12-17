@@ -181,6 +181,7 @@ from server.tasks.domain.questions import QUESTION_INBOX_CREATOR, QUESTION_KIND,
 from server.tasks.store import questions as question_store
 from server.tasks.store import repo as task_repo
 from server.tasks.store import run_checks
+from server.tasks.store.rows import TASK_FIELDS
 from server.tasks.store.run_intents import overlap_hits
 from server.tasks.store.run_state import fetch_state, namespace_states
 
@@ -1780,7 +1781,7 @@ def _question_brief(run_ns: str, run_id: str, addressed_to: str, n: int) -> str:
 def _task_row(
     org: str, inbox: str, ns: str, kind: str, status: str, at: datetime, version: int, **over: Any
 ) -> dict[str, Any]:
-    row = dict.fromkeys(task_repo.TASK_FIELDS)
+    row = dict.fromkeys(TASK_FIELDS)
     row |= {
         "org": org,
         "inbox": inbox,

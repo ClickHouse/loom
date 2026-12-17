@@ -11,7 +11,9 @@ statement ever meets a missing column. The contract (`contract.REQUIRED` /
 `tests/unit/test_tracker_mapping.py` keeps this model a superset of it.
 
 The inventory is taken from the `source` package's statements: a column a new statement
-reads must be added here, or a mapped tracker defaults it.
+reads must be added here, or a mapped tracker defaults it. A views-based tracker's
+optional table needs only its `OPTIONAL` minimum: each other column below that it lacks
+reads a default (`contract.diff`).
 """
 
 from __future__ import annotations

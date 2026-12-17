@@ -249,7 +249,7 @@ def test_the_cutoff_is_waited_out_after_the_claim_is_let_go(env: Any, monkeypatc
     async def naming(org: str, ns: str, *, ch: Any) -> list[str]:
         return ["triage"]
 
-    async def forget(org: str, ns: str, by: str, *, ch: Any) -> list[str]:
+    async def forget(org: str, ns: str, *, ch: Any) -> list[str]:
         return ["triage"]
 
     async def end_tokens(subject: str, **k: Any) -> datetime:
@@ -285,7 +285,7 @@ def test_a_release_whose_bot_cutoff_fails_keeps_what_a_retry_needs(env: Any, mon
     async def naming(org: str, ns: str, *, ch: Any) -> list[str]:
         return [] if forgotten else ["triage"]
 
-    async def forget(org: str, ns: str, by: str, *, ch: Any) -> list[str]:
+    async def forget(org: str, ns: str, *, ch: Any) -> list[str]:
         forgotten.append(ns)
         return ["triage"]
 
@@ -337,7 +337,7 @@ def test_the_bots_cutoff_is_taken_after_the_row_insert_returns(
     async def naming(org: str, ns: str, *, ch: Any) -> list[str]:
         return ["triage"]
 
-    async def forget(org: str, ns: str, by: str, *, ch: Any) -> list[str]:
+    async def forget(org: str, ns: str, *, ch: Any) -> list[str]:
         events.append(("forget", clock[0]))
         return ["triage"]
 

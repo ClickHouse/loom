@@ -1,6 +1,8 @@
 """`loom erasure speaker preview`: where one person's words are in meetings and chats;
 `loom erasure speaker erase`, `status` and `list` (`loom.cli_erasure_saga`) erase what a
-saved preview answered and follow the erasures.
+saved preview answered and follow the erasures; `loom erasure suppressions`
+(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes
+an entry.
 
   loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name "Ana R."]... [--save ana.json]
   loom erasure speaker preview --all-namespaces --email ana@acme.com
@@ -28,7 +30,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from loom import cli_erasure_saga, cli_output
+from loom import cli_erasure_saga, cli_erasure_suppressions, cli_output
 from loom._address import server_shown
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped
@@ -116,6 +118,7 @@ def add_parser(sub: Any) -> None:
     _session_options(preview)
     cli_erasure_saga.add_erase_parser(speaker_cmds)
     cli_erasure_saga.add_saga_parsers(cmds)
+    cli_erasure_suppressions.add_parsers(cmds)
 
 
 # ============================================================
@@ -474,6 +477,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return cli_erasure_saga.run_status(args, base_url)
     if args.erasure_cmd == "list":
         return cli_erasure_saga.run_list(args, base_url)
+    if args.erasure_cmd == "suppressions":
+        return cli_erasure_suppressions.run(args, base_url)
     if args.speaker_cmd == "erase":
         return cli_erasure_saga.run_erase(args, base_url)
     try:

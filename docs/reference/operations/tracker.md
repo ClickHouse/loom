@@ -27,7 +27,7 @@ Answer a tracker question in prose — or from an artefact's anchors — by runn
 | --- | --- | --- |
 | `intent` | `str` | What the planner read the question as (e.g. `release_readiness`); "" when unclear. |
 | `anchors` | `dict[str, Any]` | The anchors the plan used: the prose's merged with the ones passed in. |
-| `sections` | `list[dict[str, Any]]` | [{template, title, access, params, why, status served\|empty\|restricted_required\| tracker_unavailable\|planned, cites, rows}] |
+| `sections` | `list[dict[str, Any]]` | [{template, title, access, params, why, status served\|empty\|restricted_required\|not_provided\|tracker_unavailable\|planned, cites, rows (served), lacking (not_provided: the tables, columns or setting the read needs)}] |
 | `searched` | `list[str]` | one string per section: template(params) — what was searched |
 | `lines` | `list[str]` | Prose lines of the served sections with inline citations; empty with `explain_only`. |
 | `restricted` | `bool` | True when the answering tracker namespace is restricted. |

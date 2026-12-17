@@ -17,6 +17,7 @@ import pytest
 
 from server.tasks.store import questions as store
 from server.tasks.store import repo
+from server.tasks.store.rows import TASK_FIELDS
 from tests.unit import clickhouse_local
 
 pytestmark = pytest.mark.skipif(
@@ -104,7 +105,7 @@ async def test_the_columns_compute_from_a_question_brief_alone(
 async def test_a_version_insert_of_task_fields_lands_and_a_computed_column_is_refused(
     ch: clickhouse_local.KeptCH,
 ) -> None:
-    assert not {"q_run_namespace", "q_run_id", "q_addressed_to"} & set(repo.TASK_FIELDS)
+    assert not {"q_run_namespace", "q_run_id", "q_addressed_to"} & set(TASK_FIELDS)
     await ch.insert("loom.tasks", [_question()])
     with pytest.raises(Exception, match="q_addressed_to"):
         await ch.insert("loom.tasks", [{**_question(), "q_addressed_to": MAYA}])
