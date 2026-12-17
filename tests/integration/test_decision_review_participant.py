@@ -9,7 +9,8 @@ conversation, never a meeting. An error message never names an email.
 A defect these fail on: a participant matched on anything but the token's own spellings
 and the item's emails (a display name), a list served on a read, an email leaked into an
 error, a viewer admitted to confirm a decision whose item named nobody, a chat decision
-refused in a meeting's words.
+refused in a meeting's words, a participant's send-the-link sentence served to a reader
+who did not take part or withheld from the participant.
 
 The meetings and threads are written (and the meetings mined) in-process; the reads and
 reviews go to the server. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -92,8 +93,9 @@ async def test_a_participant_confirms_and_a_person_not_on_the_list_is_told_why(
     org: str, control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     """Fails when the meeting's participant is not offered confirm, when their confirm is
-    not recorded as a participant's, when a person not on the list may confirm, or when a
-    refusal's error message names an email."""
+    not recorded as a participant's, when a person not on the list may confirm, when a
+    participant who may not edit is not told to send the link or a person not on the list
+    is, or when a refusal's error message names an email."""
     ns = "planning"
     memory_id = await _meeting_decision(org, ns, Participant("Ana Ruiz", ANA, "zoom-user-1"))
     people = _Viewers(control_plane_url, org, ns, mint_test_token)
@@ -128,6 +130,7 @@ async def test_a_participant_confirms_and_a_person_not_on_the_list_is_told_why(
     said = other["review_refusal_text"]["confirm"]
     assert CY in said and ANA not in said, said
     assert other["review_refusal_text"]["correct"] == EDIT_NEEDS_WRITE
+    assert other["review_refusal_text"]["reject"] == EDIT_NEEDS_WRITE
     refused = await people.post(
         CY,
         "decision.review",
