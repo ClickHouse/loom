@@ -17,7 +17,9 @@ is JSON on stdin.
   is swallowed. A hook that ends in `runHookMain` (`lib/loom-client.mjs`)
   writes that error's first line to stderr under `LOOM_HOOK_DEBUG=on`, with
   bearer tokens and JWTs redacted, also when `loom-record` runs it in the
-  hook; nothing else reaches stderr. The one
+  hook. A hook whose token is not printable ASCII writes the line that names
+  the token's source to stderr, once a process and never in a host's process
+  (README, "Where the token is read"); nothing else reaches stderr. The one
   exception is a missing Node: Claude Code reports `node` not found, and the
   launcher exits 1 with one `loom:` line on stderr; both are non-blocking
   errors.
@@ -625,24 +627,30 @@ in.
   its one identity, so there is no claim code and the primer just says it
   connected. The MCP headers helper receives neither the token install option
   nor `LOOM_API_KEY` or `LOOM_API_KEY_FILE` from Claude Code's plugin. Outside
-  workload agent mode, with no resolved credential, the helper waits for this
-  hook's credential, under Claude Code and under Codex alike. The wait is
-  bounded by `LOOM_MCP_HOOK_WAIT_MS` (5 s, under Codex's 10 s helper limit),
-  before the helper signs up through the same lock itself.
+  workload agent mode, when no source it reads holds a token, the helper waits
+  for this hook's credential, under Claude Code and under Codex alike. The
+  wait is bounded by `LOOM_MCP_HOOK_WAIT_MS` (5 s, under Codex's 10 s helper
+  limit), before the helper signs up through the same lock itself.
   `LOOM_AUTO_SIGNUP=off` disables it; a server without self-signup (404) or
   rate-limiting it (429) leaves the machine without a credential and the primer
-  says how to get a token by hand. A token given as the `token` install option
-  is first copied into ~/.loom/config.json, where the headers helper can read
-  it. So is LOOM_API_KEY, or the token in the file LOOM_API_KEY_FILE names,
-  where Claude Code runs the hook for its plugin (CLAUDE_PLUGIN_ROOT set, not an
-  agent): it keeps both variables from the plugin's helper. None replaces a
-  saved token: when the hooks use another token than the helper will send, from
-  LOOM_API_KEY or the named file, or the helper will find none, the primer says
-  to save the hooks' token in the config. There too, when that helper will send
-  the config's token and the config names another server than the MCP entry's,
-  the primer says so. The hook saves the control-plane base of the endpoint in
-  use, the `server_url` option's or the default's, excluding `/mcp` and the
-  query but keeping any proxy prefix. It also saves the mode parsed from the
+  says how to get a token by hand. A token that is not printable ASCII is a
+  token a source holds: neither the hook nor the helper signs anybody up
+  beside it, the helper sends no bearer and does not wait, and the hook says
+  which source holds it (README, "Where the token is read"). A token given
+  as the `token` install option is first copied into ~/.loom/config.json,
+  where the headers helper can read it. So is LOOM_API_KEY, or the token in
+  the file LOOM_API_KEY_FILE names, where Claude Code runs the hook for its
+  plugin (CLAUDE_PLUGIN_ROOT set, not an agent): it keeps both variables from
+  the plugin's helper. None replaces a saved token: when the hooks use another
+  token than the helper will send, from LOOM_API_KEY or the named file, or the
+  helper will find none or one that is not printable ASCII, the primer says to
+  save the hooks' token in the config; for a hooks' token that is itself
+  refused, the line follows the refusal and says to correct that token before
+  saving it. There too, when that helper will send the config's token and the
+  config names another server than the MCP entry's, the primer says so. The
+  hook saves the control-plane base of the endpoint in use, the `server_url`
+  option's or the default's, excluding `/mcp` and the query but keeping any
+  proxy prefix. It also saves the mode parsed from the
   endpoint, the prompt pointers setting, the `prompt_context` and
   `prompt_recall` options as written, and whether it ran for the plugin. The
   status script reads these from `loom-install-<hash>.json` because its shell

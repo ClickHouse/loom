@@ -3,10 +3,12 @@
 // them in the banner and sends a person's choice of the ones agents read. A server a
 // release behind ignores the filter and the choice: the page says so.
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { ToastViewport } from "../components/Toast";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
+import { PHONE_QUERY } from "../lib/useMedia";
 import { axeViolations } from "../test/axe";
 import { Documents } from "./Documents";
 
@@ -62,6 +64,7 @@ describe("The Library and hidden text", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
     history.replaceState(null, "", "/");
   });
 
@@ -71,12 +74,36 @@ describe("The Library and hidden text", () => {
     await settle();
     expect(screen.getAllByText("Hidden text").length).toBeGreaterThan(0);
 
-    // One filter, at every width: in the figures line (under the search on a phone).
+    // In the figures line beside the counts; on a phone, in the View menu.
     fireEvent.click(screen.getByRole("checkbox", { name: "Holds hidden text" }));
     await settle();
 
     const opts = api.listKnowledge.mock.calls.at(-1)?.[1];
     expect(opts).toMatchObject({ holdsHiddenText: true });
+  });
+
+  // A phone's toolbar has no room for a row of toggles: the sort, the filters and Recently
+  // deleted are one View menu, whose button says while a filter is in force.
+  it("puts the filter in a phone's View menu, whose button says a filter is in force", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === PHONE_QUERY,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    history.replaceState(null, "", "/library");
+    render(<Documents />);
+    await settle();
+    expect(screen.queryByRole("checkbox", { name: "Holds hidden text" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "View" }));
+    const menu = await screen.findByRole("menu", { name: "View" });
+    for (const name of ["Protected only", "Has draft"])
+      expect(within(menu).getByRole("menuitemcheckbox", { name })).toBeVisible();
+    expect(within(menu).getByRole("menuitem", { name: "Recently deleted" })).toBeVisible();
+    await userEvent.click(within(menu).getByRole("menuitemcheckbox", { name: "Holds hidden text" }));
+    await settle();
+
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ holdsHiddenText: true });
+    expect(screen.getByRole("button", { name: "View, filters in force" })).toBeVisible();
   });
 
   it("reads the passages of a document that holds them and sends the person's choice", async () => {

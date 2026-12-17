@@ -50,7 +50,7 @@ _SKIP = {
     "code.repo.add_branch",
     # Deleting every index of a repository is an admin write (tests/unit/test_code_repo_remove.py)
     "code.repo.remove_all",
-    # Drafting a document writes the draft; its gate is tests/unit/test_code_draft_gate.py
+    # Drafting a document writes the draft; its gate is tests/unit/test_code_draft_doc.py
     "code.draft_doc",
     # Setting or deleting a repository group is a write, gated on admin of every member
     # (tests/unit/test_repo_groups_handlers.py); its refusal names the group sent, so
@@ -297,7 +297,7 @@ def _hints(seed: _Seed) -> dict[str, Any]:
         "name": seed.symbol,
         "symbol_id": "",
         "path": seed.path,
-        # The restricted code namespace names its repository
+        # A reference no repository answers to, so no refusal echoes the nonce
         "repo": seed.ns_code,
         # A commit is 40 lower-case hex characters.
         "base_commit": "a" * 40,

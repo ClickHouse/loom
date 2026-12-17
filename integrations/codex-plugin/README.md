@@ -101,7 +101,11 @@ out the memories that the repository's `AGENTS.md` already carries.
 The helper and the hooks read the token from `LOOM_API_KEY`; then, for an
 agent (`LOOM_CLIENT_ID` with `LOOM_WORKLOAD_TOKEN` or
 `LOOM_WORKLOAD_TOKEN_FILE`), the token its workload token is exchanged for,
-and nothing else; otherwise `~/.loom/config.json`, then `~/.loom/token`. Org
+and nothing else; otherwise `~/.loom/config.json`, then `~/.loom/token`. The
+first source that holds a token decides, and a token goes on a header only when
+every character of it is printable ASCII: for any other, nothing is sent with
+it, no later source stands in, nobody is signed up, and one line on standard
+error and at session start names the source that holds it. Org
 and namespace come from the token's own claims. Codex plugins have no install-time options, so the
 server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 (`http://localhost:7777`); for another server, see

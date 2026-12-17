@@ -139,7 +139,7 @@ describe("All documents", () => {
     await userEvent.click(screen.getByRole("button", { name: "Actions for Services agreement" }));
     const menu = await screen.findByRole("menu", { name: "Actions for Services agreement" });
     expect(within(menu).getByRole("menuitem", { name: "Delete" })).toHaveAttribute("aria-disabled", "true");
-    expect(within(menu).getByRole("menuitem", { name: "Add to collection…" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByRole("menuitem", { name: "Move to…" })).toHaveAttribute("aria-disabled", "true");
     expect(menu).toHaveTextContent("Legal");
   });
 
@@ -152,9 +152,6 @@ describe("All documents", () => {
     const move = within(bar).getByRole("button", { name: "Move to…" });
     expect(move).toHaveAttribute("aria-disabled", "true");
     expect(move).toHaveAccessibleDescription("Move to… takes documents from one place at a time.");
-    const add = within(bar).getByRole("button", { name: "Add to collection…" });
-    expect(add).toHaveAttribute("aria-disabled", "true");
-    expect(add).toHaveAccessibleDescription("Add to collection… takes documents from one place at a time.");
     await userEvent.click(within(bar).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(api.bulkDeleteKnowledge).toHaveBeenCalledTimes(2));
     expect(api.bulkDeleteKnowledge).toHaveBeenCalledWith({ org: "acme", namespace: "team" }, ["notes/plan.md"]);
@@ -190,17 +187,18 @@ describe("All documents", () => {
     expect(within(own).getByText("From Namespace team")).toBeInTheDocument();
   });
 
-  it("offers writable collections for a row and leaves its source intact when Add to collection is cancelled", async () => {
+  it("offers a row's writable places and leaves its source intact when the move is cancelled", async () => {
     render(<Documents />);
     await screen.findByText("Drain a lane");
     await userEvent.click(screen.getByRole("button", { name: "Actions for Drain a lane" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Add to collection…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Add 1 document to a collection" });
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Move 1 document" });
     expect(within(dialog).getByText("From Engineering")).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: /To/ }));
     const mine = await screen.findByText("My files", { selector: ".collection-depth" });
     const offered = [...mine.closest("[role=dialog]")!.querySelectorAll(".collection-depth")].map((o) => o.textContent);
-    expect(offered).toEqual(["My files"]);
+    expect(offered).toContain("My files");
+    expect(offered).not.toContain("Engineering");
     await userEvent.click(mine);
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -213,7 +211,7 @@ describe("All documents", () => {
     ).toBeInTheDocument();
   });
 
-  it("adds a bulk selection from its source collection in All documents, and Move still offers the header namespace", async () => {
+  it("moves a bulk selection from its source collection in All documents, and offers the header namespace", async () => {
     const more = [...EVERY, doc("col-eng", "runbooks/fill.md", "Fill a lane")];
     api.listKnowledge.mockImplementation(async (id: { namespace: string }, opts: ListOpts) => ({
       rows: more.filter((r) => [id.namespace, ...(opts.namespaces ?? [])].includes(r.namespace)),
@@ -229,12 +227,9 @@ describe("All documents", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: "Select Drain a lane" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Select Fill a lane" }));
     await userEvent.click(
-      within(screen.getByLabelText("Search and filters")).getByRole("button", { name: "Add to collection…" }),
+      within(screen.getByLabelText("Search and filters")).getByRole("button", { name: "Move to…" }),
     );
-    const dialog = await screen.findByRole("dialog", { name: "Add 2 documents to a collection" });
-    expect(
-      within(dialog).getByText("Adding moves 2 documents out of Engineering. Each document lives in one place."),
-    ).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "Move 2 documents" });
     await userEvent.click(within(dialog).getByRole("button", { name: /To/ }));
     await userEvent.click(await screen.findByText("My files", { selector: ".collection-depth" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Move" }));
@@ -902,7 +897,7 @@ describe("The Library's search scope", () => {
     await userEvent.click(screen.getByRole("button", { name: "Actions for Team plan" }));
     const menu = await screen.findByRole("menu", { name: "Actions for Team plan" });
     expect(within(menu).getByRole("menuitem", { name: "Delete" })).toHaveAttribute("aria-disabled", "true");
-    expect(within(menu).getByRole("menuitem", { name: "Add to collection…" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByRole("menuitem", { name: "Move to…" })).toHaveAttribute("aria-disabled", "true");
     expect(menu).toHaveTextContent("Your role on this namespace is still loading.");
   });
 

@@ -4,6 +4,8 @@ Use [ClickHouse Loom](https://loom.clickhouse.com/docs/) from Rust. Loom is a
 self-hosted server for shared long-term AI agent memory, document search and
 code indexing.
 
+> **This is not an officially supported ClickHouse product.** [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
+
 This crate connects to a separately deployed Loom server backed by ClickHouse.
 The server image is `ghcr.io/clickhouse/loom`. Use a local single-user installation
 or connect to a team deployment managed by your operator.

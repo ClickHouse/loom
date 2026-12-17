@@ -802,11 +802,44 @@ else the option, else the file `LOOM_API_KEY_FILE` names) to
 saved there or in `~/.loom/token`; a helper with no token waits up to 5 s for
 that save, and the `loom` CLI and the SDK read the file too. A saved token is
 never replaced: when the hooks use another one, from `LOOM_API_KEY` or the
-named file, the Loom tools send the saved one and the SessionStart primer says
-to save the hooks' token in `~/.loom/config.json`. The hook saves
-`LOOM_API_KEY` or the named file's token, and the primer says that line, only
-where Claude Code runs it for the plugin (`CLAUDE_PLUGIN_ROOT` set): not for a
-hand-wired client, Codex or an agent.
+named file, the Loom tools send the saved one. For a hooks' token that a
+header can carry, the SessionStart primer says so and says to save the hooks'
+token in `~/.loom/config.json`; when the saved token is not printable ASCII,
+it says the Loom tools send no bearer. The hook saves `LOOM_API_KEY` or the
+named file's token, and the primer says that line, only where Claude Code
+runs it for the plugin (`CLAUDE_PLUGIN_ROOT` set): not for a hand-wired
+client, Codex or an agent.
+
+A token goes on a header only when every character of it is printable ASCII
+(U+0020 to U+007E), judged once the white space at its ends is stripped. Each
+reader judges the first token of the sources it is given, and that token
+decides for that reader. When it holds a line break or another character
+outside printable ASCII, the reader sends nothing with it, no later source of
+that reader stands in, and nobody is signed up; no hook or script sends a
+request that takes a token without one. A header helper whose own first token
+is refused connects the Loom tools with no bearer, which a server that
+requires a token answers with 401.
+
+Under Claude Code's plugin the header helper reads `~/.loom/config.json` and
+`~/.loom/token` only. So with the hooks' token refused and another token
+saved in one of the two, the Loom tools send the saved one; for a token from
+`LOOM_API_KEY` or the named file, the status check's `source` line and the
+SessionStart hook say so. With no token saved, the first hook saves the one
+it was given, so the helper finds it, refuses it too and signs nobody up.
+
+One line names the source and holds no part of the token:
+`Loom: the token from <source> must be printable ASCII: it holds a line break or another character outside printable ASCII`.
+A hook or a script writes it to standard error once. With context injection
+on (`LOOM_INJECT_CONTEXT`), the SessionStart hook hands it to the person: as
+the `systemMessage` of its answer under Claude Code's plugin, elsewhere as a
+line that opens with `Tell the user once:`; the line on which token the Loom
+tools send follows it when there is one, and says to correct the hooks' token
+before saving it. The status check reports the refusal either way for a token
+its shell is given, which leaves out the install option: it fails its `token`
+line with it and says it again on its `code hook: principal` line.
+`loom doctor --client` judges the token it finds by the same rule: its
+`client:token` line fails and it starts no check script. The token a
+first-session sign-up hands back is judged the same way.
 
 ### Hosted / remote Loom — one config file
 
@@ -882,7 +915,7 @@ path.
 | `LOOM_SHUNT_RESOLVE_TIMEOUT_MS`        | `8000`                                                                                      | Bound for the once-per-ten-minutes repository lookup (`code.repos` for the checkout's `owner/name`, then `code.index_status`), separate from the 3 s per-tool-call default: the listing takes the server 1–2 s and a remote round trip rides on top. Before a tool call the code shunt gives `code.repos` 2 s of it, so a lookup can hold the call about 3 s, and ends within 4 s. A lookup that does not answer is cached as _unresolved_ for 60 s and retried, never as "not indexed"; a hook with a longer bound than that lookup had asks again at once.                                                                                                                                                                                                   |
 | `LOOM_SHUNT_GREP` / `LOOM_SHUNT_BASH`  | `on`                                                                                        | Judge the `Grep` tool / shell reads and greps (`cat`, `bat`, `less`, `more`, `nl`, `tac`, `rg`, `grep`); a `sed -n 'A,Bp'`, `head -n N`, `tail -n +A` or `awk 'NR>=A && NR<=B'` slice of one file is a ranged read under the read-window cap.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `LOOM_TRACKER_SHUNT`                   | `on`                                                                                        | `off` lets `gh issue list --search` / `gh search issues` run without the tracker record answering first. `LOOM_TRACKER_SHUNT_TIMEOUT_MS` (default `3000`) bounds the one tracker.duplicate_check call.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `LOOM_CODE_REPO`                       | _(the checkout's remotes)_                                                                  | The fallback repository for the code index (`owner/name`, or a bare name one readable repository has; also the `code_repo` option or `code_repo` in `~/.loom/config.json`): tried after the checkout's remotes, so it serves a session outside any git checkout or a checkout with no index (a local mirror); an indexed checkout keeps its own index. Unset, every hook tries the checkout's remotes in order: `origin`, then `upstream`, then the rest. A fork with no indexed remote resolves to its GitHub parent's index when the caller can read it and the fork's URL (a remote's, or this value given as a URL) names github.com; the primer then says `… is a fork of … → <namespace>`.                                                               |
+| `LOOM_CODE_REPO`                       | _(the checkout's remotes)_                                                                  | The fallback repository for the code index (`owner/name`, or a bare name one readable repository has; also the `code_repo` option or `code_repo` in `~/.loom/config.json`): tried after the checkout's remotes, so it serves a session outside any git checkout or a checkout with no index (a local mirror); an indexed checkout keeps its own index. Unset, every hook tries the checkout's remotes in order: `origin`, then `upstream`, then the rest. A fork with no indexed remote resolves to its GitHub parent's index when the caller can read it and the fork's URL (a remote's, or this value given as a URL) names github.com; the primer then says `… is a fork of … → <namespace>`. A URL is read by [the rule for a remote](#project-scoping).   |
 | `LOOM_SHUNT_REPORT`                    | `on`                                                                                        | Record each read or search the code hook checks as an event of the session (decision, reason, tool, path, lines, the answer it follows), kept in `$TMPDIR` and sent to `code.hook_events` (see below), and name the session on the MCP connection's code calls. `off` records none and names no session on the MCP connection.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `LOOM_FILE_CONTEXT`                    | `on`                                                                                        | `off` disables the file-context injection, after a read and before an edit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `LOOM_FILE_CONTEXT_TOKENS`             | `300`                                                                                       | Budget per file for the block's rows other than decisions and constraints, which print whole.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -1163,7 +1196,9 @@ and `https://github.com/acme/app` agree). The remote is the one the checkout's
 index matched, else `upstream`, else `origin`, else the first remote. Two clones
 of different repositories both called `app` do not share memory, and a renamed
 clone keeps its history. `LOOM_REPO_REMOTE` overrides the URL the hooks read; a checkout with
-no remote carries the `project:` tag only. Observations also record
+no remote carries the `project:` tag only. A remote's URL and that override are
+read by [the rule for a repository reference](../../docs/features/code-index/repositories.md#how-loom-reads-a-repository-reference),
+as the server reads one: the id is that of the address without its user info. Observations also record
 `repo_slug` (`owner/name`) and `rel_dir` (where under the root the agent was
 working).
 
