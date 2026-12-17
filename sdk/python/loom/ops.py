@@ -467,6 +467,8 @@ OpName = Literal[
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
+    "org.admin.add",
+    "org.admin.remove",
     "org.create",
     "org.delete",
     "org.domain.add",
@@ -1016,6 +1018,8 @@ OP_NAMES: tuple[str, ...] = (
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
+    "org.admin.add",
+    "org.admin.remove",
     "org.create",
     "org.delete",
     "org.domain.add",
@@ -6203,6 +6207,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "org.admin.add": OpSpec(
+        "org.admin.add",
+        "OrgAdminChangeInput",
+        "OrgAdminChangeBody",
+        "OrgAdminChangeOutput",
+        True,
+        "org_admin",
+        "experimental",
+        300,
+        True,
+        False,
+    ),
+    "org.admin.remove": OpSpec(
+        "org.admin.remove",
+        "OrgAdminChangeInput",
+        "OrgAdminChangeBody",
+        "OrgAdminChangeOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
     "org.create": OpSpec(
         "org.create",
         "OrgCreateInput",
@@ -7967,6 +7995,7 @@ class UserSummary(TypedDict, total=False):
     contact_email: Required[str]
     grants: Required[list["UserNamespaceGrant"]]
     is_platform_admin: Required[bool]
+    is_org_admin: NotRequired[bool]
     last_active: NotRequired[Optional[str]]
     has_password_auth: NotRequired[bool]
 
@@ -31219,6 +31248,22 @@ class ProjectionFailureRetryRow(TypedDict, total=False):
     error: NotRequired[str]
 
 
+class OrgAdminChangeInput(TypedDict, total=False):
+    org: Required[str]
+    subject: Required[str]
+
+
+class OrgAdminChangeBody(TypedDict, total=False):
+    org: NotRequired[str]
+    subject: Required[str]
+
+
+class OrgAdminChangeOutput(TypedDict, total=False):
+    org: Required[str]
+    subject: Required[str]
+    is_org_admin: Required[bool]
+
+
 class OrgCreateInput(TypedDict, total=False):
     name: Required[str]
     display_name: NotRequired[str]
@@ -31599,6 +31644,7 @@ class OrgUpdateInput(TypedDict, total=False):
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
     state: NotRequired[Optional[Literal["active", "suspended"]]]
+    add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
 
 
@@ -31608,6 +31654,7 @@ class OrgUpdateBody(TypedDict, total=False):
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
     state: NotRequired[Optional[Literal["active", "suspended"]]]
+    add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
 
 

@@ -2536,7 +2536,7 @@ those tables in ClickHouse as before.
 133. **A platform admin's default without platform reach** (no migration): for a token
      with no creator, N asks the gate for every candidate of the default, for every
      claim it lists when there is none, and for every claim the assistant toolset reads
-     from, without platform reach (`authz.CachedGate.admits_without_platform_reach`, the
+     from, without platform reach (`authz.CachedGate.admits_without_reach`, the
      same token with `platform_admin` lowered to `writer`), where N-1 asks the whole
      gate. Among tokens with no creator, only one that wields the platform admin role
      (`AuthorizationClaims.wielded_roles`) gets another namespace, so while both builds
@@ -8301,7 +8301,6 @@ those tables in ClickHouse as before.
      namespace the sign-in read stands until a reload. Nothing is stored, so a rollback
      needs no step. `tests/unit/test_policy_gate.py` checks N's side. The mixed-version
      gate does not check this rule.
-
 426. **A moved document is restored where it went, on N only** (`knowledge.restore`
      reason `moved`, `moved_to` on the restore answer and on `knowledge.list`
      `deleted_only` rows; no migration, no stored form): N answers a restore at an
@@ -8359,6 +8358,26 @@ those tables in ClickHouse as before.
      `tests/unit/test_tasks_boot.py` check the handlers and the copy, and
      `tests/integration/test_tasks_pg.py` and `tests/integration/test_task_handlers_pg.py`
      the statements, the handlers and the copy on a live Postgres; the mixed-version gate
+     does not check this rule.
+430. **An org admin administers its org's standard namespaces** (no migration): N admits
+     a token that holds `org_admin` in the namespace's org and is used by its own
+     principal (`AuthorizationClaims.principal_own`) on every standard namespace of that
+     org, at each role up to admin (`authz.org_reach`), where N-1 admits it only where its
+     claim or a grant covers the namespace. While both builds serve, such a call on a
+     namespace outside the token's claim and grants is admitted by N and refused by N-1;
+     an org-wide read with no namespace (`audit.list`, `cost.summary`, `ops.incidents`)
+     reads the org whole on N and the token's own namespaces on N-1; and
+     `grants.pending_for_me` lists the caller the requests on every namespace with no
+     admin on N, and on N-1 only those its claim covers. A retry that lands on N is
+     admitted. Restricted namespaces, repositories, collections and other orgs answer the
+     same on both. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
+     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
+     names `add_org_admin` in `ignored_args` and refuses that update as one that makes no
+     change, and lists no `is_org_admin`, so the dashboard offers no org admin change on an
+     answer from N-1. Both builds read and write the same `loom.org_admins` rows, so an
+     org admin N made carries `org_admin` from a sign-in on either; after a rollback it
+     reaches what N-1 gives the role. No fleet gate. `tests/unit/test_org_admin_reach.py`
+     and `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate
      does not check this rule.
 
 429. **An author decides their own work where the review rule is off, and a skill
