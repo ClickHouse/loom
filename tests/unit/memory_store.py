@@ -23,7 +23,8 @@ from typing import Any
 
 import pytest
 
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.core.datetimes import to_naive_utc
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
 from tests.unit.schema_ddl import ddl
 
@@ -58,6 +59,13 @@ def _default_value(expr: str) -> Any:
     if expr.startswith("'"):
         return expr.strip("'")
     return float(expr) if "." in expr else int(expr)
+
+
+def _in_scope(row: dict[str, Any], scope: ReadFilters) -> bool:
+    """`scope_where`: a narrowed read keeps its user's rows, and its session's."""
+    return (not scope.narrowed or row["user_id"] == scope.user_id) and (
+        scope.scope != "own_session" or row["session_id"] == scope.session_id
+    )
 
 
 def sort_key(row: dict[str, Any]) -> SortKey:
@@ -147,6 +155,7 @@ class MemoryStore:
         identity: mr.Identity,
         memory_key: str,
         *,
+        scope: ReadFilters,
         include_tombstoned: bool = False,
         **_: Any,
     ) -> mr.MemoryRow | None:
@@ -161,11 +170,59 @@ class MemoryStore:
                 or (r["agent"], r["user_id"], r["session_id"])
                 == (identity.agent, identity.user_id, identity.session_id)
             )
+            and _in_scope(r, scope)
             and (include_tombstoned or r["tombstoned_at"] is None)
         ]
         if not rows:
             return None
         return self._hydrate(max(rows, key=lambda r: int(r["version"])))
+
+    async def get_many_by_keys(
+        self,
+        identity: mr.Identity,
+        memory_keys: list[str],
+        *,
+        scope: ReadFilters,
+        ch: Any = None,
+        strong: bool = False,
+        exclude_high_sensitivity: bool = False,
+        max_value_chars: int | None = None,
+    ) -> list[mr.MemoryRow]:
+        """The newest live row of each key, as the ClickHouse read picks it. `*` opens an
+        axis; under the `*` agent so does a user or session left at '-'.
+        `exclude_high_sensitivity` leaves 'high' rows out, a read that is not `strong`
+        leaves out a 'high' row past its retention window, and a body total past
+        `max_value_chars` raises TimeoutError."""
+        wild = identity.agent == "*"
+        now = datetime.now(UTC).replace(tzinfo=None)
+
+        def held(field: str, value: str) -> Callable[[dict[str, Any]], bool]:
+            return lambda r: value == "*" or (wild and value == "-") or r[field] == value
+
+        def kept(r: dict[str, Any]) -> bool:
+            high = r["sensitivity"] == "high"
+            lapsed = high and r["expires_at"] is not None and to_naive_utc(r["expires_at"]) <= now
+            return not (exclude_high_sensitivity and high) and (strong or not lapsed)
+
+        match = [held("agent", identity.agent), held("user_id", identity.user_id)]
+        match.append(held("session_id", identity.session_id))
+        heads = []
+        for key in dict.fromkeys(memory_keys):
+            rows = [
+                r
+                for r in self.final().values()
+                if (r["org"], r["namespace"], r["memory_key"])
+                == (identity.org, identity.namespace, key)
+                and r["tombstoned_at"] is None
+                and all(m(r) for m in match)
+                and _in_scope(r, scope)
+                and kept(r)
+            ]
+            if rows:
+                heads.append(max(rows, key=lambda r: int(r["version"])))
+        if max_value_chars is not None and sum(len(r["value"]) for r in heads) > max_value_chars:
+            raise TimeoutError
+        return [self._hydrate(r) for r in heads]
 
     async def get_by_id(
         self, memory_id: str, *, org: str, namespace: str, **_: Any
@@ -297,6 +354,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     ):
         monkeypatch.setattr(target, lambda: FixedEmbedder(), raising=False)
     monkeypatch.setattr(mr, "get_by_key", store.get_by_key)
+    monkeypatch.setattr(mr, "get_many_by_keys", store.get_many_by_keys)
     monkeypatch.setattr(mr, "get_by_id", store.get_by_id)
     monkeypatch.setattr(mr, "namespaces_of_id", store.namespaces_of_id)
     monkeypatch.setattr(update_mod, "live_rows_for_key", store.live_rows_for_key)

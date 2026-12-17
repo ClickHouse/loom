@@ -40,7 +40,7 @@
  * pulls them; in a browser a client never looks for a stored login.
  */
 
-import { SERVER_PLACEHOLDER, serverShown } from "./address.js";
+import { checkBaseUrl, SERVER_PLACEHOLDER, serverShown } from "./address.js";
 import {
   AuthError,
   BackendUnavailable,
@@ -51,7 +51,7 @@ import {
   LoomError,
   NETWORK_ERROR_CODE,
 } from "./errors.js";
-import type { TokenProvider } from "./machine.js";
+import { machineLogin, type TokenProvider } from "./machine.js";
 import { envVar, HEADER_TEXT, proc } from "./runtime.js";
 import { trimTrailingSlashes } from "./slashes.js";
 import { dropBody, redirected, redirectSaid, redirectStatus } from "./transport.js";
@@ -112,8 +112,12 @@ export interface LoginOptions extends CredentialOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** What `whoami()` answers: the server's view of the token, with the profile and its server. */
-export type WhoAmI = Record<string, unknown> & { profile: string; server: string };
+/**
+ * What `whoami()` answers: the server's view of the credential, with its server, and the
+ * profile that holds the session or, for `LOOM_API_KEY`, `LOOM_CLIENT_ID` and
+ * `~/.loom/token`, `credential` in its place.
+ */
+export type WhoAmI = Record<string, unknown> & { server: string; profile?: string; credential?: string };
 
 interface Entry {
   server: string;
@@ -883,11 +887,17 @@ function checkAddress(server: string): void {
  * address with a `user:password@`, a query or a fragment is refused before any
  * request is sent.
  */
-export async function login(server?: string, opts: LoginOptions = {}): Promise<WhoAmI> {
+export async function login(server?: string, opts: LoginOptions = {}): Promise<WhoAmI & { profile: string }> {
   const n = nodeOrThrow();
   const base = trimTrailingSlashes((server || envVar("LOOM_BASE_URL") || DEFAULT_SERVER).trim());
   checkAddress(base);
   const profile = opts.profile || defaultProfile();
+  if (profile === OTHER_PROFILE)
+    throw classed(
+      new LoomError(`profile '${profile}' is the placeholder a message prints: write the profile's name`),
+      "input",
+      false,
+    );
   const echo = opts.echo ?? ((line: string) => console.log(line));
   const meta = await endpoints(opts.fetch, base, profile);
   const doing = "starting the sign-in";
@@ -911,7 +921,7 @@ export async function login(server?: string, opts: LoginOptions = {}): Promise<W
     return before;
   });
   if (replaced) await endSession(opts.fetch, replaced, profile); // the session this sign-in replaces ends too
-  const info = await whoami(profile, opts);
+  const info = await whoamiAs(profile, base, opts); // the session just stored, at its server
   // Said every time: a code someone else approved signs you in as them.
   echo(`Signed in to ${base} as ${info.subject} (${info.org}).`);
   return info;
@@ -1167,25 +1177,109 @@ async function endSession(f: FetchFn | undefined, entry: Entry, profile: string)
 }
 
 /**
- * Who the profile's token says you are, as the server verifies it. Its `server` is the
- * profile's address as a text shows it: without `user:password@`, query or fragment.
+ * Who the server verifies you as. With `profile` named, that session, at the server it signed
+ * in to. Otherwise the credential a client sends, in its order (`readEnv`), at
+ * `LOOM_BASE_URL`, else the server the default profile signed in to, else localhost, as
+ * `loom call` picks it: `LOOM_API_KEY`, else a bot's `LOOM_CLIENT_ID`, else the session
+ * stored for that server, asked at its own address, else `~/.loom/token`. The answer names a
+ * session in `profile` and any other credential in `credential`. Its `server` is the address
+ * asked as a text shows it: without `user:password@`, query or fragment. A refused session
+ * names the sign-in to run; a refused key, bot or token file names that credential. No
+ * message names a sign-in of the default profile while it holds a session for another
+ * server, which that sign-in would end (`heldElsewhere`).
  */
 export async function whoami(profile?: string, opts: CredentialOptions = {}): Promise<WhoAmI> {
-  const name = profile || defaultProfile();
-  const server = entryFor(nodeOrThrow(), name).server;
-  const token = await accessToken(name, { ...opts, server }); // this server's token, or none
+  if (profile) return whoamiAs(profile, entryFor(nodeOrThrow(), profile).server, opts);
+  nodeOrThrow();
+  const given = (envVar("LOOM_BASE_URL") ?? "").trim();
+  const stored = given ? undefined : signedInServer(defaultProfile());
+  // An address the session stored is refused as one, naming the sign-in to run.
+  if (stored) checkStoredAddress(defaultProfile(), stored);
+  const server = trimTrailingSlashes(given || stored || DEFAULT_SERVER);
+  // Before any credential is read for it, as a client checks it.
+  checkBaseUrl(server, "whoami");
+  const key = (envVar("LOOM_API_KEY") ?? "").trim();
+  if (key) return whoamiWith(key, "LOOM_API_KEY", "LOOM_API_KEY", server, opts);
+  const bot = machineLogin(server, { fetch: opts.fetch });
+  if (bot) return whoamiWith(await bot.token(), "LOOM_CLIENT_ID", `the token from ${bot.label}`, server, opts);
+  const session = await storedLogin(server, undefined, opts);
+  if (session) return whoamiAs(session.profile, session.server, opts);
+  const file = tokenFromFile();
+  if (file) return whoamiWith(file, "~/.loom/token", "~/.loom/token", server, opts);
+  const held = heldElsewhere(server);
+  if (held) throw new AuthError(held);
+  const name = defaultProfile();
+  throw new AuthError(`not signed in (profile '${name}'); run \`${loginCommand(name, server)}\``);
+}
+
+const WHOAMI = "asking the server who you are";
+// The profile a sign-in beside a held session is told to name; the person picks it.
+const OTHER_PROFILE = "<name>";
+
+/**
+ * What to do at `server` while the default profile holds a session for another server,
+ * which a sign-in of that profile here would end: ask that session, or sign in here under
+ * another profile and name it on the commands that call it. "" when it holds none. The Python SDK says
+ * the same.
+ */
+function heldElsewhere(server: string): string {
+  const profile = defaultProfile();
+  const held = signedInServer(profile);
+  if (!held) return "";
+  return (
+    `profile '${profile}' is signed in to ${serverShown(held)}, not ${serverShown(server)}; ` +
+    `ask it with \`${command(["loom", "whoami"], profile)}\`, or sign in here with ` +
+    `\`${loginCommand(OTHER_PROFILE, server)}\` and give the commands that call it ` +
+    `\`${command([], OTHER_PROFILE)}\` (or set LOOM_PROFILE)`
+  );
+}
+
+/** `whoami()` asked with the session of `profile`, at `server`, the address it signed in to. */
+async function whoamiAs(
+  profile: string,
+  server: string,
+  opts: CredentialOptions,
+): Promise<WhoAmI & { profile: string }> {
+  const token = await accessToken(profile, { ...opts, server }); // this server's token, or none
   // The credentials file is read unvalidated: a stored value of another type goes out as its text.
-  const sent = String(token).trim();
-  // Refused before a request is built on it; the refusal holds no part of the token.
+  const r = await askWhoami(String(token), `the token from login:${profile}`, server, opts);
+  if (r.status !== 200) throw failed(r, WHOAMI, profile, server);
+  return { profile, server: serverShown(server), ...json(r) } as WhoAmI & { profile: string };
+}
+
+/** `whoami()` asked with `token`, which `source` holds: a refusal names it, since a new sign-in would not be sent. */
+async function whoamiWith(
+  token: string,
+  source: string,
+  named: string,
+  server: string,
+  opts: CredentialOptions,
+): Promise<WhoAmI> {
+  const r = await askWhoami(token, named, server, opts);
+  if (r.status === 200) return { credential: source, server: serverShown(server), ...json(r) } as WhoAmI;
+  if ((r.status === 401 || r.status === 403) && oauthField(r, "error") !== "access_denied") {
+    let fix = "replace or unset it";
+    if (source === "~/.loom/token") {
+      // A session outranks only the token file, so only there does signing in help.
+      const held = heldElsewhere(server);
+      fix = held
+        ? `replace or delete it; ${held}`
+        : `replace or delete it, or run \`${loginCommand(defaultProfile(), server)}\``;
+    }
+    throw new AuthError(`${WHOAMI}: HTTP ${r.status}; the server refused ${source}; ${fix}`, { status: r.status });
+  }
+  throw failed(r, WHOAMI, defaultProfile(), server);
+}
+
+/** GET /v1/whoami with `token`, its ends trimmed; refused before a request for one that is not printable ASCII. */
+async function askWhoami(token: string, named: string, server: string, opts: CredentialOptions): Promise<Answer> {
+  const sent = token.trim();
+  // The refusal holds no part of the token.
   if (sent && !HEADER_TEXT.test(sent))
     throw new AuthError(
-      `the token from login:${name} must be printable ASCII: ` +
-        "it holds a line break or another character outside printable ASCII",
+      `${named} must be printable ASCII: it holds a line break or another character outside printable ASCII`,
     );
-  const doing = "asking the server who you are";
-  const r = await exchange(opts.fetch, `${server}/v1/whoami`, doing, { headers: { Authorization: `Bearer ${sent}` } });
-  if (r.status !== 200) throw failed(r, doing, name, server);
-  return { profile: name, server: serverShown(server), ...json(r) } as WhoAmI;
+  return exchange(opts.fetch, `${server}/v1/whoami`, WHOAMI, { headers: { Authorization: `Bearer ${sent}` } });
 }
 
 /**

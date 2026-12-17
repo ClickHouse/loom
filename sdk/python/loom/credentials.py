@@ -734,6 +734,13 @@ def login(
     server = (server or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER).rstrip("/")
     _check_address(server)
     _check_wait(wait_s)
+    profile = profile or default_profile()
+    if profile == _OTHER_PROFILE:
+        refused = LoomError(
+            f"profile {profile!r} is the placeholder a message prints: write the profile's name"
+        )
+        _set_sdk_class(refused, "input", False)
+        raise refused
     if org is not None:
         if not org:
             raise LoomError("org= names no org: pass the org to sign in at, or leave it out")
@@ -741,7 +748,6 @@ def login(
         if not same_server(cell, server):
             echo(f"Org {org} is at {cell}.")
         server = cell
-    profile = profile or default_profile()
     shown = server_shown(server)
     with _server(server) as client:
         meta = _endpoints(client, profile, server)
@@ -1017,6 +1023,27 @@ def call_server() -> str:
     return os.environ.get("LOOM_BASE_URL") or signed_in_server() or DEFAULT_SERVER
 
 
+# The profile a sign-in beside a held session is told to name; the person picks it.
+_OTHER_PROFILE = "<name>"
+
+
+def held_elsewhere(server: str) -> str:
+    """What to do at `server` while the default profile holds a session for another
+    server, which a sign-in of that profile here would end: ask that session, or sign in
+    here under another profile and name it on the commands that call it. '' when it holds
+    none, or holds one for `server`."""
+    profile = default_profile()
+    held = signed_in_server(profile)
+    if not held or same_server(held, server):
+        return ""
+    return (
+        f"profile {profile!r} is signed in to {server_shown(held)}, not {server_shown(server)}; "
+        f"ask it with `{_command(['loom', 'whoami'], profile)}`, or sign in here with "
+        f"`{login_command(_OTHER_PROFILE, server)}` and give the commands that call it "
+        f"`{_command([], _OTHER_PROFILE)}` (or set LOOM_PROFILE)"
+    )
+
+
 def whoami(profile: str | None = None, server: str | None = None) -> dict[str, Any]:
     """Who the server verifies you as, asked with the credential a call sends
     (`loom.transport.resolve_credential`): with `profile` named, that session at the
@@ -1049,16 +1076,13 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
         fix = "replace or unset it"
         if source == "~/.loom/token":
             # A session outranks only the token file, so only there does signing in help.
-            fix = f"replace or delete it, or run `{login_command(default_profile(), server)}`"
+            held = held_elsewhere(server)
+            login = f"or run `{login_command(default_profile(), server)}`"
+            fix = f"replace or delete it; {held}" if held else f"replace or delete it, {login}"
+    elif held := held_elsewhere(server):
+        raise AuthInvalid(held)
     else:
         profile = default_profile()
-        held = signed_in_server(profile)
-        if held:
-            # A sign-in here would end that session.
-            raise AuthInvalid(
-                f"profile {profile!r} is signed in to {server_shown(held)}, not "
-                f"{server_shown(server)}; ask that server, or sign in here under another profile"
-            )
         raise AuthInvalid(
             f"not signed in (profile {profile!r}); run `{login_command(profile, server)}`"
         )

@@ -264,9 +264,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.promote": (
         "Copy a private memory into the namespace's shared layer; memory.demote undoes it. "
-        "loom_search already finds a private memory for every agent of the namespace, so "
-        "call it on 'share this with the team'. A definition: promote its namespace-wide "
-        "row (agent='-') with approved_sha256 set to the content_sha256 memory.get served, "
+        "Call on 'share this with the team', not so another agent finds it: loom_search "
+        "already finds a private memory for every agent of the namespace. A definition: "
+        "promote its namespace-wide row (agent='-') with approved_sha256 set to the "
+        "content_sha256 memory.get served, "
         "and loom_search serves it first when a query names its term."
     ),
     "memory.demote": (
@@ -452,7 +453,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "with grants.create."
     ),
     "namespace.join": (
-        "Self-join a namespace or ask its admins for a role, writer unless "
+        "Self-join a namespace or ask its admins for a role, viewer unless "
         "role names another. Viewer on an "
         "open namespace that is not restricted is granted at "
         "once, and a join for more than the caller holds waits for an admin's "

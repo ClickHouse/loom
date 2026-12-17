@@ -99,6 +99,11 @@ test("the Has draft filter leads to the review, and a person publishes the text 
   await expect(review.getByText("Point the deploy step at the new script")).toBeVisible();
   await expect(review.getByRole("heading", { name: "Published revision 4" })).toBeVisible();
   await review.getByRole("button", { name: "Publish" }).click();
+  // A publish is not undone, so it asks first, with the focus on Cancel.
+  const confirm = page.getByRole("dialog", { name: "Publish this draft?" });
+  await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+  expect(decided).toHaveLength(0);
+  await confirm.getByRole("button", { name: "Publish" }).click();
   await expect.poll(() => decided.length).toBe(1);
   expect(decided[0]).toMatchObject({
     draft_id: DRAFT_ID,

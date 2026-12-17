@@ -1762,7 +1762,7 @@ Lock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDED`
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `memory_key` | `str` | required | The key to lock, under this exact identity (a miss answers `locked: false`). |
+| `memory_key` | `str` | required | The key to lock, under this exact identity; under agent `*`, the caller's user's newest row of it under any agent and session (a miss answers `locked: false`). |
 | `mode` | `Literal['read_only', 'no_delete']` | `'read_only'` | `read_only` refuses a changed value, a changed expiry and deletion; `no_delete` lets the value change but refuses tombstone, redact, clear, consolidation and reject. |
 | `reason` | `str` | required | Why the row is locked (1..512 chars); a refused write's 423 quotes it. |
 | `until` | `datetime \| None` | `None` | When the lock lapses (must be in the future); None and no `ttl_seconds` = open-ended. |
@@ -2957,7 +2957,7 @@ Unlock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDE
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `memory_key` | `str` | required | The key to unlock, under this exact identity. |
+| `memory_key` | `str` | required | The key to unlock, under this exact identity; under agent `*`, the caller's user's newest row of it under any agent and session. |
 | `unlocked_by` | `str` | `''` | Actor reported when the server runs without auth; under auth the token subject is reported instead. |
 
 | Output field | Type | Meaning |

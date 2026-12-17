@@ -103,6 +103,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
+import { hostText } from "../lib/host-text.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
@@ -326,16 +327,20 @@ function records(event, payload, names, off, due) {
  *  line, or the person's where the switch has none, opens the context, and
  *  the workstream briefs due (`switched.briefs`) follow it. Past `maxChars`
  *  the scripts' contexts go whole, from the last, so a brief reaches the
- *  agent inline and a recalled-data block keeps its close tag. The host shows
- *  one systemMessage: the switch's, else the first script's (the file
- *  context's documents-off notice). */
+ *  agent inline and a recalled-data block keeps its close tag; the context is
+ *  counted as the host gets it, what is not drawn written as its escape
+ *  (lib/host-text.mjs). The host shows one systemMessage: the switch's, else
+ *  the first script's (the file context's documents-off notice). */
 export function mergedAnswer(event, answers, switched = {}, { maxChars = Infinity } = {}) {
   const all = (answers || []).filter(Boolean);
   const reasons = all.filter((a) => a.decision === "block" && a.reason).map((a) => a.reason);
   if (reasons.length) return { decision: "block", reason: reasons.join("\n") };
   const { person, agent, briefs = [] } = switched;
-  const lead = [person && (agent || person), ...briefs].filter(Boolean);
-  const scripts = all.map((a) => a.hookSpecificOutput?.additionalContext).filter(Boolean);
+  const lead = [person && (agent || person), ...briefs].filter(Boolean).map(hostText);
+  const scripts = all
+    .map((a) => a.hookSpecificOutput?.additionalContext)
+    .filter(Boolean)
+    .map(hostText);
   while (scripts.length && [...lead, ...scripts].join("\n").length > maxChars) scripts.pop();
   const context = [...lead, ...scripts].join("\n");
   const answer = context ? { hookSpecificOutput: { hookEventName: event, additionalContext: context } } : null;

@@ -20,7 +20,7 @@ import jwt
 
 from server.auth import org_host
 from server.auth.authz import Role, grant_role
-from server.core.principals import BLANK_SUBJECT, RESERVED_SUBJECT, is_reserved_subject
+from server.core.principals import BLANK_SUBJECT, subject_refusal
 from server.settings import EndUserIssuer, settings
 
 if TYPE_CHECKING:
@@ -386,14 +386,9 @@ def mint_token(
     before that read, so a revocation that landed after it still postdates
     the token.
     """
-    if "\x00" in subject:
-        # Reserved: revocation keys an operator's cutoffs by a NUL a subject never has.
-        raise ValueError("a token subject may not contain a NUL character")
-    if is_reserved_subject(subject):
-        # Only an end-user issuer's tokens carry these.
-        raise ValueError(f"{RESERVED_SUBJECT}: {subject!r}")
-    if not subject or subject != subject.strip():
-        raise ValueError(f"{BLANK_SUBJECT}: {subject!r}")
+    refused = subject_refusal(subject)
+    if refused:
+        raise ValueError(f"{refused}: {subject!r}")
     if ns_roles is not None and not ns_roles:
         # A map is the token's per-namespace authority; a flat token carries none.
         raise ValueError("ns_roles must hold at least one entry; pass None for a flat token")
@@ -517,6 +512,11 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         )
         raise TokenError(f"untrusted issuer {decoded.get('iss')!r}")
 
+    sub = decoded["sub"]
+    # The mint's rule, held here too: a token signed elsewhere is read by it as well.
+    refused = subject_refusal(sub) if isinstance(sub, str) else BLANK_SUBJECT
+    if refused:
+        raise TokenError(f"claim 'sub': {refused}")
     _check_not_revoked(decoded)
 
     roles: list[Role] = []
@@ -530,13 +530,6 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     org = decoded.get("org", "")
     if not isinstance(org, str):
         raise TokenError("claim 'org' must be a string")
-    sub = decoded["sub"]
-    if not isinstance(sub, str) or not sub or sub != sub.strip():
-        raise TokenError(f"claim 'sub': {BLANK_SUBJECT}")
-    if "\x00" in sub:
-        raise TokenError("claim 'sub' may not contain a NUL character")
-    if is_reserved_subject(sub):
-        raise TokenError(f"claim 'sub': {RESERVED_SUBJECT}")
     if Role.ORG_ADMIN in roles and org not in ("", "*"):
         _check_org_admin_kept(decoded, org)
     exp = decoded.get("exp")
