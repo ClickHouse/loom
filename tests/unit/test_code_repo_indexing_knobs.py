@@ -873,6 +873,71 @@ async def test_a_tier_the_branch_tip_adds_runs_while_the_parser_is_behind(tmp_pa
     assert await pi.worker_owns(repo, cfg, "go") is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "built"),
+    [({"pyproject.toml": None}, False), ({"app.py": "x = 1\n"}, True)],
+    ids=["tip-drops-the-build-file", "tip-keeps-it"],
+)
+async def test_a_tier_run_builds_only_a_tip_whose_tree_calls_for_it(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, change: dict[str, str | None], built: bool
+) -> None:
+    """The parser indexed Go only a, and the mirror's tip b adds the first root
+    pyproject.toml, so the Python pass takes the entry. Then c lands before the entry's run
+    reads the commit it builds. A c that drops pyproject.toml calls for no Python and nor
+    does the head's tree: the run builds nothing and names the skip. A c that keeps it is
+    built."""
+    import asyncio
+    from dataclasses import dataclass, field
+    from unittest.mock import patch
+
+    from server.code.app.index import compiler_tier, tier_health
+    from server.workers import pass_context
+
+    a = _commit(tmp_path, {"go.mod": "module t\n", "main.go": "package main\n"})
+    _commit(tmp_path, {"pyproject.toml": "[project]\nname = 't'\n"})
+    cfg = _Entry(git_dir=str(tmp_path / ".git"), git_branch="main", path_prefixes=("",))
+    repo = _StateRepo({"git_head": a, pi.TREE_KEY: f"{a}:{pi.tree_scope(cfg)}:go"})
+    landed: list[str] = []
+    real_owned = compiler_tier._owned
+
+    async def taken_then_c_lands(*args: Any, **kwargs: Any) -> bool:
+        owns = await real_owned(*args, **kwargs)
+        if not landed:
+            landed.append(await asyncio.to_thread(_commit, tmp_path, change))
+        return owns
+
+    reads: list[str] = []
+
+    async def run_repo(r: Any, c: Any, _result: Any) -> None:
+        reads.append(await compiler_tier.compiler_target(r, c))
+
+    @dataclass
+    class Result:
+        repos_checked: int = 0
+        deltas_applied: int = 0
+        skipped: list[str] = field(default_factory=list)
+        errors: list[str] = field(default_factory=list)
+
+    monkeypatch.setattr(compiler_tier, "_owned", taken_then_c_lands)
+    for name in ("record", "owned", "forget"):
+        monkeypatch.setattr(tier_health, name, AsyncMock())
+    pass_context.begin("w")
+    try:
+        with (
+            patch("server.code.store.index.CodeRepo", return_value=repo),
+            patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
+        ):
+            result = await compiler_tier.run_tier(
+                "code_scip_py_delta", "python", "scip_commit_py", Result(), run_repo
+            )
+    finally:
+        pass_context.clear()
+    (c,) = landed
+    skip = f"{cfg.namespace}: the tree at {c[:12]} does not call for the python tier"
+    assert (reads, result.skipped, result.errors) == (([c], [], []) if built else ([], [skip], []))
+
+
 def test_coverage_waits_on_no_tier_for_an_entry_whose_producer_names_none() -> None:
     """The tree published with the head calls for Python, and the tree may be unknown. A
     coverage answer for an entry opted out with `none` holds a card for neither."""

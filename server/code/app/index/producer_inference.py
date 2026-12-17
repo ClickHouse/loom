@@ -278,6 +278,7 @@ async def worker_owns(
     *,
     at_head: bool = False,
     rows: dict[str, str] | None = None,
+    target: str = "",
 ) -> bool:
     """The compiler-tier worker's ownership test. The entry names the tier, or a tree calls
     for it and the entry does not exclude it and names a tier or none. That tree is the one
@@ -287,7 +288,8 @@ async def worker_owns(
     (`compiler_target`), so a parser backlog does not hold a new tier back. An entry
     another Loom instance indexes publishes no tree and is tested on its live file rows.
     `rows`, the caller's own read of `HEAD_KEYS`, judges the head the caller builds from
-    the state it builds."""
+    the state it builds. `target`, the commit a tier's run read to build (`compiler_target`),
+    is judged in place of a second read of the branch tip."""
     if selected_by(cfg, worker_producer, ()):
         return True  # named: no tree read
     if not may_run(cfg, worker_producer):
@@ -300,7 +302,13 @@ async def worker_owns(
     tree = published_tree({k: {"value": v} for k, v in rows.items()}, cfg)
     if worker_producer in runnable_producers(cfg, tree):
         return True
-    tip = "" if at_head else await _branch_tip(cfg, str(rows.get("git_head") or ""))
+    head = str(rows.get("git_head") or "")
+    if at_head:
+        tip = ""
+    elif target:
+        tip = target if target != head else ""
+    else:
+        tip = await _branch_tip(cfg, head)
     return bool(tip) and worker_producer in runnable_producers(
         cfg, await commit_producers(cfg, tip)
     )

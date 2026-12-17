@@ -709,7 +709,9 @@ row, never the live file rows, which the next commit's ingest may already have c
 A compiler tier's worker runs every tier that row calls for, so a watch never waits on a
 tier no worker runs. While the parser is behind the branch, the worker also runs a tier
 the branch tip calls for, read from that commit's own tree in the mirror, because the
-tier indexes the tip. The row also records a digest of the entry's prefixes, ignore file
+tier indexes the tip. The run judges the commit it reads to build, so a tip that dropped
+the tier's build file after the pass took the entry builds nothing and moves no
+watermark. The row also records a digest of the entry's prefixes, ignore file
 name and denylist settings (`exclude`, the contrib options, the built-in rules). While
 no entry names the head under that digest they wait on every tier the entry may run, and
 each of those tiers' workers runs the entry. That lasts until the next pass after a

@@ -20,6 +20,7 @@ import os
 import subprocess
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
@@ -80,6 +81,19 @@ class BaseUnknown(RuntimeError):
     """The window's base commit is gone: the next run must index in full."""
 
 
+class TierNotCalledFor(RuntimeError):
+    """The commit a tier's run read to build calls for no run of the tier: neither its
+    tree nor the tree published with the head does. The run builds nothing and moves no
+    watermark, and the next pass judges the tip it reads then."""
+
+
+# The tier and entry a `run_tier` run builds: `compiler_target` judges the commit it reads
+# for them, so a run builds only a commit the tier runs at
+_BUILDING: ContextVar[tuple[str, str, str] | None] = ContextVar(
+    "compiler_tier_building", default=None
+)
+
+
 class TierDegraded(tier_health.ToolOutputError):
     """The entry's run finished and moved its watermark, but part of it failed (a Go
     module that would not build): the tier's record says failing, the pass is no error.
@@ -116,7 +130,10 @@ async def run_tier[R: TierResult](
     sweep of the others, however long they run. An entry that applied a delta or failed
     records how long it ran (`_note_run`).
 
-    `run_repo(repo, cfg, result)` does one entry's work. A `BaseUnknown` clears the
+    `run_repo(repo, cfg, result)` does one entry's work. The commit it reads to build
+    (`compiler_target`) is judged as it is read: one whose tree does not call for the tier,
+    while the tree published with the head does not either, builds nothing and is a skip
+    (`TierNotCalledFor`). A `BaseUnknown` clears the
     tier's `watermark` so the next run indexes in full; any other failure is isolated to
     its entry, recorded in `result.errors` and noted on the pass. With `entry_locked`
     the entry's lock is taken without waiting: a full re-index moving the checkout makes
@@ -146,8 +163,12 @@ async def run_tier[R: TierResult](
     async def run_entry(repo: CodeRepo, cfg: RepoConfig) -> None:
         # The watermark reset is one of the entry's writes: under its lock too.
         skips = len(result.skipped)
+        building = _BUILDING.set((producer, cfg.org, cfg.namespace))
         try:
             ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
+        except TierNotCalledFor as e:
+            # The tip moved after the pass took the entry: nothing built, no record moves
+            result.skipped.append(f"{cfg.namespace}: {e}")
         except BaseUnknown as e:
             # Not a failure to report: the next run indexes in full.
             await restart_full(repo, cfg, watermark, e, result.errors)
@@ -155,6 +176,8 @@ async def run_tier[R: TierResult](
             await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
         else:
             await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
+        finally:
+            _BUILDING.reset(building)
         if gc_checkout:
             await gc_tier_checkout(cfg, producer)
 
@@ -774,20 +797,34 @@ async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:
     fetches every pass: a compiler tier follows the branch, not the parser
     tier's `git_head` watermark, so a parser backlog does not hold it back.
     Before the first index (no `git_head`) it waits. When the mirror cannot
-    answer it falls back to `git_head`."""
+    answer it falls back to `git_head`. Inside a `run_tier` run it also judges that
+    commit for the run's tier (`_judged`): `TierNotCalledFor` when the tier does not
+    run there."""
     from server.code.app.index import gitrepo
 
     watermark = str(await repo.get_state(cfg.org, cfg.namespace, "git_head") or "")
     if not watermark or not cfg.git_branch:
-        return watermark
+        return await _judged(repo, cfg, watermark)
     try:
         head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
     except (gitrepo.GitError, OSError) as e:
         logger.warning(
             "compiler_target: %s mirror head unreadable (%s); using git_head", cfg.namespace, e
         )
-        return watermark
-    return head or watermark
+        return await _judged(repo, cfg, watermark)
+    return await _judged(repo, cfg, head or watermark)
+
+
+async def _judged(repo: CodeRepo, cfg: RepoConfig, target: str) -> str:
+    """`target`, once the tier a `run_tier` run builds for `cfg` (`_BUILDING`) runs there:
+    `worker_owns` with it as the tip, so the run builds the commit it was judged at."""
+    building = _BUILDING.get()
+    if target and building is not None and building[1:] == (cfg.org, cfg.namespace):
+        if not await worker_owns(repo, cfg, building[0], target=target):
+            raise TierNotCalledFor(
+                f"the tree at {target[:12]} does not call for the {building[0]} tier"
+            )
+    return target
 
 
 def gone_documents(live: set[str], delta: DeltaFile, producer: str) -> list[str]:
