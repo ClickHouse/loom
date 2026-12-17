@@ -586,6 +586,12 @@ class AuthSettings(BaseModel):
     # a key that made an attempt within the window is let in. It bounds the rows unseen
     # keys write; ClickHouse-only has no such bound.
     auth_attempts_new_keys_per_window: Annotated[int, LIVE] = Field(default=500000, ge=1)
+    # Under the Postgres authority, the device sign-ins (`loom login`) the deployment starts
+    # per 15 minutes: the only sign-in state written before anyone has authenticated. Past it
+    # a new device sign-in answers 429 (slow_down) and /v1/health reports
+    # `oauth_signin_state_full`; codes, sessions and browser sign-ins are never refused by
+    # it. ClickHouse-only bounds its sign-in state by the KeeperMap's key limit instead.
+    oauth_device_starts_per_window: Annotated[int, LIVE] = Field(default=500000, ge=1)
     # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
     # deployment-wide; past it /oauth/token answers 429 until older ones age out.
     workload_exchanges_per_trust: int = Field(default=50000, ge=1)
@@ -6218,7 +6224,7 @@ class ProviderSettings(ModelSettings):
     def _check_gateway_hosts(self) -> ProviderSettings:
         """Every gateway host is a bare hostname, and with the gateway required
         every address Loom sends model calls to is one of them (the senders
-        refuse any other too, on every redirect hop)."""
+        refuse any other too, and follow no redirect to one)."""
         refusal = host_list_refusal("LOOM_INFERENCE_GATEWAY_HOSTS", self.inference_gateway_hosts)
         if refusal:
             raise ValueError(refusal)

@@ -190,6 +190,7 @@ def emit_agent_event(
     result: Any = None,
     error: BaseException | str | None = None,
     keep_error_message: bool = True,
+    keep_result_names: bool = True,
     answered: BaseException | None = None,
     consumer: str | None = None,
     traffic_class: str | None = None,
@@ -216,7 +217,9 @@ def emit_agent_event(
     from the ledger without a trace lookup. Ignored on success. `keep_error_message`
     False leaves the line out and keeps the class: the row of a call no check placed in
     a namespace, whose refusal can name one
-    (`server.transport._common.ledger_keeps_error_message`).
+    (`server.transport._common.ledger_keeps_error_message`). `keep_result_names` False
+    keeps, of the answer's identifier entries, the keys such a row keeps of its arguments
+    (`server.transport._common.ledger_keeps_result_names`).
     `answered`: the exception the caller was answered with, when `error` is a shortened
     copy of it (HTTP's note for a handler's HTTPException). The request metrics read
     its code; None reads `error`.
@@ -277,7 +280,7 @@ def emit_agent_event(
     # returned: the deferred consistency verdict is such a
     # row, and its `out_consistency` is the label every analysis groups by.
     if result is not None:
-        projected_result = project_result(result, op_name=op_name)
+        projected_result = project_result(result, op_name=op_name, names=keep_result_names)
         args.update(projected_result)
         if success and op_name.startswith("code."):
             from server.observability.code_response import record_response_counts

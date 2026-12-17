@@ -235,6 +235,7 @@ that moves it.
 | `loom.mcp_worker_source_readers`        | `(org, namespace, source_id, subject)`                     | a team reader's link to a worker source: the reader (`subject`), selection generation, connection and its generation, link generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                |
 | `loom.auth_attempts`                    | `(kind, key_sha256, bucket)`                               | the sign-in, sign-up and workload-token attempts of each kind and hashed key per 10 seconds, on the Postgres clock, copied from ClickHouse at the upgrade's boot; deleted once past the longest window the kind counts over ([retention sweeps](#retention-sweeps))                                                                                                                                                  |
 | `loom.auth_attempt_slots`               | `kind`                                                     | the new keys each attempt kind admitted over its last 16 slots, which bound the rows keys with no attempt in the window write                                                                                                                                                                                                                                                                                        |
+| `loom.oauth_signin_state`               | `claim_key`                                                | sign-in state spent or moved once (codes, device grants, each session's current refresh token), each key with its expiry, copied from the ClickHouse KeeperMap at the upgrade's boot; deleted once expired ([retention sweeps](#retention-sweeps))                                                                                                                                                                   |
 
 A head is the row `loom.memory FINAL` would serve: a commit replaces it only when its
 version is not older, as `ReplacingMergeTree(version)` decides. Holding the row
@@ -1757,7 +1758,10 @@ moves, so the rows ClickHouse holds below it are read again. A cursor is moved s
   namespace the queue holds writes of after the queue reader's cursor (or restarts the
   cell-wide backfill when that cursor is missing or older than the queue's TTL), then the
   marker; a pass cut before the marker runs it again whole. Without the marker and with the
-  view gone, the pass writes the marker and every namespace starts from seq 0;
+  view gone, the pass writes the marker and every namespace starts from seq 0. The pass that
+  sees the cell's first repository sets every cursor at its watermark again, with no entry:
+  nothing was linked before it, and the cell-wide backfill the first pass restarted has read
+  nothing yet, since it reads only in a pass that has recorded the repositories;
 - a repository configured since the last pass, the queue reader's last pass included, which
   writes its org's entry and moves each of the org's cursors to the lesser of itself and its
   watermark, then records the repositories as seen, so a pass that fails later does not
@@ -1783,6 +1787,26 @@ alone, from where it got. Before the next page it deletes each entry read to its
 notes where it stopped in the entries that hold its last identity, so however many entries
 are owed, a page costs a fixed number of statements and a pass past its deadline runs one
 page.
+
+Right after it writes the marker, the first pass drops `memory_code_link_queue_mv`, the view
+that queues every `loom.memory` insert (`server/core/schema/link_queue_view.py`). The first
+pass runs whether or not a repository is configured, so a deployment that never configures
+one drops the view too; with none configured a pass runs nothing else, and the cursors stay
+until one is. With `LOOM_MEMORY_CODE_LINKS_ENABLED` off no pass runs, and the view stays.
+The drop waits for the marker, since a row published between a drop and the first pass would
+be neither queued nor above a first-pass cursor; that is also why a pass takes a missing
+view as the marker. Under the Postgres authority, a boot with no migration file pending
+(with boot migrations on, the default), and every `loom migrate` run that is not dry, read
+whether the view is listed and the marker written, and drop the view when both are: one a
+ClickHouse restore brought back, or one the worker failed to drop, which costs a part per
+insert until then. That step takes no lease: two processes that drop the view at once both
+succeed. Its drop waits for the replicas 10 s at most, and the boot or run goes on: the DROP
+stays queued, so a replica that did not answer in time drops the view when it catches up.
+The worker sends its drop from a thread, and waits for the replicas
+`LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` or `LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS` at
+most, whichever is shorter.
+`/v1/admin/schema.status` does not count the dropped view as drift. The queue table stays,
+under erasure, and is empty once its TTL has passed. ClickHouse-only keeps the view.
 
 A refused org's cursors and entries hold, and are read once the org is active again. The
 keys of an org the generation read returns no namespace of, a deleted org's, are deleted. A
@@ -1812,10 +1836,10 @@ once done or cancelled and no run of them may send;
 deliveries, ingestion jobs no run has saved for 30 days and uploads 7 days past their
 expiry; `auth_pg_retention_sweep` deletes sign-in and sign-up attempt counts once past the
 longest window their kind counts over, a day for the kinds that count over a day and an hour
-for every other. They run whatever `LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off
-does not stop retention, on the delivery passes' busy and idle intervals, and run only under
-the Postgres authority. One worker per plane, because each plane's sweeps live in its own
-store.
+for every other, and sign-in state keys once expired. They run whatever
+`LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not stop retention, on the
+delivery passes' busy and idle intervals, and run only under the Postgres authority. One
+worker per plane, because each plane's sweeps live in its own store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
 (SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), batches of

@@ -302,10 +302,12 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
         seen[src.name] = (customer.attribution().namespace, pipeline_actor_var.get())
         return source_sync.TurnResult(changed=int(src.name[1:]))
 
-    async def write_state(src: Any, read: dict, result: source_sync.TurnResult) -> None:
+    async def write_state(
+        src: Any, read: dict, result: source_sync.TurnResult, *, wait_s: float
+    ) -> None:
         written[src.name] = (src.namespace, result.changed)
 
-    async def start(src: Any, *, prompt: bool = False) -> tuple[Any, dict]:
+    async def start(src: Any, *, prompt: bool = False, wait_s: float) -> tuple[Any, dict]:
         return src, {}
 
     monkeypatch.setattr(source_sync.leases, "cluster_lease", lease)

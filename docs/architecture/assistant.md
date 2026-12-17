@@ -572,9 +572,9 @@ copy: under the Postgres memory authority a statement can miss a commit ClickHou
 not hold yet ([knowledge documents](storage-authority.md#knowledge-documents)). The
 allowlist admits a table only when what the
 [erasure saga](memory-architecture.md#erasure-saga) removes from it is gone for the
-analyst too: its policy carries the census live predicate of a table the saga tombstones
-(`server/erasure/store/census.py`), the saga deletes or scrubs its rows in place (as
-`agent_events.scrub` does), or the census lists it as holding no memory content. So a
+analyst too: its policy filters out the rows the saga tombstones (the table's `live`
+filter in `server/insights/domain/analysis.py`), the saga deletes or scrubs its rows in
+place (as `agent_events.scrub` does), or the census lists it as holding no memory content. So a
 statement after an erasure cannot read what it removed.
 
 ### The catalog
