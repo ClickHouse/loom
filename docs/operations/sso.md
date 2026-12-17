@@ -1027,7 +1027,8 @@ revoked; while the orgs or one org's decision cannot be read the answer is 503.
 To revoke a subject, send the request as a caller every org admits, such as a
 platform-admin bot, or run `loom revoke-token --subject` on the host;
 `bots.disable` ends one bot for a caller its org admits. An end user's subject
-names its org, so it is decided in that org alone.
+names its org, so it is decided in that org alone and revoked alone: no spelling
+of the directory is revoked with it.
 
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
 its own, an operator cutoff's, SCIM's and the removals of its org admin role,

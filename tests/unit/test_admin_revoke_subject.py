@@ -499,6 +499,26 @@ def test_an_end_users_revocation_is_decided_in_the_org_its_key_names(
     assert sorted(store.revoked()) == ["acme/user:u-1", "s-ended"]
 
 
+def test_an_end_users_key_is_revoked_alone(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An end user's key is decided in its org alone, so it reaches no other subject.
+    Fails when a subject the named org's directory pairs with the key, which names no
+    org, is revoked with it."""
+    asked = _two_orgs(store, monkeypatch, "globex")
+    key = "acme/user:u-1@acme.example"
+    store.accounts.append({"org": "acme", "owner_email": "lee", "contact_email": key})
+    lee = mint_token("lee", "globex", ["ns"], ["writer"])
+    body = {"org": "acme", "subject": key}
+    answer = _client().post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
+    assert answer.status_code == 200, answer.text
+    assert asked == [None, "acme"]
+    assert (answer.json()["subjects"], answer.json()["outright"]) == ([key], [key])
+    assert (answer.json()["sessions"], answer.json()["tokens"]) == (0, 0)
+    assert sorted(store.revoked()) == [key, "s-ended"]
+    assert [t["name"] for t in store.tokens if t["revoked_at"] is not None] == []
+    assert [(a["org"], a["subject"]["token_id"]) for a in store.audits] == [("acme", key)]
+    assert verify_token(lee).subject == "lee"
+
+
 def test_a_body_that_revokes_no_token_is_refused_before_any_other_org_is_asked(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

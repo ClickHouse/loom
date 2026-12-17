@@ -394,8 +394,8 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     A subject's own revocation and its cutoff name no org, so they are written with
     auth off, or for a caller every org admits (`every_org_admits`); any other caller
     answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and the orgs or a
-    decision that cannot be read answer 503. An end user's key names its org and is
-    decided in that org alone.
+    decision that cannot be read answer 503. An end user's key names its org, so it is
+    decided in that org alone and revoked alone, with no spelling of the directory.
     """
     org, subject = input.org, input.subject.strip()
     if not org.strip() or "*" in org or org != org.strip():
@@ -422,9 +422,16 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
         )
     # Taken once: an instant ahead of the server is clamped to its clock.
     at = None if input.issued_before is None else subject_revocation.cutoff(input.issued_before)
-    done = await subject_revocation.revoke_in_org(
-        org, subject, by=_by(info), reason=input.reason, at=at
-    )
+    if end_user_org:
+        # An end user's key is revoked alone: a subject the directory pairs with it names no org.
+        revoked = await subject_revocation.revoke_subject(
+            subject, by=_by(info), org=org, reason=input.reason, at=at
+        )
+        done = [(subject, revoked)]
+    else:
+        done = await subject_revocation.revoke_in_org(
+            org, subject, by=_by(info), reason=input.reason, at=at
+        )
     return {
         "subjects": [s for s, _ in done],
         "org": org,
