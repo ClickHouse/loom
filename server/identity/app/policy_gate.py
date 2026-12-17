@@ -147,8 +147,8 @@ def _record(
 
 
 def _label(identity: dict[str, Any], field: str) -> str:
-    """The agent, user or session of `identity` as it is, an empty one included: the
-    label the call's ledger row is filed under. Only an absent one reads `-`."""
+    """The agent, user or session `identity` holds, as it is, an empty one included; `-`
+    for an absent one."""
     value = identity.get(field)
     return _SENTINEL if value is None else str(value)
 
