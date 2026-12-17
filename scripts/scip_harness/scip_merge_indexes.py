@@ -74,18 +74,28 @@ _document_path_bytes = _converter._document_path_bytes
 _METADATA, _DOCUMENT, _EXTERNAL_SYMBOL = 1, 2, 3
 
 
-def _preferred_owners(projects: list[str], relpath: str) -> list[str]:
+def _preferred_owners(
+    projects: list[str], relpath: str, membership: dict[str, list[str]] | None = None
+) -> list[str]:
     """The owners of `relpath` with the longest scope: one member, or sibling
-    explicit tsconfigs that share a directory."""
+    explicit tsconfigs that share a directory. With the oracle's parsed
+    membership, a project whose residual member holds the file owns it even
+    when a deeper child's directory scope would otherwise claim it."""
     owners = [project for project in projects if project_owns(project, relpath)]
     if not owners:
         return []
+    if membership:
+        holders = [project for project in owners if relpath in membership.get(project, ())]
+        if holders:
+            owners = holders
     best_scope = max(scope_specificity(project) for project in owners)
     return [project for project in owners if scope_specificity(project) == best_scope]
 
 
-def _preferred_owner(projects: list[str], relpath: str) -> str | None:
-    tied = _preferred_owners(projects, relpath)
+def _preferred_owner(
+    projects: list[str], relpath: str, membership: dict[str, list[str]] | None = None
+) -> str | None:
+    tied = _preferred_owners(projects, relpath, membership)
     # Sibling explicit tsconfigs share a directory scope. Returning one of
     # them still lets each sibling keep its documents (scopes match) while
     # a shorter ancestor, such as a root tsconfig, is dropped.
@@ -118,11 +128,14 @@ def owned_by(
     that indexed a file stands in for one that failed; the rest of the failed
     sibling's files stay failed."""
     failed = {_member_id(member) for member in members}
+    membership = None
+    if checkout is not None and tree is not None and not tree.fallback:
+        membership = _ts_projects._membership(tree, known_projects, checkout)
     out = []
     for path in paths:
         if path.encode("utf-8", "surrogateescape") in kept:
             continue
-        owners = _preferred_owners(known_projects, path)
+        owners = _preferred_owners(known_projects, path, membership)
         if any(_member_id(owner) in failed for owner in owners):
             out.append(path)
         elif (
@@ -139,7 +152,9 @@ def owned_by(
     return out
 
 
-def _keeps(project: str, relpath: str, owners: list[str]) -> bool:
+def _keeps(
+    project: str, relpath: str, owners: list[str], membership: dict[str, list[str]] | None = None
+) -> bool:
     # Keep documents this member owns. Documents followed through
     # TypeScript project references into another package are
     # dropped even when that package is not in this merge, so a
@@ -149,7 +164,7 @@ def _keeps(project: str, relpath: str, owners: list[str]) -> bool:
     # was not indexed in this run.
     if not project_owns(project, relpath):
         return False
-    owner = _preferred_owner(owners, relpath)
+    owner = _preferred_owner(owners, relpath, membership)
     # Compare scopes, not raw project strings: a generated member
     # target is dir/tsconfig.scip.json, while --known-project still
     # names dir.
@@ -177,6 +192,8 @@ def merge_indexes(
     projects: list[str] | None = None,
     known_projects: list[str] | None = None,
     emitters: list[str] | None = None,
+    checkout: Path | None = None,
+    membership: dict[str, list[str]] | None = None,
 ) -> set[bytes]:
     """Write the merged index; return the raw paths whose document it holds."""
     if projects is not None and len(projects) != len(paths):
@@ -192,6 +209,11 @@ def merge_indexes(
     # decodes it under `surrogateescape` or encodes it back, and no second decoding sits
     # between the two sides.
     owners = list(known_projects if known_projects is not None else (projects or []))
+    effective_membership = membership
+    if effective_membership is None and checkout is not None:
+        tree = _ts_projects.load_tree(checkout)
+        if not tree.fallback:
+            effective_membership = _ts_projects._membership(tree, owners, checkout)
     metadata: list[Any] = []
     documents: dict[bytes, Any] = {}
     outside_members: dict[bytes, str] = {}
@@ -216,8 +238,8 @@ def merge_indexes(
                     rel = raw.decode("utf-8", "surrogateescape")
                     if project is None:
                         documents[raw] = payload
-                    elif _preferred_owners(owners, rel):
-                        if _keeps(project, rel, owners):
+                    elif _preferred_owners(owners, rel, effective_membership):
+                        if _keeps(project, rel, owners, effective_membership):
                             documents[raw] = payload
                     else:
                         # Outside every member's directory: keep the copy from
@@ -312,7 +334,9 @@ def main(argv: list[str] | None = None) -> int:
     projects = args.project or None
     known = args.known_project or None
     emitters = args.emitter or None
-    kept = merge_indexes(args.indexes, args.output, projects, known, emitters)
+    kept = merge_indexes(
+        args.indexes, args.output, projects, known, emitters, checkout=args.checkout
+    )
     if args.failed_paths is not None:
         # git prints a name that is not UTF-8 as its raw bytes. The candidate list is
         # NUL-separated (`git ls-files -z`): a name holding a tab or a newline rides it

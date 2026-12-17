@@ -1061,3 +1061,188 @@ def test_a_generated_residual_config_compiles_only_its_residual_files(
     # the parsed set is exactly the residual files: no child file leaks in
     assert listed == ["hub/residual/r.ts"]
     config_path.unlink()
+
+
+# ---------------------------------------------------------------------------
+# second review round: residual plans, configDir, allowJs, last owner, manifests
+# ---------------------------------------------------------------------------
+
+
+def test_a_regular_project_with_a_nested_member_keeps_its_reference_walk(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A nested member that compiles none of its parent's files does not make
+    the parent a covered umbrella: its reference walk still runs."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "pkg"}]}))
+    _write(
+        tmp_path,
+        "pkg/tsconfig.json",
+        json.dumps({"include": ["src"], "references": [{"path": "ref"}]}),
+    )
+    _write(tmp_path, "pkg/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "pkg/ref/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "pkg/ref/r.ts", "export const r = 1;\n")
+    _write(tmp_path, "pkg/nested/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "pkg/nested/s.ts", "export const s = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("tsconfig.json", [], refs=["pkg"]),
+            _entry("pkg/tsconfig.json", ["pkg/src/a.ts"], refs=["pkg/ref"], declares=True),
+            _entry("pkg/ref/tsconfig.json", ["pkg/ref/r.ts"], declares=True),
+            _entry("pkg/nested/tsconfig.json", ["pkg/nested/s.ts"], declares=True),
+        ],
+    )
+    tree = _MOD.load_tree(tmp_path)
+    runs, merge = plan_project_runs(tmp_path, ["pkg", "pkg/nested"], ["pkg", "pkg/nested"], tree)
+    assert any(run.target.endswith("pkg/ref") for run in runs)
+    assert all(run.residual_files is None for run in runs)
+    assert (next(i for i, run in enumerate(runs) if run.target == "pkg"), "pkg") in merge
+
+
+def test_root_files_kept_beside_a_root_level_explicit_config(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The checkout root member and tsconfig.app.json are two resolved configs
+    in scope '.', so discovery keeps both."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": ["root.ts"], "references": [{"path": "./tsconfig.app.json"}]}),
+    )
+    _write(
+        tmp_path,
+        "tsconfig.app.json",
+        json.dumps({"composite": True, "files": ["app.ts"]}),
+    )
+    _write(tmp_path, "root.ts", "export const r = 1;\n")
+    _write(tmp_path, "app.ts", "export const a = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("tsconfig.json", ["root.ts"], refs=["tsconfig.app.json"], declares=True),
+            _entry("tsconfig.app.json", ["app.ts"], declares=True),
+        ],
+    )
+    assert discover_umbrella_projects(tmp_path) == ["tsconfig.app.json", "."]
+    runs, merge = plan_project_runs(
+        tmp_path, ["tsconfig.app.json", "."], ["tsconfig.app.json", "."]
+    )
+    assert {run.target for run in runs} == {"tsconfig.app.json", "."}
+    assert ("tsconfig.app.json" in {member for _run, member in merge}) and (
+        "." in {member for _run, member in merge}
+    )
+
+
+def test_a_base_files_entry_with_config_dir_resolves_against_the_config(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """`${configDir}` in BASE `files` is the config's directory, so dropping
+    the shared entry still finds the competing emitter."""
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
+    _write(tmp_path, "a/local.ts", "export const a = 1;\n")
+    _write(
+        tmp_path,
+        "b/tsconfig.json",
+        json.dumps({"files": ["local.ts", "${configDir}/../shared.ts"]}),
+    )
+    _write(tmp_path, "b/local.ts", "export const b = 1;\n")
+    _write(tmp_path, "shared.ts", "export const s = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("a/tsconfig.json", ["a/local.ts"]),
+            _entry("b/tsconfig.json", ["b/local.ts", "shared.ts"]),
+        ],
+    )
+    base = {"files": ["local.ts", "${configDir}/../shared.ts"]}
+    assert select_projects_for_delta(
+        ["a", "b"], ["a/tsconfig.json"], {"a/tsconfig.json": base}, checkout=tmp_path
+    ) == ["a", "b"]
+
+
+def test_an_allow_js_change_that_drops_a_shared_file_rebuilds_all_members(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Turning allowJs off can shrink a project's parsed set even when
+    files/include are unchanged; the competitor must be rebuilt."""
+    _write(
+        tmp_path,
+        "a/tsconfig.json",
+        json.dumps(
+            {"compilerOptions": {"allowJs": False}, "include": ["local.ts", "../shared.js"]}
+        ),
+    )
+    _write(tmp_path, "a/local.ts", "export const a = 1;\n")
+    _write(
+        tmp_path,
+        "b/tsconfig.json",
+        json.dumps({"compilerOptions": {"allowJs": True}, "files": ["local.ts", "../shared.js"]}),
+    )
+    _write(tmp_path, "b/local.ts", "export const b = 1;\n")
+    _write(tmp_path, "shared.js", "module.exports = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("a/tsconfig.json", ["a/local.ts"]),
+            _entry("b/tsconfig.json", ["b/local.ts", "shared.js"]),
+        ],
+    )
+    base = {
+        "compilerOptions": {"allowJs": True},
+        "include": ["local.ts", "../shared.js"],
+    }
+    assert select_projects_for_delta(
+        ["a", "b"], ["a/tsconfig.json"], {"a/tsconfig.json": base}, checkout=tmp_path
+    ) == ["a", "b"]
+
+
+def test_removing_the_last_owner_of_a_dropped_file_rebuilds_all_members(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A dropped path no other member compiles has no emitter left to retire
+    its live rows in a partial pass, so the full set is selected."""
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
+    _write(tmp_path, "a/local.ts", "export const a = 1;\n")
+    _write(tmp_path, "b/tsconfig.json", json.dumps({"files": ["local.ts"]}))
+    _write(tmp_path, "b/local.ts", "export const b = 1;\n")
+    _write(tmp_path, "shared.ts", "export const s = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("a/tsconfig.json", ["a/local.ts"]),
+            _entry("b/tsconfig.json", ["b/local.ts"]),
+        ],
+    )
+    base = {"files": ["local.ts", "../shared.ts"]}
+    assert select_projects_for_delta(
+        ["a", "b"], ["a/tsconfig.json"], {"a/tsconfig.json": base}, checkout=tmp_path
+    ) == ["a", "b"]
+
+
+def test_a_manifest_change_includes_competing_emitters(tmp_path: Path, monkeypatch: Any) -> None:
+    """A package.json change converts the selected member's whole index, so
+    the other emitter of a shared outside file joins the selection."""
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts", "../shared.ts"]}))
+    _write(tmp_path, "a/local.ts", "export const a = 1;\n")
+    _write(tmp_path, "b/tsconfig.json", json.dumps({"files": ["local.ts", "../shared.ts"]}))
+    _write(tmp_path, "b/local.ts", "export const b = 1;\n")
+    _write(tmp_path, "b/package.json", json.dumps({"name": "b"}))
+    _write(tmp_path, "shared.ts", "export const s = 1;\n")
+    _init_repo(tmp_path)
+    _stub_oracle(
+        monkeypatch,
+        [
+            _entry("a/tsconfig.json", ["a/local.ts", "shared.ts"]),
+            _entry("b/tsconfig.json", ["b/local.ts", "shared.ts"]),
+        ],
+    )
+    assert select_projects_for_delta(["a", "b"], ["b/package.json"], checkout=tmp_path) == [
+        "a",
+        "b",
+    ]

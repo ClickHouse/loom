@@ -449,8 +449,15 @@ class _Discovery:
     def add(self, project: str) -> None:
         # A member owns its directory: an explicit config and that directory
         # are one project, but two sibling explicit configs are two projects.
-        # The checkout root ('.') is a member too: the root's own files.
+        # The checkout root ('.') is its own config (tsconfig.json), distinct
+        # from a root-level sibling config such as tsconfig.app.json.
         if project == "" or project in self.members:
+            return
+        if project == ".":
+            config = _member_config(project, self.checkout)
+            if any(_member_config(member, self.checkout) == config for member in self.members):
+                return
+            self.members.append(project)
             return
         scope = project_scope(project)
         for member in self.members:
@@ -946,6 +953,23 @@ def _competing_emitters(
     ]
 
 
+def _with_competing_emitters(
+    membership: dict[str, list[str]], projects: list[str], chosen: list[str]
+) -> list[str]:
+    """`chosen` plus every member whose copy of an outside file competes with
+    one of them, transitively: converting a whole index can emit a shared
+    file whose other emitter shares another, and the merge must see the same
+    emitters a full pass does."""
+    out = list(chosen)
+    index = 0
+    while index < len(out):
+        for other in _competing_emitters(membership, projects, out[index]):
+            if other not in out:
+                out.append(other)
+        index += 1
+    return out
+
+
 def _config_relative_path(config: str, entry: str) -> str:
     """A path written in `config`, resolved against the config's directory."""
     return posix_path(os.path.normpath(posix_path(str(PurePosixPath(_config_dir(config)) / entry))))
@@ -966,7 +990,16 @@ def _explicit_config_files(config: str, data: dict[str, Any]) -> set[str] | None
     files = data.get("files")
     if not isinstance(files, list) or not all(isinstance(item, str) for item in files):
         return None
-    return {_config_relative_path(config, item) for item in files}
+    resolved: set[str] = set()
+    for item in files:
+        if "${configdir}" in item.lower():
+            # `${configDir}` names this config's own directory (case-blind,
+            # as TypeScript matches it), not a literal path segment.
+            if not item.lower().startswith("${configdir}"):
+                return None
+            item = posix_path(_config_dir(config)) + "/" + item[len("${configDir}") :].lstrip("/")
+        resolved.add(_config_relative_path(config, item))
+    return resolved
 
 
 def _head_file_names(
@@ -1003,6 +1036,9 @@ def _only_grows(base: dict[str, Any], head: dict[str, Any]) -> bool:
     `extends` change, no base `files`/`include` entry removed, no `exclude`
     entry added, and no include introduced where BASE used the default glob."""
     if base.get("extends") != head.get("extends"):
+        return False
+    if base.get("compilerOptions") != head.get("compilerOptions"):
+        # an option such as allowJs or outDir can shrink the parsed file set
         return False
     ok_base_files, base_files = _raw_field_set(base, "files")
     ok_head_files, head_files = _raw_field_set(head, "files")
@@ -1059,7 +1095,7 @@ def _dropped_project_files(
         return [], True
     if all(
         base.get(key) == head_data.get(key) for key in ("files", "include", "exclude", "extends")
-    ):
+    ) and base.get("compilerOptions") == head_data.get("compilerOptions"):
         return [], False
     if _only_grows(base, head_data):
         return [], False
@@ -1254,21 +1290,20 @@ def select_projects_for_delta(
                         if dropped and membership is None:
                             return keep_all()
                         for name in dropped:
-                            for other in projects:
-                                if (
-                                    membership is not None
-                                    and other != owner
-                                    and name in membership.get(other, [])
-                                    and other not in narrow
-                                ):
+                            emitters = [
+                                other
+                                for other in projects
+                                if membership is not None
+                                and other != owner
+                                and name in membership.get(other, [])
+                            ]
+                            if membership is not None and not emitters:
+                                # the dropped path has no remaining emitter:
+                                # only a full pass retires its live rows
+                                return keep_all()
+                            for other in emitters:
+                                if other not in narrow:
                                     narrow.append(other)
-            if membership is not None:
-                for project in list(narrow):
-                    narrow += [
-                        other
-                        for other in _competing_emitters(membership, projects, project)
-                        if other not in narrow
-                    ]
             selected += [project for project in narrow if project not in selected]
             continue
         if not is_index_trigger(path):
@@ -1291,6 +1326,10 @@ def select_projects_for_delta(
             # not read the tree): every member whose scope owns it, as before
             holders = [project for project in projects if project_owns(project, path)]
         selected += [project for project in holders if project not in selected]
+    if membership is not None and any(
+        is_member_config_change(path, projects, expanded) for path in paths
+    ):
+        selected = _with_competing_emitters(membership, projects, selected)
     unowned_ts = [
         path
         for path in paths
@@ -1557,6 +1596,8 @@ def _residual_files(
     covered: set[str] = set()
     for other in others:
         covered.update(_member_file_names(tree, checkout, other) or ())
+    if not any(name in covered for name in entry["fileNames"]):
+        return None  # no child compiles any of its files: a regular project
     residual = tuple(name for name in entry["fileNames"] if name not in covered)
     if not residual and not _is_root_member(member):
         return None
