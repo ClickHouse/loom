@@ -667,7 +667,7 @@ async def _save_checked(
 
     async def save() -> None:
         nonlocal saved
-        await machines.save(bot, by=by)
+        await machines.save(bot, by=by, active=True)
         saved = True
 
     try:

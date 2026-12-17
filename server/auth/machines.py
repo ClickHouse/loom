@@ -221,9 +221,12 @@ async def forget_namespace(org: str, namespace: str, *, ch: Any = None) -> list[
     """Drop (org, namespace) from every bot of `org` registered on it, a disabled one
     included: it was released, and a next holder of the name is not who the bot was made
     for. A bot keeps its state and its `updated_by`, which a registration, a replace or a
-    disable sets to the operator who made it. Returns the bots changed."""
+    disable sets to the operator who made it. A release cut off in a bot's save keeps the
+    claims it holds until that save has answered; a save that is itself cut off, at the
+    claims' end or by a stop that does not wait for it, leaves them to expire. Returns the
+    bots changed."""
     ch = ch or get_client()
-    from server.auth.grant_claims import bot_change
+    from server.auth.grant_claims import bot_change, to_its_end_within_claims
 
     changed = []
     for name in await naming(org, namespace, active_only=False, ch=ch):
@@ -236,8 +239,11 @@ async def forget_namespace(org: str, namespace: str, *, ch: Any = None) -> list[
             if len(kept) == len(m["ns_roles"]):
                 continue
             m["ns_roles"] = kept
-            # `save` defaults to active: the state is the row's, read under the lock.
-            await save(m, by=row["updated_by"], active=bool(row["active"]), ch=ch)
+            # To its end, so a cut-off cannot release the bot while its row is in flight.
+            await to_its_end_within_claims(
+                save(m, by=row["updated_by"], active=bool(row["active"]), ch=ch),
+                name=f"bot-release-save {name}",
+            )
             changed.append(name)
     return changed
 
@@ -252,7 +258,7 @@ async def listed() -> list[dict[str, Any]]:
         )
 
 
-async def save(m: Machine, *, by: str, active: bool = True, ch: Any = None) -> None:
+async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
     from server.auth.authz import forget_ended
 
     # Past the name's newest row, whichever replica's clock wrote it: under

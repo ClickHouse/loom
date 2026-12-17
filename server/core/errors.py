@@ -1170,7 +1170,8 @@ class OverloadedError(LoomServerError):
     hypothesis, experiment or decision row that holds kind status or set-aside tags while a
     live replica runs a build that drops them, and a `hypothesis.record`,
     `requirement.record` or `memory.set_aside` while one does (`retry_after_s` 30; nothing
-    was written).
+    was written); a `code.scip_ingest` part whose upload lease ended before it was stored
+    (`retry_after_s` 1; nothing was stored).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

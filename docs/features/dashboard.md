@@ -2650,6 +2650,11 @@ meeting's UTC day instead and answers one sentence per transcript of that day
 
 ### The Review queue
 
+**Conflicts**, **Skills** and **Document drafts** show how many wait, from the latest
+counts the rail's Review queue badge adds up, and no number at 0 or before any count is
+read. **Proposals** shows none: for a writer, and in your own namespace, it opens on the
+proposals that wait for your review, fewer than the badge counts.
+
 The Review queue's tabs, in tab-bar order:
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on

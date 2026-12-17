@@ -511,7 +511,13 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
 
 - `loom bot list` shows them, each with every namespace and role it is
   registered with, a restricted namespace's included (a namespace's release
-  removes it from each bot listed, active or disabled);
+  removes it from each bot listed, active or disabled; a release stopped while
+  it saves a bot keeps the namespace and that bot claimed until the save has
+  answered, or for up to a minute when the save is itself cut off, and until
+  then a change that needs the namespace's claim or that bot's is not made and
+  is sent again: a release, or a create, replace or disable of that bot,
+  answers 503 `GRANT_BUSY`, and a new agent's first exchange under that bot
+  answers 503 `temporarily_unavailable` from `/oauth/token`);
   `loom bot disable --name …` refuses every later
   proof and revokes the tokens the bot holds, and `loom bot create --replace`
   (a new key, fewer roles) revokes them too. A platform admin does the same

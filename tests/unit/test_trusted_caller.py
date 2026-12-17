@@ -792,7 +792,7 @@ def test_a_bot_created_or_disabled_on_this_process_takes_effect_at_once(
     }
     with pytest.raises(authz.ActedForRefused):  # no bot yet, and that is remembered
         asyncio.run(authz.check_acted_for(_acting("sa:ci:agent-1", "acme"), "acme"))
-    asyncio.run(machines.save(bot, by="cli:root"))
+    asyncio.run(machines.save(bot, by="cli:root", active=True))
     asyncio.run(authz.check_acted_for(_acting("sa:ci:agent-1", "acme"), "acme"))  # remembered
     asyncio.run(machines.save(bot, by="cli:root", active=False))
     with pytest.raises(authz.ActedForRefused):
