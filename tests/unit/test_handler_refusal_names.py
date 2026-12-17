@@ -2,16 +2,24 @@
 """A role refusal an operation words itself names the org and namespace of the check that
 refused as one quoted name, a namespace alone and the caller each as a quoted name, and a
 pair or a name that cannot be listed as `(name not shown)`: on HTTP and MCP and through
-`loom_op`. The ledger row of such a call shows a placeholder where a name stood, and a
-row that keeps no error line keeps none. The index refusal over MCP writes the token's
-subject the same way. The code fan-out lists the namespaces it refused between brackets,
-or gives their count. A text that wrote a plain name between quotes reads the same.
+`loom_op`. The error line (`args.error`) of the ledger row of such a call shows a
+placeholder where a name stood, and a row that keeps no error line keeps none; a row the
+gate placed keeps `from_namespace` by the ledger's identifier rule. The index refusal over
+MCP writes the token's subject the same way. The code fan-out lists the namespaces it
+refused between brackets, or gives their count. A text that wrote a plain name between
+quotes reads the same.
 
 `memory.copy_to`, `memory.cross_promote` and `procedure.fork` run behind the real router,
 the real MCP tool call and the real `/mcp` endpoint (`tests.unit.nesting_transports`),
 with the transports' role gate stubbed: each handler's own check refuses. The token is
 `alice` of org `o`, reading namespace `n`; nobody holds a grant and nothing is
-restricted."""
+restricted.
+
+Three converted texts have no case here and are held by the source guard alone
+(`tests/unit/test_refusal_name_ratchet.py`): the write refusal of a `collection.create`
+that names its collection, which follows the name check, so no name outside the namespace
+alphabet reaches it; `grants.share_agent` for a restricted namespace, whose namespace is
+the agent's own; and the scope `server/memory/app/code_grounding.py` logs."""
 
 from __future__ import annotations
 
@@ -30,11 +38,12 @@ import server.code.app.member_writes as member_writes
 from server.assistant.app import runtime
 from server.auth import delegation
 from server.auth.jwt import AuthInfo
-from server.code.app import coverage_watch, search_fanout
+from server.code.app import coverage_watch, repo_admin, search_fanout
+from server.code.app.index import maintainers
 from server.core.errors import AuthInsufficientError, register_exception_handler
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.erasure.app import speaker_preview, speaker_saga
-from server.identity.api.models_collections import CollectionCreateInput
+from server.identity.api.models_collections import CollectionCreateInput, CollectionMoveInput
 from server.identity.api.models_skills import SkillUsageInput
 from server.identity.app import (
     collections,
@@ -44,7 +53,9 @@ from server.identity.app import (
     skill_usage,
     token_grants,
 )
+from server.identity.app import namespace as namespace_app
 from server.identity.store import namespaces as namespaces_repo
+from server.knowledge.app import conversations
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.app import verify
 from server.observability.event_args import bounded_error
@@ -83,7 +94,7 @@ _NAMES = {
     "line-break": f"a\nb{_REST}",
     "apostrophe": f"a'b{_REST}",
     "both-marks": f"a'b\"c{_REST}",
-    "invisible": "teamㅤal️pha",
+    "invisible": "team\u3164al\ufe0fpha",
     "past-bound": "x" * 2_043,
     "long": "x" * 100_000,
 }
@@ -306,17 +317,17 @@ def test_a_fork_refused_through_the_mcp_endpoint_names_the_scope_the_same_way(
         assert len(json.dumps(result)) < 2_000
 
 
-# ------------------------------------------------------------------ the ledger row
+# ------------------------------------------------------------------ the row's error line
 
 
 @_ALL
 @pytest.mark.parametrize("over", ["http", "mcp"])
-def test_the_ledger_row_of_a_handlers_refusal_shows_a_placeholder(
+def test_the_error_line_of_a_refused_forks_ledger_row_shows_a_placeholder(
     env: _Env, over: str, name_id: str
 ) -> None:
-    """Fails when the row of a refused fork keeps letters, a quote mark or a line break
-    of the scope the call sent: a scope that can be listed reads `'…'`, one that cannot
-    reads `(name not shown)`."""
+    """Fails when the error line (`args.error`) of the row of a refused fork keeps
+    letters, a quote mark or a line break of the scope the call sent: on that line a scope
+    that can be listed reads `'…'`, one that cannot reads `(name not shown)`."""
     name = _NAMES[name_id]
     if over == "http":
         assert env.over_http("fork", name).status_code == 403
@@ -395,16 +406,40 @@ def test_the_fan_out_refusal_lists_the_refused_namespaces_through_the_rule(name_
     )
 
 
-def test_the_fan_out_refusal_counts_namespaces_that_cannot_be_listed_together() -> None:
-    """Fails when the code fan-out's refusal lists namespaces that do not fit the bound
-    on listed names together, or one that cannot be listed: it gives their count."""
-    many = [f"{n:03d}" + "x" * 61 for n in range(200)]
-    for refused in (many, ["other", _NAMES["long"]]):
-        message = _raised(search_fanout.authorize(ORG, ["n", *refused]))
-        assert message == (
-            f"code.search: not authorized to read {len(refused)} of the namespaces named in org 'o'"
-        )
-        assert len(message) < 200
+# Eight names of 84 apostrophes and a letter are 2,726 bytes as the list writes them, and
+# a name of 600 apostrophes is past the bound once quoted.
+_COUNTED = {
+    "many": [f"{n:03d}" + "x" * 61 for n in range(200)],
+    "escapes-past-the-bound": ["'" * 84 + letter for letter in "abcdefgh"],
+    "one-unlistable": ["other", _NAMES["long"]],
+    "one-past-the-bound-quoted": ["other", "'" * 600],
+    "plain-past-the-bound": ["x" * 1_020, "y" * 1_021],
+}
+
+
+@pytest.mark.parametrize("refused_id", sorted(_COUNTED))
+def test_the_fan_out_refusal_counts_namespaces_that_cannot_be_listed_together(
+    refused_id: str,
+) -> None:
+    """Fails when the code fan-out's refusal lists namespaces whose quoted forms are
+    together past the bound on listed names, or lists one that reads `(name not shown)`
+    beside the others: it gives their count."""
+    refused = _COUNTED[refused_id]
+    message = _raised(search_fanout.authorize(ORG, ["n", *refused]))
+    assert message == (
+        f"code.search: not authorized to read {len(refused)} of the namespaces named in org 'o'"
+    )
+    assert len(message) < 200
+
+
+def test_the_fan_out_refusal_lists_namespaces_up_to_the_bound() -> None:
+    """Fails when the code fan-out's refusal counts namespaces whose list is within the
+    bound on listed names: two plain names of 1,020 letters are 2,046 bytes as listed."""
+    refused = ["x" * 1_020, "y" * 1_020]
+    listed = ", ".join(f"'{name}'" for name in refused)
+    assert len(listed) == 2_046
+    message = _raised(search_fanout.authorize(ORG, ["n", *refused]))
+    assert message == f"code.search: not authorized to read namespace(s) [{listed}] in org 'o'"
 
 
 @_EACH
@@ -446,15 +481,99 @@ def test_a_mint_refusal_names_the_namespace_through_the_rule(
 
 
 @_EACH
-def test_a_collection_refusal_names_the_parent_through_the_rule(name_id: str) -> None:
-    """Fails when the refusal of a collection under a parent the caller may not write
-    writes the parent's scope another way than the rule does."""
+@pytest.mark.parametrize("how", ["create", "move"])
+def test_a_collection_refusal_names_the_parent_through_the_rule(how: str, name_id: str) -> None:
+    """Fails when the refusal of a collection created or moved under a parent the caller
+    may not write writes the parent's scope another way than the rule does."""
     name = _NAMES[name_id]
-    body = CollectionCreateInput(org=ORG, namespace="col-new", parent=name)
-    message = _raised(collections.handle_collection_create(body))
+    if how == "create":
+        body = CollectionCreateInput(org=ORG, namespace="col-new", parent=name)
+        message = _raised(collections.handle_collection_create(body))
+    else:
+        moved = CollectionMoveInput(org=ORG, namespace="col-new", parent=name)
+        message = _raised(collections.handle_collection_move(moved))
     written = f"'alice' cannot add a collection to {quoted_scope(ORG, name)}"
     assert message == written
     _names_it(message, written, name)
+
+
+@_EACH
+def test_the_refusals_of_a_restricted_namespaces_update_name_the_scope_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, name_id: str
+) -> None:
+    """Fails when the refusal of an update of a restricted namespace by a caller the
+    restricted gate refuses, or of making it public, writes the scope or the caller
+    another way than the rule does."""
+    name = _NAMES[name_id]
+    scope = quoted_scope(ORG, name)
+    restricted = {"classification": "restricted"}
+
+    async def _refuses(*_a: Any, **_k: Any) -> PermissionError:
+        return PermissionError("no grant")
+
+    async def _admits(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "restricted_refusal", _refuses)
+    update = namespace_app.require_admin_of_existing(restricted, ORG, name, name, visibility=None)
+    message = _raised(update)
+    assert message == f"{quoted_name(name)} cannot update {scope}"
+    _names_it(message, scope, name)
+    monkeypatch.setattr(authz, "restricted_refusal", _admits)
+    public = namespace_app.require_admin_of_existing(
+        restricted, ORG, name, name, visibility="public"
+    )
+    message = _raised(public)
+    assert message == f"{scope} is restricted and cannot be made public"
+    _names_it(message, scope, name)
+
+
+@_EACH
+def test_the_branch_widening_refusal_names_the_namespace_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, name_id: str
+) -> None:
+    """Fails when the refusal of opening a restricted repository by a caller who holds no
+    admin grant of their own there writes the namespace another way than the rule does."""
+    name = _NAMES[name_id]
+
+    async def _no(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(maintainers, "holds_own_admin", _no)
+    asked = SimpleNamespace(org=ORG, namespace=name, confirm=name)
+    message = _raised(repo_admin._require_widening(asked, "alice", object()))
+    written = f"{quoted_name(name)} is restricted and you hold no admin grant of your own there "
+    assert message.startswith(written)
+    _names_it(message, written, name)
+
+
+@_EACH
+def test_the_session_delete_refusal_names_the_session_and_the_namespace_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, name_id: str
+) -> None:
+    """Fails when the refusal of a delete of a session the caller wrote part of writes
+    the session id or the namespace another way than the rule does, or when its ledger
+    line keeps either."""
+    name = _NAMES[name_id]
+
+    async def _two_writers(_org: str, pairs: list[tuple[str, str]], **_k: Any) -> Any:
+        return {pair: {"alice", "ben"} for pair in pairs}
+
+    async def _mine(*_a: Any, **_k: Any) -> tuple[str, ...]:
+        return ("alice",)
+
+    monkeypatch.setattr(conversations.session_lexical, "session_writers", _two_writers)
+    monkeypatch.setattr(conversations, "my_writer_list", _mine)
+    message = _raised(conversations._authorize_session_delete(ORG, name, name, "alice"))
+    quoted = quoted_name(name)
+    assert message == (
+        f"part of session {quoted} was written by another writer or before Loom recorded "
+        f"writers; an admin of {quoted} can delete it"
+    )
+    assert _names_it(message, quoted, name) == (
+        f"part of session {_SPAN} was written by another writer or before Loom recorded "
+        f"writers; an admin of {_SPAN} can delete it"
+    )
 
 
 @_EACH
@@ -574,6 +693,23 @@ def test_the_index_refusal_writes_the_subject_quoted(env: _Env, name_id: str) ->
     assert _holds_nothing_unseen(text.removesuffix(_MCP_TAIL))
 
 
+def test_the_index_refusal_over_mcp_shows_no_part_of_a_subject_past_the_bound(env: _Env) -> None:
+    """Fails when the index refusal over MCP repeats any part of a subject of 3,000
+    letters, which is past the bound on a listed name: it reads `(name not shown)`."""
+    subject = "x" * 3_000
+    token = AuthInfo(
+        subject=subject, org=ORG, namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
+    )
+    env.carry(token)
+    env.monkeypatch.setattr(member_writes, "authorize_op", _AUTHORIZE_OP)
+    result = env.wired.call(env.code, {"org": ORG, "namespace": "other"})
+    text = result["content"][0]["text"]
+    assert text.startswith(f"No access: {NAME_NOT_SHOWN} cannot read the index 'o/other'. ")
+    assert text.removesuffix(_MCP_TAIL) == result["structuredContent"]["error"]
+    assert _holds_no_run_of(json.dumps(result), subject, 32)
+    assert len(json.dumps(result)) < 2_000
+
+
 def test_the_index_refusal_names_a_token_without_a_subject_in_fixed_words() -> None:
     """Fails when the index refusal of a call that carries no token, or a token with no
     subject, names anything but `this token`."""
@@ -588,6 +724,71 @@ def test_the_index_refusal_names_a_token_without_a_subject_in_fixed_words() -> N
 # ------------------------------------------------------------------ texts that quoted already
 
 
+def _verify_refused(_monkeypatch: pytest.MonkeyPatch, name: str) -> str:
+    by_key = MemoryVerifyInput(org=ORG, namespace=name, memory_key="k")
+    return _raised(verify.handle_memory_verify(by_key), HTTPException)
+
+
+def _assistant_refused(monkeypatch: pytest.MonkeyPatch, name: str) -> str:
+    monkeypatch.setattr(settings, "assistant_enabled", True)
+    return _raised(runtime.authorize(ALICE, ORG, name))
+
+
+def _usage_refused(monkeypatch: pytest.MonkeyPatch, name: str) -> str:
+    async def _reach(*_a: Any, **_k: Any) -> tuple[list[str], list[str], list[str]]:
+        return [], [], []
+
+    monkeypatch.setattr(skill_usage.skills, "reach", _reach)
+    usage = SkillUsageInput(org=ORG, namespace=name, by_subject=True)
+    return _raised(skill_usage.handle_skill_usage(usage))
+
+
+def _join_refused(monkeypatch: pytest.MonkeyPatch, name: str) -> str:
+    async def _closed_row(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"active": 1, "kind": "memory", "join_policy": "closed", "visibility": "private"}
+
+    async def _no_row(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(
+        namespace_membership, "get_client", lambda: SimpleNamespace(query_one=_closed_row)
+    )
+    monkeypatch.setattr("server.identity.store.grants.find_any_grant", _no_row)
+    held = SimpleNamespace(status="active", role="viewer", pending_role=None)
+    join = namespace_membership.NamespaceJoinInput(org=ORG, namespace=name)
+    return _raised(namespace_membership._join(join, "alice", [held]))  # type: ignore[list-item]
+
+
+# Four of the texts that wrote the namespace between quotes: the call that refuses, and
+# the words before and after the namespace.
+_QUOTED: dict[str, tuple[Callable[[pytest.MonkeyPatch, str], str], str, str]] = {
+    "verify": (_verify_refused, "no access to namespace ", ""),
+    "assistant": (_assistant_refused, "the caller cannot read ", " in 'o'"),
+    "skill-usage": (
+        _usage_refused,
+        "`by_subject` names who fetched a skill: it needs admin on ",
+        "",
+    ),
+    "join": (_join_refused, "namespace ", " is closed to self-join; ask an admin for a grant"),
+}
+
+
+@_EACH
+@pytest.mark.parametrize("text", sorted(_QUOTED))
+def test_a_text_that_quoted_a_namespace_names_it_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, text: str, name_id: str
+) -> None:
+    """Fails when the refusal of `memory.verify`, of the assistant's read check, of
+    `skill.usage` by subject or of `namespace.join` writes the namespace another way than
+    the rule does."""
+    name = _NAMES[name_id]
+    refused, before, after = _QUOTED[text]
+    message = refused(monkeypatch, name)
+    assert message == f"{before}{quoted_name(name)}{after}"
+    line = _names_it(message, quoted_name(name), name)
+    assert line == f"{before}{_SPAN}{after}".replace("'o'", _SPAN)
+
+
 def test_a_plain_name_in_a_text_that_quoted_reads_as_before(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -595,41 +796,17 @@ def test_a_plain_name_in_a_text_that_quoted_reads_as_before(
     name: the six texts read as `repr` writes `team-alpha`."""
     name = "team-alpha"
     assert repr(name) == quoted_name(name) and repr("alice") == quoted_name("alice")
-
-    async def _reach(*_a: Any, **_k: Any) -> tuple[list[str], list[str], list[str]]:
-        return [], [], []
-
-    async def _closed_row(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {"active": 1, "kind": "memory", "join_policy": "closed", "visibility": "private"}
-
-    async def _no_row(*_a: Any, **_k: Any) -> None:
-        return None
-
-    by_key = MemoryVerifyInput(org=ORG, namespace=name, memory_key="k")
-    assert _raised(verify.handle_memory_verify(by_key), HTTPException) == (
-        f"no access to namespace {name!r}"
-    )
+    assert _verify_refused(monkeypatch, name) == f"no access to namespace {name!r}"
     assert _raised(coverage_watch._authorize(ORG, name, "inbox")) == (
         f"not a viewer of code namespace {name!r}"
     )
     assert _raised(search_fanout.authorize(ORG, [name])) == (
         f"code.search: not authorized to read namespace(s) {[name]!r} in org {ORG!r}"
     )
-    monkeypatch.setattr(settings, "assistant_enabled", True)
-    assert _raised(runtime.authorize(ALICE, ORG, name)) == (
-        f"the caller cannot read {name!r} in {ORG!r}"
-    )
-    monkeypatch.setattr(skill_usage.skills, "reach", _reach)
-    usage = SkillUsageInput(org=ORG, namespace=name, by_subject=True)
-    assert _raised(skill_usage.handle_skill_usage(usage)) == (
+    assert _assistant_refused(monkeypatch, name) == f"the caller cannot read {name!r} in {ORG!r}"
+    assert _usage_refused(monkeypatch, name) == (
         f"`by_subject` names who fetched a skill: it needs admin on {name!r}"
     )
-    monkeypatch.setattr(
-        namespace_membership, "get_client", lambda: SimpleNamespace(query_one=_closed_row)
-    )
-    monkeypatch.setattr("server.identity.store.grants.find_any_grant", _no_row)
-    held = SimpleNamespace(status="active", role="viewer", pending_role=None)
-    join = namespace_membership.NamespaceJoinInput(org=ORG, namespace=name)
-    assert _raised(namespace_membership._join(join, "alice", [held])) == (  # type: ignore[list-item]
+    assert _join_refused(monkeypatch, name) == (
         f"namespace {name!r} is closed to self-join; ask an admin for a grant"
     )

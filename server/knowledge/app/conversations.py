@@ -1208,8 +1208,8 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
         note_answered_unverified()
     if verdict == "part":
         raise await authz.scope_refusal(
-            f"part of session {session_id} was written by another writer or before Loom "
-            f"recorded writers; an admin of {quoted_name(namespace)} can delete it",
+            f"part of session {quoted_name(session_id)} was written by another writer or "
+            f"before Loom recorded writers; an admin of {quoted_name(namespace)} can delete it",
             Role.ADMIN,
             org,
             namespace,
