@@ -512,6 +512,7 @@ class CodeRepoBase:
         detail: str = "",
         expect_version: int | None = None,
         expect_detail: str | None = None,
+        at_version: int | None = None,
     ) -> bool:
         """Write the `key` row only while it still reads `expect`, at a version past its
         newest row; True when this write's row landed. The filter is the INSERT's own
@@ -529,9 +530,17 @@ class CodeRepoBase:
         reports whether this write's row landed (its own version, its own value, its
         own detail: a lagging same-value row — of another detail, or of this one
         written by the pass this filter refused — is not read as ours); the write's
-        own filter never reads."""
-        version = await next_version(
-            self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
+        own filter never reads. With `at_version` the caller names the version the
+        write must land at — a publication that must hand its version to a later undo
+        — and the filter refuses the insert once a newer row has landed above it."""
+        version = (
+            at_version
+            if at_version is not None
+            else await next_version(
+                self._ch,
+                "loom.code_index_state",
+                {"org": org, "namespace": ns, "state_key": key},
+            )
         )
         key_where = "org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}"
         with _fenced():
@@ -552,6 +561,12 @@ class CodeRepoBase:
                     f" AND ifNull((SELECT detail FROM loom.code_index_state FINAL "
                     f"WHERE {key_where} LIMIT 1), '') = {{expect_detail:String}}"
                     if expect_detail is not None
+                    else ""
+                )
+                + (
+                    f" AND ifNull((SELECT max(version) FROM loom.code_index_state FINAL "
+                    f"WHERE {key_where}), 0) < {{v:UInt64}}"
+                    if at_version is not None
                     else ""
                 ),
                 params={
@@ -580,6 +595,13 @@ class CodeRepoBase:
                 },
             )
         return row is not None and int(row["v"]) >= version
+
+    async def next_state_version(self, org: str, ns: str, key: str) -> int:
+        """The version a conditional write of the `key` row would take now: a caller
+        that must name its own version to a later undo reads it before the write."""
+        return await next_version(
+            self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
+        )
 
     async def clear_state_if(
         self,

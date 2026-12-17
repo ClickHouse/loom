@@ -694,7 +694,7 @@ async def index_slice(
     rate = counters["files"] / max(time.monotonic() - started, 1e-9)
     _note_embed_outcome(cfg, embedder, counters)
     if done >= total:
-        stage = await finish_first_index(repo, org, ns, head, total)
+        stage, _head_version = await finish_first_index(repo, org, ns, head, total)
         return {"done": total, "total": total, "stage": stage}
     await set_stage(
         repo,
@@ -849,11 +849,14 @@ async def finish_first_index(
     *,
     seeded: bool = False,
     hold_ownership: Any = None,
-) -> str:
+) -> tuple[str, int]:
     """The last slice of a first index, or the end of a build from a base:
     watermark, stamps, then `ready` when the vector leg already covers the chunks
     (a slice embedded inline), else `embedding` with the coverage;
-    `maybe_finish_embedding` moves it on later.
+    `maybe_finish_embedding` moves it on later. Returns the stage AND the version the
+    watermark write used: a seeded finish hands that version to its undo's conditional
+    clear, so the undo pins its OWN row — a same-head republish that lands while the
+    finish is paused is above it and stands.
 
     `seeded` names the build from a base's own finish, the only build whose seed state
     is still owed at the watermark; every other finish leaves the namespace with no seed
@@ -893,8 +896,19 @@ async def finish_first_index(
         # value: a rewind's cleared watermark is what this write expects.
         observed = await repo.get_state(org, ns, "git_head")
         await hold_ownership()
+        # The write names its own version before it lands: the filter refuses the
+        # insert once a newer row has landed above it, and the finish hands exactly
+        # this version to the undo — no read after the write, whose pause window
+        # would pin a republish's version as this finish's own.
+        head_version = await repo.next_state_version(org, ns, "git_head")
         landed = await repo.set_state_if(
-            org, ns, "git_head", observed, head, detail="seeded" if seeded else "bootstrap"
+            org,
+            ns,
+            "git_head",
+            observed,
+            head,
+            detail="seeded" if seeded else "bootstrap",
+            at_version=head_version,
         )
         if not landed:
             # Another pass published its head between the read and this write: this
@@ -904,6 +918,7 @@ async def finish_first_index(
             raise seed_state.SeedMoved(f"{ns}: another pass published over this finish's watermark")
     else:
         await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
+        head_version = 0
     if hold_ownership is not None:
         # The head CAS landing does not make the slice cursor this finish's to blank:
         # a rewind may have landed after the head write, and its new build's cursor is
@@ -925,7 +940,7 @@ async def finish_first_index(
         total,
         stage,
     )
-    return stage
+    return stage, head_version
 
 
 async def _write_embed_stage(repo: Any, org: str, ns: str, **detail: Any) -> str:
