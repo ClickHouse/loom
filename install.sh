@@ -84,13 +84,14 @@ main() {
   given() {
     eval "printf '%s' \"\${$1-}\""
   }
-  # Any value the server reads as a boolean, read as true or false: read first, so a
-  # value such as `no thanks` is refused as not a boolean.
+  # LOOM_ADOPTION_TELEMETRY_ENABLED given to this run, read as true or false as the
+  # server reads a boolean; another value stops the run before .env is written. Empty
+  # when none was given, whatever the caller's environment holds as `telemetry`.
+  telemetry=
   if [ -n "${LOOM_ADOPTION_TELEMETRY_ENABLED-}" ]; then
     telemetry=$(bool_of "$LOOM_ADOPTION_TELEMETRY_ENABLED")
     [ -n "$telemetry" ] \
       || fail "LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: $LOOM_ADOPTION_TELEMETRY_ENABLED"
-    LOOM_ADOPTION_TELEMETRY_ENABLED=$telemetry
   fi
   for key in $KEPT_SETTINGS; do
     case $(given "$key") in
@@ -250,11 +251,11 @@ main() {
     printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"$]/\\&/g')"
   }
 
-  # get_env KEY: KEY's value in .env, empty when the file or the key is missing,
-  # read as Compose reads it: without leading blanks; a quoted value ends at its
-  # closing quote, and what follows is dropped (an escaped \" does not end it, and
-  # unlike Compose its backslash is kept); an unquoted value loses a trailing comment
-  # and blanks.
+  # get_env KEY: KEY's value on its last line in .env, empty when the file or the key
+  # is missing. As Compose does, it drops leading blanks, ends a quoted value at its
+  # closing quote (an escaped \" does not end it) and drops the rest of the line, and
+  # drops an unquoted value's trailing comment and blanks. Escapes and ${...} stay as
+  # written.
   get_env() {
     [ -f "$INSTALL_DIR/.env" ] || return 0
     awk -F= -v key="$1" '
@@ -441,7 +442,7 @@ main() {
   # the default, so a run that turns it on leaves no line that sets it: where .env holds
   # no commented opt-out line (the template's), the first such line becomes one, so the
   # template's "uncomment to turn it off" still has a line to uncomment.
-  case ${telemetry-} in
+  case $telemetry in
     false) set_env LOOM_ADOPTION_TELEMETRY_ENABLED false ;;
     true)
       awk -v off="# LOOM_ADOPTION_TELEMETRY_ENABLED=false" -v key="LOOM_ADOPTION_TELEMETRY_ENABLED=" '

@@ -589,6 +589,57 @@ def test_turning_telemetry_on_over_an_env_without_the_template_line_adds_no_line
     assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in env_file.read_text()
 
 
+def test_a_telemetry_variable_in_the_callers_environment_is_not_the_switch(install) -> None:
+    run, target = install
+    off = run(LOOM_ADOPTION_TELEMETRY_ENABLED="false")
+    assert off.returncode == 0, off.stderr
+    # The installer's own name for the switch it was given, exported by the caller.
+    again = run(telemetry="true")
+    assert again.returncode == 0, again.stderr
+    assert _env(target)["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "false"
+    assert TELEMETRY_NOTICE not in again.stdout
+    (target / ".env").unlink()
+    fresh = run(telemetry="false")
+    assert fresh.returncode == 0, fresh.stderr
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in _env(target)
+    assert TELEMETRY_NOTICE in fresh.stdout
+
+
+def test_get_env_reads_the_last_line_and_keeps_escapes_and_references(tmp_path: Path) -> None:
+    script = (ROOT / "install.sh").read_text().splitlines()
+    start = script.index("  get_env() {")
+    get_env = "\n".join(script[start : script.index("  }", start) + 1])
+    (tmp_path / ".env").write_text(
+        "PLAIN=  kept  # a note\n"
+        'DOUBLE="kept" # a note\n'
+        "SINGLE='kept # in quotes'\n"
+        'ESCAPED="say \\"hi\\"" and the rest\n'
+        'NEWLINE="a\\nb"\n'
+        "REFERENCE=${HOME}\n"
+        "TWICE=first\n"
+        "TWICE=last\n"
+    )
+    expected = {
+        "PLAIN": "kept",
+        "DOUBLE": "kept",
+        "SINGLE": "kept # in quotes",
+        "ESCAPED": 'say \\"hi\\"',
+        "NEWLINE": "a\\nb",
+        "REFERENCE": "${HOME}",
+        "TWICE": "last",
+        "MISSING": "",
+    }
+    for key, value in expected.items():
+        result = subprocess.run(
+            ["sh", "-c", f"{get_env}\nget_env {key}"],
+            env={**os.environ, "INSTALL_DIR": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout == f"{value}\n", key
+
+
 def test_compose_reads_each_hand_set_false_value_as_false(tmp_path: Path) -> None:
     docker = shutil.which("docker")
     if not docker or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:
@@ -628,7 +679,7 @@ def test_compose_reads_each_hand_set_false_value_as_false(tmp_path: Path) -> Non
         (None, True),
     ],
 )
-def test_the_codespace_names_the_opt_out_until_env_turns_telemetry_off(
+def test_the_codespace_names_the_opt_out_until_env_holds_the_installers_opt_out_line(
     tmp_path: Path, env_text: str | None, said: bool
 ) -> None:
     script = (ROOT / ".devcontainer" / "start-loom.sh").read_text().splitlines()
@@ -667,6 +718,8 @@ def test_the_codespace_names_the_opt_out_until_env_turns_telemetry_off(
         "2",
         "nope",
         "enabled",
+        "no thanks",
+        "false!",
     ],
 )
 def test_the_install_reads_the_telemetry_switch_as_the_server_does(
@@ -691,7 +744,7 @@ def test_the_install_reads_the_telemetry_switch_as_the_server_does(
             None if server == "true" else server
         ), word
     else:
-        assert "LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false" in result.stderr, word
+        assert f"LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: {word}" in result.stderr, word
         assert not (target / ".env").exists(), word
 
 
@@ -709,17 +762,6 @@ def test_a_setting_env_cannot_keep_is_refused(install, key: str, value: str) -> 
     run, target = install
     result = run(**{key: value})
     assert result.returncode == 1 and key in result.stderr
-    assert not (target / ".env").exists()
-
-
-# Words the server refuses as booleans, spelled as .env cannot keep them: the server
-# comparison covers words .env can keep.
-@pytest.mark.parametrize("value", ["no thanks", "false!"])
-def test_a_telemetry_switch_that_is_not_a_boolean_is_refused_as_one(install, value: str) -> None:
-    run, target = install
-    result = run(LOOM_ADOPTION_TELEMETRY_ENABLED=value)
-    assert result.returncode == 1
-    assert f"LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: {value}" in result.stderr
     assert not (target / ".env").exists()
 
 
