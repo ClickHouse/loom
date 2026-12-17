@@ -198,8 +198,8 @@ def values_differ(a: str, b: str) -> bool:
 
 def same_content_words(a: str, b: str) -> bool:
     """True when two values carry the same content words, one side possibly
-    adding to the other (`_content_word_sets`: a word's plural and tenses read as
-    the word, a name as written).
+    adding to the other (`_content_word_set`: canonical form, function words
+    dropped, a word's plural and tenses read as the word).
     Cosine above the duplicate gate says "about the same thing"; this says
     "saying the same thing" — the difference between a restatement and a
     one-word update, which the duplicate step must not swallow. Two values that
@@ -208,7 +208,7 @@ def same_content_words(a: str, b: str) -> bool:
     a, b = strip_parentheticals(a), strip_parentheticals(b)
     if values_differ(a, b):
         return False
-    wa, wb = _content_word_sets(a, b)
+    wa, wb = _content_word_set(a), _content_word_set(b)
     if not wa or not wb:
         return canonical(a or "") == canonical(b or "")
     # A restatement may add or drop words ("PR 1 has a bug" / "PR 1 has a bug:
@@ -278,12 +278,15 @@ def _without_tail(word: str) -> str:
     """`word` without an "-ing" or "-ed" tail, cut once and only where a vowel is left
     ("bring" and "shed" keep theirs), a doubled consonant undone ("stopped" to "stop") and
     the "e" a short word, a "-ue" or a "-ie" lost put back ("saved" to "save", "stated" to
-    "state", "queued" to "queue", "tied" to "tie")."""
+    "state", "queued" to "queue", "tied" to "tie"), and "-ied" read as "-y" ("tried" to
+    "try")."""
     for tail in ("ing", "ed"):
         stem = word[: -len(tail)]
         if word.endswith(tail) and len(stem) >= 2 and not _VOWELS.isdisjoint(stem):
             if len(stem) >= 4 and stem[-1] == stem[-2] and stem[-1] in _DOUBLED:
                 return stem[:-1]
+            if tail == "ed" and len(stem) > 2 and stem.endswith("i"):
+                return stem[:-1] + "y"
             short = _ends_short_syllable(stem) and _r1(stem) == len(stem)
             lost_e = short or stem.endswith("u") or (len(stem) == 2 and stem[1] == "i")
             return stem + "e" if lost_e else stem
@@ -303,10 +306,11 @@ def _drops_final_e(w: str) -> bool:
 def _word_stem(word: str) -> str:
     """The form the inflections of `word` meet at: its singular, without an "-ing" or
     "-ed" tail ("-eed" is read as "-ee": "agreed", "exceed"), without a final "e" where
-    the Porter stemmer drops it, and with a final "y" after a consonant read as "i".
-    "create", "creates", "created" and "creating" all read "creat"; "save", "saves" and
-    "saved" read "save"; "try", "tries" and "tried" read "tri"; "meeting" and "meetings"
-    read "meet"."""
+    the Porter stemmer drops it. "create", "creates", "created" and "creating" all read
+    "creat"; "save", "saves" and "saved" read "save"; "try", "tries" and "tried" read
+    "try"; "meeting" and "meetings" read "meet". A final "y" stays, so "Katy" and "Katie"
+    ("kati") stay apart; a name ending in "s" meets the same name without it ("Jens" /
+    "Jen")."""
     w = _singular(word)
     if w in _WHOLE:
         return w
@@ -314,35 +318,18 @@ def _word_stem(word: str) -> str:
         w = _without_tail(w)
     if w.endswith("eed") and len(w) >= 6:
         w = w[:-1]
-    if _drops_final_e(w):
-        return w[:-1]
-    if len(w) >= 3 and w.endswith("y") and w[-2] not in "aeiou":
-        return w[:-1] + "i"
-    return w
+    return w[:-1] if _drops_final_e(w) else w
 
 
-def _content_word_sets(a: str, b: str) -> tuple[set[str], set[str]]:
-    """The content words of `a` and of `b` in canonical form, each as its `_word_stem`:
-    function words and words under three letters dropped (a number of any length is a
-    content word: "26" vs "27"). A word written as a capital and lower case in either
-    text is kept whole in both: a name is compared as written ("Katie" / "Katy"), and a
-    sentence's first word still meets itself ("Every" / "every"). A name in another
-    case ("KATIE", "McKenzie") folds like any word."""
-    whole = {
-        w.lower()
-        for t in (a, b)
-        for w in _PUNCT.sub("", t or "").split()
-        if w[0].isupper() and w[1:].islower()
+def _content_word_set(text: str) -> set[str]:
+    """The content words of `text`, each as its `_word_stem`: canonical form, function
+    words and words under three letters dropped (a number of any length is a content
+    word: "26" vs "27")."""
+    return {
+        _word_stem(w)
+        for w in canonical(text or "").split()
+        if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
     }
-
-    def words(t: str) -> set[str]:
-        return {
-            w if w in whole else _word_stem(w)
-            for w in canonical(t or "").split()
-            if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
-        }
-
-    return words(a), words(b)
 
 
 def templated_substitution(a: str, b: str) -> bool:
@@ -355,7 +342,8 @@ def templated_substitution(a: str, b: str) -> bool:
     it needs no judge: the row being written is the newer statement (the
     judge calls the Soviet Union statement a restatement, which would file
     the update as a duplicate of the original)."""
-    wa, wb = _content_word_sets(strip_parentheticals(a), strip_parentheticals(b))
+    wa = _content_word_set(strip_parentheticals(a))
+    wb = _content_word_set(strip_parentheticals(b))
     if not wa or not wb or wa <= wb or wb <= wa:
         return False
     shared = len(wa & wb)
