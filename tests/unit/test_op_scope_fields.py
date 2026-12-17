@@ -81,6 +81,10 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("knowledge.grep", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.covering", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("decision.precedents", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    ("decision.pr_block", "namespaces"): "server.knowledge.app.readable.readable_subset",
+    ("erasure.speaker_preview", "namespaces"): (
+        "server.erasure.app.speaker_preview._authorized_namespaces"
+    ),
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     # an unreadable name is left out of the read, never refused
     ("run.active", "namespaces"): "server.knowledge.app.readable.readable_subset",
