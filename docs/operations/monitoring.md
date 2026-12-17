@@ -571,7 +571,8 @@ them. On self-managed replicas a
 search also waits for a sent write that no confirm has yet seen on every replica
 ([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). Each
 waits up to `LOOM_PG_PROJECTION_WAIT_MS` (default 2000 ms) and answers 503
-`PROJECTION_BEHIND` past it.
+`PROJECTION_BEHIND` past it. A revision's wait records no `loom.pg.search_wait_ms`: one
+that runs out shows only in `loom.request.errors`.
 
 | Objective                                   | Target                                                                                                            | Signal                                                                              |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
