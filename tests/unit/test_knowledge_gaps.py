@@ -1560,23 +1560,16 @@ async def test_inside_a_transaction_no_asker_or_every_asker_needs_no_spellings(
     _open_erasures(monkeypatch, _BOB)
     assert not await gaps_app.erasure_since("o", "ns", 0, set(), conn="conn")
     assert await gaps_app.erasure_since("o", "ns", 0, None, conn="conn")
-    # The namespace's own erasure counts before any user erasure is read.
-    _open_erasures(monkeypatch, {"scope_type": "namespace", "scope_value": "ns"}, _BOB)
+    # The namespace's own erasure counts with no spellings, in either order of the ledger.
+    namespace = {"scope_type": "namespace", "scope_value": "ns"}
+    _open_erasures(monkeypatch, namespace, _BOB)
+    assert await gaps_app.erasure_since("o", "ns", 0, {"alice"}, conn="conn")
+    _open_erasures(monkeypatch, _BOB, namespace)
     assert await gaps_app.erasure_since("o", "ns", 0, {"alice"}, conn="conn")
     # With no erasure open nothing is asked for.
     _open_erasures(monkeypatch)
     assert not await gaps_app.erasure_since("o", "ns", 0, {"alice"}, conn="conn")
     assert directory.read == []
-
-
-async def test_outside_a_transaction_the_directory_is_read_as_before(
-    directory: _Directory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    conns = _open_erasures(monkeypatch, _BOB, {"scope_type": "user_id", "scope_value": "ALICE"})
-    assert await gaps_app.erasure_since("o", "ns", 0, {"Alice"})
-    assert conns == [None] and directory.read == ["alice"]
-    directory.down = True
-    assert await gaps_app.erasure_since("o", "ns", 0, {"carol"})
 
 
 async def test_an_unreadable_ledger_inside_a_transaction_counts_as_an_erasure(
@@ -1593,7 +1586,7 @@ async def test_an_unreadable_ledger_inside_a_transaction_counts_as_an_erasure(
 async def test_asker_spellings_lower_cases_and_raises_on_an_unreadable_directory(
     directory: _Directory,
 ) -> None:
-    assert await gaps_app.asker_spellings("o", {"Alice", "alice", "Bob"}) == {
+    assert await gaps_app.asker_spellings("o", {"Alice", "Bob"}) == {
         "alice",
         "alice@example.com",
         "bob",

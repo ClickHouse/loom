@@ -1,10 +1,10 @@
 """Schema checks under the Postgres authority (`server/knowledge/store/pg_schema_checks.py`):
 the definitions are Postgres rows and the results stay ClickHouse rows; a set decides and
-writes in one transaction holding the namespace's lock, with no lease, and refuses text
-Postgres cannot store before that transaction, reading the directory another person's open
-user erasure needs between two such transactions; the first boot's step walks the ClickHouse
-definitions once, in pages, keeping each target's newest; the erasure has a Postgres-only
-step a Postgres restore replays alone. The ClickHouse authority reads the definitions from
+writes in a transaction holding the namespace's lock, with no lease, and refuses text
+Postgres cannot store before that transaction, reading the directory an open user erasure
+needs between two such transactions; the first boot's step walks the ClickHouse definitions
+once, in pages, keeping each target's newest; the erasure has a Postgres-only step a
+Postgres restore replays alone. The ClickHouse authority reads the definitions from
 ClickHouse alone and opens no Postgres pool. The statements run on Postgres in
 tests/integration/test_schema_checks_pg.py."""
 

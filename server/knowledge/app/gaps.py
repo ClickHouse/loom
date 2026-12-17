@@ -162,15 +162,16 @@ async def _insert(row: dict[str, Any], started_s: int) -> None:
 
 class SpellingsNeeded(Exception):
     """An open user erasure needs the askers' spellings, which a caller inside a Postgres
-    transaction was not given: it rolls back, resolves them with `asker_spellings` and
-    passes them as `spelled` to the check it runs again."""
+    transaction was not given. The directory is a ClickHouse read, which must not run
+    under the transaction's locks: the caller rolls back, resolves the spellings with
+    `asker_spellings` and passes them as `spelled` to the check it runs again."""
 
 
 async def asker_spellings(org: str, askers: set[str]) -> set[str]:
     """Every spelling the directory ties to one of `askers`, lower-cased, as a user
-    erasure's scope is compared: one uncached ClickHouse read per asker, and one for `Bob`
-    and `bob`, since the directory matches any case. Raises when the directory cannot be
-    read."""
+    erasure's scope is compared. The askers are lower-cased first, since the directory
+    matches any case, so `Bob` and `bob` share at most one uncached read. Raises when the
+    directory cannot be read."""
     from server.auth.aliases import spellings
 
     out: set[str] = set()
@@ -196,12 +197,12 @@ async def erasure_since(
     ledger or directory counts as one.
 
     Under the Postgres authority a caller inside a transaction passes its connection
-    (`conn`) for the ledger read. The directory is a ClickHouse read, which must not run
-    under the transaction's locks: with `conn` and no `spelled`, a user erasure that needs
-    the askers' spellings raises SpellingsNeeded."""
+    (`conn`) for the ledger read. With `conn` and no `spelled`, it raises SpellingsNeeded
+    when an open user erasure needs the askers' spellings and no other erasure counts."""
     from server.erasure.app import ledger_reads
     from server.erasure.domain.scopes import may_cover
 
+    needed = False
     try:
         # An abandoned saga stays unfinished for good: counting it would stop every build
         # and recording in the org, while a resumed one is in progress again.
@@ -225,15 +226,17 @@ async def erasure_since(
                 return True
             if names is None:
                 if conn is not None and askers:
-                    raise SpellingsNeeded
+                    # The ledger is unordered: a later row may count with no spellings.
+                    needed = True
+                    continue
                 names = await asker_spellings(org, askers)
             if value.lower() in names:
                 return True
-    except SpellingsNeeded:
-        raise
     except Exception as e:  # noqa: BLE001 — unknown ledger: counted as an erasure, fail closed
         log.warning("knowledge gaps: erasure ledger unreadable for %s: %s", org, e)
         return True
+    if needed:
+        raise SpellingsNeeded
     return False
 
 

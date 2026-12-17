@@ -1,16 +1,15 @@
 """Schema checks under the Postgres authority, against Postgres on a database of the test's
-own (LOOM_PG_DSN) and the ClickHouse the run names: concurrent sets at one below the
-ceiling attach exactly one target; a set beside a namespace erasure answers 503 and then
-reads it, writing nothing, and a set the erasure waits on is deleted by it; while another
-person's user erasure is open a set reads the directory between two turns, holding no lock
-an eraser waits for, and the caller's own erasure or an unreadable directory refuses it;
-the user step rewrites only the user's definitions, which the residue counts by actor; a
-detach deletes the row; and the first boot's step copies each attached target's newest
-ClickHouse definition, resuming after a stop, also from a page that ends on a key Postgres
-cannot store, leaving a definition Postgres cannot store and every ClickHouse row in place,
-so the definitions and the list read from Postgres answer what the ClickHouse authority's
-reads answer (server/knowledge/store/pg_schema_checks.py,
-server/knowledge/app/schema_checks_boot.py)."""
+own (LOOM_PG_DSN) and the ClickHouse the run names: concurrent sets at one below the ceiling
+attach exactly one target; a set beside a namespace erasure answers 503 and then reads it,
+writing nothing, and a set the erasure waits on is deleted by it; while a user erasure is
+open a set reads the directory between two turns, holding no lock an eraser waits for, and
+the caller's own erasure or an unreadable directory refuses it; the user step rewrites only
+the user's definitions, which the residue counts by actor; a detach deletes the row; and the
+first boot's step copies each attached target's newest ClickHouse definition, resuming after
+a stop, also from a page that ends on a key Postgres cannot store, leaving a definition
+Postgres cannot store and every ClickHouse row in place, so the definitions and the list
+read from Postgres answer what the ClickHouse authority's reads answer
+(server/knowledge/store/pg_schema_checks.py, server/knowledge/app/schema_checks_boot.py)."""
 
 from __future__ import annotations
 
@@ -307,7 +306,7 @@ async def test_an_eraser_takes_the_lock_while_a_set_reads_the_directory(
     watched = _Watched(monkeypatch)
     watched.held = True
     setting = asyncio.create_task(_set(org, "k"))
-    await watched.reading.wait()
+    await asyncio.wait_for(watched.reading.wait(), 10)
 
     eraser = await asyncpg.connect(dsn)
     try:

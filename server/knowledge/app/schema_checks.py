@@ -40,8 +40,9 @@ another replica than the last write still reads it.
 Under the Postgres authority an attached target's definition is a Postgres row
 (`server.knowledge.store.pg_schema_checks`), which a detach deletes, and the results stay
 ClickHouse rows. A set reads the registration, the head and the newest result first, then
-decides and writes in one transaction holding the namespace's lock and the org's
-schema-check lock shared, in place of the namespace's lease and the write fence
+decides and writes in a transaction holding the namespace's lock and the org's
+schema-check lock shared, in place of the namespace's lease and the write fence; while a
+user erasure is open it reads the caller's spellings between two such transactions
 (`_set_in_postgres`).
 """
 
@@ -350,7 +351,7 @@ async def _set_in_postgres(
     input: SchemaCheckSetInput, target: _Target, started: int
 ) -> SchemaCheckSetOutput:
     """The set under the Postgres authority. The registration, the head and the newest
-    result are read first; then one transaction holding the namespace's lock and the
+    result are read first; then a transaction holding the namespace's lock and the
     org's schema-check lock shared reads the target's definition, counts the ceiling,
     reads the erasure ledger and writes. An erasure of the namespace's checks takes the
     org's lock exclusive, so a set either commits before it and is deleted with the rest,
@@ -359,8 +360,8 @@ async def _set_in_postgres(
     key, the source and the actor before any read, and in the objects once the
     registration and the head are read. A detach deletes the target's row: it writes
     nothing an erasure would have to reach. No ClickHouse read runs under the locks: while
-    another person's user erasure is open, the first transaction rolls back, the caller's
-    spellings are read, and a second one decides from them."""
+    a user erasure is open, the first transaction rolls back with nothing written, the
+    caller's spellings are read, and a second one decides from them."""
     org, ns, source = input.org, input.namespace, input.source
     bound = {"org": org, "namespace": ns, "target_key": target[1], "agent": target[2]}
     if not input.objects:
@@ -395,8 +396,6 @@ async def _set_in_postgres(
     try:
         return await decide(None)
     except SpellingsNeeded:
-        # Another person's user erasure is open. The turn rolled back with nothing written;
-        # the caller's spellings are read with no lock held, and the set decides again.
         spelled = await _caller_spellings(org)
     return await decide(spelled)
 
@@ -404,9 +403,7 @@ async def _set_in_postgres(
 async def _put(conn: Any, row: dict[str, Any], started: int, spelled: set[str] | None) -> None:
     """Write the definition row in the set's transaction, unless an erasure reached the
     namespace or the caller since the call began. The ledger is read on the transaction's
-    connection, so a set holds one pooled connection, not two. The caller's spellings are
-    a ClickHouse read, never made under the set's locks: without `spelled`, an open user
-    erasure raises SpellingsNeeded."""
+    connection, so a set holds one pooled connection, not two."""
     if await erasure_since(
         row["org"], row["namespace"], started, _callers(), conn=conn, spelled=spelled
     ):
@@ -416,7 +413,7 @@ async def _put(conn: Any, row: dict[str, Any], started: int, spelled: set[str] |
 
 async def _caller_spellings(org: str) -> set[str]:
     """The caller's spellings, read with no transaction open. An unreadable directory
-    refuses the set, as the erasure check counts it on a read inside the check."""
+    refuses the set with the erasure's 422, as `erasure_since` counts one as an erasure."""
     try:
         return await asker_spellings(org, _callers())
     except Exception as e:  # an unread directory refuses the set: fail closed
