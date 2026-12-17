@@ -174,7 +174,8 @@ def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels
         # A call judged in its handler has one label for both reads.
         c = rules.compile_breadth(leaf, _ctx(**own))
         assert c is not None and c.params["p_recorded"] == [filed[at]] == [c.params[parameter]], key
-        # A label sent empty: its exposure rows carry `-`, its ledger row the empty one.
+        # A label sent empty: the count is bound to `-`, which an exposure row holds for an
+        # empty user or session, and the ledger row carries the empty one.
         sent_empty = _ctx(agent="", user_id="", session_id="", exposed_as=("-", "-", "-"))
         c = rules.compile_breadth(leaf, sent_empty)
         assert c is not None and (c.params[parameter], c.params["p_recorded"]) == (
