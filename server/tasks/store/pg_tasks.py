@@ -53,11 +53,11 @@ _TIMES = ("not_before", "resume_at", "deadline", "lease_until", "created_at", "u
 _SETTABLE = frozenset(COLUMNS) - {"org", "task_id", "created_at", "updated_at", "version"}
 # A write whose oldest stamp is older than this at its commit rolls back.
 STAMP_AGE_S = LAG_SECONDS - 1
-# Rows a sweep batch moves in one transaction; not a setting: the batch is what one
-# transaction's UPDATE and its events' insert are sized for.
+# Rows a sweep batch moves in one transaction.
+# not a setting: what one transaction's UPDATE and its events' insert are sized for
 BATCH = 1000
 # How often a transaction that deadlocked is run again before its 503.
-DEADLOCK_RETRIES = 3
+DEADLOCK_RETRIES = 3  # not a setting: the caller's resend after the 503 is the next try
 
 _COLS = ", ".join(COLUMNS)
 _T_COLS = ", ".join(f"t.{c}" for c in COLUMNS)

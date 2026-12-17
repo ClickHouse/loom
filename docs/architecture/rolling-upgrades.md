@@ -7745,7 +7745,34 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_read_scope_admission.py` check N's side; the mixed-version gate does
      not check this rule.
 
-399. **The agent, user and session a history rule's leaves over the event trace read**
+399. **Setting a kind row aside** (`memory.set_aside`; no migration): the op waits for
+     `fleet_at(ch, KINDS_MIGRATION)`, as every writer of a kind's state tags does (rule
+     346): while a live replica predates the migration it answers 503 `OVERLOADED` with
+     `retry_after_s` 30 and writes nothing. N-1 answers the op as unknown, keeps the
+     `set-aside:`, `set-aside-on:` and `set-aside-note:` tags through its writes (rule
+     346), and serves a set-aside row with no label. Each version the op writes, the
+     destination of a move of a set-aside decision, and a decision version
+     `namespace.rollback` reinstates with another set-aside state than its head's store
+     their `source_trace` behind the `memory.set_aside:` prefix, which N cuts from every
+     answer, trace filter and carried trace and refuses from a caller. N-1 does neither:
+     it serves such a head's trace with the prefix until N writes the row again, and a
+     version N-1 writes over it keeps the prefix; its exact `source_trace` filter of
+     `memory.list` and `memory.apply` misses that head, and a caller can store a trace
+     with the prefix through N-1, which N then serves without it. A `memory.move` or
+     `namespace.rollback` N-1 serves adds no prefix: the row it writes carries one only
+     where the version it copies already does. N-1 reads no class behind the prefix, so a
+     move it serves of an extracted or observed row whose trace carries one stores the
+     destination `asserted`. N's `memory.redact` drops the `set-aside-note:` tag from
+     every version it rewrites and keeps the other tags; a version holding the live
+     head's text keeps its note, as it keeps its text. A redaction N-1 serves leaves the
+     note on the versions it rewrites: the same redaction run again on N drops it from
+     the version it names, and a later copy N-1 already scrubbed keeps it until the row
+     is erased. **Rollback**: the tags stay, and N-1 serves them as plain tags; a stored
+     trace keeps its prefix, served as above, and so does each version N-1 writes over
+     it. Erasure covers the rows and versions (the memory step), and the op writes no
+     edge and no record. The mixed-version gate does not check this rule.
+
+400. **The agent, user and session a history rule's leaves over the event trace read**
      (no migration, no stored form, no statement): on N, for every call a rule applies
      to, judged before its handler or in it, the `formerly`, `count_within` and
      `not_since` leaves are bound to the agent, user and session the call's ledger row is
@@ -7760,7 +7787,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_policy_row_namespace.py` and `tests/unit/test_policy_breadth.py`
      check N's side; the mixed-version gate does not check this rule.
 
-400. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
+401. **History rules of a pattern's namespace judge a sweep with it** (no migration, no
      stored form, no statement): on N `blacklist.sweep` with a namespace's pattern is
      judged in its handler by the rules of the pattern's namespace, once the handler has
      admitted the caller as a writer there and before a row is tombstoned, beside the
@@ -7774,7 +7801,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_policy_row_namespace.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-401. **History rules of an erasure's namespace judge its status read sent with no
+402. **History rules of an erasure's namespace judge its status read sent with no
      token** (no migration, no stored form, no statement): on N, on a server that
      verifies no token, `erasure.status` of the erasure of a namespace or of a session
      makes the row check a read with a token makes: the handler notes the erasure's

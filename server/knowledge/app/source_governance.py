@@ -70,7 +70,12 @@ from server.knowledge.domain.source_controls import (
     unsettled_of,
 )
 from server.knowledge.domain.source_rules import Rule, RuleSet, RulesUnreadable
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, turn_lease_name
+from server.knowledge.domain.sources import (
+    SYNC_WORKER_ACTOR,
+    TURN_LEASE_TTL_S,
+    KnowledgeSource,
+    turn_lease_name,
+)
 from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_rules as store_rules
@@ -308,7 +313,9 @@ async def _govern_namespace(
         if budget.exhausted():
             return src
         try:
-            async with leases.cluster_lease(turn_lease_name(org, ns, src.name), ttl_s=120.0):
+            async with leases.cluster_lease(
+                turn_lease_name(org, ns, src.name), ttl_s=TURN_LEASE_TTL_S
+            ):
                 with customer.for_org(org, namespace=ns), pipeline_actor(SYNC_WORKER_ACTOR):
                     set_worker_identity(WORKER, org=org, namespace=ns)
                     pass_context.set_namespace(ns)

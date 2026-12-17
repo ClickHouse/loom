@@ -201,6 +201,19 @@ async def test_a_round_takes_every_publisher_and_rounds_repeat_until_none_claims
     ]
 
 
+async def test_a_batch_is_inserted_in_pages_of_the_insert_rows_setting(
+    monkeypatch: pytest.MonkeyPatch, ended: dict[str, list[Any]], inserts: list[Any]
+) -> None:
+    """Fails when a batch's rows are not sent `pg_publish_insert_rows` at a time."""
+    monkeypatch.setattr(settings, "pg_delivery_batch_rows", 10)
+    monkeypatch.setattr(settings, "pg_publish_insert_rows", 2)
+    queue = _Queue({"a": [_job(ids=[1, 2, 3]), _job(ids=[4, 5])]})
+    monkeypatch.setattr(jobs, "claim_spread", queue.claim_spread)
+    await loop.run([_publisher("a")], until=FAR)
+    assert [[r["id"] for r in rows] for _, rows in inserts] == [[1, 2], [3, 4], [5]]
+    assert [len(batch) for batch in ended["completed"]] == [2]
+
+
 async def test_a_claim_takes_again_while_its_batch_has_room(
     monkeypatch: pytest.MonkeyPatch, ended: dict[str, list[Any]], inserts: list[Any]
 ) -> None:

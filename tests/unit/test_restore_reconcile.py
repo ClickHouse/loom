@@ -659,7 +659,7 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
     resets = {ns: row["detail"] for (_, ns, slot), row in db.rows.items() if slot == vi.RESET}
     assert resets == dict.fromkeys(("a", "b", "pending"), {"reason": vi.RESET_RESTORE})
     actors = {db.rows[("o", ns, vi.RESET)]["actor"] for ns in resets}
-    assert actors == {"process:reconcile"}
+    assert actors == {"process:cli:reconcile"}
     out = capsys.readouterr().out
     assert "document vector indexes to build again: 3, searches scanning" in out
     assert "document vector indexes: reset" in out
@@ -697,7 +697,7 @@ def test_clickhouse_only_asks_no_index_to_be_built_again(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     with pytest.raises(ValueError, match="only a state Postgres holds"):
-        asyncio.run(_RESTORE_RESET(DOCUMENT_INDEX, actor="process:reconcile"))
+        asyncio.run(_RESTORE_RESET(DOCUMENT_INDEX, actor="process:cli:reconcile"))
     monkeypatch.setattr(index_state, "request_restore_reset", refused)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
     args = argparse.Namespace(

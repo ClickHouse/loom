@@ -414,7 +414,9 @@ than `namespace`:
   The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
   belong to a principal, not to one user. So are `code.repo.remove` and
-  `code.repo.remove_all`: retiring an index erases every user's rows in its namespace.
+  `code.repo.remove_all`: retiring an index erases every user's rows in its namespace,
+  and `code.draft_doc`, whose draft lists the trunk's team decisions to every reader of
+  the namespace.
   Namespace-wide rules (`policy.set`, `policy.delete`,
   `memory_schema.register` / `propose` / `approve`, `blacklist.*`) need a
   namespace-scoped token, and so does `policy.check`, which evaluates the caller's

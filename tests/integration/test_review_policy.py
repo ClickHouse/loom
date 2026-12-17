@@ -2179,6 +2179,8 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
         }
     ],
     "decision.outcome": _decision_outcome,
+    "hypothesis.record": [{"agent": AGENT, "name": "deploy claim", "claim": MARK}],
+    "requirement.record": [{"agent": AGENT, "name": "deploy rule", "statement": MARK}],
     "procedure.add": [{"name": "deploy", "situation": MARK, "steps": [MARK, "ship it"]}],
     "procedure.evolve": _evolve,
     "procedure.revise": _revise,

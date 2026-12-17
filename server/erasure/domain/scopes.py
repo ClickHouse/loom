@@ -47,19 +47,17 @@ HOLD_WAITS_MIGRATION = 253
 # tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
 SPEAKER_ERASURE_MIGRATION = 261
 
-# The most namespaces one speaker preview searches, and one speaker erasure names: the
-# wire contract, as a `namespace_list` erasure's (`NAMESPACE_LIST_MAX`). Not a setting.
-MAX_SPEAKER_NAMESPACES = 500
-# Per identifier kind, in one speaker request. Not a setting: the wire contract.
-MAX_IDENTIFIERS = 20
-# Addresses one speaker request selects, which bounds the ledger row; also the most
-# documents a saga erases beyond them. Not a setting.
-MAX_SELECTED_DOCUMENTS = 5_000
-# Turn hashes one speaker request sends (about 3.4 MB). Not a setting.
-MAX_PREVIEW_TURNS = 50_000
-# The most documents a speaker preview lists per namespace, live and deleted each. Not a
-# setting.
-MAX_PREVIEW_DOCUMENTS = 1000
+# The most namespaces one speaker preview searches, and one speaker erasure names, as a
+# `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
+MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract
+# Per identifier kind, in one speaker request.
+MAX_IDENTIFIERS = 20  # not a setting: the wire contract
+# Addresses one speaker request selects; also the most documents a saga erases beyond them.
+MAX_SELECTED_DOCUMENTS = 5_000  # not a setting: it bounds the ledger row
+# Turn hashes one speaker request sends.
+MAX_PREVIEW_TURNS = 50_000  # not a setting: the wire contract, about 3.4 MB
+# The most documents a speaker preview lists per namespace, live and deleted each.
+MAX_PREVIEW_DOCUMENTS = 1000  # not a setting: the wire contract's address bound follows
 
 # The tables a session saga empties, and the column each keys the session by. The census
 # and the rebuild-copy count both read it, so they cannot disagree on what a session holds.

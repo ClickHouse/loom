@@ -788,7 +788,7 @@ def _parse_counts(raw: str | None) -> dict[str, int] | None:
 
 _SPEAKER_NS = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
 # The most namespaces a caller's speaker-saga admin test reads, 16 grants at a time.
-_ADMIN_NAMESPACES_MAX = 2000
+_ADMIN_NAMESPACES_MAX = 2000  # not a setting: bounds the grant checks of one read
 
 
 async def _admin_namespaces(org: str) -> list[str]:

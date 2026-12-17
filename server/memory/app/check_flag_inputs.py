@@ -19,9 +19,9 @@ from server.memory.store import entity_type_rows
 from server.memory.store.definition_claims import definition_claims, definition_heads
 
 MAX_GLOSSARY_TERMS: Final = 2000  # not a setting: the definitions one run's glossary read holds
-# not a setting: a definition whose term and aliases pass this many bytes together lends
-# no term (the claims read withholds its names)
-_NAMES_MAX: Final = 4096
+# A definition whose term and aliases pass this many bytes together lends no term (the
+# claims read withholds its names).
+_NAMES_MAX: Final = 4096  # not a setting: far past the names of a real term
 
 
 async def glossary_terms(org: str, namespace: str) -> tuple[str, ...]:
