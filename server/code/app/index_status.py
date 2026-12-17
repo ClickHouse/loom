@@ -563,8 +563,9 @@ def _unrun_tier_warnings(
     cfg: RepoConfig, state: IndexState, candidates: list[str], rules: dict[str, str]
 ) -> list[str]:
     """One warning for each tier the tree calls for that has no watermark: the workers to
-    enable for one the entry runs, how to select one it excludes, the switch of one this
-    Loom Lite turned off. A tier its `scip_producer` turns off is no gap and gets none."""
+    enable for one the entry runs, how to select one it excludes, the switch of one the entry
+    runs that this Loom Lite turned off. A tier its `scip_producer` turns off is no gap and
+    gets none."""
     from server.code.app.index.producer_inference import EXCLUDED, OPTED_OUT
     from server.code.domain.index.compiler_tiers import TIERS
     from server.workers.registry import enabled_worker_names
@@ -577,12 +578,15 @@ def _unrun_tier_warnings(
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
         if spec is None or rules[producer] == OPTED_OUT:
             continue
-        if state_value(state, spec.watermark_key):
+        if rules[producer] == EXCLUDED:
+            # no worker switch runs a tier the entry drops; a watermark left from a run
+            # before the exclusion is no gap
+            if not state_value(state, spec.watermark_key):
+                out.append(_unselected_tier_note(spec.tool, producer, cfg))
+        elif state_value(state, spec.watermark_key):
             # while uploads are applied, a watermark counts as fed
             if producer in switched_off and not applies_uploads:
                 out.append(switched_off[producer])
-        elif rules[producer] == EXCLUDED:
-            out.append(_unselected_tier_note(spec.tool, producer, cfg))
         elif producer in switched_off:
             # with uploads applied, no watermark means no upload has been applied yet
             out.append(switched_off[producer])

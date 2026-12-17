@@ -631,6 +631,48 @@ async def test_a_tier_excluded_after_it_ran_holds_back_no_commit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("go_worker", [False, True], ids=["go-off", "go-on"])
+async def test_a_tier_the_entry_excludes_gets_no_worker_advice_with_a_watermark_left(
+    monkeypatch: pytest.MonkeyPatch, go_worker: bool
+) -> None:
+    """Loom Lite with uploads off. The entry names Python and excludes Go, and Go's watermark
+    is left from a run before the exclusion. No warning asks for the Go worker's switch,
+    which would run no Go for this entry, in the cached status or a commit answer."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.settings import LITE_DEFAULTS
+
+    a = "a" * 40
+
+    class GoLeft(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            state = {
+                "git_head": {"value": a},
+                "scip_commit_py": {"value": a},
+                "scip_commit_go": {"value": a},
+            }
+            return _with_tree(org, ns, state, {"go.mod", "pyproject.toml"})
+
+    entry = {
+        "namespace": "code-clickhouse",
+        "scip_producer": "python",
+        "scip_excluded_producers": ["go"],
+    }
+    monkeypatch.setattr(index_status, "CodeRepo", GoLeft)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(settings, "storage", "chdb")
+    for name, value in LITE_DEFAULTS.items():
+        if name.startswith("code_scip_") and name.endswith("_enabled"):
+            monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_go_delta_enabled", go_worker)
+    index_status.reset_repo_status_cache()
+    for commit in ("", a):
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=commit))
+        assert out.compiler_tier_rules["go"] == "scip_excluded_producers"
+        assert not [w for w in out.quality_warnings if "scip-go" in w], out.quality_warnings
+
+
+@pytest.mark.asyncio
 async def test_a_tier_whose_last_build_file_went_holds_back_no_commit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
