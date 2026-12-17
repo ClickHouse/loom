@@ -2034,6 +2034,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "content. The namespace's erasure deletes its rows (`pg_tasks.delete`), and the org's "
         "go with it, after its tasks."
     ),
+    "loom.job_part_hashes": (
+        "the hash and size of each part an upload job recorded; no content, the bytes stay "
+        "in loom.code_scip_parts; deleted with its job (ON DELETE CASCADE), which "
+        "`pg_cell_jobs.delete` deletes with the namespace's jobs."
+    ),
 }
 
 
