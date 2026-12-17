@@ -2829,7 +2829,14 @@ export function MemoryInspector({
               )}
             </footer>
           )}
-          <CopyToNamespaceDialog open={copyOpen} onOpenChange={setCopyOpen} source={identity} memoryKey={memoryKey} />
+          <CopyToNamespaceDialog
+            open={copyOpen}
+            onOpenChange={setCopyOpen}
+            source={identity}
+            memoryKey={memoryKey}
+            // As the server's is_embedded: a 'high' row and these types have no search document.
+            searchable={!["episodic", "profile"].includes(detail?.memory_type ?? "") && detail?.sensitivity !== "high"}
+          />
           {proposing && (
             <ProposeToNamespaceDialog
               onClose={() => setProposing(null)}

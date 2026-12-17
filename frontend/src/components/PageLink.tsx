@@ -1,11 +1,11 @@
 import type { MouseEvent, ReactNode } from "react";
 import { Link } from "@clickhouse/click-ui/Link";
 import { isModifiedClick } from "../lib/graphLink";
-import { navigationHref, useStore, type View } from "../lib/state";
+import { loadHref, navigationHref, useStore, type View } from "../lib/state";
 
 /** A link to a page of the dashboard in `namespace`: a plain click moves there, a modified
  *  one (a new tab or window) is the browser's, and so is any click on a link to another
- *  namespace than the page's. `label` is the link's accessible name where its text alone,
+ *  namespace than the page's, which loads `loadHref`'s address. `label` is the link's accessible name where its text alone,
  *  an id, does not say what opens; `mono` off draws words, not an id. */
 export function PageLink({
   view,
@@ -26,7 +26,7 @@ export function PageLink({
   const home = useStore((s) => s.identity?.namespace);
   return (
     <Link
-      href={navigationHref(view, query, namespace)}
+      href={namespace === home ? navigationHref(view, query, namespace) : loadHref(view, query, namespace)}
       size="sm"
       weight={mono ? "mono" : undefined}
       aria-label={label}

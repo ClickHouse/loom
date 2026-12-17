@@ -1437,7 +1437,8 @@ def test_a_merge_refuses_what_the_source_refuses_as_the_guard_does() -> None:
     ]
     held = merge_patterns([{**b, "pattern_id": str(uuid.uuid4())} for b in patterns], d)
     assert len(held) == 2  # its org's and the deployment's; not another namespace's
-    assert match_value(held, '"the tok-1234 key"') and match_value(held, '"a SECRET"')
+    # The deployment's pattern is "SECRET": a value in any case is refused, as the guard does.
+    assert match_value(held, '"the tok-1234 key"') and match_value(held, '"a secret"')
     assert match_value(held, '"a note on deploys, tok-12"') is None
 
 

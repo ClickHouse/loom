@@ -8562,18 +8562,30 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      entry (`pathnameView` in `frontend/src/lib/state.ts`). Every link a server builds
      still names `/library`, which every build serves: a draft's `review_url` and the
      notes that carry it, an invite's collection link, a source worker account's
-     `connect_url` and the document links a code index page stores. So does the page
-     load that ends a worker account's connection. N-1 serves `/library` alone. While
-     both builds serve, a `/documents` address that N's dashboard sends to the server,
-     such as a reload of its tab, a link opened in a new tab or an address copied from
-     it, can reach N-1 and answer the router's 404; a reload that reaches N opens it. An
-     N-1 tab's `/library` entries open Documents on N after the ReloadBar's reload.
-     After a rollback the same holds for the `/documents` addresses people kept, and
-     every link a server built opens. `tests/unit/test_dashboard_routes.py`,
-     `frontend/src/lib/state.test.ts`,
+     `connect_url` and the document links a code index page stores. So do the page loads
+     N's dashboard makes itself: the one that ends a worker account's connection, and a
+     link to another namespace's Documents (`loadHref`). N-1 serves `/library` alone.
+     While both builds serve, these reach N-1 with a `/documents` address it does not
+     open, and the same address opens on N:
+     - a reload of an N tab on Documents, a link opened in a new tab, or an address
+       copied from it, which N-1 answers with the router's 404;
+     - the stale-chunk reload: Documents is its own chunk, and when an N-1 replica
+       answers that chunk's request, `frontend/src/lib/staleChunk.ts` reloads the
+       current address, `/documents`, which can reach N-1 and answer the 404;
+     - a sign-in started on N's Documents page and finished on N-1 within ten minutes
+       (`SIGN_IN_TTL_MS` in `frontend/src/lib/linkToken.ts`), which lands on N-1's
+       landing page: `returnToSignInStart` restores `/documents`, which N-1's router
+       does not resolve, as rule 71 says for `/help`.
+
+     An N-1 tab's `/library` entries open Documents on N after the ReloadBar's reload.
+     After a rollback every open N tab shows the ReloadBar, and its reload on Documents,
+     or a stale-chunk reload there, always reaches N-1 and answers the 404, as do the
+     `/documents` addresses people kept; every link a server built and every page load
+     the dashboard makes itself still opens. `tests/unit/test_dashboard_routes.py`,
+     `frontend/src/lib/state.test.ts`, `frontend/src/components/PageLink.test.tsx`,
      `frontend/src/views/WorkerConnectCallback.test.tsx` and
      `frontend/e2e/library-all.spec.ts` check N's side; the mixed-version gate does not
-     check this rule.
+     check this rule, and no test checks the stale-chunk or sign-in case.
 
 435. **Coverage watches live in Postgres under the Postgres authority**
      (`loom.code_coverage_watches`, Postgres migration `091_code_coverage_watches.sql`):

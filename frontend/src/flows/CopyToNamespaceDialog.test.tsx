@@ -53,6 +53,7 @@ describe("CopyToNamespaceDialog", () => {
         onOpenChange={() => {}}
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="k"
+        searchable
       />,
     );
     const select = await screen.findByLabelText(/Destination namespace/);
@@ -71,12 +72,30 @@ describe("CopyToNamespaceDialog", () => {
         onOpenChange={() => {}}
         source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
         memoryKey="k"
+        searchable
       />,
     );
     expect(screen.getByRole("dialog", { name: "Copy to namespace" })).toHaveTextContent(
       "Copies k from team into another namespace, where it is live at once, with no review. " +
-        "It is searchable there as soon as the copy is made, and keeps a link back to its source; the original stays where it is. " +
+        "It is searchable there as soon as the copy is made, and it keeps a link back to its source; the original stays where it is. " +
         "For a review by an administrator of that namespace first, use Propose to namespace… instead.",
     );
+  });
+
+  // Fails when the dialog promises search for a copy no search returns: a 'high' memory and
+  // an episodic or profile one have no search document, and neither has their copy.
+  it("promises no search for a memory no search returns", () => {
+    render(
+      <CopyToNamespaceDialog
+        open
+        onOpenChange={() => {}}
+        source={{ org: "dev", namespace: "team", agent: "loom-ui" }}
+        memoryKey="k"
+        searchable={false}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Copy to namespace" });
+    expect(dialog).toHaveTextContent("No search returns it there, as none returns it here, and it keeps a link back");
+    expect(dialog).not.toHaveTextContent("searchable");
   });
 });

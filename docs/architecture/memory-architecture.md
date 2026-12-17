@@ -298,7 +298,8 @@ substitute a query vector when a document batch is malformed or unavailable.
 **Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails the
 call and writes nothing; `memory.copy_to` and `memory.cross_promote` embed the copy the same
 way, from the texts `memory.set` embeds, and store it with its search document, so a search
-finds a copy once the call answers. Writers that store a memory without its vector
+finds a copy once the call answers. A `high` copy and an `episodic` or `profile` one get no
+search document, as from `memory.set`. Writers that store a memory without its vector
 (`memory.promote` on an embed failure, `namespace.rollback`, a copy rule's run,
 `namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore batch its request did not publish is
 queued by the delivery worker when it publishes the batch. The orphan scan of

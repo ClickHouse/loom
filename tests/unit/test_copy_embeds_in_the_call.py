@@ -7,10 +7,11 @@ Every search leg reads `loom.memory_embeddings` rows with `embedding_dim > 0`
 no search, even for its exact text, until the worker fills it.
 
 These tests fail when a copy is written without its search document, when the document's
-identity, version, hash or texts are not the copy's and the embedder's, when a 'high' copy
-is given one, when a copy is written although its embedding failed, when a copy whose
-publication is pending under the Postgres authority answers as written, and when a copy on
-ClickHouse does not fold its document into the BM25 statistics as a late write."""
+identity, version, hash or texts are not the copy's and the embedder's, when its dates,
+concepts and age are not the copy row's, when a 'high' copy is given one, when a copy is
+written although its embedding failed, when a copy whose publication is pending under the
+Postgres authority answers as written, and when a copy on ClickHouse does not fold its
+document into the BM25 statistics as a late write."""
 
 from __future__ import annotations
 

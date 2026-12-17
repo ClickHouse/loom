@@ -45,7 +45,7 @@ import { QUESTION_KIND, TASK_PANEL_FOCUS, questionBrief } from "../../lib/questi
 import { humanizeError } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { actorName, displaySubject } from "../../lib/grantSubject";
-import { navigationHref, useStore } from "../../lib/state";
+import { loadHref, useStore } from "../../lib/state";
 import { IconButton } from "../../components/IconButton";
 import { Alert, ExternalLink, Loading, Stat, Unavailable } from "../../components/ui";
 import { GatedItem, menuReasons } from "../../components/ui/GatedItem";
@@ -240,8 +240,8 @@ function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
               </Link>
             ) : (
               said.namespace && (
-                // This dashboard's own address: it opens the Library on that namespace.
-                <Link href={navigationHref("knowledge", { sources: "open" }, said.namespace)} size="sm">
+                // A page load of Documents on that namespace.
+                <Link href={loadHref("knowledge", { sources: "open" }, said.namespace)} size="sm">
                   Open Sources of {said.namespace}
                 </Link>
               )
