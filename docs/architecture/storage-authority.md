@@ -206,14 +206,14 @@ that moves it.
 | `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names ([authority migration](authority-migration.md))                                                                                                                                                                                                                                                                    |
 | `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                                                         |
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                   |
-| `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | the committed rows an older build wrote, append-only (a redaction scrubs one in place), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata)); no commit writes it and no reader reads a revision from it                                                                                                                                                         |
+| `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | the committed rows an older build wrote and the versions `authority migrate --precopy` copied, append-only (a redaction scrubs one in place), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata)); no commit writes it and no reader reads a revision from it                                                                                                   |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, and the commit time naming its journal row; deleted when the last target lands                                                                                                                                                    |
 | `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                    |
 | `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction or a search document no delivery owes that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                         |
 | `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row without its typed columns and its audit row) with its identity in typed columns, partitioned by the hour of the commit; written by the commit and by a partition drop's carry-forward, `delivered_at` set by its late delivery, kept for the journal's horizon, and read by every reader of a revision ([the journal and the vector stage](#the-journal-and-the-vector-stage)) |
 | `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of the namespace the journal may lack (its generation when migration 067 ran) and the latest time it may lack a commit or a late delivery of (`through_at`, migration 077's time), raised to a dropped partition's highest seq and the later of its hour end and the horizon's start before it is dropped, with the newest commit time a drop took (`through_committed_at`, migration 081)           |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: the vectors and conflict resolver mark of a writer's search document for one version, written by its commit, until a send publishes them or, when its clear left a marker, the marker goes                                                                                                                                                                                                                 |
-| `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity, written beside the revision it scrubs                                                                                                                                                                                                                                                                                            |
+| `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity: a row for each version a redaction scrubs in Postgres, and for the redacted version and its later copies, which only ClickHouse's history may hold                                                                                                                                                                               |
 | `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key a memory's sealed rows in its namespace are encrypted under, hash-partitioned by `org` into 64 ([content keys](#content-keys)); written by no build yet                                                                                                                                                                                                                                       |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                                                           |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, the namespace the answer of a call by a row's id records, a lease and its token                                                                                                                                                                                                                          |
@@ -339,7 +339,9 @@ one back after it; the sweep of the id's deletion evidence deletes that row
 
 ### Revision metadata
 
-`loom.memory_revisions` holds the revisions older builds committed: no commit writes it
+`loom.memory_revisions` holds the revisions older builds committed and the versions
+`loom authority migrate --precopy` copies from ClickHouse
+([authority migration](authority-migration.md#table-classification)): no commit writes it
 (`tests/unit/test_journal_readers.py`), a redaction scrubs it and an erasure deletes from
 it. A revision there keeps its key (`agent`, `session_id`, `memory_key`), `status`, and its
 redaction's time and reason in typed columns beside its payload (`row`). A trigger sets them
@@ -624,18 +626,19 @@ condition of them.
 sequenceDiagram
     participant W as memory.set
     participant P as Postgres
-    participant B as publication batch
+    participant L as publication lane
     participant C as ClickHouse
     W->>P: read the head (memory_current)
     W->>P: capture generations (published watermark)
     W->>W: embed
     W->>C: peer scan (nearest vectors)
     W->>P: the peers' heads, then the verdict
-    W->>P: commit: refusal locks, erasure and refusal checks, judge (generations, heads), gap check, head recheck, guarded write (generation, head, revision, delivery, idempotency)
-    P-->>W: committed (seq, lease token 1)
-    W->>B: rows, audit rows, search document (the write answers)
-    B->>C: one insert per table for every commit queued
-    B->>P: clear the delivered targets
+    W->>P: commit: refusal locks, erasure and refusal checks, judge (generations, heads), gap check, head recheck, guarded write (generation, head, journal row, staged vectors, delivery, idempotency)
+    P-->>W: committed (seq, delivery unsent and due 50 ms later)
+    Note over W: answers, or waits for its publication
+    L->>P: claim every due delivery (next token, lease)
+    L->>C: one insert per table for the pass's claims
+    L->>P: clear the delivered targets under the claim's token
 ```
 
 1. **Read.** The handler reads the key's head from Postgres
@@ -875,7 +878,8 @@ owe nothing but a deleted decision's record (`pg_publish.publish`). It answers
 `PUBLICATION_PENDING` when they still do `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit
 started. A write is in ClickHouse about one lane pass and one insert after its commit. On a
 replicated ClickHouse a write also waits for its lane's confirm, up to
-`LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, since the lane clears its memory rows only after it
+`LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, since the lane clears its memory rows and search
+documents only after it
 ([confirmed publication](#confirmed-publication)).
 
 Measured, for merges alone, on one ClickHouse node: inserts of this shape at about 21 new

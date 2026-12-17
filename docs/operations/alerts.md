@@ -703,14 +703,17 @@ then ClickHouse reachability. In `GET /v1/health?include=postgres`,
 ## LoomDeliveryParked
 
 A delivery or a task event is parked for 5 minutes: ClickHouse kept refusing it, or a
-restore reconcile holds a delivery.
+delivery has nothing to send.
 
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
-`parked_deliveries` in `GET /v1/health?include=postgres`. With `source="task_outbox"` it
-is a task event, logged by the `task_event_send` worker with its org, inbox, task and seq;
-its row in `loom.task_outbox` carries the `last_error`, and a cursor of its scope may
-have passed it ([parked task events](postgres.md#parked-task-events)).
+`parked_deliveries` in `GET /v1/health?include=postgres`. A delivery parked with
+`payload cleared, nothing to send` stays parked, and keeps this alert firing, until its row
+is deleted ([parked deliveries](postgres.md#what-the-boot-checks)). With
+`source="task_outbox"` it is a task event, logged by the `task_event_send` worker with its
+org, inbox, task and seq; its row in `loom.task_outbox` carries the `last_error`, and a
+cursor of its scope may have passed it
+([parked task events](postgres.md#parked-task-events)).
 
 ## LoomDeliveriesIsolated
 

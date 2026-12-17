@@ -35,7 +35,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_deliveries": "empty by design",
     "memory_unconfirmed": "empty by design",
     "memory_journal": "empty by design",
-    "memory_journal_floor": "empty by design",
+    "memory_journal_floor": "derived at the switch",
     "memory_vector_stage": "empty by design",
     "memory_redactions": "empty by design",
     "content_keys": "empty by design",
