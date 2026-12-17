@@ -8630,7 +8630,8 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      A row N-1 restored, while both builds serve or before the upgrade, stays
      `tombstoned` on N until a restore of its key reaches N. N then brings it back at
      the status before its delete, and a duplicate among them `active`, since N-1
-     cleared its `duplicate_of`. A rollback needs no step: N-1 reads a row N restored as
+     cleared its `duplicate_of`. Only a `memory.restore` call reaches such a row: the
+     dashboard lists it as live and offers no Restore. A rollback needs no step: N-1 reads a row N restored as
      any row of its status. `tests/unit/test_restore_after_by_id_tombstone.py` and
      `tests/unit/test_restore_mirrors_all_types.py` check N's side; the mixed-version
      gate does not check this rule.

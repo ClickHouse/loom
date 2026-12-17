@@ -684,7 +684,7 @@ async def _restore_embedding_mirror(
 def _deleted(tombstoned_at: Any, status: Any) -> bool:
     """Whether a head is a tombstone to restore: one with a delete time, or a live head
     still at the `tombstoned` status a by-id tombstone records, which no read serves
-    (rolling-upgrades rule 436)."""
+    (rolling-upgrades rule 437)."""
     return tombstoned_at is not None or str(status or "") == "tombstoned"
 
 
