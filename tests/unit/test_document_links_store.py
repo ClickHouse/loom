@@ -1,6 +1,7 @@
-"""The statements of `loom.document_links`: every value bound, every read bounded, reverse
-reads keyed by the reverse table and decided on the edges, paging column by column, and a
-new version that carries every column of the one it replaces.
+"""The statements of `loom.document_links`: every value bound, every read bounded but the
+decision-link planner's (which must reach every edge of its keys), reverse reads keyed by
+the reverse table and decided on the edges, paging column by column, and a new version
+that carries every column of the one it replaces.
 
 A defect these fail on: a caller's address spliced into SQL; a reverse read that trusts
 the reverse table's rows (an ended or re-targeted edge read as live) or a key collision;
@@ -104,6 +105,22 @@ async def test_a_long_reverse_read_fits_both_fields_and_stops_at_its_limit() -> 
     ch = RecordingCH().on(f"FROM {store.TABLE} FINAL", three)
     assert len(await store.naming(ORG, targets, kind="derived_from", limit=5, ch=ch)) == 5
     assert [s.params["limit"] for s in ch.calls] == [5, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_reverse_read_with_no_limit_takes_every_statements_edges() -> None:
+    """The decision-link planner's read: no statement carries a limit and none is left
+    unread, so no document resting on a key it plans is left out."""
+    targets = [("n", f"decision:{i:016x}") for i in range(8_000)]
+
+    def three(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [dict(_row(edge_id=str(uuid.uuid4()))) for _ in range(3)]
+
+    ch = RecordingCH().on(f"FROM {store.TABLE} FINAL", three)
+    got = await store.naming(ORG, targets, kind="rests_on", limit=None, ch=ch)
+    assert len(ch.calls) > 2 and len(got) == 3 * len(ch.calls)
+    assert all("LIMIT" not in s.sql and "limit" not in s.params for s in ch.calls)
+    assert [t for s in ch.calls for t in s.params["targets"]] == targets
 
 
 @pytest.mark.asyncio

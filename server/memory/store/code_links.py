@@ -18,6 +18,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.schema import link_queue_view
 from server.core.tombstone_purge import purge_tombstones
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
@@ -615,17 +616,23 @@ def _pg_head(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def served_heads(
-    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+    org: str,
+    keys: Sequence[tuple[str, str]],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The served memories stored under these (namespace, memory_key) pairs, every
-    identity holding one."""
+    """The served memories stored under these (namespace, memory_key) pairs that lie
+    inside the read scope `scope`, every identity inside it holding one."""
     if not keys:
         return []
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     return await (ch or _default_client()).query_all(
         _HEADS + "WHERE org = {org:String} AND (namespace, memory_key) "
         "IN {keys:Array(Tuple(String, String))} "
-        "AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')",
-        params={"org": org, "keys": sorted(set(keys))},
+        "AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')"
+        + scope_and(scope, params),
+        params=params,
     )
 
 
@@ -806,15 +813,11 @@ async def queue_namespaces(since_us: int, *, ch: _CHClient | None = None) -> lis
     return sorted((str(r["org"]), str(r["namespace"])) for r in rows)
 
 
-QUEUE_VIEW = "memory_code_link_queue_mv"
-
-
 async def queue_view_listed(*, ch: _CHClient | None = None) -> bool:
-    """Whether `system.tables` lists the view that queues every loom.memory insert."""
+    """Whether `system.tables` lists the view that queues every loom.memory insert; under
+    Postgres it is dropped once the link worker's first pass has run (`link_queue_view`)."""
     row = await (ch or _default_client()).query_one(
-        "SELECT count() AS n FROM system.tables WHERE database = currentDatabase() "
-        "AND name = {view:String}",
-        params={"view": QUEUE_VIEW},
+        link_queue_view.LISTED_SQL, params={"view": link_queue_view.VIEW}
     )
     return bool(row and int(row["n"]))
 

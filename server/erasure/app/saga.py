@@ -1187,9 +1187,9 @@ async def _saga_session(
     row: RequestRow,
     verify: dict[str, Any],
 ) -> list[_ErasureStepResult]:
-    """One session's raw turns and thread: its steps, the Postgres authority's own only
-    under that authority, then the census. No external backend holds a session's turns
-    (`SESSION_STEPS`)."""
+    """One session's raw turns, thread and extraction jobs: its steps, the Postgres
+    authority's own only under that authority, then the census. No external backend holds
+    a session's turns (`SESSION_STEPS`)."""
     session = parse_session_scope(scope_value)
     results: list[_ErasureStepResult] = []
 

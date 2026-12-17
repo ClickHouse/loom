@@ -196,7 +196,7 @@ async def test_list_holds_its_budget_at_the_44_day_bound() -> None:
     from server.memory.api.models_suggestions import MemorySuggestionsInput
     from server.memory.app.suggestions_ops import handle_memory_suggestions
     from server.settings import settings
-    from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
+    from server.settings.catalog import OP_BUDGETS_P99_MS
 
     org, ns = unique_org("suggest-bound"), "busy"
     first = MemorySuggestionsInput(org=org, namespace=ns, limit=100)
@@ -240,9 +240,9 @@ async def test_list_holds_its_budget_at_the_44_day_bound() -> None:
         f" {len(_on(count_statements, 'loom.memory'))} times"
     )
     multiplier = settings.latency_budget_multiplier
-    assert p99["page"] <= OP_BUDGETS_P99_MS["memory.suggestions"] * multiplier, taken
-    shape = OP_SHAPE_BUDGETS_P99_MS["memory.suggestions"]["count_only"]
-    assert p99["count_only"] <= shape * multiplier, taken
+    budget = OP_BUDGETS_P99_MS["memory.suggestions"] * multiplier
+    assert p99["page"] <= budget, taken
+    assert p99["count_only"] <= budget, taken
     # The page, its count and the kind suggestions its links need; the ends by id.
     assert len(suggestion_reads) == 3, suggestion_reads
     assert len(memory_reads) <= 2, memory_reads

@@ -118,21 +118,24 @@ async def test_the_gateway_token_exchange_waits_its_setting(
     assert seen == [3.0]
 
 
-def test_a_langfuse_score_post_waits_its_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_a_langfuse_score_post_waits_its_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    import server.clients._http as http_client
     from server.observability import langfuse_scores
 
     seen: list[float] = []
 
-    def _urlopen(req: Any, *, timeout: float) -> Any:
-        seen.append(timeout)
-        raise _Stop
+    class _Http:
+        async def post(self, url: str, **kw: Any) -> Any:
+            seen.append(kw["timeout"])
+            raise _Stop
 
     monkeypatch.setattr(settings, "langfuse_timeout_s", 7.0)
     monkeypatch.setattr(settings, "langfuse_url", "https://langfuse.example")
     monkeypatch.setattr(langfuse_scores, "_auth_header", lambda: "Basic x")
-    monkeypatch.setattr(langfuse_scores.urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr(http_client, "get_client", lambda: _Http())
     with pytest.raises(_Stop):
-        langfuse_scores._post_score({"name": "s", "value": 1})
+        await langfuse_scores._post_score({"name": "s", "value": 1})
     assert seen == [7.0]
 
 

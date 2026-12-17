@@ -193,8 +193,12 @@ by key is filed in the namespace it names, which the gate checks, and keeps its 
 its handler's check has admitted the caller on that namespace. An op that names a
 namespace the gate does not check is admitted under `-`, and its row is filed in that
 namespace once its handler has admitted the caller on it: `memory.verify` by key,
-`audit.list`, and `code.why`, `code.catch_up` and `code.draft_targets` in the code
-namespace they read. A code op
+`audit.list`, `extraction_policy.get` by an admin of the namespace and
+`namespace.register` of a namespace that is registered in the namespace they name,
+`code.why`, `code.catch_up` and `code.draft_targets` in the code
+namespace they read, and `code.draft_doc` in the namespace it writes to. That namespace's
+history rules judge the call there, in the handler, and not at the gate, which asks the
+rules of the namespace the role gate checked alone. A code op
 that skips the gate's namespace check and names no namespace is admitted under `-` too, not
 under the deployment's code namespace. The check names the
 namespace of such a row and never its org, and only in the org the row is filed under. A
@@ -216,12 +220,15 @@ text-class argument (the `value` of `memory.update_by_id`, the `reason` of `memo
 `namespace.register`, the `title` and `description` of `collection.create`, the
 `description` of `code.repo_group.set` and the `query` of `code.repo.remote_branches`), no
 key, id, path, source namespace or other name, and an empty `memory_key` column; the digest
-of its arguments covers what it keeps. When the gate admitted the call and it then failed,
+of its arguments covers what it keeps. Of its answer's identifier entries it keeps the same
+keys, so no id, key, path, hash or version the answer states; the counts, flags and
+measurements derived from the answer stay. When the gate admitted the call and it then failed,
 the row keeps the error's code and class and not its message, which can name a namespace, a
 rule or a value the call sent. Which namespace the call acts in, and whether a reader of
 the row may read it, is not known there. Before admission the row takes an `org` or a
 `namespace` only where the
-op's input has the field, and takes no org the token may not act in; a namespace sent with
+op's input has the field, and no `namespace` of an op that names one the gate does not
+check; it takes no org the token may not act in, and a namespace sent with
 an org the row does not take names nothing either. An org that stays absent is the token's
 own, or with no token the install's own on a single-user server. A row whose org is still
 absent is filed under org `-`, where no org's erasure of a user selects it: it holds no

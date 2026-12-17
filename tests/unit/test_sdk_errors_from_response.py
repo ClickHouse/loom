@@ -147,6 +147,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "VECTOR_INPUT_TOO_LARGE": ValidationError,
     "SCOPE_TOO_LARGE": ValidationError,  # a 422 a whole-namespace search is refused with
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
+    "RULE_UNCHECKABLE": ValidationError,
     "KNOWN_AS_OF_IN_FUTURE": ValidationError,  # a 422 a read of the past is refused with
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "DATE_RANGE_EMPTY": ValidationError,  # a 422 a range with `until` before `since` gets
@@ -251,6 +252,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ADMISSION_CONTENDED": BackendUnavailable,
     "PROJECTION_BEHIND": BackendUnavailable,
     "PUBLICATION_PENDING": BackendUnavailable,
+    # A security mirror's barrier: a 503 with no SDK class, retryable.
+    "MIRROR_BEHIND": BackendUnavailable,
     # decision.record's edges to its depends_on keys were not written: a 5xx
     "DEPENDS_ON_NOT_LINKED": BackendUnavailable,
     # A retry took over the request's key: a 503 with no SDK class, mapped by status.

@@ -507,6 +507,18 @@ def _copy_auth_attempts(ch: Any, unfinished: Unfinished) -> Step:
     return attempts.copy_step(ch)
 
 
+def _copy_signin_state(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import claims
+
+    return claims.copy_step(ch)
+
+
+def _memory_extraction_queue(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import extraction_boot
+
+    return extraction_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -525,6 +537,10 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The document vector index state, before a worker's orphan sweep reads its method rows.
     "state_copied:chunk_vector_state": _copy_vector_state,
     "table_copied:auth_attempts": _copy_auth_attempts,
+    # The sign-in state keys Keeper holds, then the KeeperMap emptied.
+    "table_copied:oauth_signin_state": _copy_signin_state,
+    # The deferred extraction requests, then the ClickHouse queue emptied.
+    "queue_carried:memory_extraction_queue": _memory_extraction_queue,
 }
 
 
@@ -624,9 +640,18 @@ async def _fenced_boot_migrations(
     if not enabled:
         return run_boot_migrations_if_enabled(migrate, enabled=False, pending=pending)
     if not pending():
-        # A no-op restart performs no DDL and needs no provider Keeper lock.
+        # A no-op restart applies no migration and needs no provider Keeper lock.
         # In particular, never turn an advisory/fail-open ledger probe into
         # permission to invoke a migration runner that could apply changes.
+        from server.core import pg
+
+        if pg.enabled():
+            # the code-link queue's view, when a ClickHouse restore brought it back or the
+            # link worker failed to drop it: two reads, and the drop when it is due, whose
+            # wait for the replicas is short (`link_queue_view.STEP_WAIT_S`)
+            from server.core.schema.migrate import drop_link_queue_view
+
+            await asyncio.to_thread(drop_link_queue_view)
         return 0
     from server.insights.app.provider_barrier import enroll_before_migrations
 

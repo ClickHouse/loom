@@ -2272,6 +2272,9 @@ loom code coverage-import --namespace <namespace>
 LOOM_CODE_COVERAGE_IMPORT_ENABLED=true                         # then daily, in the workers
 ```
 
+The read follows a redirect only within the scheme, host and port of
+`LOOM_CODE_COVERAGE_SOURCE_URL`, so set the address that answers.
+
 ### Coverage freshness
 
 Line ranges describe the source measured by their run. A coverage row supports current

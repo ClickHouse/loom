@@ -23,6 +23,7 @@ import {
   exclusionRefusal,
   exclusionsUnreadable,
   folderIds,
+  formFollowStore,
   hasExclusionList,
   kindLabel,
   databaseIds,
@@ -1510,6 +1511,8 @@ describe("a source's retention in words", () => {
     expect(noRetentionLabel("recording")).toBe("No retention: kept until someone deletes them in Loom");
     expect(noRetentionLabel("gdrive")).toBe("No retention: kept while Drive has them");
     expect(keptWithoutRetention("slack")).toBe("Threads are kept while Slack has them.");
+    expect(keptWithoutRetention("recording", true)).toBe("Transcripts are kept while Zoom has them.");
+    expect(keptWithoutRetention("gdrive", true)).toBe("Documents are kept while Drive has them.");
     expect(retentionClause(30, "discussions", "gdrive")).toBe(
       "30 days after each document's last change, for meeting transcripts",
     );
@@ -1583,6 +1586,25 @@ describe("a source's retention in words", () => {
     expect(sourceFormProblems({ ...on, retentionDays: "0" })).toContain(
       "Retention: a whole number of days from 1 to 36,500.",
     );
+  });
+
+  // Fails when a Zoom add drops `follow_store`, sends it off, leaves out the retention beside
+  // it, or sends it through a connected account, where no retention goes.
+  it("sends follow_store on a shared Zoom add, alone or beside a retention", () => {
+    const zoom = { ...emptySourceForm(), kind: "recording" as const, name: "standups", credential: "{}" };
+    const following = { ...zoom, followStore: true };
+    expect(sourceAddBody("o", "n", zoom, true)).not.toHaveProperty("retention");
+    expect((sourceAddBody("o", "n", following, true) as { retention?: object }).retention).toEqual({
+      follow_store: true,
+    });
+    const both = { ...following, retentionOn: true, retentionDays: "30" };
+    expect((sourceAddBody("o", "n", both, true) as { retention?: object }).retention).toEqual({
+      retention_days: 30,
+      follow_store: true,
+    });
+    expect(formFollowStore({ ...following, credentialMode: "connected" })).toBe(false);
+    expect(sourceAddBody("o", "n", { ...both, credentialMode: "connected" }, true)).not.toHaveProperty("retention");
+    expect(formFollowStore({ ...following, kind: "gdrive" })).toBe(false);
   });
 });
 

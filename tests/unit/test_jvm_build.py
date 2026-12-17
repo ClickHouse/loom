@@ -352,12 +352,10 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
     relay. A unit test reaches no network, so only CI's sandbox job runs it, where
     LOOM_TEST_REQUIRE_SANDBOX=1 makes a host without Maven or the sandbox a
     failure."""
-    from server.code.app.index import sandbox
-
     if shutil.which("mvn") is None:
         pytest.fail("needs Maven and a JDK")
-    if not sandbox.sandbox_available():
-        pytest.fail("the sandbox cannot run here")
+    # The build probes the sandbox itself: with LOOM_CODE_SANDBOX_REQUIRED set it exits 2
+    # on a host without one, and the assertion below prints why.
     project = tmp_path / "project"
     (project / "src" / "main" / "java" / "example").mkdir(parents=True)
     (project / "pom.xml").write_text(
@@ -371,7 +369,10 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
         "package example;\nclass App {}\n"
     )
     m2 = tmp_path / "m2"
-    m2.mkdir()  # the harness creates the pass's cache before any build
+    # The harness creates the pass's caches before any build: bwrap binds only a path
+    # that exists.
+    for cache in (m2, tmp_path / "gradle", tmp_path / "sbt", tmp_path / "coursier"):
+        cache.mkdir()
     passed = ("PATH", "HOME", "JAVA_HOME", "LANG")
     env = {name: os.environ[name] for name in passed if os.environ.get(name)}
     done = subprocess.run(
@@ -398,7 +399,7 @@ def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path
             "-ntp",
             "compile",
         ],
-        env={**env, "LOOM_ENV_FILE": ""},
+        env={**env, "LOOM_ENV_FILE": "", "LOOM_CODE_SANDBOX_REQUIRED": "1"},
         capture_output=True,
         text=True,
         timeout=900,

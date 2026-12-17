@@ -1575,6 +1575,13 @@ current and a delayed command cannot restore a transcript that erasure deleted.
 Both operations read with sequential consistency. The canonical-hash dedup makes a
 double claim harmless. With `extraction_queue` off, deferred saves stay `pending`.
 
+Under the Postgres authority a deferred request is a job of kind `extraction` in
+`loom.jobs` ([jobs](storage-layout.md#jobs)), its id the `queue_id`: the enqueue inserts
+it in the transaction that checks the refusal policy, the worker renews it at its turn
+and ends it in one transaction, which clears the request of a done one and keeps the
+status, a retry makes it ready in one statement, and the status reads, the pending count
+and a session's erasure read its columns and summary, never the transcript.
+
 ## `memory.search`
 
 Search hits expose the stored writer as `agent` when the retrieval leg read the
@@ -2598,7 +2605,7 @@ namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 
 | List                     | Holds                                                                                                                                                                                    |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(table, live, user_pred, ns_step, user_step, final)` per table that can hold content in scope. Any row in scope fails the saga.                                            |
+| `_CENSUS`                | One `Substrate(table, user_pred, ns_step, user_step, ...)` per table that can hold content in scope. Any row in scope fails the saga.                                                    |
 | `STEP_ONLY_TABLES`       | Tables a step clears that the census does not count (the shared embeddings a user erasure deletes, consolidated tombstones, term aggregates, session outcomes, the code index purge, …). |
 | `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                         |
 | `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                    |

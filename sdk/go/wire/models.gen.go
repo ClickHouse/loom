@@ -10335,6 +10335,8 @@ type KnowledgeSourceEntry struct {
 	RetentionPending     *int64                              `json:"retention_pending,omitempty"`
 	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
 	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
+	FollowStore          *bool                               `json:"follow_store,omitempty"`
+	StoreCheck           Optional[StoreCheck]                `json:"store_check,omitempty"`
 	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
 	OptoutReaction       *string                             `json:"optout_reaction,omitempty"`
 	Participants         *string                             `json:"participants,omitempty"`
@@ -10426,6 +10428,8 @@ type KnowledgeSourceInspectOutput struct {
 	RetentionPending     *int64                              `json:"retention_pending,omitempty"`
 	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
 	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
+	FollowStore          *bool                               `json:"follow_store,omitempty"`
+	StoreCheck           Optional[StoreCheck]                `json:"store_check,omitempty"`
 	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
 	OptoutReaction       *string                             `json:"optout_reaction,omitempty"`
 	Participants         *string                             `json:"participants,omitempty"`
@@ -10584,15 +10588,17 @@ type KnowledgeSourceRotateOutput struct {
 
 // KnowledgeSourceSetRetentionInput is the request to knowledge.source.set_retention.
 type KnowledgeSourceSetRetentionInput struct {
-	Org            string           `json:"org"`
-	Namespace      string           `json:"namespace"`
-	Name           string           `json:"name"`
-	RetentionDays  Optional[int64]  `json:"retention_days,omitempty"`
-	RetentionScope Optional[string] `json:"retention_scope,omitempty"`
-	CancelPending  *string          `json:"cancel_pending,omitempty"`
-	DryRun         *bool            `json:"dry_run,omitempty"`
-	Confirm        *string          `json:"confirm,omitempty"`
-	PreviewSHA256  *string          `json:"preview_sha256,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Name            string           `json:"name"`
+	RetentionDays   Optional[int64]  `json:"retention_days,omitempty"`
+	RetentionScope  Optional[string] `json:"retention_scope,omitempty"`
+	CancelPending   *string          `json:"cancel_pending,omitempty"`
+	DryRun          *bool            `json:"dry_run,omitempty"`
+	Confirm         *string          `json:"confirm,omitempty"`
+	PreviewSHA256   *string          `json:"preview_sha256,omitempty"`
+	FollowStore     Optional[bool]   `json:"follow_store,omitempty"`
+	StartStoreCheck *bool            `json:"start_store_check,omitempty"`
 }
 
 // KnowledgeSourceSetRetentionOutput is the response from knowledge.source.set_retention.
@@ -10611,6 +10617,8 @@ type KnowledgeSourceSetRetentionOutput struct {
 	Previous            Optional[RetentionValues]    `json:"previous,omitempty"`
 	Restored            *string                      `json:"restored,omitempty"`
 	RetentionUnreadable *bool                        `json:"retention_unreadable,omitempty"`
+	FollowStore         *bool                        `json:"follow_store,omitempty"`
+	StoreCheck          Optional[StoreCheck]         `json:"store_check,omitempty"`
 }
 
 // KnowledgeSourceSetRulesInput is the request to knowledge.source.set_rules.
@@ -14673,6 +14681,31 @@ type MemorySearchTraceOutput struct {
 	StaleDropped          *int64             `json:"stale_dropped,omitempty"`
 }
 
+// MemorySetAsideInput is the request to memory.set_aside.
+type MemorySetAsideInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Agent     string           `json:"agent"`
+	UserID    *string          `json:"user_id,omitempty"`
+	SessionID *string          `json:"session_id,omitempty"`
+	MemoryKey string           `json:"memory_key"`
+	Reason    Optional[string] `json:"reason,omitempty"`
+	Note      *string          `json:"note,omitempty"`
+	Restore   *bool            `json:"restore,omitempty"`
+}
+
+// MemorySetAsideOutput is the response from memory.set_aside.
+type MemorySetAsideOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	MemoryKey    string             `json:"memory_key"`
+	Rows         []SetAsideRow      `json:"rows"`
+	KindState    KindState          `json:"kind_state"`
+	NotesSettled *[]SettledNote     `json:"notes_settled,omitempty"`
+}
+
 // MemorySetFromMessagesInput is the request to memory.set_from_messages.
 type MemorySetFromMessagesInput struct {
 	Org                    string                               `json:"org"`
@@ -18732,6 +18765,7 @@ type RetentionByType struct {
 type RetentionValues struct {
 	RetentionDays  int64  `json:"retention_days"`
 	RetentionScope string `json:"retention_scope"`
+	FollowStore    *bool  `json:"follow_store,omitempty"`
 }
 
 // ReviewEntry is a model used by Loom operations.
@@ -20143,6 +20177,15 @@ type SetAside struct {
 	On     string  `json:"on"`
 }
 
+// SetAsideRow is a model used by Loom operations.
+type SetAsideRow struct {
+	MemoryID  string `json:"memory_id"`
+	Agent     string `json:"agent"`
+	UserID    string `json:"user_id"`
+	SessionID string `json:"session_id"`
+	Changed   bool   `json:"changed"`
+}
+
 // SettledNote is a model used by Loom operations.
 type SettledNote struct {
 	UpstreamKey string       `json:"upstream_key"`
@@ -20680,6 +20723,7 @@ type SourceRef struct {
 type SourceRetentionInput struct {
 	RetentionDays  Optional[int64]  `json:"retention_days,omitempty"`
 	RetentionScope Optional[string] `json:"retention_scope,omitempty"`
+	FollowStore    Optional[bool]   `json:"follow_store,omitempty"`
 }
 
 // SourceWithoutReader is a model used by Loom operations.
@@ -20963,6 +21007,19 @@ type StewardshipReviewRow struct {
 type StillHeld struct {
 	HoldID    string `json:"hold_id"`
 	Documents int64  `json:"documents"`
+}
+
+// StoreCheck is a model used by Loom operations.
+type StoreCheck struct {
+	State          string           `json:"state"`
+	CheckID        *string          `json:"check_id,omitempty"`
+	Checked        *int64           `json:"checked,omitempty"`
+	Total          *int64           `json:"total,omitempty"`
+	MissingAtStore *int64           `json:"missing_at_store,omitempty"`
+	StartedAt      Optional[string] `json:"started_at,omitempty"`
+	FinishedAt     Optional[string] `json:"finished_at,omitempty"`
+	UsableUntil    Optional[string] `json:"usable_until,omitempty"`
+	Error          *string          `json:"error,omitempty"`
 }
 
 // StoredFindingCode is a model used by Loom operations.
@@ -23352,17 +23409,18 @@ type WorklistNotListed struct {
 
 // WouldDelete is a model used by Loom operations.
 type WouldDelete struct {
-	Documents        int64           `json:"documents"`
-	ByType           RetentionByType `json:"by_type"`
-	DecisionsDeleted int64           `json:"decisions_deleted"`
-	Restorable       *bool           `json:"restorable,omitempty"`
-	DecisionsKept    int64           `json:"decisions_kept"`
-	DecisionsExact   *bool           `json:"decisions_exact,omitempty"`
-	DocumentsOnHold  Optional[int64] `json:"documents_on_hold,omitempty"`
-	UnknownTime      int64           `json:"unknown_time"`
-	AsOf             string          `json:"as_of"`
-	ExpiresAt        string          `json:"expires_at"`
-	PreviewSHA256    *string         `json:"preview_sha256,omitempty"`
+	Documents        int64                `json:"documents"`
+	ByType           RetentionByType      `json:"by_type"`
+	DecisionsDeleted int64                `json:"decisions_deleted"`
+	Restorable       *bool                `json:"restorable,omitempty"`
+	DecisionsKept    int64                `json:"decisions_kept"`
+	DecisionsExact   *bool                `json:"decisions_exact,omitempty"`
+	DocumentsOnHold  Optional[int64]      `json:"documents_on_hold,omitempty"`
+	UnknownTime      int64                `json:"unknown_time"`
+	AsOf             string               `json:"as_of"`
+	ExpiresAt        string               `json:"expires_at"`
+	PreviewSHA256    *string              `json:"preview_sha256,omitempty"`
+	StoreCheck       Optional[StoreCheck] `json:"store_check,omitempty"`
 }
 
 // WouldRun is a model used by Loom operations.

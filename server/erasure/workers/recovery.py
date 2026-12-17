@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 
 # The pass deadline: one speaker saga's run (`speaker_saga.SPEAKER_RUN_S`, 600 s) and its
 # terminal rows fit, resumed rows run one after another, so no two copies of one run.
-MAX_PASS_SECONDS = 900
+MAX_PASS_SECONDS = 900  # not a setting: sized to fit speaker_saga.SPEAKER_RUN_S, as above
 
 
 @dataclass(frozen=True)

@@ -101,7 +101,8 @@ class HealthState:
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
-    # Whether a sign-in lately found loom.oauth_signin_state at its key limit.
+    # Whether a sign-in lately found loom.oauth_signin_state at its key limit; under the
+    # Postgres authority, whether a device start was refused at its bound.
     oauth_signin_state_full: bool = False
     # Under the Postgres authority, the attempt kinds whose new keys this process was
     # refused lately (`attempts.full_kinds()`).
@@ -1093,12 +1094,26 @@ def _analysis_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 
 def _oauth_claim_problems(settings: Any, state: HealthState) -> list[Problem]:
-    """A full claims table turns new sign-ins away until the sweep frees keys.
-    Nothing to say where sign-in is not mounted (auth off, no MCP connect)."""
+    """A full claims table turns new sign-ins away until the sweep frees keys; under the
+    Postgres authority, device starts past their bound are turned away instead. Nothing
+    to say where sign-in is not mounted (auth off, no MCP connect)."""
     if not (settings.auth_actually_required() or settings.oauth_enabled):
         return []
     if not state.oauth_signin_state_full:
         return []
+    if pg.enabled():
+        return [
+            Problem(
+                "oauth_signin_state_full",
+                "warn",
+                "device sign-ins reached LOOM_OAUTH_DEVICE_STARTS_PER_WINDOW (seen by this "
+                "process within 15 minutes), so new ones answer 429 until older starts leave "
+                "the window; codes, sessions and browser sign-ins are not refused.",
+                "Rate-limit /oauth/device_authorization by network at the proxy, or raise "
+                "LOOM_OAUTH_DEVICE_STARTS_PER_WINDOW when the traffic is real.",
+                source="runtime",
+            )
+        ]
     return [
         Problem(
             "oauth_signin_state_full",

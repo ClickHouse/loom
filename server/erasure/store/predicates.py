@@ -248,7 +248,7 @@ USER_SHARED_COPY_ROWS = (
 )
 # A version of a shared copy that a re-verify of a completed erasure counts and deletes
 # from the history of shared copies: one stamped before the second the census finished in
-# (`verified_at`). The census found no live row in the scope, so a copy stamped from that
+# (`verified_at`). The census found no row in the scope, so a copy stamped from that
 # second on was promoted from a row written after the erasure.
 SHARED_VERSION_BEFORE = "version < toUInt64(toUnixTimestamp({verified_at:DateTime})) * 1000000000"
 # A miss the user asked, as its asker or as the end user it was filed under, under any

@@ -27,10 +27,10 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def lease(src: Any, worker: str = "") -> Any:
         yield None
 
-    async def start(src: Any, *, prompt: bool = False) -> tuple[Any, dict[str, str]]:
+    async def start(src: Any, *, prompt: bool = False, wait_s: float) -> tuple[Any, dict[str, str]]:
         return src, {}
 
-    async def state(src: Any, prior: Any, turn: Any) -> None:
+    async def state(src: Any, prior: Any, turn: Any, *, wait_s: float) -> None:
         seen["states"].append(turn)
 
     def failure(error: Exception, *args: Any) -> None:
@@ -65,7 +65,7 @@ def test_document_figures_stay_in_private_turn(
         monkeypatch.setattr(sync, "_turn_of", lambda src: run)
         src = _source(access=MIRRORED_ACCESS) if mirrored else _source()
         result = sync.PassResult(sources=1)
-        assert asyncio.run(sync._sync_one(src, None, result)) is turn
+        assert asyncio.run(sync._sync_one(src, sync.Pass(sync._budget(), left=1), result)) is turn
         assert boundary["states"][-1] is turn
         answers.append(outcome(result))
         if mirrored:
@@ -96,7 +96,7 @@ def test_mirrored_failures_have_one_boundary_code(
                 raise exc
             return answer
 
-        async def state(*args: Any, exc: Exception = error) -> None:
+        async def state(*args: Any, wait_s: float, exc: Exception = error) -> None:
             raise exc
 
         monkeypatch.setattr(sync, "_turn_of", lambda src: run)
@@ -104,7 +104,11 @@ def test_mirrored_failures_have_one_boundary_code(
             monkeypatch.setattr(sync, "_write_state", state)
         result = sync.PassResult()
         with caplog.at_level(logging.INFO, logger=sync.log.name):
-            asyncio.run(sync._sync_one(_source(access=MIRRORED_ACCESS), None, result))
+            asyncio.run(
+                sync._sync_one(
+                    _source(access=MIRRORED_ACCESS), sync.Pass(sync._budget(), left=1), result
+                )
+            )
         assert "private-file" not in caplog.text
         assert result.errors == ["acme/code-acme-app/decks: SYNC_FAILED"]
         assert result.failed == 0
@@ -123,7 +127,7 @@ def test_namespace_failure_keeps_its_existing_diagnostics(
 
     monkeypatch.setattr(sync, "_turn_of", lambda src: run)
     result = sync.PassResult()
-    asyncio.run(sync._sync_one(_source(), None, result))
+    asyncio.run(sync._sync_one(_source(), sync.Pass(sync._budget(), left=1), result))
     assert result.synced == result.failed == 1
     assert result.errors == ["acme/code-acme-app/decks: failed ValueError"]
     assert "namespace diagnostic" in caplog.text

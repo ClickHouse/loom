@@ -461,23 +461,22 @@ running it.
 
 `GET /v1/health` reports `storage_authority` and, under Postgres, `pg_ok`; with
 `?include=postgres` also a `postgres` block of `standby`, `parked_deliveries`,
-`parked_audits`, `parked_knowledge_deliveries` and `backlog` (each source's pending
-and parked deliveries, `task_outbox`'s task events among them, counted up to
-`LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the oldest one's age and the reading's,
-[pipeline SLOs](monitoring.md#pipeline-slos)), statements the default answer leaves
-out of a liveness probe. `pg_ok` is false when a query on the request pool got no answer
-within two seconds, every pooled connection busy included. `/v1/health/ready` does not
-wait for Postgres: a replica that cannot reach it still serves the planes that do not
-use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op
-that reads a document's current row from its head or commits one, for search and the
-reads that check heads (`knowledge.search`, `knowledge.outline`,
-`knowledge.synthesize`), and for the dataset ops, which read or commit the dataset
-catalog there (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`).
-The knowledge ops that read or write ClickHouse alone, such as `knowledge.list` and
-`knowledge.dedup_resolve`, keep serving. `knowledge.ingest`, `knowledge.ingest_status`
-and `knowledge.ingest_cancel` answer 503 too, as each reads or commits its job there
-(`loom.knowledge_jobs`); a run stopped by an outage counts that attempt and runs again
-once Postgres answers.
+`parked_audits`, `parked_knowledge_deliveries`, `parked_mirror_deliveries` and `backlog`
+(each source's pending and parked deliveries, `task_outbox`'s task events among them,
+counted up to `LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the oldest one's age and the
+reading's, [pipeline SLOs](monitoring.md#pipeline-slos)), statements the default answer
+leaves out of a liveness probe. `pg_ok` is false when a query on the request pool got no
+answer within two seconds, every pooled connection busy included. `/v1/health/ready` does
+not wait for Postgres: a replica that cannot reach it still serves the planes that do not
+use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op that
+reads a document's current row from its head or commits one, for search and the reads that
+check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`), and for the
+dataset ops, which read or commit the dataset catalog there (`knowledge.dataset_get`,
+`knowledge.dataset_approve`, `knowledge.query`). The knowledge ops that read or write
+ClickHouse alone, such as `knowledge.list` and `knowledge.dedup_resolve`, keep serving.
+`knowledge.ingest`, `knowledge.ingest_status` and `knowledge.ingest_cancel` answer 503 too,
+as each reads or commits its job there (`loom.knowledge_jobs`); a run stopped by an outage
+counts that attempt and runs again once Postgres answers.
 
 `parked_deliveries` counts every memory delivery with an endless lease: revisions committed
 in Postgres that ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, and the
@@ -566,6 +565,15 @@ An audit row retried by the `loom.memory_deliveries` or the `loom.audit_outbox` 
 keeps the time of its first commit, in a window the audit verifier may have passed: its
 publisher queues that window to be verified again
 ([verifier](../features/observability/audit.md#the-verifier-worker)).
+
+`parked_mirror_deliveries` counts the security mirror rows (`loom.mirror_deliveries`)
+ClickHouse refused alone `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times. A parked row stays owed:
+every ClickHouse read of that mirror for its org answers 503 `MIRROR_BEHIND`, and so does
+one that waits past `LOOM_PG_MIRROR_WAIT_S` for its table's sender while rows are owed
+([mirrors](../architecture/storage-layout.md#deliveries); the `LoomMirrorBehind` alert, and
+the `loom.pg.mirror_owed`, `loom.pg.mirror_parked` and `loom.pg.mirror_oldest_owed_age_s`
+gauges by table). Once its `last_error` is fixed, `loom deliveries release --apply` makes
+it due again with its attempts at 0.
 
 ### Parked task events
 

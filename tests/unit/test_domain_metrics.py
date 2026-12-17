@@ -805,3 +805,23 @@ def test_governance_removals_count_by_kind_and_cause_only(monkeypatch) -> None:
     m.record_governance_removals(kind="gdrive", cause="retention", removed=0, deferred=0)
     attrs = {"kind": "recording", "cause": "retention"}
     assert removed.calls == [(497, attrs)] and deferred.calls == [(3, attrs)]
+
+
+def test_store_check_counts_by_mode_and_verdict_only(monkeypatch) -> None:
+    checked = _Recorder()
+    monkeypatch.setattr(m, "_store_check_checked", checked)
+    m.record_store_check(mode="check", verdict="missing")
+    m.record_store_check(mode="follow", verdict="present")
+    assert checked.calls == [
+        (1, {"mode": "check", "verdict": "missing"}),
+        (1, {"mode": "follow", "verdict": "present"}),
+    ]
+
+
+def test_store_check_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_store_check_checked", Broken())
+    m.record_store_check(mode="check", verdict="unknown")

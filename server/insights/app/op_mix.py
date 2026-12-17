@@ -78,6 +78,7 @@ _READ = {
     "memory.backlinks",
     # The facts on trial and their graded counts
     "memory.proposals",
+    "memory.suggestions",
     "memory.copy_rule.list",
     # A proposed edit to a repository's instruction file; it writes nothing
     "memory.instructions_plan",

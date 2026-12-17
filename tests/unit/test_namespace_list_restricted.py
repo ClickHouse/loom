@@ -4,14 +4,17 @@ The listing leaves out every restricted namespace the restricted gate refuses it
 at viewer: a soft-deleted one, a repository whose rule resolves to approval and one the
 repository configuration alone restricts included. The statement leaves them out, so a
 page holds `limit` rows while more follow and a tag only such a namespace carries is
-answered as a tag no namespace carries. A caller the gate admits lists the row with every
-field. A call repeated with one idempotency key runs the handler again. With the
-restricted set unread the answer lists no namespace and `degraded` says so."""
+answered as a tag no namespace carries. The names left out are bound in as many
+parameters as they need, in one statement a page; a list that fits one parameter is one
+term. A caller the gate admits lists the row with every field. A call repeated with one
+idempotency key runs the handler again. With the restricted set unread the answer lists
+no namespace and `degraded` says so."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -22,6 +25,7 @@ from server.auth import authz, context, fail_closed, sharing
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.core import request_work
+from server.core.ch_params import fits
 from server.identity.api.models import NamespaceListInput, NamespaceListOutput
 from server.identity.api.ops_namespace import namespace_list as namespace_list_op
 from server.identity.app import namespace
@@ -29,7 +33,7 @@ from server.identity.app import namespace_classification as nc
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, KeptCH, LocalCH, ddl
 from tests.unit.nesting_transports import wire
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -165,6 +169,79 @@ async def test_a_restricted_namespace_the_caller_may_not_read_is_not_listed(
     hidden = [params["ns_hidden"] for _, params in handler_client.sent]
     assert hidden == [["crypt", "repo", "vault"]] * 4
     assert degradations.current() == []
+
+
+# 1,100 more restricted namespaces of 64 characters each, nobody holding a grant: with
+# the three above, more names than one parameter carries.
+_MANY_RESTRICTED = (
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, classification, active,"
+    " created_at, updated_at)"
+    " SELECT 'o', concat('r', leftPad(toString(number), 63, '0')), 'vic', 'restricted', 1,"
+    " now(), now() FROM numbers(1100)"
+)
+
+
+@pytest.fixture
+def many_restricted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, handler_client: _Recording
+) -> FieldBoundCH:
+    """`handler_client` with `_MANY_RESTRICTED` in the rows, the handler's client one
+    that refuses a parameter longer than a form field carries."""
+    client = FieldBoundCH(tmp_path, *_ROWS, _MANY_RESTRICTED)
+    directory_client = LocalCH(*_ROWS, _MANY_RESTRICTED)
+    monkeypatch.setattr(namespace, "get_client", lambda: client)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: directory_client)
+    return client
+
+
+@needs_clickhouse
+async def test_more_restricted_namespaces_than_one_parameter_carries_are_all_left_out(
+    many_restricted: FieldBoundCH,
+) -> None:
+    """1,103 restricted namespaces the gate refuses a `*` claim, their names longer
+    together than one parameter may be: the listing holds the six standard namespaces
+    and none of the restricted ones, a walk at three rows a page ends after the second
+    page, and each page is one statement. Fails when a parameter is longer than a form
+    field, and when a name bound in a later parameter is listed."""
+    boss = _caller("boss", "*")
+    assert not fits(["crypt", "repo", "vault", *(f"r{i:063d}" for i in range(1100))])
+    assert _names(await _list(boss)) == _STANDARD
+    assert many_restricted.statements == 1
+    assert await _pages(boss, limit=3) == [["ann", "boss", "gil"], ["lister", "mem", "vic"]]
+    assert many_restricted.statements == 3
+
+
+# The statement the handler sends for a list of names that fits one parameter.
+_ONE_PARAMETER_TEXT = (
+    "SELECT namespace, kind, owner_email, description, tags, active,"
+    " conversation_logging_enabled, capture_generation_io, coverage_sweep,"
+    " consolidation_enabled, daily_cost_cap_usd, daily_user_cost_cap_usd,"
+    " budget_alert_inbox, reminder_inbox, conflict_threshold, retention_days, warm_days,"
+    " toString(visibility) AS visibility, curator_mode, review_policy, user_corrections,"
+    " link_suggestions, created_at, updated_at"
+    " FROM loom.namespaces FINAL"
+    " WHERE org = {org:String}"
+    " AND (NOT startsWith(namespace, {col_prefix:String})"
+    " OR namespace IN {col_readable:Array(String)})"
+    " AND namespace NOT IN {ns_hidden:Array(String)}"
+    " AND active = true"
+    " ORDER BY namespace LIMIT {lim:UInt32}"
+)
+
+
+@needs_clickhouse
+async def test_names_that_fit_one_parameter_are_one_term_and_read_the_directory_rows_once(
+    handler_client: _Recording, tmp_path: Path
+) -> None:
+    """For the three restricted namespaces of the rows the statement holds one
+    `NOT IN` term over the one parameter `ns_hidden`, and answering it reads 14 rows.
+    Fails when a short list gains a term, a parameter or a read."""
+    assert _names(await _list(_caller("boss", "*"))) == _STANDARD
+    ((sql, params),) = handler_client.sent
+    assert " ".join(sql.split()) == _ONE_PARAMETER_TEXT
+    assert [name for name in params if name.startswith("ns_hidden")] == ["ns_hidden"]
+    assert params["ns_hidden"] == ["crypt", "repo", "vault"]
+    assert KeptCH(tmp_path, *_ROWS).rows_read(sql, params) == 14
 
 
 @needs_clickhouse

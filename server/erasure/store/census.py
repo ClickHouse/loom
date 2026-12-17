@@ -1199,8 +1199,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "list it sent, userName, active) and the subjects a deactivation revoked; no memory."
     ),
     "loom.oauth_signin_state": (
-        "auth plane: Keeper sign-in state (codes, devices, sessions), including optional "
-        "verified sign-in email metadata; no memory content."
+        "auth plane: sign-in state (codes, devices, sessions) in Keeper, or in Postgres "
+        "under the Postgres authority, including optional verified sign-in email metadata; "
+        "no memory content."
     ),
     "loom.oauth_state": (
         "auth plane: OAuth client registrations, refresh grants with optional verified "
@@ -1423,8 +1424,8 @@ async def worker_account_residue(
 
 def _pg_census(scope_type: str) -> dict[str, str]:
     """The Postgres authority's substrates a scope counts, only under that authority: a
-    session's raw turns are only in ClickHouse, and its thread head in Postgres. A speaker
-    census counts its own (`speaker_saga.speaker_residue`)."""
+    session's raw turns are ClickHouse's but for its extraction jobs, and its thread head
+    is in Postgres. A speaker census counts its own (`speaker_saga.speaker_residue`)."""
     if scope_type == "speaker":
         return {}
     return pg_census(scope_type) if pg.enabled() else {}
@@ -1557,8 +1558,8 @@ async def residue_census(
     rows (`authority_copy.residue`). A user scope's `spellings` are the user's spellings,
     the user id among them, lower-cased: what a step keyed by spelling deletes under.
     Bucket objects are not counted here: see `object_residue`, which a namespace scope's
-    verify and `evidence_census` add. Of a session, Postgres holds the thread head alone,
-    and a pre-copy nothing."""
+    verify and `evidence_census` add. Of a session, Postgres holds the thread head and the
+    extraction jobs alone, and a pre-copy nothing."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
     out.update(

@@ -765,8 +765,9 @@ A meeting or Slack decision that no person confirmed at its current content is a
 check, not a decision to follow. Every text an agent reads prints it with a label before
 its text: each `context.pack` section that lists memories (decisions, memories, the
 startup recall, the memory stack and other namespaces' pins) and its evidence,
-`loom_search`'s hit lines, `loom search` on the command line, `memory.for_file`'s lines
-(what the coding plugins' pre-edit recall prints) and the passages `memory.ask` reads.
+`loom_search`'s hit lines, `loom memory-search` on the command line, `memory.for_file`'s
+lines (what the coding plugins' pre-edit recall prints) and the passages `memory.ask`
+reads.
 
 ```text
 - [eng/store by=worker:knowledge-source-sync date=2026-11-03 speaker=Ana%20Ruiz at=14:20Z offset=2/0:05 link=https://zoom.us/rec/share/x] (unconfirmed meeting) pick a store → decided: ClickHouse
@@ -1735,7 +1736,8 @@ verdict = await agent.policy.check(
 # verdict: {decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
 ```
 
-A call that names the namespace is judged by that namespace's rules before its handler runs. A call addressed by a
+A call that names the namespace, to an op whose role gate checks the caller's role on it, is judged by that namespace's
+rules before its handler runs. A call addressed by a
 row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` and `memory.verify` by `memory_id`,
 `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, `erasure.status` of a namespace's or a
 session's erasure, read with a token whose roles cover that namespace) and a copy into the namespace (`memory.copy_to`,
@@ -1745,8 +1747,24 @@ as a missing one, and no rule is read for it. A code read of a repository (`code
 `code.draft_targets`) is judged the same way by the rules of the code namespace it reads, once the handler has admitted
 the caller on it: the repository's trunk namespace, or for `code.why` and `code.catch_up` the branch namespace of that
 repository the call names. A repository the caller cannot read answers as an unknown one, and no rule is read for it.
-`audit.list` of a namespace is judged by the rules of the namespace it names, once. For a call judged in its handler,
-the leaves read the agent, user and session the call is recorded under in the trace.
+`audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` of a namespace's rules by an admin of that
+namespace and `namespace.register` of a namespace that is registered are judged in their handler too, by the rules of
+the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the
+repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
+handler's own answer, and no rule is read. For a call judged in its handler, the leaves read the agent, user and session
+the call is recorded under in the trace.
+
+No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
+caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,
+`code.agent_sessions`, `code.agent_use`, `code.session_timeline`, `code.repo.add`, `code.repo.remote_branches`,
+`code.repo_group.set`, `code.repo_group.list` and `code.repo_group.delete`, `collection.create` (its handler checks the
+`parent` it adds to, whose rules do not judge the call), `grants.accept_invite`, and `namespace.join`, `namespace.leave`,
+`namespace.cancel_request` and `namespace.mark_seen`. Nor do they judge `extraction_policy.get` by the org's admin, whom
+the handler admits on the org, or the first `namespace.register` of a name, which needs no role on it.
+`namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
+name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
+namespace that holds the decision. `policy.check` evaluates a rule for any op name, these ops included, and its `deny`
+for one of them refuses no call.
 
 ### Modes
 
@@ -1787,8 +1805,9 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.
-- A stored answer replayed for a retried call by a row's id (the same idempotency key) is not judged again by the rules
-  of the row's namespace.
+- A stored answer replayed for a retried call (the same idempotency key) runs no handler, so a call judged in its
+  handler is not judged again: a call by a row's id by the rules of the row's namespace, `memory.verify` by key by the
+  rules of the namespace it names.
 - A `breadth_within` `fraction` reads the namespace's live-row count only when the actor was shown at least one key, and
   may divide by a count up to twice `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` old, so a namespace that grows or shrinks
   shifts the ratio by the rows written in that window. A count of 0 with keys shown makes the fraction 1, so a count

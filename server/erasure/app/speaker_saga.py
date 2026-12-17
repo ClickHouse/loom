@@ -90,6 +90,7 @@ from server.knowledge.domain.discussion import (
     normalize_name,
 )
 from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.sources import TURN_LEASE_TTL_S
 from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import MemoryKey
 from server.observability import audit, degradations
@@ -104,16 +105,15 @@ REWRITE_CONCURRENCY = 4  # not a setting: rewrites of one page at once
 MAX_DECISION_KEYS = 20_000  # not a setting: decisions one erasure purges
 MAX_REMOVED_KEYS = 2_000  # not a setting: removed-turn hashes one document item keeps
 PENDING_SCAN = 2_000  # not a setting: unmapped heads a name-only count reads per namespace
-TURN_WAIT_POLL_S = 0.5
-# Equal to source_sync's turn lease TTL (a test holds them equal; it is private there).
-TURN_LEASE_TTL_S = 120.0
+TURN_WAIT_POLL_S = 0.5  # not a setting: the wait between two reads of the running turns
 # Bounds an upload's publish that read the entries before they existed: it writes within
 # its source claim.
 SETTLE_S = 2 * source_claims.SOURCE_CLAIM_S
-CLAIM_TTL_S = 60.0  # renewed every 10 s while the run holds it
-CLAIM_WAIT_S = 10.0
-HEARTBEAT_S = 120.0
-SPEAKER_RUN_S = 600.0  # the budget of a run with no write deadline
+CLAIM_TTL_S = 60.0  # not a setting: the takeover wait of a claim renewed every 10 s
+CLAIM_WAIT_S = 10.0  # not a setting: the wait for another run's claim before leaving it the row
+HEARTBEAT_S = 120.0  # not a setting: two beats fit in recovery's 300 s stale threshold
+# The budget of a run with no write deadline.
+SPEAKER_RUN_S = 600.0  # not a setting: recovery's MAX_PASS_SECONDS is sized to fit it
 SPEAKER_STEP_NAMES = (
     "speaker.suppress",
     "speaker.decisions",

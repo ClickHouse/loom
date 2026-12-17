@@ -250,9 +250,9 @@ def test_bulk_and_history_statements_never_select_value_under_final() -> None:
     start = text.index("async def list_history(")
     body = text[start : text.index("\nasync def ", start + 1)]
     listing = body.split("if not rows")[0]
-    assert re.search(r"cols = \"\"\"memory_id, version, confidence", listing), (
-        "listing has no value column"
-    )
+    assert "cols = _HISTORY_COLS" in listing, listing
+    assert history._HISTORY_COLS.startswith("memory_id, version, confidence")
+    assert not re.search(r"\bvalue(_json)?\b", history._HISTORY_COLS), "listing has a value column"
     assert "FINAL" not in body
 
 
