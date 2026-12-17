@@ -242,7 +242,7 @@ _OTHER_FORMS = [
     ("The release manager saves the deploy notes", "The release manager saved the deploy notes"),
     ("The client tries the primary region first", "The client tried the primary region first"),
     ("The importer relies on the manifest", "The importer relied on the manifest"),
-    ("The deploy stops the old workers", "The deploy stopped the old workers"),
+    ("The deploy pins the old workers", "The deploy pinned the old workers"),
     ("The bot commits the generated files", "The bot committed the generated files"),
     ("The script uses the staging bucket", "The script is using the staging bucket"),
     ("The owners agree on the schema", "The owners agreed on the schema"),
