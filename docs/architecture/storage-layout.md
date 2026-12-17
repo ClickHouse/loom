@@ -846,8 +846,8 @@ them; until then no write path writes a head.
   summary it belongs to (`summary_msg_id`, `''` for an undo's). A later claim clears the
   release; a later tombstone keeps it, and the head stays past the tombstone's landing until
   retention. The saver `'-'` names nobody, so its flag-clearing unsave keeps a release that
-  names no user (`released_by` `'-'`, no `released_ts`), as the releaser's erasure leaves
-  one. `ts` is the newest `ts` of the message's rows a writer read and only rises; `version`
+  names no user (`released` with no `released_by` or `released_ts`), as the releaser's
+  erasure leaves one. `ts` is the newest `ts` of the message's rows a writer read and only rises; `version`
   is the commit's clock in microseconds and rises with every write of the head, so the
   projection's `ReplacingMergeTree(version)` orders the versions as Postgres committed them.
   A key Postgres cannot store (`pg.unstorable`) has no head.
@@ -884,8 +884,9 @@ them; until then no write path writes a head.
   a tombstone holds, as a landing does.
 - **Retention.** A head and its projection rows leave once `conversations` holds no row
   of their message. The knowledge retention worker walks the namespaces that hold a head
-  or a projection row, at most one round a day
-  (`server/knowledge/app/state_retention.py`). In each namespace with a conversation
+  or a projection row, a round at most every `LOOM_PG_SWEEP_RESCAN_SECONDS`
+  (`server/knowledge/app/state_retention.py`). The round lives in its process, so a restart
+  starts one at once. In each namespace with a conversation
   window it takes V0, the Postgres clock, then C, the oldest `ts` `conversations` holds
   below the window's cutoff; at the round's end one lightweight `DELETE` takes the rows
   below each namespace's `(C, V0)` from the projection, then the heads go. A row written
@@ -895,7 +896,7 @@ them; until then no write path writes a head.
   last transaction. The user scope records each page's keys in `erased_messages` (ids only,
   deleted with the erasure's `erasure_ledger` row): the heads the user saved or claims, then
   those the user released, with their `released_ts`. A released head stays, its release
-  replaced by one that names no user (`released_by` `'-'`, no `released_ts`), so a turn the
+  naming no user from then on (`released_by` and `released_ts` cleared), so a turn the
   compaction skipped keeps its head through later compactions and restores. Once the session
   scope's heads are gone, a transaction of its own fences the thread's publish jobs (a
   completion locks its jobs before its heads, so a page holding heads would deadlock with
@@ -905,7 +906,13 @@ them; until then no write path writes a head.
   `conversation_embeddings` rows of the messages `erased_messages` lists, whatever `user_id`
   they hold; the census counts the heads by namespace, saver and releaser.
 - **Restores.** `loom reconcile` brings the heads and the projection together after its
-  erasure replays (`server/knowledge/app/state_restore.py`, [restores](#restores)).
+  erasure replays (`server/knowledge/app/state_restore.py`, [restores](#restores)). A
+  ClickHouse restore tombstones again only turns with no head: only a restore takes a
+  tombstone off a head, and a head whose turn keeps rows leaves only once its tombstone
+  landed, so a turn with a head is one the compaction skipped, or one whose tombstone the
+  head holds and the reconcile sends again. A landing marks its namespace before it deletes
+  a head, and a send retries until it lands, so the summaries read are those of the
+  namespaces marked since the point, whenever their compaction ran.
 - **Embeddings.** `conversation_embeddings` has no TTL and outlives its messages, so its
   saved state and saver stay on its own rows. Wave 3 replaces today's mutations
   (`mark_message_saved`, and `unsave_message`'s flag clear and removing tombstone) by
