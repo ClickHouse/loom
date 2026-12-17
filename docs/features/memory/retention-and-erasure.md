@@ -901,7 +901,8 @@ self-hosted replicated cluster, every replica its Replicated database lists, wha
 `LOOM_CH_CLUSTER` names; elsewhere, every server `LOOM_CH_CLUSTER` lists, such as ClickHouse
 Cloud's `default`. A server that does not answer, such as one restarting, is asked again
 every five seconds; one that still does not answer 90 minutes into the pass leaves its table
-masked, as a failed mask does, or fails the pass when the read is one of the listings.
+masked, as a failed mask does, or fails the whole pass when the read is one the pass opens
+with: the cluster, the masked tables and those with a mutation running.
 
 Once it has gone through its tables, the pass stamps `storage_clear_at` on the receipt of
 each erasure completed before it started whose rows have left every table the erasure's saga

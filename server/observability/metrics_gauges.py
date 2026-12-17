@@ -1534,8 +1534,8 @@ def set_purge_lag(lag_s: float) -> None:
 
 def set_compaction_due(due: float, *, fresh_for: float) -> None:
     """Record when the next compaction pass is due, an interval after the start of the last
-    one in which no table's mask failed (Unix seconds), reported for `fresh_for` seconds.
-    Never raises."""
+    one in which no table's mask failed, or after the first look until a pass has gone
+    through its tables (Unix seconds), reported for `fresh_for` seconds. Never raises."""
     global _compaction_due, _compaction_due_until
     try:
         with _worker_failure_lock:
