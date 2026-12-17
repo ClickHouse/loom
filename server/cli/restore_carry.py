@@ -96,18 +96,21 @@ _DELETES = (
     "AND scope_kind = 'identity' AND kind = 'value')) "
     "ORDER BY tombstoned_at LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
 )
-# The tombstones of rows stored with no hash of their value (written before the column,
-# or restored from a snapshot entry without one) in a scope with a point refusal: the
-# delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of
-# one replaces the value the refusal's hash names, and keeps the empty hash: it is read
-# as a delete whatever its value, unless the row it moved to or duplicated (`moved_to`)
-# leads to a live head the store still serves (`_moved_heads`). An apply removes more than
-# the store did rather than serve what it removed. An apply's tombstone and a sweep's are
-# read by `_DELETES`.
+# The tombstones of rows stored with no hash of their value (written before the column, or
+# restored from a snapshot entry without one) in a scope with a point refusal: the
+# delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of one
+# replaces the value the refusal's hash names, and keeps the empty hash: it is read as a
+# delete whatever its value, unless it is a move's own tombstone and the row it moved to
+# (`moved_to`) leads to a live head the store still serves (`_moved_heads`). A delete of a
+# duplicate, a redirect's included, keeps the row's `duplicate_of` and its `duplicate`
+# status, which `memory.move` refuses for a source: it is no move. An apply removes more
+# than the store did rather than serve what it removed. An apply's tombstone and a sweep's
+# are read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
-    "isNotNull(redacted_at) AS scrubbed, duplicate_of AS moved_to "
+    "isNotNull(redacted_at) AS scrubbed, "
+    "if(status != 'duplicate', duplicate_of, '') AS moved_to "
     "FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
     "AND NOT startsWith(source_trace, {{carried:String}}) "
@@ -123,12 +126,14 @@ _UNHASHED = (
 )
 # The rows of each namespace with each memory id a move named (`duplicate_of`): whether
 # one is a live head, which serves its value, with its hash, the value it serves and the
-# digests of what it holds beside it, or else the row it moved to in turn.
+# digests of what it holds beside it, or else the row it moved to in turn, when it is a
+# move's own tombstone.
 _MOVED_TO = (
     "SELECT namespace, toString(memory_id) AS mid, "
     "isNull(tombstoned_at) AND isNull(redacted_at) AS live, "
     "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
-    "{terms} AS terms, duplicate_of AS moved_to FROM loom.memory FINAL "
+    "{terms} AS terms, if(status != 'duplicate', duplicate_of, '') AS moved_to "
+    "FROM loom.memory FINAL "
     "WHERE org = {{org:String}} AND (namespace, toString(memory_id)) IN "
     "{{ids:Array(Tuple(String, String))}}"
 )
@@ -201,7 +206,7 @@ _REDACTIONS = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
     "duplicate_of AS moved_to FROM loom.memory FINAL WHERE org = {{org:String}} "
     "AND memory_id IN (SELECT memory_id FROM loom.memory_versions WHERE org = {{org:String}} "
-    "AND redacted_at IS NOT NULL) AND duplicate_of != '' "
+    "AND redacted_at IS NOT NULL) AND duplicate_of != '' AND status != 'duplicate' "
     "AND (tombstoned_at IS NOT NULL OR redacted_at IS NOT NULL)) AS t "
     "ON v.namespace = t.namespace AND v.agent = t.agent AND v.user_id = t.user_id "
     "AND v.session_id = t.session_id AND v.memory_key = t.memory_key "
@@ -910,9 +915,9 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         moves = {r["moved_to"] for _, r in page if r["scrubbed"] and r["moved_to"]}
         kept = await _moved_heads(ch, org, moves) if moves else {}
         for k, r in page:
+            moved_to = r.pop("moved_to")
             # A move to a row the store still serves removed nothing: the copy keeps it.
-            scrubbed = r.pop("scrubbed") and r.pop("moved_to") not in kept
-            r.pop("moved_to", None)
+            scrubbed = r.pop("scrubbed") and moved_to not in kept
             if scrubbed or k in held:
                 yield {**r, "memory_id": str(r["memory_id"])}
         if len(page) < _UNHASHED_PAGE:
@@ -1138,7 +1143,8 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             print(
                 "loom restore-carry: refused: session erasures have a start that neither "
                 "the erasure.completed audit row of its own run, its erasure.failed row "
-                "followed by a receipt of the saga, nor a receipt of an apply closes: "
+                "followed by a receipt whose census is more than a minute after it, nor a "
+                "receipt of an apply closes: "
                 f"{listed}. "
                 "Start the deployment, resume a suspended org, send `erasure.request` for "
                 "each session again until it completes from the time named on, when the "
@@ -2038,8 +2044,9 @@ async def _scrub_beside(
     part the copy's head holds other than the store's head is cleared, and the typed
     `records` of the version it deleted are deleted. The cached answers and precedents of
     the key, which `memory.redact` deleted, are deleted with none of those left: a copy
-    holds those of its backup, and an apply of the record again deletes those written
-    since. The version's `memory.redact` row is written before the head's rows, which a
+    holds those of its backup, and an apply to a fresh restore of it deletes them again,
+    by the next export's entry. The version's `memory.redact` row is written before the
+    head's rows, which a
     run again reads: a repeated row is harmless, a missing one is not, and a later export
     carries the head by it (`_KEPT_HEADS`)."""
     import server.memory.store as memory_repo

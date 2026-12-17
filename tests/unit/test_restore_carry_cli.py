@@ -2409,8 +2409,8 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     err = capsys.readouterr().err
     assert (
         "session erasures have a start that neither the erasure.completed audit row of its own "
-        "run, its erasure.failed row followed by a receipt of the saga, nor a receipt of an "
-        "apply closes" in err
+        "run, its erasure.failed row followed by a receipt whose census is more than a minute "
+        "after it, nor a receipt of an apply closes" in err
     )
     started = (
         "started 2000-01-01T00:00:05+00:00, closed by a receipt from 2000-01-08T00:00:05+00:00"
@@ -4146,7 +4146,9 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     the move's tombstone too: a backup from before the move holds k6 v2 as the only copy
     of the text the store serves at k6-new. The export carries no delete of k6, and the
     redaction of v2 compares a copy's head with k6-new, which serves its text: the copy
-    keeps the value."""
+    keeps the value. k7 moved twice, through a row that moved again, to a live head: the same.
+    k8 moved to a row deleted since, and k9 was a duplicate the writer deleted: their
+    redactions have no head that serves the text, and scrub a copy's."""
     from server.cli import instance_export
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from tests.unit import clickhouse_local
@@ -4157,11 +4159,30 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
 
     monkeypatch.setattr(instance_export, "stream_rows", stream)
     s, dest = "a" * 64, str(uuid.UUID(int=66))
+    hop, last, gone = str(uuid.UUID(int=67)), str(uuid.UUID(int=68)), str(uuid.UUID(int=69))
+    m7, m8, m9 = (str(uuid.UUID(int=i)) for i in (77, 78, 79))
     mark = {"redacted_at": "2026-01-02 00:00:00", "redaction_reason": "leak|human:erin"}
-    tombstone = {"tombstoned_at": "2026-01-01 00:00:00", "duplicate_of": dest}
-    scrubbed = _version_row("ns1", "k6", _M, 3, "0", **tombstone, **mark)
-    scrubbed = json.dumps(json.loads(scrubbed) | {"value": REDACTED_VALUE})
+
+    def moved_off(key: str, mid: str, to: str, **more: Any) -> str:
+        tombstone = {"tombstoned_at": "2026-01-01 00:00:00", "duplicate_of": to}
+        row = _version_row("ns1", key, mid, 3, "0", **tombstone, **mark, **more)
+        return json.dumps(json.loads(row) | {"value": REDACTED_VALUE})
+
+    scrubbed = moved_off("k6", _M, dest)
     versions = [_version_row("ns1", "k6", _M, 2, s, **mark), scrubbed]
+    versions += [_version_row("ns1", k, m, 2, s, **mark) for k, m in (("k7", m7), ("k8", m8))]
+    versions.append(_version_row("ns1", "k9", m9, 2, s, **mark))
+    heads = [
+        scrubbed,
+        moved_off("k7", m7, hop),
+        moved_off("k8", m8, gone),
+        moved_off("k9", m9, dest, status="duplicate"),
+        _version_row(
+            "ns1", "k7-a", hop, 1, s, tombstoned_at="2026-01-01 00:00:01", duplicate_of=last
+        ),
+        _version_row("ns1", "k7-b", last, 1, s),
+        _version_row("ns1", "k8-new", gone, 1, s, tombstoned_at="2026-01-01 00:00:01"),
+    ]
     moved = _version_row("ns1", "k6-new", dest, 1, s)
     refusal = {"org": "o", "namespace": "ns1", "agent": "a", "user_id": "u", "session_id": "-"}
     refusal |= {"scope_kind": "identity", "scope_value": "ns1", "actor": "human:alice"}
@@ -4169,8 +4190,8 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     tables = ("memory", "memory_versions", "memory_refusals", "audit_log", "blacklist")
     setup = [clickhouse_local.ddl(t) for t in (*tables, "namespace_grants")]
     setup += [clickhouse_local.ddl(t) for t in ("memory_records", "memory_record_versions")]
-    setup += [_insert("memory_versions", r) for r in (*versions, moved)]
-    setup += [_insert("memory", r) for r in (scrubbed, moved)]
+    setup += [_insert("memory_versions", r) for r in (*versions, *heads[1:4], moved)]
+    setup += [_insert("memory", r) for r in (*heads, moved)]
     setup.append(_insert("memory_refusals", json.dumps(refusal)))
 
     async def entries() -> list[dict[str, Any]]:
@@ -4178,13 +4199,17 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
         return [e async for e in restore_carry._entries(ch, [], lambda org: True)]
 
     got = asyncio.run(entries())
-    assert [e for e in got if e["kind"] == "memory_delete"] == []
-    by = {int(e["version"]): e for e in got if e["kind"] == "redaction"}
-    assert sorted(by) == [2, 3]
-    assert (by[2]["head_keeps"], by[2]["head_value"]) == (1, "")
-    assert len(by[2]["head_quotes"]) == len(by[2]["head_terms"]) == 64
-    # The tombstone holds a placeholder hash: k6-new's value stands for it.
-    assert by[3]["head_value"] == restore_carry._value_sha(json.dumps("text a"))
+    deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
+    assert deleted == ["k8", "k9"]
+    by = {(e["memory_id"], int(e["version"])): e for e in got if e["kind"] == "redaction"}
+    for mid in (_M, m7):
+        assert (by[(mid, 2)]["head_keeps"], by[(mid, 2)]["head_value"]) == (1, "")
+        assert len(by[(mid, 2)]["head_quotes"]) == len(by[(mid, 2)]["head_terms"]) == 64
+        # The tombstone holds a placeholder hash: the live head's value stands for it.
+        assert by[(mid, 3)]["head_value"] == restore_carry._value_sha(json.dumps("text a"))
+    for mid in (m8, m9):
+        assert (by[(mid, 2)]["head_keeps"], by[(mid, 2)]["head_value"]) == (0, "")
+        assert by[(mid, 2)]["head_quotes"] == by[(mid, 2)]["head_terms"] == ""
 
 
 @pytest.mark.skipif(
@@ -4287,7 +4312,9 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     a's deleted duplicate k7. Agent a's k6 was moved to a live row, and k10 to a row moved
     again to a live one: the store still serves what they moved, and neither is read.
     k9 was moved to a row deleted since, and k11 to an id live only in another namespace:
-    both are read. Agent a's k8 was swept, which the delete read reads whatever its hash."""
+    both are read. k12, a duplicate the writer deleted, keeps its canonical's id, which is
+    live: it is no move, and is read. Agent a's k8 was swept, which the delete read reads
+    whatever its hash."""
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
@@ -4321,6 +4348,7 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         version("a", "k9", marker, "", **scrubbed, duplicate_of=deleted_to),
         version("a", "k10", marker, "", **scrubbed, duplicate_of=moved_on),
         version("a", "k11", marker, "", **scrubbed, duplicate_of=elsewhere),
+        version("a", "k12", marker, "", **scrubbed, duplicate_of=moved_to, status="duplicate"),
         version("a", "k7", marker, "", **scrubbed, duplicate_of="d", status="duplicate"),
         version("a", "k8", marker, "", **scrubbed, expire_reason="blacklist.sweep:pid-1"),
     ]
@@ -4354,7 +4382,14 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         return [r async for r in restore_carry._unhashed(clickhouse_local.LocalCH(*setup), "o")]
 
     read_back = [(r["agent"], r["memory_key"]) for r in asyncio.run(read())]
-    assert read_back == [("a", "k1"), ("a", "k11"), ("a", "k5"), ("a", "k7"), ("a", "k9")]
+    assert read_back == [
+        ("a", "k1"),
+        ("a", "k11"),
+        ("a", "k12"),
+        ("a", "k5"),
+        ("a", "k7"),
+        ("a", "k9"),
+    ]
 
 
 def test_a_refusal_of_another_identity_of_the_value_does_not_stand_for_one(
