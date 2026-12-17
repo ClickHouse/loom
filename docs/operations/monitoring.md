@@ -578,18 +578,14 @@ score it
 waits up to `LOOM_PG_PROJECTION_WAIT_MS` (default 2000 ms) and answers 503
 `PROJECTION_BEHIND` past it.
 
-| Objective                                   | Target                                                                                                            | Signal                                                                              |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| A read waits for earlier writes             | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, and none ending in `deadline` outside an outage (the op answers 503) | `loom.pg.search_wait_ms` by `outcome`                                               |
-| A write is in ClickHouse                    | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, so a read's wait has the other half                                  | `loom.pg.projection_lag_ms{path="flush"}`                                           |
-| Nothing waits past a stopped writer's lease | oldest pending below twice `LOOM_PG_PUBLISH_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`          | `loom.pg.oldest_pending_age_s{source="memory"}`                                     |
-| No lag errors outside an outage             | 0                                                                                                                 | `loom.request.errors{loom.error_code="PROJECTION_BEHIND" or "PUBLICATION_PENDING"}` |
-| A task event reaches its cursors            | oldest not sent below twice the sum of `LOOM_TASK_EVENT_SEND_LEASE_SECONDS` and the insert bound                  | `loom.pg.oldest_pending_age_s{source="task_outbox"}`                                |
-| Nothing stays parked                        | 0 outside a restore reconcile's hold                                                                              | `loom.pg.backlog{state="parked"}`                                                   |
-
-"A write is in ClickHouse" reads `path="flush"`; the
-[metric reference](../features/observability/telemetry.md#postgres-publication-pipeline)
-says what each `path` counts.
+| Objective                                   | Target                                                                                                            | Signal                                                                                                                               |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| A read waits for earlier writes             | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, and none ending in `deadline` outside an outage (the op answers 503) | `loom.pg.search_wait_ms` by `outcome`                                                                                                |
+| A write is in ClickHouse                    | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, so a read's wait has the other half                                  | `loom.pg.projection_lag_ms{path="flush"}` ([metric reference](../features/observability/telemetry.md#postgres-publication-pipeline)) |
+| Nothing waits past a stopped writer's lease | oldest pending below twice `LOOM_PG_PUBLISH_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`          | `loom.pg.oldest_pending_age_s{source="memory"}`                                                                                      |
+| No lag errors outside an outage             | 0                                                                                                                 | `loom.request.errors{loom.error_code="PROJECTION_BEHIND" or "PUBLICATION_PENDING"}`                                                  |
+| A task event reaches its cursors            | oldest not sent below twice the sum of `LOOM_TASK_EVENT_SEND_LEASE_SECONDS` and the insert bound                  | `loom.pg.oldest_pending_age_s{source="task_outbox"}`                                                                                 |
+| Nothing stays parked                        | 0 outside a restore reconcile's hold                                                                              | `loom.pg.backlog{state="parked"}`                                                                                                    |
 
 A writer without follow-ups that stops after its commit holds up no read: its deliveries
 are unsent and due 50 ms after its commit started, and a lane, or a read waiting for them,

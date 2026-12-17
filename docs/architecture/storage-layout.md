@@ -632,13 +632,11 @@ retention window puts at least a day later. The readers read it as no row at onc
 partition's merges fold the versions. No `DELETE` or mutation reaches the projection: one
 per expired head would queue the erasure's `ALTER TABLE ... DELETE` behind it.
 
-`pg_delivery` itself claims `publish` jobs under the delivery fencing
-(`server/core/pg_lease.py`), so each cell has one publication path per journal. The
-publication lanes publish the memory journal; `pg_delivery` publishes the audit outbox and
-the `publish` jobs of the heads outside the knowledge plane that are not journaled.
-`knowledge_pg_delivery` publishes the knowledge commits and the
-`knowledge_ingestions` projection of `knowledge_jobs`; wave 2 moves that projection's
-inline insert there.
+The publication lanes publish the memory journal. `pg_delivery` publishes the audit outbox
+and claims, under the delivery fencing (`server/core/pg_lease.py`), the `publish` jobs of
+the heads outside the knowledge plane that are not journaled. `knowledge_pg_delivery`
+publishes the knowledge commits and the `knowledge_ingestions` projection of
+`knowledge_jobs`; wave 2 moves that projection's inline insert there.
 
 **The publish loop.** The delivery worker's pass runs one loop for every `publish` kind
 (`server/workers/pg_publish_jobs.py`), after the audit outbox; a kind is a `Publisher` in

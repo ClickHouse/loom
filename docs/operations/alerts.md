@@ -708,9 +708,9 @@ reconcile holds a knowledge delivery, or a delivery has nothing to send.
 
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
-`parked_deliveries` and `parked_knowledge_deliveries` in `GET /v1/health?include=postgres`.
-A knowledge delivery held with `held by loom reconcile` stays parked until a reconcile run
-completes: with none running, run it again whole
+`parked_deliveries`, `parked_audits` and `parked_knowledge_deliveries` in
+`GET /v1/health?include=postgres`. A knowledge delivery held with `held by loom reconcile`
+stays parked until a reconcile run completes: with none running, run it again whole
 ([restoring one store](backup-and-recovery.md#restoring-one-store)). A delivery parked with
 `payload cleared, nothing to send` stays parked, and keeps this alert firing, until its row
 is deleted ([parked deliveries](postgres.md#what-the-boot-checks)). With
