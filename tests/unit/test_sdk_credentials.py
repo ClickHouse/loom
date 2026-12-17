@@ -2085,7 +2085,7 @@ def test_whoami_asks_with_the_key_a_call_would_send(server, monkeypatch, capsys)
     assert asked == [(f"{_SERVER}/v1/whoami", "Bearer a1")]
     # A blank key counts as not given: the session for the server a call goes to.
     monkeypatch.setenv("LOOM_API_KEY", "  ")
-    with pytest.raises(AuthInvalid, match="not signed in"):
+    with pytest.raises(AuthInvalid, match="is signed in to https://loom.example, not"):
         credentials.whoami()  # LOOM_BASE_URL names a server the session is not for
     monkeypatch.delenv("LOOM_BASE_URL")
     assert credentials.whoami()["profile"] == "default"
@@ -2145,15 +2145,20 @@ def test_whoami_asks_with_the_session_at_the_server_the_call_writes_otherwise(
     ("token_file", "named", "fix"),
     [
         (False, "LOOM_API_KEY", "replace or unset it"),
-        (True, "~/.loom/token", "replace or delete it"),
+        (
+            True,
+            "~/.loom/token",
+            f"replace or delete it, or run `loom login --server {_SERVER} --profile default`",
+        ),
     ],
 )
 def test_whoami_refused_names_the_credential_and_no_sign_in(
     server, monkeypatch, tmp_path, capsys, token_file: bool, named: str, fix: str
 ) -> None:
-    """Fails when `whoami()` or `loom whoami`, refused with a key or the token file, tells
-    the person to sign in, which leaves that credential the one a call sends; or when a
-    busy server's answer is not one to retry."""
+    """Fails when `whoami()` or `loom whoami`, refused with a key, tells the person to sign
+    in, which leaves that key the one a call sends; when a refused token file, which a
+    session outranks, names no sign-in; or when a busy server's answer is not one to
+    retry."""
     if token_file:
         (tmp_path / "token").write_text("sk-old\n")
     else:
@@ -2193,6 +2198,21 @@ def test_whoami_asks_with_a_bot_after_the_key_and_before_the_session(server, mon
     monkeypatch.setenv("LOOM_API_KEY", "sk-ci-key")
     out = credentials.whoami()
     assert (out["credential"], out["bearer"]) == ("LOOM_API_KEY", "Bearer sk-ci-key")
+
+
+def test_whoami_names_the_session_held_for_another_server(server, monkeypatch) -> None:
+    """Fails when `whoami()`, asked at a server the default profile is not signed in to
+    while it holds a session elsewhere, names the `loom login` that would end that
+    session instead of the server it holds."""
+    credentials._save("default", _SERVER, _TOKENS, session="s")
+    monkeypatch.setenv("LOOM_BASE_URL", "https://other.example")
+    with pytest.raises(AuthInvalid) as held:
+        credentials.whoami()
+    assert str(held.value) == (
+        f"profile 'default' is signed in to {_SERVER}, not https://other.example; "
+        "ask that server, or sign in here under another profile"
+    )
+    assert server.sent == []
 
 
 @pytest.mark.parametrize("address", ["https://ci:made-up@loom.example", "http://host/a@b"])

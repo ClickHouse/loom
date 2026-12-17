@@ -1017,10 +1017,6 @@ def call_server() -> str:
     return os.environ.get("LOOM_BASE_URL") or signed_in_server() or DEFAULT_SERVER
 
 
-# What to do about a credential the server refused, by the source that named it.
-_REFUSED_FIX = {"~/.loom/token": "replace or delete it"}
-
-
 def whoami(profile: str | None = None, server: str | None = None) -> dict[str, Any]:
     """Who the server verifies you as, asked with the credential a call sends
     (`loom.transport.resolve_credential`): with `profile` named, that session at the
@@ -1037,18 +1033,32 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
         server if profile else server or call_server(), None, profile
     )
     doing = "asking the server who you are"
+    fix = ""  # for a key, bot or token file: what to do when the server refuses it
     if isinstance(auth, StoredLogin):
         # The session's own server: the call's address may write it otherwise.
         profile, server = auth.profile, auth.server
         token = access_token(profile, server=server)
         bearer, used = _bearer(token, f"the token from login:{profile}"), {"profile": profile}
-    elif auth is not None or key:
+    elif auth is not None:
         server = checked_base_url(server)
-        sent = auth.token() if auth is not None else key or ""
-        named = f"the token from bot:{auth.profile}" if auth is not None else source
-        bearer, used = _bearer(sent, named), {"credential": source}
+        bearer = _bearer(auth.token(), f"the token from bot:{auth.profile}")
+        used, fix = {"credential": source}, "replace or unset it"
+    elif key:
+        server = checked_base_url(server)
+        bearer, used = _bearer(key, source), {"credential": source}
+        fix = "replace or unset it"
+        if source == "~/.loom/token":
+            # A session outranks only the token file, so only there does signing in help.
+            fix = f"replace or delete it, or run `{login_command(default_profile(), server)}`"
     else:
         profile = default_profile()
+        held = signed_in_server(profile)
+        if held:
+            # A sign-in here would end that session.
+            raise AuthInvalid(
+                f"profile {profile!r} is signed in to {server_shown(held)}, not "
+                f"{server_shown(server)}; ask that server, or sign in here under another profile"
+            )
         raise AuthInvalid(
             f"not signed in (profile {profile!r}); run `{login_command(profile, server)}`"
         )
@@ -1056,9 +1066,7 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
         r = client.get("/v1/whoami", headers={"Authorization": bearer})
     if r.status_code == 200:
         return {**used, "server": server_shown(server), **_json(r)}
-    if "credential" in used and r.status_code in (401, 403) and _oauth_error(r) != "access_denied":
-        # Signing in changes nothing while this credential is the one a call sends.
-        fix = _REFUSED_FIX.get(source, "replace or unset it")
+    if fix and r.status_code in (401, 403) and _oauth_error(r) != "access_denied":
         raise AuthInvalid(f"{doing}: HTTP {r.status_code}; the server refused {source}; {fix}")
     raise _failed(r, doing, profile or default_profile(), server)
 

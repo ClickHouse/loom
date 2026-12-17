@@ -40,10 +40,11 @@ else the server `loom login` signed in to, else localhost, as `loom call` picks
 it; with `profile` named, who that session is. A session is asked at its own server,
 however the address writes it. The answer names a session in `profile`, and any other
 credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
-no `profile`. A refused session names the `loom login` to run; a refused key, bot or
-token file says the server refused that credential and to replace it, unset it or
-delete the file, since a new sign-in would not be sent while it is set. `loom.login(org=…)` signs in at
-that org's [cell](../architecture/cells.md), as the router's lookup names it,
+no `profile`. A refused session names the `loom login` to run. A refused key or bot
+says to replace or unset it, since a call sends it before any sign-in; a refused
+`~/.loom/token` says to replace or delete it, or names the `loom login` that a call
+then sends instead. A session stored for another server is named, not replaced.
+`loom.login(org=…)` signs in at that org's [cell](../architecture/cells.md), as the router's lookup names it,
 waiting out its 429s for at most `wait_s` seconds; the session is then the cell
 host's, so point `base_url` (or `LOOM_BASE_URL`) at the host it prints.
 Routes outside the operation registry are on `agent.account` (service
