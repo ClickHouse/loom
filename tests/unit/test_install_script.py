@@ -483,9 +483,9 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
     assert first.stdout.index(TELEMETRY_NOTICE) < first.stdout.index("compose up\n")
     assert (
         "If the server of this install has not run before, its first report goes out once it "
-        "starts: to keep it from going out, press Ctrl-C now and run the install command again"
+        "starts. To keep it from going out, stop this run with Ctrl-C before the server starts "
+        "and run the install command again"
     ) in first.stdout
-    assert "The server sends its first report" not in first.stdout
     assert not (target / ".memory-check-pending").exists()
     # Once a server of this install answered, it has been reporting: nothing to stop now.
     again = run(LOOM_SKIP_START="0")
@@ -495,6 +495,11 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
         in again.stdout
     )
     assert "Ctrl-C" not in again.stdout and "first report" not in again.stdout
+    # A files-only run over it says the same.
+    files_again = run()
+    assert files_again.returncode == 0, files_again.stderr
+    assert "The server reports while it runs." in files_again.stdout
+    assert "no report has gone out" not in files_again.stdout
 
 
 @pytest.mark.parametrize(
@@ -553,6 +558,15 @@ def test_a_setting_env_cannot_keep_is_refused(install, key: str, value: str) -> 
     run, target = install
     result = run(**{key: value})
     assert result.returncode == 1 and key in result.stderr
+    assert not (target / ".env").exists()
+
+
+@pytest.mark.parametrize("value", ["no thanks", "false!", "2"])
+def test_a_telemetry_switch_that_is_not_a_boolean_is_refused_as_one(install, value: str) -> None:
+    run, target = install
+    result = run(LOOM_ADOPTION_TELEMETRY_ENABLED=value)
+    assert result.returncode == 1
+    assert f"LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: {value}" in result.stderr
     assert not (target / ".env").exists()
 
 

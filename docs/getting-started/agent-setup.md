@@ -49,9 +49,10 @@ This copy names no release, so its commands do not run as they are. Follow the
 Before you run it, tell the person that the installer leaves adoption telemetry on: the
 server sends ClickHouse a usage report from its first start. The report carries counts and
 the email domains of namespace contact addresses, which the public adoption page lists
-([what is sent](../features/observability/telemetry.md#self-hosted-adoption)). If they
-want it off, put `LOOM_ADOPTION_TELEMETRY_ENABLED=false` in front of `sh`, the one
-`LOOM_*` variable this page sets.
+([what is sent](../features/observability/telemetry.md#self-hosted-adoption)). **The
+person** says whether to leave it on: wait for the answer, since once the command runs the
+first report goes out. If they want it off, put `LOOM_ADOPTION_TELEMETRY_ENABLED=false` in
+front of `sh`, the one `LOOM_*` variable this page sets.
 
 ```sh
 mkdir -p ~/loom-agent-setup

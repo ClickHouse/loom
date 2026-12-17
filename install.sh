@@ -84,6 +84,14 @@ main() {
   given() {
     eval "printf '%s' \"\${$1-}\""
   }
+  # Any value the server reads as a boolean, kept in .env as true or false: read first,
+  # so a value such as `no thanks` is refused as not a boolean.
+  if [ -n "${LOOM_ADOPTION_TELEMETRY_ENABLED-}" ]; then
+    telemetry=$(bool_of "$LOOM_ADOPTION_TELEMETRY_ENABLED")
+    [ -n "$telemetry" ] \
+      || fail "LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: $LOOM_ADOPTION_TELEMETRY_ENABLED"
+    LOOM_ADOPTION_TELEMETRY_ENABLED=$telemetry
+  fi
   for key in $KEPT_SETTINGS; do
     case $(given "$key") in
       *[!A-Za-z0-9._:/@-]*) fail "$key has a character .env cannot keep: $(given "$key")" ;;
@@ -95,13 +103,6 @@ main() {
     *) [ "$LOOM_PORT" -ge 1 ] && [ "$LOOM_PORT" -le 65535 ] \
       || fail "LOOM_PORT must be between 1 and 65535: $LOOM_PORT" ;;
   esac
-  # Any value the server reads as a boolean, kept in .env as true or false.
-  if [ -n "${LOOM_ADOPTION_TELEMETRY_ENABLED-}" ]; then
-    telemetry=$(bool_of "$LOOM_ADOPTION_TELEMETRY_ENABLED")
-    [ -n "$telemetry" ] \
-      || fail "LOOM_ADOPTION_TELEMETRY_ENABLED takes true or false: $LOOM_ADOPTION_TELEMETRY_ENABLED"
-    LOOM_ADOPTION_TELEMETRY_ENABLED=$telemetry
-  fi
 
   # LOOM_LOCAL_MODELS: ollama sets Loom's model jobs on the Ollama of this machine
   # without asking, off never offers it.
@@ -482,7 +483,8 @@ main() {
   # of this install answered it, so without the marker that server has reported. With
   # it, this start may be the first (a new install, or after a files-only run or one
   # that stopped before the start) or not (a start by hand, a failed check), so the
-  # notice says which case its Ctrl-C step is for.
+  # notice says which case its Ctrl-C step is for. Ctrl-C works until `compose up`, which
+  # comes after the image pull: minutes on a new machine, seconds where the images are.
   if [ "$(bool_of "$(get_env LOOM_ADOPTION_TELEMETRY_ENABLED)")" != false ]; then
     printf '\nAdoption telemetry is on. The server sends ClickHouse a usage report every 12 hours and an activity snapshot every 30 minutes: an installation UUID, versions, request and active-user counts, and the email domains of namespace contact addresses with their activity, which the public adoption page lists (https://loom.clickhouse.com/adoption). No full email address, name, content or credential is sent.\n'
     if [ ! -f "$INSTALL_DIR/.memory-check-pending" ]; then
@@ -490,7 +492,7 @@ main() {
     elif [ "$SKIP_START" = 1 ]; then
       printf 'If the server of this install has not run before, no report has gone out: to turn it off before it starts, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     else
-      printf 'If the server of this install has not run before, its first report goes out once it starts: to keep it from going out, press Ctrl-C now and run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
+      printf 'If the server of this install has not run before, its first report goes out once it starts. To keep it from going out, stop this run with Ctrl-C before the server starts and run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     fi
     printf ' What is sent: https://github.com/%s/blob/main/docs/features/observability/telemetry.md#self-hosted-adoption\n' "$REPOSITORY"
   fi
