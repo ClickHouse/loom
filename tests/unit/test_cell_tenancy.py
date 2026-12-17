@@ -1485,8 +1485,13 @@ _ORG_OPTIONAL = {
     "/v1/auth/self-signup POST": _SIGN_UP,
 }
 # The routes that serve or set what names no org and holds for every org (the text of a
-# worker's pass, a namespace's rate limit): only where every org admits the caller.
-_WHERE_EVERY_ORG_ADMITS = {"/v1/admin/ratelimit.set POST", "/v1/admin/workers.status GET"}
+# worker's pass, a namespace's rate limit, a subject's revocation): only where every org
+# admits the caller.
+_WHERE_EVERY_ORG_ADMITS = {
+    "/v1/admin/ratelimit.set POST",
+    "/v1/admin/revoke_subject POST",
+    "/v1/admin/workers.status GET",
+}
 
 
 def _routes(routes: list[Any], prefix: str = "") -> list[tuple[str, str]]:

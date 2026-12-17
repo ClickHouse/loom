@@ -664,7 +664,8 @@ of the above, so they do not stop with someone's offboarding.
   its cycle), and Loom revokes the person and every token they made. Without it,
   revoke the person when offboarding, which ends every token they made too:
   `loom revoke-token --subject <their subject>`, or
-  [`POST /v1/admin/revoke_subject`](#deprovisioning-without-scim) from anywhere.
+  [`POST /v1/admin/revoke_subject`](#deprovisioning-without-scim) as a caller
+  every org admits.
 - Every sign-in, device approval and denial, MCP consent, JIT account and
   ended session writes an `auth.*` row to the audit log:
   `auth.sso_signin`, `auth.signin_denied`, `auth.device_approved`,
@@ -1017,6 +1018,16 @@ cannot be read, nothing is revoked and the request fails. A repeat answers the
 same and writes nothing more, so a caller retries until it gets a 200; a failure
 after the revocations landed (marking the tokens did not finish) is finished by
 the retry.
+
+Because the revocation holds in every org, Loom writes it with auth off, or for
+a caller every org admits. A platform admin that one org refuses (a person who
+is not provisioned in every org of a cell that requires SCIM provisioning) is
+answered 403 `AUTH_INSUFFICIENT`, the same for every subject, and nothing is
+revoked; while the orgs or one org's decision cannot be read the answer is 503.
+To revoke a subject, send the request as a caller every org admits, such as a
+platform-admin bot, or run `loom revoke-token --subject` on the host;
+`bots.disable` ends one bot for a caller its org admits. An end user's subject
+names its org, so it is decided in that org alone.
 
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
 its own, an operator cutoff's, SCIM's and the removals of its org admin role,

@@ -1407,7 +1407,12 @@ server log, and the outcome's strings and the namespace are in `loom.worker_stat
 an operator with database access. A namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
-name, and 503 while the orgs or a decision cannot be read.
+name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
+and its operator cutoff (`/v1/admin/revoke_subject`) are keyed by the subject, which
+names no org, and refuse the subject's tokens in every org, so only such a caller writes
+them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject, with
+nothing written, and 503 while the orgs or a decision cannot be read. An end user's
+key, `<org>/user:<id>`, names its org, so its revocation is decided in that org alone.
 
 An account route that finds its row by a name the body gave, and its org from the row,
 answers a row in an org that refuses the person as it answers a name nobody holds:

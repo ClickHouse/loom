@@ -8231,6 +8231,18 @@ those tables in ClickHouse as before.
      `tests/unit/test_instructions_sync.py` the stored values. The mixed-version gate
      does not check this rule.
 
+422. **A subject's revocation is written for a caller every org admits**
+     (`POST /v1/admin/revoke_subject`; no migration): N writes a subject's own
+     revocation and its operator cutoff, which hold in every org, only for a caller
+     every org admits, and with auth off. Any other token caller answers 403
+     `AUTH_INSUFFICIENT`, the same for every subject, and nothing is written; the
+     orgs or a decision that cannot be read answer 503. An end user's key,
+     `<org>/user:<id>`, is decided in the org it names. A call is answered by the
+     build of the replica it reaches, so this holds for every call once every
+     replica runs N. Both builds write the same rows and nothing else is stored, so
+     a rollback needs no step. `tests/unit/test_admin_revoke_subject.py` checks N's
+     side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -22,6 +22,7 @@ from server.insights.app.admin_routes import (
     admit_org,
     admits_found_row,
     admitted_orgs,
+    every_org_admits,
     require_admin,
 )
 
@@ -389,6 +390,12 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     also where the audit rows land; an end user's subject, `<org>/user:<id>`, must
     name it. `sessions` and `tokens` count the sign-in sessions and the tokens made
     by those subjects that the revocation ends, so a repeat answers the same.
+
+    A subject's own revocation and its cutoff name no org, so they are written with
+    auth off, or for a caller every org admits (`every_org_admits`); any other caller
+    answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and the orgs or a
+    decision that cannot be read answer 503. An end user's key names its org and is
+    decided in that org alone.
     """
     org, subject = input.org, input.subject.strip()
     if not org.strip() or "*" in org or org != org.strip():
@@ -402,6 +409,17 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
         problem = f"an end user's revocation is their org's: send org {end_user_org!r}"
     if problem:
         raise _invalid(ValueError(problem))
+    if not end_user_org and not await every_org_admits(info):
+        # The message is one for every subject: it tells nothing of where a subject has rows.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": "a subject's revocation holds in every org, and an org refuses "
+                "the subject this token acts for: send it as a caller every org admits, "
+                "or run `loom revoke-token --subject` on the host",
+            },
+        )
     # Taken once: an instant ahead of the server is clamped to its clock.
     at = None if input.issued_before is None else subject_revocation.cutoff(input.issued_before)
     done = await subject_revocation.revoke_in_org(
