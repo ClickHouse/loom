@@ -316,7 +316,8 @@ the name were too long to compare, it says so in one line with the same link. Se
 In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
 at the source** (newest first by the date of each document at its source, or its write
 time when it has none: `knowledge.list` with `order: "recent"`), both ordered and paged
-by the server, or by title, chunks or size over the documents loaded so far. A server a
+by the server, or by title, chunks or size over the documents loaded so far (on a phone,
+the sort is in the **View** menu beside **Dates**). A server a
 release behind lists by upload only, so the sort goes back to **Latest upload** and says
 the other is not available. See [listing by date](knowledge.md#listing-by-date).
 
@@ -1723,8 +1724,9 @@ The Library (`/library`) holds knowledge documents. There a person can:
   retired or deleted for good and how many would stay because a person stood behind
   them (`knowledge.inspect` `decisions_of`; `knowledge.source.inspect` `decisions`), and
   a restore's notice counts the decisions it brought back;
-- list a namespace's or a collection's deleted documents with **Recently deleted**
-  beside the sort (`knowledge.list` `deleted_only`; on All documents it stays in view,
+- list a namespace's or a collection's deleted documents with **Recently deleted**, an
+  icon at the end of the figures line (on a phone, in the **View** menu beside **Dates**)
+  (`knowledge.list` `deleted_only`; on All documents it stays in view,
   unavailable with its reason): newest first, each with why it was deleted, by whom for
   a writer, and what a restore brings back of its decisions, with a search over the
   rows read and **Load more**. **Restore** brings one back; **Restore…** first says the
@@ -1848,7 +1850,7 @@ dashboard](living-documents.md#library)).
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for
 it **Not checked for hidden text**, and **Holds hidden text**, in the figures line
-(under the search on a phone), lists only those holding it
+(on a phone, in the **View** menu), lists only those holding it
 (`knowledge.list holds_hidden_text`; a server a release behind lists
 every document, and the page drops the filter and says so). Its preview reads the
 passages (`knowledge.get include_hidden`): a banner above **Extracted text** lists each
@@ -2027,8 +2029,9 @@ prefix another admin set since the dialog opened stays.
 
 In the Library, a lock on a row says the document is protected (its words name who
 protected it and when, or the prefix that covers it), and the preview says the same with
-**Remove protection** for a document protected one by one. **Protected only**, beside
-**Dates**, lists only protected documents (`knowledge.list` `protected`); a server that
+**Remove protection** for a document protected one by one. **Protected only**, in the
+figures line beside **Holds hidden text** (on a phone, in the **View** menu), lists only
+protected documents (`knowledge.list` `protected`); a server that
 ignores it drops the filter and says why. With documents selected, **Protect…** protects
 each one (`knowledge.update_metadata` `protected`), skipping a repository's documents
 (protected in the repository) and those protected already, and **Remove protection**
@@ -2047,7 +2050,8 @@ queue says it is a new document and names the documents publishing marks replace
 callout of a marked section an open draft clears offers **Review the draft** first, and
 **Replace…** on a document with open drafts says the new revision outdates them, with
 **Review the draft**. A row with an open draft shows **Draft waiting**, and **Has draft**
-beside **Protected only** lists only those rows (`knowledge.list` `has_open_draft`; a
+beside **Protected only** (on a phone, in the **View** menu) lists only those rows
+(`knowledge.list` `has_open_draft`; a
 server that ignores it drops the filter and says why).
 
 The dialog shows the change note first, then who made the draft and when, the revision it
@@ -2111,8 +2115,10 @@ An answer's actions are small named icon buttons under it (44 px under a coarse 
 **Copy** copies a finished answer as stored, Markdown and citation markers included. The
 last answer offers **Ask again**, which answers its question again in its place with the
 page line it was asked with, after it ended or was stopped. An answer that failed says so in
-one sentence, "The answer stopped before it finished. Your question is kept." for a stream
-cut short, with **Retry** inside the alert where sending it again may pass (the server marks
+one sentence: "The answer stopped before it finished. Your question is kept." for a stream
+cut short, and the server's reason when the answer itself failed inside the stream ("The
+assistant could not finish this answer: the model provider answered HTTP 400. Your
+question is kept."), with **Retry** inside the alert where sending it again may pass (the server marks
 the error retryable, or the connection was lost); its partial text keeps its numbers,
 unlinked. **Edit question**, an icon button on the last question, puts it in the field while
 the field is empty; Ask then replaces its answer (with sources when it was asked with them),
@@ -2409,12 +2415,11 @@ starters without a question field. If an invalid provider or budget configuratio
 draft editable while **Ask** and **Edit** remain blocked; correcting the
 configuration lets the caller continue with that draft.
 
-With auth off, a server that has not read its token revocation list or signing keys from
-ClickHouse recently (`revocation_list_unready` or `signing_keyring_unready`) says "Chat
-can't answer yet", and the state clears once the server reads them. The panel, the
-launcher's tooltip ("token state out of date") and the Assistant row in Health say so in
-place of the configuration wording; otherwise the state behaves as an invalid
-configuration does.
+With auth off, a server that has not read its token revocation list or signing keys recently
+(`revocation_list_unready` or `signing_keyring_unready`) says "Chat can't answer yet", and
+the state clears once the server reads them. The panel, the launcher's tooltip ("token state
+out of date") and the Assistant row in Health say so in place of the configuration wording;
+otherwise the state behaves as an invalid configuration does.
 
 **Why it cannot answer** is said for the person reading it, with a link only for someone who
 can open the page it names: the assistant disabled, unconfigured or failing its configuration
@@ -2723,7 +2728,7 @@ A token narrowed to one session, or to its own user without a pin, is refused th
 Auto-resolved check, which hides the tab; any other token pinned to one user
 (`read_user_id`) sees only that user's retirements among the namespace's 50 newest
 retirement records, so an older one leaves the tab hidden. The three checks run each time the page
-loads a namespace (Auto-resolved reuses an answer under 25 seconds old), and the
+loads a namespace, and the
 Exceptions check runs again after an allow decision (**Allow both**, or **Both still
 hold** on a restatement); the tabs are not tracked live, so a tab whose last item goes
 stays until the next check. The later paragraphs of this section describe the Skills,

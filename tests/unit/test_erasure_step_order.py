@@ -86,10 +86,10 @@ _CODE_LINKS = (
 
 # The parse records, anchors and marks, lightweight deletes: a user's by whole key.
 # A namespace's anchor rules go with it; a user erasure rewrites the rules rows, then
-# the repository documents options, that name the user. The edges naming an erased
-# document are scrubbed first (a rewrite), so the stub counts no edge left in scope and
-# only the reverse rows are deleted: a user's by key and by owner, a namespace's by its
-# documents and its targets.
+# the repository documents options, that name the user. The edges other pages hold to
+# an erased document are scrubbed first (a rewrite of those edges only), then both link
+# tables' rows go: a user's by edge key and by the user's documents they name, a
+# namespace's by its documents and its targets.
 _LIVING_TABLES = (
     (L, "loom.document_parses"),
     (L, "loom.document_anchors"),
@@ -98,21 +98,35 @@ _LIVING_TABLES = (
     (L, "loom.document_mark_events"),
 )
 _LINKS_SCRUB = ("OTHER", "INSERT")
+_LINKS = (L, "loom.document_links")
 _LINK_TARGETS = (L, "loom.document_link_targets")
 _LIVING_DOCUMENTS_USER = (
     "living_documents.delete",
     (
         *_LIVING_TABLES,
         _LINKS_SCRUB,
+        _LINKS,
+        _LINKS,
         _LINK_TARGETS,
         _LINK_TARGETS,
         ("OTHER", "INSERT"),
         ("OTHER", "INSERT"),
     ),
 )
+# A namespace's step first rewrites its decisions' addresses in the decision marks of
+# other namespaces' pages resting on them, open-marks rows then episodes; its own mark
+# rows go with its other rows.
+_DECISION_SCRUB = (("OTHER", "INSERT"), ("OTHER", "INSERT"))
 _LIVING_DOCUMENTS_NS = (
     "living_documents.delete",
-    (_LINKS_SCRUB, *_LIVING_TABLES, _LINK_TARGETS, (L, "loom.document_rules")),
+    (
+        *_DECISION_SCRUB,
+        _LINKS_SCRUB,
+        *_LIVING_TABLES,
+        _LINKS,
+        _LINK_TARGETS,
+        (L, "loom.document_rules"),
+    ),
 )
 # Agents' held edits, lightweight in every mode: a user's drafts whole, every version.
 _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))

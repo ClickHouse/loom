@@ -1807,6 +1807,22 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(taskHistoryFixture(String(body.task_id ?? "")));
       case "/v1/code.repos":
         return json({ repos: projectRows(codeRepos, body, CODE_REPOS_ALWAYS) });
+      case "/v1/code.index_status": {
+        const row = codeRow(ns);
+        if (!row) return route.fulfill({ status: 404, json: { detail: "Repository not found" } });
+        const { indexed_at: _indexedAt, ...repo } = row;
+        return json({
+          ...repo,
+          scip_commit: "",
+          scip_commit_py: "",
+          compiler_tiers: [],
+          pr_cursor: "",
+          last_refresh_detail: "",
+          path_prefixes: [],
+          state: {},
+          workers: {},
+        });
+      }
       case "/v1/code.repo_group.list":
         return json({ groups: options.repoGroups ?? [] });
       case "/v1/code.agent_use":

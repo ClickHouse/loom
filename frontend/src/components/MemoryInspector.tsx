@@ -2001,7 +2001,7 @@ export function MemoryInspector({
                     />
                   )}
                   {!editing && detail.memory_type === "decision" && detail.memory_id && (
-                    <ReviewHistory key={detail.memory_id} org={identity.org} memoryId={detail.memory_id} />
+                    <ReviewHistory key={`history-${detail.memory_id}`} org={identity.org} memoryId={detail.memory_id} />
                   )}
                 </section>
 

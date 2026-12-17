@@ -43,7 +43,10 @@ Completions, so an endpoint that serves only Chat Completions answers as `local`
 route sends no `OPENAI_API_KEY` (only an inference workload token, or userinfo in the URL
 as basic auth) and asks for `max_tokens`, so an endpoint that needs a bearer key, or
 forwards to a model that refuses `max_tokens`, has no assistant route. A refused request
-logs the field the provider named (its `error.param`).
+logs the field the provider named (its `error.param`), except a status the identity
+gateway's refusal table claims, which the gateway handles first. For any other non-2xx
+status but a `local` server's 404, the person asking reads "the model provider answered
+HTTP <status>".
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as
 `LOOM_ASSISTANT_MODEL=gemini-3.1-flash-lite`. The general LLM provider
 (`LOOM_LLM_PROVIDER`) is independent. Bedrock and Vertex answer only over their direct
@@ -66,12 +69,12 @@ checked against both. The `assistant` readiness check reports it as
 (from the chat route; the `assistant.ask` op is not idempotent, so it answers
 `retryable: false`): `revocation_list_unready` clears once the process next reads
 `loom.revoked_tokens` from ClickHouse, and `signing_keyring_unready` once it reads
-`loom.signing_keys`. The required checks stay ready. A price reference
-records an estimate from the configured rate, not a provider invoice.
-`LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and the readiness check
-reports `budget_required`. Model calls never send temperature by default and do not retry
-a paid 400 to learn which fields an endpoint supports. A provider must support the streaming tool
-contract; an incompatible endpoint fails closed.
+`loom.signing_keys` (from Postgres under the Postgres authority). The required checks stay
+ready. A price reference records an estimate from the configured rate, not a provider
+invoice. `LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and the readiness
+check reports `budget_required`. Model calls never send temperature by default and do not
+retry a paid 400 to learn which fields an endpoint supports. A provider must support the
+streaming tool contract; an incompatible endpoint fails closed.
 
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).

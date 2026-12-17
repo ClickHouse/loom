@@ -45,3 +45,21 @@ Run one ClickHouse Loom server on your own machine, Docker host or Kubernetes cl
   ]
 }
 </script>
+
+## FAQ
+
+### How do I share context between Claude Code and Codex?
+
+Connect both to the same ClickHouse Loom MCP endpoint with tokens for the same namespace. A lesson saved from Claude Code is then searchable from Codex, and the other way round, without copying notes between chats. Setup for each client: [Claude Code](best-memory-for-claude-code.md), [Codex](best-memory-for-codex.md), [Cursor](best-memory-for-cursor.md).
+
+### Can several chats on the same project see what the others learned?
+
+Yes, when each one is connected to the same ClickHouse Loom server. Memory lives on the server rather than in one chat's context, so a lesson one session saves is searchable from every other connected session on that project, whichever client it runs in.
+
+### Do I need one memory server per client?
+
+No. Run one ClickHouse Loom server and point every client at the same MCP URL. Give each person or bot its own scoped token ([tokens and grants](tokens-and-grants.md)) so access can be limited and revoked per token.
+
+### What happens to a shared lesson when the code changes?
+
+Every connected client sees the same state. A lesson linked to a function, class or file in the code index is flagged `moved`, `changed` (with the commit) or `missing` when a commit changes or deletes that code ([memory linked to code](../use-cases/memory-linked-to-code.md)).

@@ -115,6 +115,10 @@ async def _pass(org: str, ns: str = NS, doc_namespaces: tuple[str, ...] = (NS,))
 
 
 async def _effects(org: str) -> tuple[int, int]:
+    """What removing the document would do to its decisions (unfrozen, frozen), once
+    ClickHouse holds every revision the authority committed: a decision counts only once
+    its first version names its author (`loom.memory_versions`)."""
+    await lineage.projected(org, NS)
     out = await handle_knowledge_inspect(
         KnowledgeInspectInput(org=org, namespace=NS, decisions_of=[URI])
     )

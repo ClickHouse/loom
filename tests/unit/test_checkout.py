@@ -2,7 +2,8 @@
 repository's id from (never a credential), the path from the checkout's root, the commit
 the lines are read at, and whether the file differs from it; the one rule that reads the
 origin's URL and a repository reference a person types without the user info of a URL,
-held equal for the SDK's function and the server's by one table of forms; the
+held equal for the SDK's function and the server's by one table of forms
+(tests/fixtures/repo_reference_rows.json, which the plugins' port reads too); the
 repository a `--repo` names, never sent with a credential; and the options of the
 commands the SDK package serves that take a repository reference, each read by that
 rule."""
@@ -10,6 +11,7 @@ rule."""
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import time
 from collections.abc import Callable, Iterator
@@ -76,73 +78,11 @@ def test_a_repo_reference_with_a_raw_slash_in_its_user_info_names_the_repository
 
 
 NAMED = "https://git.example/acme/api.git"
-# A repository reference as a person types it, or as an op takes it, and as it is read.
-TYPED = [
-    ("https://ci:made-up@github.com/acme/widgets.git", "https://github.com/acme/widgets.git"),
-    ("https://made-up@git.example/api.git", "https://git.example/api.git"),
-    (
-        "https://ci@corp.example:made-up@git.example/acme/api.git",
-        "https://git.example/acme/api.git",
-    ),
-    ("ssh://git@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"),
-    ("helper::https://ci:made-up@git.example/acme/api", "helper::https://git.example/acme/api"),
-    ("a::b::https://ci:made-up@git.example/acme/api", "a::b::https://git.example/acme/api"),
-    ("HTTPS://ci:made-up@git.example/acme/api.git", "HTTPS://git.example/acme/api.git"),
-    (
-        "https://ci%40corp.example:made-up@git.example/acme/api.git",
-        "https://git.example/acme/api.git",
-    ),
-    ("https://ci:made-up@[2001:db8::1]/acme/api.git", "https://[2001:db8::1]/acme/api.git"),
-    ("  https://ci:made-up@git.example/acme/api.git ", "https://git.example/acme/api.git"),
-    ("acme/widgets", "acme/widgets"),
-    (" widgets\n", "widgets"),
-    ("repo:0123456789", "repo:0123456789"),
-    ("github.com/acme/widgets", "github.com/acme/widgets"),
-    ("git@github.com:acme/widgets.git", "git@github.com:acme/widgets.git"),
-    ("https://git.example/acme/api@v2.git?x=a@b", "https://git.example/acme/api@v2.git?x=a@b"),
-    ("/srv/git/team@corp/api.git", "/srv/git/team@corp/api.git"),
-    ("helper::address@thing", "helper::address@thing"),
-    ("", ""),
-    ("  ", ""),
-    (
-        "HTTPS://ci:made-up@Git.Example:8443/Acme/Api.git/",
-        "HTTPS://Git.Example:8443/Acme/Api.git/",
-    ),
-    ("https://@git.example/acme/api.git", NAMED),
-    ("https://ci:made-up@git.example/acme/api.git", NAMED),
-    ("  https://ci:made-up@git.example/acme/api.git \n", NAMED),
-    (NAMED, NAMED),
-    ("git@git.example:acme/api.git", "git@git.example:acme/api.git"),
-    ("file:///srv/git/team@corp/api.git", "file:///srv/git/team@corp/api.git"),
-    ("ext::ssh git@git.example %S /acme/api.git", "ext::ssh git@git.example %S /acme/api.git"),
-    # A user info that holds a raw `/`, `?` or `#`: a `:` followed by no port.
-    ("https://ci:made/up@git.example/acme/api.git", NAMED),
-    ("https://ci:made?up@git.example/acme/api.git", NAMED),
-    ("https://ci:made#up@git.example/acme/api.git", NAMED),
-    ("https://ci:ma/de@up@git.example/acme/api.git", NAMED),
-    ("https://[2001:db8::1]:x/y@git.example/acme/api.git", NAMED),
-    ("https://ci[bot]:made/up@git.example/acme/api.git", NAMED),
-    ("helper::https://ci:made/up@git.example/acme/api", "helper::https://git.example/acme/api"),
-    # A port, numeric or empty, ends the authority: an `@` after it is the path's.
-    ("https://git.example:8443/acme/api@v2.git", "https://git.example:8443/acme/api@v2.git"),
-    ("https://git.example:/acme/api@v2.git", "https://git.example:/acme/api@v2.git"),
-    ("https://[2001:db8::1]/acme/api@v2.git", "https://[2001:db8::1]/acme/api@v2.git"),
-    ("https://[2001:db8::1]:8443/acme/api@v2.git", "https://[2001:db8::1]:8443/acme/api@v2.git"),
-    # A character that renders as nothing is removed wherever it stands.
-    ("\ufeffhttps://ci:made-up@git.example/acme/api.git", NAMED),
-    ("\u200bhttps://ci:made-up@git.example/acme/api.git", NAMED),
-    ("\u2060https://ci:made-up@git.example/acme/api.git", NAMED),
-    ("\u200ehttps://ci:made-up@git.example/acme/api.git", NAMED),
-    ("https:\u200b//ci:made-up@git.example/acme/api.git", NAMED),
-    ("ht\u200btps://ci:made-up@git.example/acme/api.git", NAMED),
-    ("https://git.example/\u200bacme/api.git\u2060", NAMED),
-    ("\ufeffacme/api", "acme/api"),
-    (" \u200b ", ""),
-    ("x-proto://ci:made-up@git.example/acme/api", "x-proto://git.example/acme/api"),
-    # A URL whose port is no number is no address of a repository: what follows the
-    # next `@` is all that is read, and it names none.
-    ("https://git.example:made-up/acme/api@v2.git", "https://v2.git"),
-    ("ssh://git@git.example:acme/api@v2.git", "ssh://v2.git"),
+# A repository reference as a person types it, or as an op takes it, and as it is read:
+# the rows the plugins' port reads too (integrations/claude-code-plugin/tests).
+_ROWS = Path(__file__).resolve().parents[1] / "fixtures" / "repo_reference_rows.json"
+TYPED: list[tuple[str, str]] = [
+    (typed, read) for typed, read in json.loads(_ROWS.read_text(encoding="utf-8"))["rows"]
 ]
 
 
