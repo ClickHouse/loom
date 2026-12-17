@@ -361,8 +361,8 @@ export function Health() {
 }
 
 /**
- * One part of a Health tab: a plain heading, one sentence on what it shows and what to do
- * about it, then the part itself. `arrived`: the address named this section, so it scrolls
+ * One part of a Health tab: a plain heading, a sentence or two on what it shows and what to
+ * do about it, then the part itself. `arrived`: the address named this section, so it scrolls
  * into view as it mounts. `fold` makes the heading fold the part (Repairs).
  */
 function Section({
@@ -385,7 +385,7 @@ function Section({
     if (arrived) ref.current?.scrollIntoView({ block: "start" });
   }, [arrived]);
   return (
-    <section ref={ref} aria-labelledby={`health-${id}`} data-section={id}>
+    <section ref={ref} aria-labelledby={`health-${id}`}>
       <SectionHeading id={`health-${id}`} level={2} label={title} fold={fold} />
       <p className="m-0 mb-3 text-sm text-text-muted">{about}</p>
       {children}

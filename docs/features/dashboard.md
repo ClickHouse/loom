@@ -2605,15 +2605,15 @@ on: **Background workers** (for a platform admin), **Writes not fully indexed** 
 projection failures, for an org admin) and **Repairs**. **Is it good** holds the quality of
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix, for an
 org admin), **This namespace's memory** and, once the namespace has a consolidation run,
-**Merged memories**. Each section says in one sentence what it shows and what to do about
-it, and a section with nothing wrong is one line: with every worker healthy the workers'
-toolbar reads **All systems running** and their table opens from **Workers (n)**, with no
-projection failure open the section says that no write is waiting on a projection, and
-**Repairs** stays folded until it is opened. A platform or org admin opens on **Is it
-working**, anyone else on **Is it good**, and only the open tab's sections read. The
-address carries the tab picked (`?tab=good`); `?tab=` naming a section (`workers`,
+**Merged memories**. Each section says in a sentence or two what it shows and what to do
+about it. On **Is it working**, a healthy part stays short: with every worker healthy the
+workers' toolbar reads **All systems running** and their table opens from **Workers (n)**,
+with no projection failure open that section is one line saying no write is waiting on a
+projection, and **Repairs** stays folded until it is opened. A platform or org admin opens
+on **Is it working**, anyone else on **Is it good**, and only the open tab's sections read.
+The address carries the tab picked (`?tab=good`); `?tab=` naming a section (`workers`,
 `projections`, `repairs`, `extraction`, `opmix`, `namespace` or `consolidations`) opens its
-tab scrolled to it, with the repairs unfolded.
+tab scrolled to it, and `?tab=repairs` also unfolds the repairs.
 
 Each row of the workers' table says what the worker does and its state:
 **Healthy**, **Degraded**, a count of consecutive failures, **Stalled — overdue for a
