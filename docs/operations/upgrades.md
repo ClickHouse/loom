@@ -878,11 +878,16 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
-   also copies the document sources' sync states and the learnings queue into Postgres,
-   which a boot would do under the startup probe's budget, and no sync state is read before
-   that copy ends (rules 322 and 370 of [rolling
-   upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that size
-   them). A router runs `loom router migrate` and
+   also copies the document sources' sync states into Postgres and runs the first boot's
+   one-time steps, which carry every ClickHouse table this release moves to Postgres, the
+   learnings queue among them; a boot would do both under the startup probe's budget. No
+   sync state is read before that copy ends (rules 322 and 370 of [rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that size the
+   sync states and the learnings queue). A boot runs a step still open, as after a
+   `--target` migrate, before it is ready, and resumes one stopped by its startup probe or a
+   timeout from the last page it recorded ([how a table
+   moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
+   If a step fails, `loom migrate`'s error names it. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
    new build's fingerprint of its unchanged configuration, which no longer lists its
