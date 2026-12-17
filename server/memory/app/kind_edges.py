@@ -1,6 +1,7 @@
 """The structural edges a kind record op writes from its row to the keys it rests on
 (`depends_on`, `derived_from`): the keys it takes, the edge writes and the refusal when
-some failed, shared by every record op."""
+some failed, shared by every record op; and the edge input an experiment's evidence edges
+are built from."""
 
 from __future__ import annotations
 
@@ -45,8 +46,9 @@ def edge_input(
     evidence: list[str],
     confidence: float,
     run_id: str,
+    tombstone: bool = False,
 ) -> MemoryLinkInput:
-    """A record op's edge, with the call as its evidence."""
+    """A record op's edge, with the call as its evidence; with `tombstone`, its removal."""
     return MemoryLinkInput(
         org=org,
         namespace=namespace,
@@ -57,6 +59,7 @@ def edge_input(
         evidence=evidence,
         confidence=confidence,
         run_id=run_id,
+        tombstone=tombstone,
     )
 
 

@@ -58,10 +58,10 @@ turns it off: only the worker's host clones, and a history read anywhere else an
 
 Repository entries come from two sources, merged:
 
-| Source            | Read by                           | Notes                                                                                                      |
-| ----------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Environment       | `code/domain/index/repos.py`      | `LOOM_CODE_REPOS_JSON`, or the scalar `LOOM_CODE_*` settings.                                              |
-| `loom.code_repos` | `code/app/index/repo_registry.py` | Self-service rows, by `row_kind` (below). A private remote's token is stored encrypted and never returned. |
+| Source            | Read by                           | Notes                                                                                                                                |
+| ----------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Environment       | `code/domain/index/repos.py`      | `LOOM_CODE_REPOS_JSON`, or the scalar `LOOM_CODE_*` settings.                                                                        |
+| `loom.code_repos` | `code/app/index/repo_registry.py` | Self-service rows, by `row_kind` (below). A private remote's token is stored encrypted and never returned; a removed row holds none. |
 
 A `loom.code_repos` row's `row_kind` says what it is:
 

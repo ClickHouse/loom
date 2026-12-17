@@ -1468,6 +1468,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("experiment.record", true, false, &["namespace", "org"], &[]),
     ("memory.set_aside", true, false, &["namespace", "org"], &[]),
     ("memory.demonstrate", true, true, &["namespace", "org"], &[]),
     ("audit.list", true, true, &["org"], &[]),
@@ -2793,6 +2794,7 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
     "conversation.update",
     "cost.record_turns",
     "decision.record",
+    "experiment.record",
     "hypothesis.record",
     "knowledge.search",
     "memory.append_batch",
@@ -33920,6 +33922,281 @@ impl ErasureSuppressionsRemoveInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StatusSet {
+    pub memory_key: String,
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub status: String,
+    #[serde(default = "default_status_set_status_by")]
+    pub status_by: String,
+    #[serde(default = "default_status_set_status_on")]
+    pub status_on: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExperimentRecordOutput {
+    pub memory_key: String,
+    pub memory_id: String,
+    pub record_id: String,
+    #[serde(default = "default_experiment_record_output_superseded_prior")]
+    pub superseded_prior: bool,
+    #[serde(default = "default_experiment_record_output_edges_written")]
+    pub edges_written: Integer,
+    #[serde(default = "default_experiment_record_output_depends_on_linked")]
+    pub depends_on_linked: Vec<String>,
+    #[serde(default = "default_experiment_record_output_depends_on_unknown")]
+    pub depends_on_unknown: Vec<String>,
+    #[serde(default = "default_experiment_record_output_upstream_not_live")]
+    pub upstream_not_live: Vec<NotLive>,
+    #[serde(default = "default_experiment_record_output_watches_upstream")]
+    pub watches_upstream: bool,
+    #[serde(default = "default_experiment_record_output_notes_settled")]
+    pub notes_settled: Vec<SettledNote>,
+    pub kind_state: KindState,
+    #[serde(default = "default_experiment_record_output_status_set")]
+    pub status_set: Vec<StatusSet>,
+    #[serde(default = "default_experiment_record_output_ignored_args")]
+    pub ignored_args: Vec<String>,
+    #[serde(default = "default_experiment_record_output_next")]
+    pub next: String,
+    #[serde(default = "default_experiment_record_output_tests_missing")]
+    pub tests_missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ExperimentRecordInputSensitivity {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ExperimentRecordInputStatus {
+    #[serde(rename = "planned")]
+    Planned,
+    #[serde(rename = "done")]
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TestedHypothesisOutcome {
+    #[serde(rename = "supports")]
+    Supports,
+    #[serde(rename = "refutes")]
+    Refutes,
+    #[serde(rename = "inconclusive")]
+    Inconclusive,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TestedHypothesis {
+    pub key: String,
+    pub outcome: TestedHypothesisOutcome,
+}
+impl TestedHypothesis {
+    pub fn new(key: impl Into<String>, outcome: TestedHypothesisOutcome) -> Self {
+        Self {
+            key: key.into(),
+            outcome,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExperimentRecordInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub agent: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_key: Option<String>,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub depends_on: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub sensitivity: Option<Option<ExperimentRecordInputSensitivity>>,
+    pub tried: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub conditions: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub result: Option<String>,
+    pub status: ExperimentRecordInputStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tests: Option<Vec<TestedHypothesis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub evidence_refs: Option<Vec<String>>,
+}
+impl ExperimentRecordInput {
+    pub fn new(
+        agent: impl Into<String>,
+        name: impl Into<String>,
+        tried: impl Into<String>,
+        status: ExperimentRecordInputStatus,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: agent.into(),
+            user_id: None,
+            session_id: None,
+            run_id: None,
+            memory_key: None,
+            name: name.into(),
+            depends_on: None,
+            tags: None,
+            sensitivity: None,
+            tried: tried.into(),
+            conditions: None,
+            result: None,
+            status,
+            tests: None,
+            evidence_refs: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn memory_key(mut self, memory_key: impl Into<String>) -> Self {
+        self.memory_key = Some(memory_key.into());
+        self
+    }
+    pub fn depends_on(mut self, depends_on: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.depends_on = Some(depends_on.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn sensitivity(mut self, sensitivity: ExperimentRecordInputSensitivity) -> Self {
+        self.sensitivity = Some(Some(sensitivity));
+        self
+    }
+    pub fn sensitivity_null(mut self) -> Self {
+        self.sensitivity = Some(None);
+        self
+    }
+    pub fn conditions(mut self, conditions: impl Into<String>) -> Self {
+        self.conditions = Some(conditions.into());
+        self
+    }
+    pub fn result(mut self, result: impl Into<String>) -> Self {
+        self.result = Some(result.into());
+        self
+    }
+    pub fn tests(mut self, tests: Vec<TestedHypothesis>) -> Self {
+        self.tests = Some(tests);
+        self
+    }
+    pub fn evidence_refs(
+        mut self,
+        evidence_refs: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.evidence_refs = Some(evidence_refs.into_iter().map(Into::into).collect());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ExperimentRecordOutput>, crate::CallFailure> {
+        client.call("experiment.record", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ExtractionPolicyOutputScope {
@@ -36068,21 +36345,6 @@ impl HelpSearchInput {
     ) -> Result<crate::CallResult<HelpSearchOutput>, crate::CallFailure> {
         client.call("help.search", &self, options).await
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct StatusSet {
-    pub memory_key: String,
-    pub memory_id: String,
-    pub agent: String,
-    pub user_id: String,
-    pub session_id: String,
-    pub status: String,
-    #[serde(default = "default_status_set_status_by")]
-    pub status_by: String,
-    #[serde(default = "default_status_set_status_on")]
-    pub status_on: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65436,6 +65698,10 @@ pub struct MemoryLinkOutput {
     pub repointed_to: Option<String>,
     #[serde(default = "default_memory_link_output_kept_old_edge")]
     pub kept_old_edge: Option<KeptOldEdge>,
+    #[serde(default = "default_memory_link_output_status_set")]
+    pub status_set: Vec<StatusSet>,
+    #[serde(default = "default_memory_link_output_status_deferred")]
+    pub status_deferred: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106243,6 +106509,45 @@ fn default_suppression_entry_out_last_dropped_at() -> Option<String> {
 fn default_erasure_suppressions_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_experiment_record_output_superseded_prior() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_experiment_record_output_edges_written() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_experiment_record_output_depends_on_linked() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_experiment_record_output_depends_on_unknown() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_experiment_record_output_upstream_not_live() -> Vec<NotLive> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_experiment_record_output_watches_upstream() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_experiment_record_output_notes_settled() -> Vec<SettledNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_status_set_status_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_status_set_status_on() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_experiment_record_output_status_set() -> Vec<StatusSet> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_experiment_record_output_ignored_args() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_experiment_record_output_next() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_experiment_record_output_tests_missing() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_extraction_policy_output_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -106473,12 +106778,6 @@ fn default_hypothesis_record_output_watches_upstream() -> bool {
 }
 fn default_hypothesis_record_output_notes_settled() -> Vec<SettledNote> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_status_set_status_by() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_status_set_status_on() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_hypothesis_record_output_status_set() -> Vec<StatusSet> {
     serde_json::from_str("[]").expect("schema default")
@@ -111684,6 +111983,12 @@ fn default_kept_old_edge_other_successors() -> Vec<String> {
 }
 fn default_memory_link_output_kept_old_edge() -> Option<KeptOldEdge> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_link_output_status_set() -> Vec<StatusSet> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_link_output_status_deferred() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_list_output_rows_read() -> Integer {
     serde_json::from_str("0").expect("schema default")

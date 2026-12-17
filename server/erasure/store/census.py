@@ -925,6 +925,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Deletes a namespace's vector index state from Postgres, which holds no memory
     # content (`steps_pg.PG_NO_MEMORY_CONTENT`); erases no ClickHouse table.
     "pg_vector_state.delete": (),
+    # Writes again the status of the hypotheses the user's experiments assessed, whose
+    # `kind-status-by:` tag names an experiment key; erases no table.
+    "kinds.recompute": (),
     # Has each worker delete the token an account row names, then deletes the confirmed
     # rows of `loom.mcp_worker_accounts`, which `pg_knowledge.delete` owns in the census.
     "worker_credentials.revoke": (),
@@ -1117,7 +1120,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.code_repos": (
         "A repository entry a person added (GitHub owner/name, branch, "
         "join rule, an encrypted fetch token) — deployment configuration keyed by "
-        "(org, namespace), holding no memory or source content; retired by active=false. "
+        "(org, namespace), holding no memory or source content; retired by active=false, "
+        "a version that keeps no token. "
         "An operator entry's retirement is a removed page row naming the repository and "
         "the admin who retired it."
     ),

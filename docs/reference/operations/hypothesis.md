@@ -22,7 +22,7 @@ Record a hypothesis: a claim the team expects to test, with what would show it w
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The run this was recorded in (run.begin); `-` for none. |
-| `memory_key` | `str` | `''` | The row's key; '' derives it from the name: the kind's prefix (req: or hyp:) and the name's words joined by -. |
+| `memory_key` | `str` | `''` | The row's key; '' derives it from the name: the kind's prefix (req:, hyp: or exp:) and the name's words joined by -. |
 | `name` | `str` | required | A short name, the row's title. |
 | `depends_on` | `list[str]` | *(computed)* | Keys of memories this rests on; each becomes a watched depends_on edge, and a change to one flags this row. |
 | `tags` | `list[str]` | *(computed)* | Plain tags on the row; tags under the kind-status and set-aside prefixes are dropped. |
@@ -38,7 +38,7 @@ Record a hypothesis: a claim the team expects to test, with what would show it w
 | `memory_id` | `str` | The id of the writer's row this call wrote. |
 | `record_id` | `str` | The id of the record version written. |
 | `superseded_prior` | `bool` | True when the writer's own active record at the key existed and is now superseded by this one. |
-| `edges_written` | `int` | How many edges this call wrote besides its depends_on and derived_from edges: 0 for a requirement or a hypothesis, which write no other edge. |
+| `edges_written` | `int` | How many edges this call wrote besides its depends_on and derived_from edges: an experiment's edges to the hypotheses it tests; 0 for a requirement or a hypothesis. |
 | `depends_on_linked` | `list[str]` | The depends_on and derived_from keys now linked. |
 | `depends_on_unknown` | `list[str]` | depends_on and derived_from keys no memory has ever been written at, still linked: check them for a typo. |
 | `upstream_not_live` | `list[NotLive]` | depends_on and derived_from keys with memory history and no live row, still linked: rest on the successor_key instead, where there is one. |
