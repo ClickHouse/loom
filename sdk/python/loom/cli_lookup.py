@@ -22,20 +22,22 @@ answer in place of the lines. Without it, what the server did not apply or could
 is printed on standard error, after the lines.
 
 Exit 0 for an answer. Exit 3 for an ambiguous name. `def` prints each definition and
-exits 3 when the server marks them ambiguous (they differ in name or parameters) and
-they hold more than one qualified name. `callers` exits 3 when definitions of more than
-one qualified name hold the name: it prints the call sites of all of them, each followed
-by the definition it calls, or, for a name too many hold to walk, only the qualified
-names to choose from on standard error. A class and its own constructor
-(`DB::Widget::Widget`) count as one name. A `path:line` is never ambiguous: for a line
-inside a nested function the walk starts from that function and the one around it, and
-each line names the one it calls. Exit 4 when the index holds nothing to print, whatever
-the name: no definition of it, no recorded caller, or none of those declarations in the
-file. For a name no definition holds, `callers` prints the server's refusal on standard
-error, with `--json` too, and `def` names the namespaces the repository depends on that
-define it. Recorded callers are a floor: a call bound at run time is in no index. Exit 1
-when the server refuses the request, an unknown branch included, and 2 for a usage error
-and for no stored session and no `--org`.
+exits 3 when they hold more than one qualified name; overloads of one name exit 0.
+`callers` exits 3 when definitions of more than one qualified name hold the name: it
+prints the call sites of all of them, each followed by the definition it calls, or, for
+a name too many hold to walk, only the qualified names to choose from on standard error.
+A class and its own constructor (`DB::Widget::Widget`) count as one name. A `path:line`
+is never ambiguous: for a line inside a nested function the walk starts from that
+function and the one around it, and each line names the one it calls. Exit 4 when the
+index holds nothing to print, whatever the name: no definition of it, no recorded
+caller, or none of those declarations in the file. For a name no definition holds,
+`callers` prints the server's refusal on standard error, with `--json` too, and `def`
+names the namespaces the repository depends on that define it. Recorded callers are a
+floor: a call bound at run time is in no index, and `callers` says on standard error
+when call sites that name the definition were left unbound, when files changed since
+their calls were read, and when calls of a constructor through a factory may be missing.
+Exit 1 when the server refuses the request, an unknown branch included, and 2 for a
+usage error and for no stored session and no `--org`.
 """
 
 from __future__ import annotations
@@ -54,13 +56,20 @@ from loom.cli_repo_groups import _agent, _mappings
 from loom.errors import NotFound
 
 AMBIGUOUS, NOTHING = 3, 4
-# A `path:line` target, as the server reads one (`resolve._FILE_LINE`; a test holds the
-# two equal): the path ends in a file extension.
-AT_LINE = re.compile(r"[\w./+@()\[\]-]+\.[A-Za-z0-9]+:\d+")
+# A `path:line` target, as the server reads one (`resolve._parse_location`; a test holds
+# `_at_line` to it): the path ends in a file extension.
+_AT_LINE = re.compile(r"[\w./+@()\[\]-]+\.[A-Za-z0-9]+:\d+")
 _NAME_HELP = "a bare or qualified name, or the path:line of a line inside the definition"
+# Why the callers printed are a floor, by the answer's cause.
+_FLOOR = {
+    "scip_stale_files": "files changed since their calls were read: a caller in them may be "
+    "missing or stale",
+    "ctor_edges_absent": "calls of a constructor through a factory may be missing: search the "
+    "class name too",
+}
 # Why an outline lists nothing, by the operation's verdict.
 _NO_OUTLINE = {
-    "no_indexed_paths": "the index lists none of those declarations in that file",
+    "no_indexed_paths": "the index lists none of those declarations for that path",
     "not_covered": "the index does not hold that file",
     "no_match": "the index could not read that file's declarations",
 }
@@ -86,13 +95,12 @@ def add_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     kinds = p.add_subparsers(dest="lookup", required=True)
-    for name, target, text in (
-        ("def", "NAME", "print where NAME is defined"),
-        ("callers", "NAME", "print the call sites of NAME"),
-        ("outline", "PATH", "print the declarations of the file at PATH"),
+    for name, target, what, text in (
+        ("def", "NAME", _NAME_HELP, "print where NAME is defined"),
+        ("callers", "NAME", _NAME_HELP, "print the call sites of NAME"),
+        ("outline", "PATH", "the file's path in the repository", "print the file's declarations"),
     ):
         k = kinds.add_parser(name, help=text, description=text)
-        what = "the file's path in the repository" if target == "PATH" else _NAME_HELP
         k.add_argument("target", metavar=target, help=what)
         k.add_argument(
             "--namespace", default="", metavar="NS", help="the repository's code namespace"
@@ -103,8 +111,8 @@ def add_parser(sub: Any) -> None:
 
 def _named(kind: object, name: object, signature: object) -> str:
     """`name(parameters)`. A signature that is not parameter text follows the name after
-    a space, and one that only restates the kind and the name (a SQL object's
-    `table db.events`) is left out."""
+    a space. In an outline, where `kind` is the declaration's, one that only restates the
+    kind and the name (a SQL object's `table db.events`) is left out."""
     name, text = str(name or "-"), " ".join(str(signature or "").split())
     restated, _, tail = text.partition(" ")
     if kind and restated == kind and tail and name.endswith(tail):
@@ -146,7 +154,10 @@ def _definitions(answer: Mapping[str, Any], target: str) -> tuple[list[str], lis
 def _at_line(target: str) -> bool:
     """Whether the server reads `target` as a `path:line`, which it does after it trims
     the target and turns each backslash into a slash."""
-    return bool(AT_LINE.fullmatch(target.strip().replace("\\", "/")))
+    path = target.strip().replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return bool(_AT_LINE.fullmatch(path.lstrip("/")))
 
 
 def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[str], int]:
@@ -164,10 +175,18 @@ def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[st
         + (f"  -> {e.get('to_symbol') or '-'}" if seeds != [e.get("to_symbol")] else "")
         for e in _mappings(answer.get("edges"))
     ]
-    # The walk's own note names wire fields; the `-> definition` of a line says the same.
+    # The walk's own note names wire fields. What it says of an override or a member, the
+    # `-> definition` of a line says; the rest is worded here from the answer's fields.
     notes = ["the list was cut short: more callers are recorded"] if answer.get("truncated") else []
+    declined = int(answer.get("unresolved_calls") or 0) + int(answer.get("ambiguous_calls") or 0)
+    if declined:
+        notes.append(
+            f"{declined} more call sites name it and were left unbound: search the name too"
+        )
+    causes = answer.get("causes")
+    notes += [text for cause, text in _FLOOR.items() if cause in (causes or [])]
     if several:
-        notes += ["ambiguous: the callers of", *(f"  {s}" for s in seeds)]
+        notes += ["ambiguous: the callers of", *(f"  {s}" for s in _distinct(seeds))]
     if not lines:
         return [], [*notes, "no caller recorded in the index"], NOTHING
     return lines, notes, AMBIGUOUS if several else 0
@@ -182,7 +201,11 @@ def _outline(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[s
     if lines:
         return lines, [], 0
     verdict = str(answer.get("verdict") or "")
-    return [], [_NO_OUTLINE.get(verdict) or f"the outline is empty {verdict}".rstrip()], NOTHING
+    return (
+        [],
+        [_NO_OUTLINE.get(verdict) or f"the outline is empty: {verdict}".removesuffix(": ")],
+        NOTHING,
+    )
 
 
 _Render = Callable[[Mapping[str, Any], str], tuple[list[str], list[str], int]]

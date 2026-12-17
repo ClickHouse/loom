@@ -23,7 +23,7 @@ from server.cli.login import SDK_COMMANDS
 from server.code.api.models_navigation import CodeOutlineOutput
 from server.code.api.models_symbol import CodeCallersOutput, CodeEdgeWire, CodeSymbolOutput
 from server.code.app.symbol.outline import outline_entry
-from server.code.app.symbol.resolve import _FILE_LINE
+from server.code.app.symbol.resolve import _parse_location
 from server.code.domain.units import unit_from_symbol
 from tests.unit.test_cli_curator import _wired
 
@@ -231,9 +231,44 @@ def test_a_class_and_its_own_constructor_are_one_name(wired, capsys) -> None:
     rows = [{**PARSER, "qualified_name": name} for name in seeds]
     server.reply = _symbols(*rows, ambiguous=True)
     assert _run(capsys, "def", "Widget")[0] == 0
-    # A constructor beside another class's is still two names.
-    server.reply = _edges([], ["DB::Gadget", "DB::Widget::Widget"])
-    assert _run(capsys, "callers", "x")[2].startswith("ambiguous: the callers of\n")
+    # A class beside another class's constructor is still two names.
+    other = ["DB::Gadget", "DB::Widget::Widget"]
+    server.reply = _edges([_edge("src/w.cpp", 11, "DB::use", other[1])], other)
+    code, _, err = _run(capsys, "callers", "x")
+    assert code == cli_lookup.AMBIGUOUS
+    assert err.splitlines() == ["ambiguous: the callers of", *(f"  {name}" for name in other)]
+    # Two classes with their constructors are named once each.
+    both = ["A::W", "A::W::W", "B::W", "B::W::W"]
+    server.reply = _edges([_edge("src/w.cpp", 11, "DB::use", both[1])], both)
+    assert _run(capsys, "callers", "W")[2].splitlines()[1:] == ["  A::W", "  B::W"]
+
+
+def test_def_of_overloads_of_one_name_is_one_answer(wired, capsys) -> None:
+    wired(_symbols(PARSE, {**PARSE, "start_line": 70, "signature": "(self)"}, ambiguous=True))
+    code, out, _ = _run(capsys, "def", "Parser::parse")
+    assert code == 0
+    assert out.splitlines() == [
+        "src/parser.py:40  Parser::parse(self, text)",
+        "src/parser.py:70  Parser::parse(self)",
+    ]
+
+
+def test_callers_says_why_the_lines_are_a_floor(wired, capsys) -> None:
+    # The walk's note is not printed; its caveats are worded from the answer's fields.
+    floor = {"unresolved_calls": 2, "ambiguous_calls": 1, "note": "3 call site(s) were declined"}
+    causes = ["unresolved_calls", "scip_stale_files", "ctor_edges_absent"]
+    server = wired(_edges([_edge("src/main.py", 12, "main")], ["Parser::parse"], **floor))
+    code, out, err = _run(capsys, "callers", "Parser::parse")
+    assert (code, out) == (0, "src/main.py:12  main\n")
+    assert err == "3 more call sites name it and were left unbound: search the name too\n"
+    server.reply = _edges([], ["DB::Widget", "DB::Widget::Widget"], causes=causes)
+    code, out, err = _run(capsys, "callers", "Widget")
+    assert (code, out) == (4, "")
+    assert err.splitlines() == [
+        "files changed since their calls were read: a caller in them may be missing or stale",
+        "calls of a constructor through a factory may be missing: search the class name too",
+        "no caller recorded in the index",
+    ]
 
 
 def test_several_definitions_with_no_recorded_caller_exit_4(wired, capsys) -> None:
@@ -244,10 +279,23 @@ def test_several_definitions_with_no_recorded_caller_exit_4(wired, capsys) -> No
 
 @pytest.mark.parametrize(
     "target",
-    ["src/a.py:3", "Foo:12", "a/b.c:x", "pages/[id]/index.ts:9", "@scope/x.js:1", "x.py:1:2", ""],
+    [
+        "src/a.py:3",
+        "Foo:12",
+        "a/b.c:x",
+        "pages/[id]/index.ts:9",
+        "@scope/x.js:1",
+        "x.py:1:2",
+        "",
+        " src\\a.py:3 ",
+        "././src/a.py:3",
+        "/src/a.py:3",
+        "./.py:3",
+        "ns::f",
+    ],
 )
 def test_a_path_and_line_is_what_the_server_reads_as_one(target: str) -> None:
-    assert bool(cli_lookup.AT_LINE.fullmatch(target)) == bool(_FILE_LINE.match(target))
+    assert cli_lookup._at_line(target) == bool(_parse_location(target))
 
 
 def test_a_path_with_backslashes_is_a_path_and_line(wired, capsys) -> None:
@@ -267,7 +315,7 @@ def test_callers_of_a_name_the_index_lacks_exits_4_with_the_refusal(wired, capsy
     assert (code, out) == (4, "")
     assert err == "loom lookup: [RESOURCE_NOT_FOUND] symbol not found: nope\n"
     # With --json too: the refusal is no answer to print.
-    assert _run(capsys, "callers", "nope", "--json")[:2] == (4, "")
+    assert _run(capsys, "callers", "nope", "--json") == (4, "", err)
 
 
 @pytest.mark.parametrize(
@@ -301,8 +349,14 @@ def test_outline_of_a_file_the_index_lacks_exits_4(wired, capsys) -> None:
     server = wired(_outline("x.md", [], indexed=False, verdict="not_covered"))
     assert _run(capsys, "outline", "x.md") == (4, "", "the index does not hold that file\n")
     server.reply = _outline("x.md", [], verdict="no_indexed_paths")
-    line = "the index lists none of those declarations in that file\n"
+    line = "the index lists none of those declarations for that path\n"
     assert _run(capsys, "outline", "x.md") == (4, "", line)
+    server.reply = _outline("x.md", [], verdict="no_match")
+    line = "the index could not read that file's declarations\n"
+    assert _run(capsys, "outline", "x.md") == (4, "", line)
+    # A reference fixture answers its head and no verdict.
+    server.reply = _outline("x.md", [], head="1\n")
+    assert _run(capsys, "outline", "x.md") == (4, "", "the outline is empty\n")
 
 
 def test_json_prints_the_answer_and_keeps_the_exit_code(wired, capsys) -> None:
