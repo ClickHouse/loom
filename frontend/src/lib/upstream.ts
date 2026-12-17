@@ -28,15 +28,15 @@ export const buttonKey = (key: string) => truncate(key, 40);
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** "3 Dec", or "12 Dec 14:05" with the time, in UTC as the server's labels print it; "" for
- *  no time. */
+/** "3 Dec", or "12 Dec 14:05 UTC" with the time, in UTC as the server's labels print it; ""
+ *  for no time. */
 export function dayOf(time: string | null | undefined, withTime = false): string {
   const at = parseChTime(time);
   if (!at) return "";
   const day = `${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]}`;
   if (!withTime) return day;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${day} ${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`;
+  return `${day} ${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())} UTC`;
 }
 
 /** A writer as a person reads it: "human:alice" is alice, a service account its name. */
@@ -128,10 +128,18 @@ export function stepLabel(step: Step, withTime: boolean): string {
   return `Stood behind ${what} · ${memories(step.entries.length)}`;
 }
 
-/** The two sides of a revised upstream's Compare: the text the rows stood behind, and now. */
+/** A revised upstream's two texts, the one the rows stood behind first: "the text of 3 Dec
+ *  by alice", "the text of 12 Dec by bob". Two of one day name their times, so only two
+ *  written in one minute read the same. */
 export function revisedSides(c: UpstreamChange): [string, string] {
-  return [textOf(c.version_then_at, c.version_then_by), textOf(c.changed_at, c.changed_by)];
+  const sameDay = dayOf(c.version_then_at) === dayOf(c.changed_at);
+  return [textOf(c.version_then_at, c.version_then_by, sameDay), textOf(c.changed_at, c.changed_by, sameDay)];
 }
+
+/** Compare's labels of a revised upstream's two versions, older first; each version's header
+ *  says who wrote it and when, in UTC. */
+export const BEFORE = "Before";
+export const AFTER = "After";
 
 /** The label over the last text the rows stood behind: "The text of 3 Dec by alice". */
 export const lastTextLabel = (c: UpstreamChange) => capital(textOf(c.version_then_at, c.version_then_by));

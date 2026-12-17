@@ -4,7 +4,7 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
-import { countNewAgents, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countNewAgents, openConflicts, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { memoryReadLimits } from "../lib/readScope";
 import { countDocumentDrafts } from "../api/documentDraftCount";
 import { runsBadgeLabel } from "../api/runsNeedYou";
@@ -356,7 +356,7 @@ export function Sidebar() {
           // with the Review queue page, whose fresh count it takes.
           sharedReviewCount({ org: identity.org, namespace: identity.namespace }, fresh)
             .then((r) => {
-              next.conflicts = r.total ?? 0;
+              next.conflicts = openConflicts(r) ?? 0;
               next.proposals = r.proposals;
             })
             .catch(() => {

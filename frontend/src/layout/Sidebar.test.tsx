@@ -326,6 +326,19 @@ describe("Sidebar admin drawer", () => {
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("5");
   });
 
+  // Fails when the badge counts conflicted rows: two rows that name each other are one
+  // conflict to decide.
+  it("counts open conflicts in pairs, not rows", async () => {
+    sessionStorage.clear();
+    vi.mocked(countReview).mockResolvedValueOnce({ total: 6, open_conflicts: 3, proposals: 0 });
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+    useStore.setState({ view: "admin:health" });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
+    expect(useStore.getState().adminBadges?.conflicts).toBe(3);
+  });
+
   it("shows proposals waiting alone, with no open conflict", async () => {
     sessionStorage.clear();
     vi.mocked(countReview).mockResolvedValueOnce({ total: 0, proposals: 1 });

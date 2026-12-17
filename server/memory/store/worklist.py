@@ -24,9 +24,10 @@ from server.memory.store.served import BY_KEY_SQL
 # Kind → the predicate over a live `loom.memory` row that puts it in the kind. The names
 # and their order are those of the `row` kinds of `server.memory.domain.worklist.KINDS`,
 # without `EVIDENCE_CHANGED`: its predicate names the ids a call gives (`_statement`).
-# The conflict and proposal predicates are the Review queue badge's
-# (`conflicts.count_review`). A proposed row is never a stale verification; a conflicted
-# one can be, and is then a row of each kind.
+# The conflict and proposal predicates are those of the Review queue's count
+# (`conflicts.count_review`); the conflict kind counts rows, as its `total` does. A
+# proposed row is never a stale verification; a conflicted one can be, and is then a row
+# of each kind.
 KIND_SQL: dict[str, str] = {
     "conflict": "status = 'conflicted'",
     "stale_verification": "status IN ('active', 'conflicted') AND " + STALE_SQL,

@@ -270,8 +270,9 @@ test("a viewer lists the changes, compares, opens the upstream at the two compar
 
   await panel.getByRole("button", { name: "Compare assumption/pg" }).click();
   const compared = panel.getByTestId("revision-compare");
-  await expect(compared.getByTestId("revision-compare-header").first()).toContainText("the text of 3 Dec by alice");
-  await expect(compared.getByTestId("revision-compare-header").last()).toContainText("the text of 12 Dec by bob");
+  // Before and After, each with its written time in UTC, as the tab prints its times.
+  await expect(compared.getByTestId("revision-compare-header").first()).toHaveText(/^Before · .*\b3\b.*09:00 UTC/);
+  await expect(compared.getByTestId("revision-compare-header").last()).toHaveText(/^After · .*\b12\b.*09:00 UTC/);
   await expect(compared.getByText("Writers take a row lock per event.")).toBeVisible();
   await expect(compared.getByText("Writers take an advisory lock.")).toBeVisible();
 

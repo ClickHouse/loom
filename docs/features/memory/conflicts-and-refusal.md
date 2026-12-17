@@ -42,8 +42,9 @@ so an override for one session is never merged into, a duplicate of or retired b
 the standing rule it sets aside, nor the other way round. Each write is judged:
 
 - A canonical-form match is a **merge**: nothing is written.
-- Cosine at or above the duplicate threshold, with the same content words and no
-  differing values, is a **duplicate**; a value update falls through to the conflict check.
+- Cosine at or above the duplicate threshold, with the same content words (most
+  regular plurals and tenses count as the word) and no differing values, is a
+  **duplicate**; a value update falls through to the conflict check.
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through
   `conflict_with`.
@@ -534,12 +535,16 @@ and `loom definitions withdraw` removes such a record. `allow` and `confirm` pri
 with their hashes and record nothing until they are run again with those hashes and `--apply`;
 `withdraw` is a dry run until `--apply`.
 
-The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
-judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
-flagged the row. A row count is not a count of distinct pairs: a conflict can be linked in both
-directions or belong to a larger cluster. The summary separates authenticated plugin captures,
-caller-written rows, and rows with unknown provenance. The plugin's SessionStart notice uses the
-scoped `conflicts.list` count and links to that namespace's queue.
+The queue counts **conflicts** as a person decides them (`conflicts.list` with `count_only`
+answers them as `open_conflicts`, beside `total`, the conflicted rows): two conflicted rows that name
+each other in `conflict_with` are one conflict, a row that several conflicted rows name back is
+one conflict with each, and a conflicted row that no conflicted row in the reader's scope names
+back is one conflict on its own. Its summary card and `mentor.brief` report **conflicted rows**,
+grouped by whether a resolver judgement is owed, the resolver judged but left the conflict open,
+or only cosine similarity flagged the row, and the card is left out while every count is zero.
+The summary separates authenticated plugin captures, caller-written rows, and rows with unknown
+provenance. The plugin's SessionStart notice uses the scoped `conflicts.list` row count and links
+to that namespace's queue.
 
 A row flagged for restating a replaced value says so: "This memory restates the replaced
 value of `<key>`", with the row that replaced it as side B, and two decisions. **Both
