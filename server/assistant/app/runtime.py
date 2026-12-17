@@ -50,6 +50,7 @@ from server.core.errors import (
     ValidationError,
     classified,
 )
+from server.core.listed_names import quoted_name
 from server.identity.domain.read_scope import request_read_narrowed
 from server.knowledge.app import source_access
 from server.llm.customer import ModelCallsDisabled, switched_off
@@ -220,7 +221,9 @@ async def authorize(auth: AuthInfo, org: str, namespace: str) -> None:
         if isinstance(e, LoomServerError):
             raise
         log.debug("assistant refused: %s", e)
-        raise AuthInsufficientError(f"the caller cannot read {namespace!r} in {org!r}") from e
+        raise AuthInsufficientError(
+            f"the caller cannot read {quoted_name(namespace)} in {quoted_name(org)}"
+        ) from e
 
 
 async def asker_line(auth: AuthInfo, org: str, namespace: str) -> str:

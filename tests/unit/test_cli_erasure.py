@@ -374,14 +374,15 @@ def test_a_refusal_exits_1_with_the_servers_words(
     refusal = {
         "detail": {
             "code": "AUTH_INSUFFICIENT",
-            "message": "Previewing an erasure needs admin on eng.",
+            "message": "Previewing an erasure needs admin on 'eng'.",
         }
     }
     wired((403, refusal))
     code, out, err = _run(capsys, "--namespace", "eng", "--email", "ana@acme.com")
     assert (code, out) == (1, "")
     assert (
-        err.strip() == "loom erasure: AUTH_INSUFFICIENT: Previewing an erasure needs admin on eng."
+        err.strip()
+        == "loom erasure: AUTH_INSUFFICIENT: Previewing an erasure needs admin on 'eng'."
     )
 
 

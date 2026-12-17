@@ -24,6 +24,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
 from server.embedding import get_embedder
@@ -1172,7 +1173,7 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
     if verdict == "part":
         raise await authz.scope_refusal(
             f"part of session {session_id} was written by another writer or before Loom "
-            f"recorded writers; an admin of {namespace} can delete it",
+            f"recorded writers; an admin of {quoted_name(namespace)} can delete it",
             Role.ADMIN,
             org,
             namespace,

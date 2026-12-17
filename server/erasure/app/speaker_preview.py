@@ -22,6 +22,7 @@ from server.auth.jwt import AuthInfo
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.erasure.api.models_speaker import (
     ErasureSpeakerPreviewInput,
@@ -81,7 +82,7 @@ async def handle_erasure_speaker_preview(
 
 
 def _needs_admin(ns: str) -> AuthInsufficientError:
-    return AuthInsufficientError(f"Previewing an erasure needs admin on {ns}.")
+    return AuthInsufficientError(f"Previewing an erasure needs admin on {quoted_name(ns)}.")
 
 
 async def _authorized_namespaces(

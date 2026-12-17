@@ -36,6 +36,7 @@ from server.code.app.search_legs import resolve_deadline_ms
 from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
 from server.core.ch import stops_when_cut
+from server.core.listed_names import names_fit, quoted_name
 from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.settings import settings
 
@@ -135,8 +136,13 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
     verdicts = await asyncio.gather(*(row_in_scope(org, ns, Role.VIEWER) for ns in namespaces))
     refused = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if not ok]
     if refused:
+        # Listed whole or not at all: past the bound on listed names the answer counts them.
+        if names_fit(refused):
+            named = f"namespace(s) [{', '.join(quoted_name(ns) for ns in refused)}]"
+        else:
+            named = f"{len(refused)} of the namespaces named"
         raise await scope_refusal(
-            f"{op}: not authorized to read namespace(s) {refused} in org {org!r}",
+            f"{op}: not authorized to read {named} in org {quoted_name(org)}",
             Role.VIEWER,
             org,
             *refused,

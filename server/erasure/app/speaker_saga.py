@@ -35,6 +35,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import hold_waits, speaker_entries
@@ -305,7 +306,7 @@ async def beating(save: Callable[[], Awaitable[None]]) -> AsyncIterator[None]:
 
 
 def _needs_admin(ns: str) -> AuthInsufficientError:
-    return AuthInsufficientError(f"Previewing an erasure needs admin on {ns}.")
+    return AuthInsufficientError(f"Previewing an erasure needs admin on {quoted_name(ns)}.")
 
 
 async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> DecisionReach:

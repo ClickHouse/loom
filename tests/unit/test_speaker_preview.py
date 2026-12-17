@@ -370,7 +370,7 @@ async def test_a_namespace_admin_previews_their_namespace(world: World) -> None:
 
 async def test_a_caller_without_admin_is_refused(world: World) -> None:
     world.admin_of = set()
-    with pytest.raises(AuthInsufficientError, match="Previewing an erasure needs admin on eng."):
+    with pytest.raises(AuthInsufficientError, match="Previewing an erasure needs admin on 'eng'."):
         await _preview(world, caller=_auth(Role.VIEWER))
 
 
@@ -395,7 +395,9 @@ async def test_an_org_admin_is_refused_a_hidden_restricted_namespace_by_name(wor
     world.admin_of, world.hidden = set(), ["r"]
     for named in (["r"], ["eng", "r"]):
         world.reads.clear()
-        with pytest.raises(AuthInsufficientError, match="Previewing an erasure needs admin on r."):
+        with pytest.raises(
+            AuthInsufficientError, match="Previewing an erasure needs admin on 'r'."
+        ):
             await _preview(world, caller=ORG_ADMIN, namespaces=named)
         assert not [r for r in world.reads if r[0] in ("S1", "S1m", "page")]
 
@@ -412,7 +414,7 @@ async def test_an_org_admin_who_administers_the_restricted_namespace_previews_it
 async def test_an_org_admin_is_refused_a_collection_it_may_not_read(world: World) -> None:
     collection = f"{COLLECTION_PREFIX}team"
     world.admin_of = set()
-    with pytest.raises(AuthInsufficientError, match=f"needs admin on {collection}"):
+    with pytest.raises(AuthInsufficientError, match=f"needs admin on '{collection}'"):
         await _preview(world, caller=ORG_ADMIN, namespaces=[collection])
     world.readable = [collection]
     out = await _preview(world, caller=ORG_ADMIN, namespaces=[collection])
@@ -428,7 +430,7 @@ async def test_a_platform_admin_previews_any_collection(world: World) -> None:
 
 async def test_unknown_restricted_namespaces_refuse_the_org_wide_view(world: World) -> None:
     world.admin_of, world.hidden = set(), ["*"]
-    with pytest.raises(AuthInsufficientError, match="needs admin on eng"):
+    with pytest.raises(AuthInsufficientError, match="needs admin on 'eng'"):
         await _preview(world, caller=ORG_ADMIN, namespaces=["eng"])
     with pytest.raises(AuthInsufficientError, match="namespace classification unavailable"):
         await _preview(world, caller=ORG_ADMIN, namespaces=["*"])

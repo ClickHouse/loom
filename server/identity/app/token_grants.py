@@ -28,6 +28,7 @@ from fastapi import HTTPException
 
 from server.auth.aliases import lowered
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.listed_names import quoted_name
 from server.identity.app import me_callers, namespace_classification
 from server.identity.store import grants as grants_repo
 from server.operations.base import grant_rank
@@ -89,7 +90,10 @@ async def restricted_roles(
                 continue
             raise HTTPException(
                 status_code=403,
-                detail={"code": "AUTH_INSUFFICIENT", "message": f"cannot delegate access on {ns}"},
+                detail={
+                    "code": "AUTH_INSUFFICIENT",
+                    "message": f"cannot delegate access on {quoted_name(ns)}",
+                },
             )
         token_role = (delegated.ns_roles or {}).get(ns) or delegated.roles[0]
         out[ns] = min(held, token_role, key=grant_rank)
