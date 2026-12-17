@@ -75,7 +75,7 @@ describe("CopyToNamespaceDialog", () => {
     );
     expect(screen.getByRole("dialog", { name: "Copy to namespace" })).toHaveTextContent(
       "Copies k from team into another namespace, where it is live at once, with no review. " +
-        "It becomes searchable there once it is indexed, and keeps a link back to its source; the original stays where it is. " +
+        "It is searchable there as soon as the copy is made, and keeps a link back to its source; the original stays where it is. " +
         "For a review by an administrator of that namespace first, use Propose to namespace… instead.",
     );
   });

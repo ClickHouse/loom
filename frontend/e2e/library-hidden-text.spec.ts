@@ -27,7 +27,7 @@ async function open(page: Page) {
   await page.route("**/v1/knowledge.list", (route) =>
     route.fulfill({ json: { rows: ROWS, total: ROWS.length, next_cursor: null } }),
   );
-  await page.goto("/library");
+  await page.goto("/documents");
   await expect(page.locator(LOADED_ROW).first()).toBeVisible();
 }
 
@@ -58,9 +58,9 @@ for (const { width, height, touch, top } of [
       if (touch) await page.keyboard.press("Escape");
       await inside(page, "Find a passage", "button");
       if (width > 640) {
-        expect((await page.getByLabel("Search library").boundingBox())!.width).toBeGreaterThanOrEqual(250);
+        expect((await page.getByLabel("Search documents").boundingBox())!.width).toBeGreaterThanOrEqual(250);
       }
-      const fit = await page.getByLabel("Search library").evaluate((el) => {
+      const fit = await page.getByLabel("Search documents").evaluate((el) => {
         const input = el as HTMLInputElement;
         const css = getComputedStyle(input);
         const ctx = document.createElement("canvas").getContext("2d")!;

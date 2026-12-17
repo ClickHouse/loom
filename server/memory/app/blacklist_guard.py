@@ -23,7 +23,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import HTTPException
@@ -156,6 +156,11 @@ class BlacklistPattern:
     compiled: Any = None  # the RE2 pattern, set for regex patterns
     # What a token narrowed to one user is told; set for a refusal with no stored pattern.
     narrowed_reason: str = ""
+    # The pattern case-folded once, when the cache loads, for the substring match.
+    folded: str = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "folded", self.pattern.lower())
 
 
 # The first match wins, so the cache holds the most specific scope first; the
@@ -412,13 +417,15 @@ async def _search(
 def _first_match(
     patterns: list[BlacklistPattern], value: str, data: str | bytes
 ) -> BlacklistPattern | None:
-    """The first pattern that matches: a substring in `value`, a regex in `data` (the
-    value as UTF-8, which RE2 reads without copying it again per pattern)."""
+    """The first pattern that matches: a substring in `value` in any case, a regex in
+    `data` as written (the value as UTF-8, which RE2 reads without copying it again per
+    pattern; `(?i)` folds case)."""
+    folded = value.lower() if any(p.compiled is None for p in patterns) else ""
     return next(
         (
             p
             for p in patterns
-            if (p.compiled.search(data) if p.compiled is not None else p.pattern in value)
+            if (p.compiled.search(data) if p.compiled is not None else p.folded in folded)
         ),
         None,
     )

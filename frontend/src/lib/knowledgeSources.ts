@@ -2861,7 +2861,7 @@ export const EXCLUSIONS_UNREADABLE_LINE =
 /** The Library row menu's item that excludes a source's document. */
 export const EXCLUDE_FROM_SOURCE = "Exclude from its source…";
 /** Where an assigned source's documents are listed, in its details. */
-export const DOCUMENTS_IN_LIBRARY = "This source's documents are listed in the Library.";
+export const DOCUMENTS_IN_LIBRARY = "This source's documents are listed in Documents.";
 /** The button under it that filters the Library to the source. */
 export const SHOW_ITS_DOCUMENTS = "Show its documents";
 /** What follows a refused exclusion that wrote nothing. */

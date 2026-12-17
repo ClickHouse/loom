@@ -103,10 +103,11 @@ def _choice(
 ) -> WorkerAccountChoice:
     """The approval within what the provision still allows, as the administrator's list
     shows it, the caller's own account, and where they connect one on a profile a person
-    authorizes: the collection's Library, a relative address when the deployment has no
+    authorizes: the collection's Documents page, a relative address when the deployment has no
     public address set."""
     modes = _modes(profile, approval)
     account = approval.account
+    # every build serves /library; the page moves it to /documents
     connect_url = (
         f"{settings.public_base_url.rstrip('/')}/library"
         f"?namespace={quote(namespace, safe='')}&sources=open"

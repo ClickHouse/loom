@@ -92,7 +92,7 @@ describe("Served revisions in the document preview", () => {
       identity: { org: "acme", namespace: "team", agent: "loom-ui" },
       view: "knowledge",
     });
-    history.replaceState(null, "", "/library");
+    history.replaceState(null, "", "/documents");
   });
   afterEach(() => {
     cleanup();

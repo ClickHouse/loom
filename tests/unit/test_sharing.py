@@ -273,7 +273,10 @@ def test_a_refusal_points_at_the_library_and_confirms_nothing(
         messages.append(str(refused.value).replace(name, "<name>"))
     assert "a grant of at least viewer" in messages[0]
     # No tool route: the gate knows no transport (an assistant connection has no loom_op).
-    assert "collection.list (or the dashboard's Library) lists the ones you can read" in messages[0]
+    assert (
+        "collection.list (or the dashboard's Documents page) lists the ones you can read"
+        in messages[0]
+    )
     assert messages[0] == messages[1], "an existing and a missing collection read the same"
     # It names a collection, from the reserved prefix alone, never a namespace.
     assert messages[0].startswith(
@@ -1510,7 +1513,7 @@ def test_a_scoped_token_creates_a_collection_only_by_a_name_its_map_writes(
         with (
             pytest.raises(_PastTheToken)
             if creates
-            else pytest.raises(AuthInsufficientError, match=f"may not write {ORG}/col-x: {bound}")
+            else pytest.raises(AuthInsufficientError, match=f"may not write '{ORG}/col-x': {bound}")
         ):
             asyncio.run(named)
         if not creates:

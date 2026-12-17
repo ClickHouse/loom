@@ -516,7 +516,7 @@ On the dashboard, _Everything you belong to_ reads no collection: a `*` claim na
 and a delegated token reads a collection only when its claim lists it. _Only what you
 choose_ lists three groups: **Namespaces**, **Collections** and **Repositories
 (read-only)**. A collection is offered by its title and the collections it sits in
-(`Library › Papers`, its `col-…` name in its tooltip), and only where the person holds a
+(`Documents › Papers`, its `col-…` name in its tooltip), and only where the person holds a
 grant on it directly, the grant the mint accepts; one read through a parent, a group or
 everyone is not offered. **Saves memories to** never lists a collection.
 
@@ -642,8 +642,9 @@ A namespace's directory row (`namespace.register`) says who may join it:
 | `requires_approval` | `true` / `false`                                   |
 
 `inherit` resolves to `open` for a public namespace that does not require approval, and to
-`approval` otherwise. `namespace.join` takes a `role` (default `writer`; ask for `viewer` to
-be admitted at once on an open namespace) and decides as below:
+`approval` otherwise. `namespace.join` takes a `role` (default `viewer`, so a join that names
+none is admitted at once on an open namespace; `writer` or `admin` is asked for by name) and
+decides as below:
 
 | Policy     | `viewer` join  | `writer` / `admin` join |
 | ---------- | -------------- | ----------------------- |
@@ -864,7 +865,11 @@ the namespace), combined with `all`, `any` and `not`. A `formerly`, `count_withi
 `not_since` leaf reads only the caller's own events, keyed by `agent` (default), `session`
 or `user`: the events recorded under the agent (and user or session) the call sends, or
 the user a token is pinned to, for every op, so send the same `agent` on the calls a rule
-relates. Windows are `<n>s|m|h|d`, capped by
+relates. A `breadth_within` leaf keyed by `agent`, `session` or `user` is unknown while a
+call that read a per-reader mirror of a connected source sits in its window under the
+agent (user, session) the judged call is recorded under or the one its exposure rows
+carry: an enforcing rule then refuses the call, a read included, with
+`errors: ["protected history unavailable"]`. Windows are `<n>s|m|h|d`, capped by
 `LOOM_POLICY_MAX_WINDOW_SECONDS` (default one day).
 
 | `LOOM_POLICY_MODE` | Effect                                                                                     |

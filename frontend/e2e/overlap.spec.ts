@@ -55,7 +55,7 @@ for (const [width, docked] of [
       }
     });
 
-    for (const path of ["/memories", "/library"]) {
+    for (const path of ["/memories", "/documents"]) {
       test(`${path}: the search bar stays opaque over the rows that scroll under it`, async ({ page }) => {
         await memories(page);
         if (path !== "/memories") await page.goto(path);
@@ -97,7 +97,7 @@ for (const [width, docked] of [
         await memories(page);
         await expect(page.locator(".animate-view-in")).toHaveCount(0);
         const sections = page.getByRole("navigation", { name: "Sections" });
-        await sections.getByRole("link", { name: "Library", exact: true }).click();
+        await sections.getByRole("link", { name: "Documents", exact: true }).click();
         if (path === "/memories") {
           await sections.getByRole("link", { name: "Memories", exact: true }).click();
         }
@@ -173,7 +173,7 @@ test.describe("phone library", () => {
   test.use({ viewport: { width: 375, height: 800 } });
   test("a library row keeps its title readable", async ({ page }) => {
     await installApi(page, { knowledgeRows: 6 });
-    await page.goto("/library");
+    await page.goto("/documents");
     const row = page.locator("[data-doc-row]").first();
     await expect(row).toBeVisible();
     const title = row.getByRole("button", { name: /^Preview / });
@@ -191,7 +191,7 @@ test("a click on a row's padding opens it, on Memories and in the Library", asyn
   await page.mouse.click(box.x + box.width - 6, box.y + box.height - 4);
   await expect(page.locator("footer").filter({ has: page.getByRole("button", { name: "Delete" }) })).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.goto("/library");
+  await page.goto("/documents");
   const doc = page.locator("[data-doc-row]").first();
   const d = await doc.boundingBox();
   if (!d) throw new Error("no document row");

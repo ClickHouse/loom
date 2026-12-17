@@ -279,7 +279,7 @@ function Header(props: {
   });
   return (
     <main id="main">
-      <h1>Library</h1>
+      <h1>Documents</h1>
       {line}
       {button}
       {dialog}
@@ -425,7 +425,7 @@ describe("the collection header", () => {
     expect(await screen.findByText("You and bob")).toBeInTheDocument();
     expect(api.listGrants).toHaveBeenCalledTimes(2);
     // Retry left with the error line: focus is on the page's heading, not the body.
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Library" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Documents" }));
   });
 
   it("says a second failure with no request id in a fresh alert, after the placeholder", async () => {

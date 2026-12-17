@@ -659,9 +659,9 @@ to null on the wire, so an SDK decodes the answer of a build that predates them:
 | `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks; else `unchanged`; with a guard, `conflict`                                       |
 | each `knowledge.bulk_add` entry     | `published`; `unchanged` for an entry `replace` skipped or a guarded one the document holds; `conflict`; `refused` (with `refused.code`) for one a required suite holds |
 
-### From the Library
+### From the Documents page
 
-The dashboard guards every Library write of one document through one helper,
+The dashboard guards every write of one document on the Documents page through one helper,
 `frontend/src/lib/guardedWrite.ts`, and shows every conflict with one component,
 `frontend/src/components/WriteConflictNotice.tsx`:
 
@@ -1146,7 +1146,7 @@ the reminder's `document_drafts_pending` and `namespace.list_mine`'s
 `open_document_drafts` count the same set (`drafts.waiting_counts`), and like
 `knowledge.list` leave out the drafts at a copy of an assigned source nobody verified
 within the bound (`copy_freshness.withheld`).
-Over MCP, `knowledge.draft_decide` answers that a person decides drafts in the Library;
+Over MCP, `knowledge.draft_decide` answers that a person decides drafts on the Documents page;
 a person also decides one with `loom docs publish | reject`
 ([feature](../features/living-documents.md#reviewing-drafts)).
 
