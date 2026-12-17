@@ -589,6 +589,44 @@ def test_reads_that_overlap_wait_for_one_read_of_the_agent(
     assert [hint[0] for hint in told if hint is not None] == [h.code for h in mine.hints]
 
 
+def test_the_agents_read_runs_outside_the_callers_context(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every token of the agent is told from the agent's read: its statements carry
+    their own tag, the org's quota key and no caller's deadline. The token's calls
+    statement stays the caller's."""
+    from server.core import ch as ch_mod
+
+    ch = world.store(_CALLS)
+    seen: list[tuple[str, str, float]] = []
+    for name in ("query_all", "query_one"):
+        sent = getattr(ch, name)
+
+        async def noted(sql: str, params: Any = None, _sent: Any = sent) -> Any:
+            seen.append(
+                (
+                    ch_mod.current_query_tag(),
+                    ch_mod.quota_key_var.get(),
+                    ch_mod.statement_timeout_var.get(),
+                )
+            )
+            return await _sent(sql, params)
+
+        monkeypatch.setattr(ch, name, noted)
+
+    async def pack() -> str:
+        ch_mod.set_quota_key(f"{ORG}:{SUBJECT_A}")
+        ch_mod.set_query_tag("context.pack req-1")
+        with ch_mod.statement_timeout(0.5):
+            await m.mentor_profile(ORG, NS, AGENT, auth=TOKEN_A)
+        return ch_mod.current_query_tag()
+
+    assert asyncio.run(pack()) == "context.pack req-1"
+    assert ch.statements() == [*_AGENT_READ, tm.M_CODE_CALLS]
+    assert set(seen[:-1]) == {("insights.mentor_read", f"{ORG}:", 0.0)}
+    assert seen[-1] == ("context.pack req-1", f"{ORG}:{SUBJECT_A}", 0.5)
+
+
 def test_the_handshake_line_and_a_background_read_are_for_the_token_handed_in(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

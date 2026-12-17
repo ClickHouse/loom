@@ -41,6 +41,7 @@ reviewer would run; when a rule is wrong it is edited, not re-prompted.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import time
 from collections.abc import Callable
@@ -48,7 +49,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
-from server.auth.context import current_auth
+from server.auth.context import current_auth, org_quota_key
 from server.auth.jwt import AuthInfo
 from server.core.background import create_deferred_task
 from server.core.diagnostics import public_diagnostics
@@ -414,7 +415,12 @@ async def _compute(org: str, namespace: str, agent: str, window_seconds: int) ->
 
 async def _read_agent(identity: tuple[str, str, str], window_seconds: int) -> _AgentRead:
     """Read the agent and keep the read; a failed one is remembered for
-    `FAILURE_TTL_SECONDS` at most. Never raises."""
+    `FAILURE_TTL_SECONDS` at most. Its statements carry their own tag and the org's
+    quota key. Never raises."""
+    from server.core.ch import set_query_tag, set_quota_key
+
+    set_query_tag("insights.mentor_read")
+    set_quota_key(org_quota_key(identity[0]))
     started = time.monotonic()
     try:
         profile: MentorProfile | None = await _compute(*identity, window_seconds)
@@ -435,7 +441,11 @@ async def _agent_read(identity: tuple[str, str, str], window_seconds: int) -> _A
     read = _reads.get(key)
     if read is not None:
         return read
-    return await _reading.run(key, lambda: _read_agent(identity, window_seconds))
+    # Every token of the agent is told from this read: no caller's context, so no
+    # caller's deadline or cut is kept as everyone's answer.
+    return await _reading.run(
+        key, lambda: _read_agent(identity, window_seconds), context=contextvars.Context()
+    )
 
 
 async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], int] | None:
