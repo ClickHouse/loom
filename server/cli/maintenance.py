@@ -11,7 +11,13 @@ from typing import Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import dry_run_orgs, reads, run_connected
-from server.cli._client import count_notes, refused_for_agent, resolve_token, run_notes
+from server.cli._client import (
+    count_notes,
+    refused_for_agent,
+    require_address,
+    resolve_token,
+    run_notes,
+)
 
 
 def _cmd_period_digest(args: argparse.Namespace) -> int:
@@ -229,6 +235,10 @@ def _cmd_reextract(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    if not args.dry_run:
+        # A dry run sends nothing; anything else ends here for a server address no
+        # request goes to, before the evidence is read.
+        require_address(args.base_url)
     token, source = resolve_token(args.token)
     # A dry run sends nothing, so it needs no token; anything else refuses an
     # agent before the evidence is read.

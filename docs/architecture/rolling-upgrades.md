@@ -6531,11 +6531,11 @@ writes those tables in ClickHouse as before.
      the switch. The mixed-version gate does not check this rule.
 
 335. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
-     Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
-     a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
+     Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before a
+     process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names ten steps: `queue_carried:delete_version_checks`,
+     the start runs them first. N names eleven steps: `queue_carried:delete_version_checks`,
      which carries the owed delete_version checks into Postgres jobs (rule 323),
      `run_claims_copied`, which copies the run id claims (rule 343),
      `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
@@ -6546,15 +6546,16 @@ writes those tables in ClickHouse as before.
      counts into Postgres `auth_attempts`, `table_copied:oauth_signin_state`, which copies
      the KeeperMap's unexpired sign-in keys into Postgres and drops every key from Keeper,
      `queue_carried:memory_extraction_queue`, which copies the deferred extraction requests
-     (rule 402), and `table_copied:signing_keys`, which copies every signing key, retirement
-     and the root's record into Postgres and deletes the copied rows from ClickHouse. A step
-     may be added only by a release whose upgrade is a full stop: a process of the build
-     before it would run sagas while the step copies. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
-     ClickHouse authority N runs no step and reads no record. A rollback is the full stop's
-     restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
-     `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
-     mixed-version gate does not check this rule.
+     (rule 402), `table_copied:signing_keys`, which copies every signing key, retirement and
+     the root's record into Postgres and deletes the copied rows from ClickHouse, and
+     `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
+     the ClickHouse table (rule 410). A step may be added only by a release whose upgrade is
+     a full stop: a process of the build before it would run sagas while the step copies. N
+     is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N's first boot. Under the ClickHouse authority N runs no step and reads no
+     record. A rollback is the full stop's restore; N-1 ignores the table.
+     `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
+     steps and the gate; the mixed-version gate does not check this rule.
 
 336. **Decision marks and `rests_on` links are read before they are written** (migration
      `255_decision_mark_cause.sql`): the migration appends `decision` to the mark `cause`
@@ -6995,7 +6996,7 @@ writes those tables in ClickHouse as before.
      `observe.extract:event:…`) `clear` with no peers (`memory_stage.disputes_nothing`),
      so neither the event nor its peers are marked `conflicted`; its revision probes no
      restatement, and it owes the conflict resolver no judgement. N-1 still marks both
-     for the events it writes, and the conflict resolver judges those rows as before. A
+     for the events it writes; N's conflict resolver releases those pairs (rule 406). A
      rollback changes no data. `tests/unit/test_memory_stage.py` and
      `tests/integration/test_conflicts_stage.py` check N's side; the mixed-version gate
      does not check this rule.
@@ -7597,7 +7598,8 @@ writes those tables in ClickHouse as before.
      the agent a session's client name gave it, whether the reading rule of
      `loom_search` was sent and the positive check of a run `X-Loom-Run-Id` claims for
      the caller and the session id together. The caller is the token's org claim and
-     subject, and one caller for every request with no verified token. A client that
+     subject and, by the rule on the pinned end user, the end user the token is pinned
+     to, and one caller for every request with no verified token. A client that
      sends one token on every request of a session writes as the same agent on both
      builds. One that sends `initialize` with no token, or under a token of another org
      or subject than its calls, under a session id it chose itself writes on N as the
@@ -7894,6 +7896,108 @@ writes those tables in ClickHouse as before.
      answers, within the same 200 characters, so the same refused call can read
      differently on the two builds. No fleet gate, and a rollback leaves nothing
      behind. `tests/unit/test_refusal_scope_names.py` checks N's answers. The
+     mixed-version gate does not check this rule.
+
+406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
+     value of `memory_embeddings.conflict_checked_at`): N never judges an event
+     `observe_extract` distilled (source trace `observe.extract:event:…`). Its turn clears
+     every pair it is in, both sides, audited as `disputes_nothing`, and stamps its vector
+     rows `1970-01-01 00:00:03` (`RELEASED_MARK`); a claim's turn clears the claim's pairs
+     with live events the same way, and N's recheck reads a conflicted event an older
+     build judged (`1970-01-01 00:00:02`) once more for that. N reads `RELEASED_MARK` as no
+     queue entry and a real verdict time as one only above it. N-1 reads it as an older
+     build's verdict time, so while N-1 leads the workers it judges a released row that is
+     still `conflicted` (a pair a pinned row keeps) as it judged events before, stamps it
+     judged, and N releases it again. One pair can stay for a person: a claim written
+     close to a released event that N-1 judges `flag` against it, when the event is not
+     read again before the rollout ends. N-1's backlog count shows such rows as pending,
+     N's as judged. A rollback leaves the released rows as they are; N-1 judges the
+     conflicted ones, as before. `tests/unit/test_conflict_resolver.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
+407. **The end user a token is pinned to is part of its caller on N** (`POST /mcp`,
+     `DELETE /mcp`, `Idempotency-Key`; no migration, no stored form): N keeps a session's
+     agent, its reading-rule mark, its claimed-run check and its implicit run, and each
+     stored idempotent answer, for the caller, and the caller holds the end user its
+     token is pinned to (`read_user_id`, or an end-user issuer's token, which is pinned
+     to its user). A token with no pin, and a request with no token, have the same
+     session run id and the same stored-answer key on both builds.
+     A pinned token's session has a run id on N that N-1 does not compute, so a session
+     both builds serve has a run on each, closed by a `DELETE /mcp` that reaches a
+     process of its build or by the idle sweep. A pinned token's retry is answered from
+     a stored answer by a process of the build that stored it, and runs its handler
+     again on a process of the other, as a retry after the answer expired does, until
+     the answers the other build stored have expired (24 hours). A run a pinned token
+     opens with `run.begin` over MCP records the session run id of the build that served
+     the `run.begin`, so `run.reliance` on it leaves out the reads a process of the other
+     build labelled, until a `run.begin` sent again for the run on N records N's id. On N
+     a client that sends `initialize` under one token and its calls under a token pinned
+     to another end user, or under the subject's token with no pin, with a session id it
+     chose itself writes as the default agent unless a call names `agent`. A process
+     keeps its session state itself, and finds a stored answer and a session's run by
+     the key and the run id its own build computes. A rollback leaves the runs N opened
+     for pinned sessions, which the idle sweep closes, and N's stored answers, which
+     expire. `tests/unit/test_mcp_session_state_by_caller.py`,
+     `tests/unit/test_mcp_session_runs.py`,
+     `tests/unit/test_stored_answer_by_user_pin.py` and
+     `tests/unit/test_idempotency_transport.py` check N's side. The mixed-version gate
+     does not check this rule.
+
+408. **Compiler-tier uploads are jobs under the Postgres authority**
+     (`082_job_part_hashes.sql`, `loom.job_part_hashes`). Under the Postgres authority N
+     keeps a `code.scip_ingest` batch as a `loom.jobs` row of kind `code_scip` with a hash
+     row per part, and its `code_scip_apply` claims those jobs; N-1 keeps a batch in
+     `code_scip_batches` and applies it from there. Side by side, a batch whose parts
+     reached both builds would complete on neither, and two applies could run in one
+     namespace, so the full stop the first release after 1.4 needs covers this change: no
+     N-1 process serves beside N. N reads no `code_scip_batches` row under the Postgres
+     authority: a batch an earlier build staged and did not apply is not applied, and
+     `code.scip_status` answers 404 for it, as for a batch past its 30 days; upload it
+     again. Under the ClickHouse authority the tables, the statements and the worker are
+     N-1's. A rollback leaves the jobs, which N-1 does not read: batches uploaded to N are
+     uploaded again.
+
+409. **A namespace's release keeps a bot's claim until its save of that bot has landed
+     or stopped** (no migration, no stored form): N's release holds the claim of each
+     bot it saves, and the namespace's, until that save has answered, also when the
+     release is stopped while the save is in flight (its request cancelled, its process
+     stopping, or the bound of its change running out). A save that is itself cut off,
+     at the claims' end or by a stop that does not wait for it, leaves both claims to
+     expire, at most a minute after each was taken, and so does every other write N
+     runs to its end within its claims, a create, a replace and a disable of a bot
+     among them. A release is run by the build that runs it, the replica
+     `POST /v1/admin/claim_release` reaches or the install that runs
+     `loom claim-release`, so this holds for every release once each of them runs N.
+     Both builds take the same claims, with the same keys, order and TTL, so a release
+     on one build and a create, replace or disable of a bot on the other wait for each
+     other's claims; how long a stopped change keeps its claims is decided by the build
+     that runs it. Nothing new is stored, so a rollback needs no step.
+     `tests/unit/test_namespace_release_bot_registry.py`,
+     `tests/unit/test_grant_claims.py` and `tests/unit/test_bot_save_census.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+410. **Working-memory blocks live in Postgres under the Postgres authority**
+     (`loom.working_memory`, Postgres migration `083_working_memory.sql`; the one-time step
+     `heads_copied:working_memory`): N's working-memory writes, reads and renders, and the
+     run and session blocks a scratchpad reads, use the blocks' Postgres rows. A write is
+     one transaction that locks the row from its read to its commit, with no lease and no
+     ClickHouse statement, and a delete removes the row. No working-memory op or scratchpad
+     read of N touches ClickHouse's `loom.working_memory`, which N keeps: N's erasure
+     deletes a user's or a namespace's Postgres blocks with the step
+     `pg_working_memory.delete` and still tombstones their ClickHouse rows, and an org's
+     deletion deletes both. N's first boot copies each live ClickHouse block into Postgres
+     with its version and keeps the ClickHouse rows. N-1 writes and reads blocks in
+     ClickHouse alone, so beside N each build would miss the other's writes: N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N. Under
+     the ClickHouse authority N writes and reads `loom.working_memory` in ClickHouse with
+     the statements N-1 runs, and runs no step. A rollback is the full stop's restore; N-1
+     ignores the Postgres table. Since the ClickHouse table is kept, an N-1 started without
+     the restore serves the blocks as they stood at the upgrade: N's writes are missing, and
+     a block N erased stays erased. `tests/unit/test_working_memory_pg.py`,
+     `tests/unit/test_working_memory_boot_copy.py` and
+     `tests/unit/test_working_memory_heads_model.py` check the writes, the copy and its
+     order, and `tests/integration/test_working_memory_pg.py` and
+     `tests/integration/test_boot_copies_ch.py` check them on live stores; the
      mixed-version gate does not check this rule.
 
 ## What checks them

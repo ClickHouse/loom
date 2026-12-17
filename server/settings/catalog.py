@@ -1576,6 +1576,11 @@ class CodeSettings(BaseModel):
     code_scip_max_part_bytes: int = 8 * 1024 * 1024
     # Max `total_parts` of one code.scip_ingest upload; more is refused.
     code_scip_max_parts: int = 512
+    # Under the Postgres authority, max bytes of the parts one code.scip_ingest batch has
+    # recorded; a part that would take the batch past it is refused. The apply worker holds
+    # a batch whole while it parses it, about 20 times this in memory. The ClickHouse
+    # authority bounds a batch by `code_scip_max_part_bytes` times `code_scip_max_parts`.
+    code_scip_max_batch_bytes: Annotated[int, LIVE] = Field(default=256 * 1024 * 1024, ge=1)
     # C++ compiler-tier per-merge deltas: scip-clang over changed TUs when
     # git_head outruns scip_commit. Needs the configured checkout and a
     # scip-clang binary; CPU-heavy in bursts.
@@ -3372,9 +3377,9 @@ class McpSettings(BaseModel):
     # list overrides the toolset defaults. Empty leaves loading to the host.
     mcp_always_load_tools: str = "auto"
     # Seconds without a tool call after which the mcp_session_run_sweep worker
-    # closes an MCP session's implicit run (one per token and `Mcp-Session-Id`,
-    # begun on the first run-scoped tool call); with no background workers
-    # anywhere, idle runs stay open. At least 60: each web process re-checks its
+    # closes an MCP session's implicit run (one per token subject, pinned end user
+    # and `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background
+    # workers anywhere, idle runs stay open. At least 60: each web process re-checks its
     # cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window
     # would close runs a process still treats as open.
     mcp_session_run_idle_seconds: int = Field(default=1800, ge=60)
@@ -3435,7 +3440,9 @@ class MemorySettings(BaseModel):
     # Characters each injected working-memory block renders before it is cut with "(truncated)".
     memory_scratchpad_max_chars: int = Field(default=2000, ge=1)
     # Seconds a working_memory.set, append, replace or delete waits for another write to the
-    # same block to finish; past it the write answers 503 and writes nothing.
+    # same block to finish; past it the write answers 503 and writes nothing. Under the
+    # Postgres authority a write waits on the block's row instead, as long as any commit
+    # waits for a lock (`pg_commit_lock_timeout_ms`).
     working_memory_lease_wait_s: Annotated[float, LIVE] = Field(default=1.0, gt=0)
 
     # ---- pre-edit block ----
@@ -8517,7 +8524,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "webhook.remove": 400,
     # A working-memory write (set, append, replace, delete): the block's lease (three Keeper
     # statements), a sequential head read, a clock read and one guarded insert; uncontended
-    # p99 115-125 ms on a local server.
+    # p99 115-125 ms on a local server. Under the Postgres authority, one transaction.
     "working_memory.append": 160,
     "working_memory.delete": 160,
     "working_memory.get": 40,

@@ -59,7 +59,7 @@ from server.core.errors import (
 from server.core.hashing import hash_text, served_row_value
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
-from server.identity.domain.read_scope import ReadFilters
+from server.identity.domain.read_scope import ReadFilters, pg_scope_and
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
 from server.memory.domain.content_keys import (
@@ -2893,18 +2893,6 @@ async def _read(sql: str, *args: Any, durable: bool) -> list[Any]:
         return list(await conn.fetch(sql, *args))
 
 
-def _scope_sql(scope: Any, args: list[Any]) -> str:
-    """The read scope (`identity.domain.read_scope`) as SQL over memory_current."""
-    if not scope.narrowed:
-        return ""
-    args.append(scope.user_id)
-    sql = f" AND user_id = ${len(args)}"
-    if scope.scope == "own_session":
-        args.append(scope.session_id)
-        sql += f" AND session_id = ${len(args)}"
-    return sql
-
-
 # A head past its `expires_at`; false for one with none.
 _EXPIRED = "coalesce((row->>'expires_at')::timestamp <= (now() AT TIME ZONE 'UTC'), false)"
 
@@ -2938,7 +2926,7 @@ async def key_heads_across_sessions(
         "coalesce(row->>'status', 'active') AS head_status, content_sha256 AS head_sha256, "
         "coalesce(row->>'sensitivity', '') AS head_sensitivity "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND agent = $3 "
-        f"AND user_id = $4 AND memory_key = ANY($5::text[]){_scope_sql(scope, args)} "
+        f"AND user_id = $4 AND memory_key = ANY($5::text[]){pg_scope_and(scope, args)} "
         "ORDER BY memory_key, version DESC",
         *args,
     )
@@ -2958,7 +2946,7 @@ async def head_versions_at_keys(
     rows = await pg.fetch(
         "SELECT agent, user_id, session_id, memory_key, memory_id::text AS memory_id, version "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-        f"AND memory_key = ANY($3::text[]){_scope_sql(scope, args)}",
+        f"AND memory_key = ANY($3::text[]){pg_scope_and(scope, args)}",
         *args,
     )
     return [dict(r) for r in rows]
@@ -2981,7 +2969,7 @@ async def head_by_key(
     if agent != "*":
         args += [agent, uid, sid]
         where += " AND agent = $4 AND user_id = $5 AND session_id = $6"
-    where += _scope_sql(scope, args) + _live_sql(include_tombstoned, include_expired)
+    where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(
             f"SELECT * FROM loom.memory_current WHERE {where} "
@@ -3016,7 +3004,7 @@ async def heads_for_identity(
             continue
         args.append(value)
         where += f" AND {column} = ${len(args)}"
-    where += _scope_sql(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
+    where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     if exclude_high_sensitivity:
         where += " AND row->>'sensitivity' IS DISTINCT FROM 'high'"
     if retained_only:
@@ -3296,7 +3284,7 @@ async def head_by_id(
         return None
     args: list[Any] = [mid, org, namespace]
     where = "memory_id = $1 AND org = $2 AND namespace = $3"
-    where += _scope_sql(scope, args) + _live_sql(include_tombstoned, include_expired=True)
+    where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired=True)
     row = await pg.fetchrow(
         _counted_pick(
             f"SELECT * FROM loom.memory_current WHERE {where} ORDER BY version DESC LIMIT 1"
@@ -3339,7 +3327,7 @@ async def live_versions_by_ids(
         return {}
     args: list[Any] = [ids, org, namespace]
     where = "memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3"
-    where += _scope_sql(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
+    where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     rows = await pg.fetch(
         "SELECT DISTINCT ON (memory_id) memory_id, version, "
         f"row->>'sensitivity' IS NOT DISTINCT FROM 'high' AND {_EXPIRED} AS lapsed "
@@ -3367,7 +3355,7 @@ async def _newest_in_scope(
     args: list[Any] = [[UUID(mid) for mid in memory_ids], org, nss]
     filters = (
         "memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = ANY($3::text[])"
-        + _scope_sql(scope, args)
+        + pg_scope_and(scope, args)
         + _live_sql(include_tombstoned=False, include_expired=True)
         + where
     )
@@ -3421,7 +3409,7 @@ async def superseded_heads(org: str, rows: Sequence[RowKey], *, scope: Any) -> l
         "AS superseded_at"
         + _EXACT_KEYS
         + "WHERE c.row->>'tombstoned_at' IS NULL AND c.row->>'status' = 'superseded'"
-        + _scope_sql(scope, args),
+        + pg_scope_and(scope, args),
         *args,
     )
     return [{**r, "superseded_at": datetime.fromisoformat(r["superseded_at"])} for r in found]
@@ -4392,7 +4380,7 @@ async def duplicate_status(
         "c.row->>'duplicate_of' AS canonical_id"
         + _EXACT_KEYS
         + "WHERE c.row->>'tombstoned_at' IS NULL"
-        + _scope_sql(scope, args),
+        + pg_scope_and(scope, args),
         *args,
     )
     return [dedup.DuplicateStatus.from_row(r) for r in found]
@@ -4606,7 +4594,7 @@ async def live_key_heads(
         f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
         "WHERE org = $1 AND namespace = $2 "
         "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL"
-        f"{in_status}{_scope_sql(scope, args)}",
+        f"{in_status}{pg_scope_and(scope, args)}",
         *args,
     )
     return [_counted(r) for r in rows]
@@ -4650,7 +4638,7 @@ async def newest_live_ids(
         CROSS JOIN LATERAL (
             SELECT memory_id FROM loom.memory_current
             WHERE org = $1 AND namespace = k.ns AND memory_key = k.key
-              AND row->>'tombstoned_at' IS NULL{_scope_sql(scope, args)}
+              AND row->>'tombstoned_at' IS NULL{pg_scope_and(scope, args)}
             ORDER BY (row->>'updated_at') COLLATE "C" DESC, seq DESC
             LIMIT 1
         ) AS h
@@ -4681,7 +4669,7 @@ async def update_key_candidates(
         if value is not None:
             args.append(value)
             where += f" AND {column} = ${len(args)}"
-    where += _scope_sql(scope, args)
+    where += pg_scope_and(scope, args)
     rows = await pg.fetch(
         "SELECT memory_id, agent, user_id, session_id, version, "
         "coalesce(row->>'status', 'active') AS status FROM loom.memory_current "

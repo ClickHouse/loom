@@ -32,7 +32,7 @@ class _InsertCH:
 def test_store_stamps_the_owner_on_the_row(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _InsertCH()
     monkeypatch.setattr(idempotency, "get_client", lambda: ch)
-    s = idempotency.scope("k", org="o", subject="alice", operation="memory.set")
+    s = idempotency.scope("k", org="o", subject="alice", operation="memory.set", pinned_user="")
     asyncio.run(
         idempotency.store(
             idempotency_key=s.key,

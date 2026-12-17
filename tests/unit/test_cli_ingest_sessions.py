@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import zipfile
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -44,6 +45,7 @@ from server.cli._ingest_sessions import (
     recording_off_line,
     undo_line,
 )
+from server.cli._transcript_exports import ExportTurn
 from server.cli._transcripts import opencode
 from server.cli._transcripts.model import SessionInfo, format_bytes
 from server.cli._transcripts.sqlite_read import StoreTooLarge, read_store
@@ -2853,8 +2855,13 @@ def test_nothing_in_a_tool_directory_changes(home: Path, srv: Server) -> None:
     assert _state(home) == before
 
 
-def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
-    """Send one call through `post_op` or `post_turn`: (its exit code, the answer)."""
+# What `post_turn` answers after its exit code and the answer, for a request it built.
+_BUILT: dict[str, tuple[bool, ...]] = {"post_op": (), "post_turn": (True,)}
+
+
+def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[Any, ...]:
+    """Send one call through `post_op` or `post_turn`: (its exit code, the answer), and
+    for `post_turn` whether a request was built."""
     if sender == "post_op":
         reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
         return reply.rc, reply.body
@@ -2867,8 +2874,8 @@ def test_a_call_that_fails_names_the_server_without_a_credential(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the line of a call that got no answer, or of a server that lacks an
-    op, holds the `user:password@`, the query or the fragment of the server's address."""
-    base = "https://robot:s3cret@loom.example/base?key=word#frag"
+    op, holds the query or the fragment of the server's address."""
+    base = "https://loom.example/base?key=word#frag"
     headers = {"Content-Type": "application/json"}
 
     def urlopen(req: Any, timeout: float = 0) -> Any:
@@ -2881,7 +2888,7 @@ def test_a_call_that_fails_names_the_server_without_a_credential(
     monkeypatch.setattr(_client, "open_request", urlopen)
     reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
     assert reply.error == "no answer from https://loom.example/base within 1 s (TimeoutError)"
-    assert _session_send("post_turn", base, headers) == (1, {})
+    assert _session_send("post_turn", base, headers) == (1, {}, True)
     assert _ingest_http.checked_ops(base, headers, "run.list", "listing runs") == (4, {})
     assert capsys.readouterr().err.splitlines() == [
         "ERROR: thread t turn 0: no answer from https://loom.example/base "
@@ -2904,13 +2911,56 @@ def test_a_call_no_request_is_built_for_names_its_reason_by_class_alone(
 
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
-    base = "https://robot:s3cret@loom.example"
+    base = "http://loom.example/a b"
     headers = {"Content-Type": "application/json"}
     reason = "no request can be sent to this address (InvalidURL)"
     reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
     assert (reply.status, reply.body, reply.error, reply.rc) == (0, {}, reason, 7)
-    assert _session_send("post_turn", base, headers) == (7, {})
+    assert _session_send("post_turn", base, headers) == (7, {}, False)
     assert capsys.readouterr().err == f"ERROR: thread t turn 0: {reason}\n"
+
+
+def test_a_call_to_an_address_with_a_credential_is_refused_before_a_request_is_built(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a call to an address that holds a `user:password@` reaches the
+    opener, or ends other than with the refusal, which holds no part of the credential."""
+
+    def opened(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the call reached the opener")
+
+    monkeypatch.setattr(_client, "open_request", opened)
+    base = "https://robot:s3cret@loom.example/base"
+    headers = {"Content-Type": "application/json"}
+    refusal = "https://loom.example/base: give the server's address alone, without user:password@"
+    reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert (reply.status, reply.body, reply.error, reply.rc) == (0, {}, refusal, 7)
+    assert _session_send("post_turn", base, headers) == (7, {}, False)
+    assert capsys.readouterr().err == f"ERROR: thread t turn 0: {refusal}\n"
+
+
+def test_an_import_stopped_by_a_network_error_prints_the_undo_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an import whose post was built and then met a network error ends
+    without the undo line: a connection can break after the server stored the turn."""
+
+    def broken(req: Any, timeout: float = 0) -> Any:
+        raise urllib.error.URLError("connection reset")
+
+    monkeypatch.setattr(_client, "open_request", broken)
+    target = _ingest_sessions.ImportTarget(
+        "https://loom.example", {}, "acme", "docs", "bot", "imp_0123456789abcdef"
+    )
+    tally = _ingest_sessions.Tally()
+    turn = ExportTurn("user", "hello", "m1", None)
+    _ingest_sessions.import_turns(
+        target, thread_id="t", turns=[turn], source="", use_import=True, tally=tally
+    )
+    assert (tally.rc, tally.maybe_stored, tally.written) == (7, True, 0)
+    assert _ingest_sessions.finish_import(target, tally, "done", use_import=True) == 7
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 1 and out[0].startswith("undo: loom ingest-transcript --undo imp_")
 
 
 @pytest.mark.parametrize("sender", ["post_op", "post_turn"])
@@ -2925,9 +2975,9 @@ def test_a_sessions_401_is_refreshed_once_and_the_headers_keep_the_new_token(
     asked = refreshes(monkeypatch)
     seen = bearer_server(monkeypatch, {"T2"}, b'{"stored": 1}')
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
-    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1})
+    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1}, *_BUILT[sender])
     assert headers["Authorization"] == "Bearer T2"
-    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1})
+    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1}, *_BUILT[sender])
     assert [bearer for _url, bearer in seen] == ["T1", "T2", "T2"] and len(asked) == 1
 
 
@@ -2944,11 +2994,11 @@ def test_a_second_401_after_the_refresh_is_exit_code_six(
     asked = refreshes(monkeypatch)
     seen = bearer_server(monkeypatch, set())
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
-    assert _session_send(sender, args.server_url, headers) == (6, {})
+    assert _session_send(sender, args.server_url, headers) == (6, {}, *_BUILT[sender])
     assert [bearer for _url, bearer in seen] == ["T1", "T2"] and len(asked) == 1
     # A token that is no session's is sent once, as it was.
     minted = {"Content-Type": "application/json", "Authorization": "Bearer minted"}
-    assert _session_send(sender, args.server_url, minted) == (6, {})
+    assert _session_send(sender, args.server_url, minted) == (6, {}, *_BUILT[sender])
     assert minted["Authorization"] == "Bearer minted" and len(seen) == 3 and len(asked) == 1
     capsys.readouterr()
 
