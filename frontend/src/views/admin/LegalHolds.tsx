@@ -79,7 +79,7 @@ function readFailure(err: unknown, all: boolean): string {
     err.code === "AUTH_INSUFFICIENT" &&
     err.detail.reason === "classification_unavailable"
   ) {
-    return "Loom couldn't check which namespaces are restricted, so it can't list holds across the organization. Try again, or pick one namespace.";
+    return "Loom couldn't check which namespaces you may read, so it can't list holds across the organization. Try again, or pick one namespace.";
   }
   return errorLine(err, { read: true });
 }

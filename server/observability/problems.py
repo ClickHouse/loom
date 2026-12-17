@@ -1014,7 +1014,9 @@ def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
 def _clickhouse_problems(state: HealthState) -> list[Problem]:
     """The failed ping a 503 reports, so a degraded `status` never lists only the
     warnings it does not cause. ClickHouse may be up and busy: the ping is refused
-    OVERLOADED or BACKEND_TIMEOUT like any statement."""
+    OVERLOADED or BACKEND_TIMEOUT like any statement. ClickHouse's query limit (202)
+    reaches it as a DatabaseError: the client leaves 202 unmapped, since a user's own
+    limit answers it too (`insights.query` reads the analyst's as a rate limit)."""
     if state.ch_ok is not False:
         return []
     kind = f" ({state.ch_error})" if state.ch_error else ""
@@ -1025,10 +1027,13 @@ def _clickhouse_problems(state: HealthState) -> list[Problem]:
             f"ClickHouse did not answer this server's ping{kind}: reads and writes that "
             "need it fail until it does.",
             "Check that ClickHouse at LOOM_CH_HOST and LOOM_CH_PORT is running and accepts "
-            "LOOM_CH_USER; OVERLOADED or BACKEND_TIMEOUT means it is up and busy: every "
-            "pooled connection of this server is taken, or ClickHouse is slow or short of "
-            "memory ('Requests fail with BACKEND_TIMEOUT or OVERLOADED' in "
-            "docs/operations/troubleshooting.md). This server's log names the error.",
+            "LOOM_CH_USER. OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy: "
+            "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE), or "
+            "ClickHouse is slow or short of memory; a DatabaseError whose log line has "
+            "code 202 means ClickHouse is at one of its concurrent-query limits, and "
+            "ClickHouse's line names which ('Requests fail with BACKEND_TIMEOUT or "
+            "OVERLOADED' in docs/operations/troubleshooting.md). This server's log names "
+            "the error.",
             source="runtime",
         )
     ]

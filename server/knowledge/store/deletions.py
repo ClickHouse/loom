@@ -7,9 +7,9 @@ Each read is on `loom.audit_log`'s `(org, namespace, event_type, ts)` prefix fro
 lower time bound; a move's own row, written where the documents went, is found by the
 namespace it names in `from_namespace`. An address's rows count only from its tombstone:
 a row from before it is of an earlier deletion a restore undid. A move's own row names
-only the documents that moved and is written right after each one's tombstone, so it
-outranks any delete row, which a later call that found the document already gone also
-writes, and counts only until `MOVE_ROW_MAX` after its tombstone."""
+only the documents that moved, is written right after each one's tombstone and counts
+until `MOVE_ROW_MAX` after it, so it outranks any delete row, which a later call that
+found the document already gone also writes."""
 
 from __future__ import annotations
 

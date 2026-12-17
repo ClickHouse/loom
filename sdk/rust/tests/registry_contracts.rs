@@ -11368,6 +11368,30 @@ fn org_delete() {
     );
 }
 #[test]
+fn org_admin_add() {
+    let value: clickhouse_loom::OrgAdminChangeInput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgAdminChangeOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\",\"is_org_admin\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_admin_remove() {
+    let value: clickhouse_loom::OrgAdminRemoveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgAdminChangeOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\",\"is_org_admin\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn org_set_model_calls() {
     let value: clickhouse_loom::OrgSetModelCallsInput =
         serde_json::from_str("{\"org\":\"sample\",\"enabled\":false}").unwrap();
@@ -12806,6 +12830,11 @@ fn run_complete() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["already_closed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.complete:already_closed"
+    );
+    assert_eq!(
         encoded["used_applied"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.complete:used_applied"
@@ -12978,11 +13007,6 @@ fn run_get() {
         encoded["recalled_keys"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.get:recalled_keys"
-    );
-    assert_eq!(
-        encoded["memories_written"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "run.get:memories_written"
     );
     assert_eq!(
         encoded["observations"],
