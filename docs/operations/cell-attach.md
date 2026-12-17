@@ -138,6 +138,14 @@ rerun resumes by the directory row and the cell's mode. On a `serving` row it ve
 that the connected authority, configured cell and bucket match the directory registration,
 then requires `enforced` mode before printing that it is done.
 
+A refusal that names a participant (`participant <id> on <host>`) is a process that writes
+the cell's ClickHouse with no cell row in the cell's Postgres: one that beats into another
+Postgres (check its `LOOM_PG_DSN`), one under the ClickHouse authority, one still booting,
+or a `loom provider`, analytics export, maintenance or `loom sql-access` command. Stop it or
+point it at the cell's Postgres, or let the command finish, then rerun attach.
+`loom cell prepare` and `loom cell restore` refuse on such a process too ([processes on
+another Postgres](../architecture/cells.md#processes-on-another-postgres)).
+
 ## The point of no return
 
 Step 3's mode commit is one-way. Before it, a refused attach leaves the cell `recording`,
