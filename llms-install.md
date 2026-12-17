@@ -53,9 +53,10 @@ cd ~ && curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/i
   finds, a question that would wait for an answer; ask the user, and pass
   `LOOM_LOCAL_MODELS=ollama` instead if they want that.
 - Adoption telemetry is on unless `LOOM_ADOPTION_TELEMETRY_ENABLED=false` is in front of
-  `sh`. The server sends usage counts and the email domains of namespace contact addresses,
-  which the public adoption page lists, from its first start. Tell the user before you run
-  the command, and pass `LOOM_ADOPTION_TELEMETRY_ENABLED=false` if they want it off.
+  `sh`. The server sends ClickHouse a usage report from its first start. The report carries
+  counts and the email domains of namespace contact addresses, which the public adoption
+  page lists. Tell the user before you run the command, and pass
+  `LOOM_ADOPTION_TELEMETRY_ENABLED=false` if they want it off.
 - The installer verifies the release bundle, pulls the images and waits until
   `/v1/health` answers. The first run takes a few minutes.
 - When it finishes, it prints `Dashboard: http://<host>:<port>/`. If that port is not

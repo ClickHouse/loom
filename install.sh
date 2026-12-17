@@ -478,11 +478,12 @@ main() {
   umask "$saved_umask"
 
   # Adoption telemetry is on unless .env turns it off: said on every run while it is
-  # on, before a new install's server starts and sends its first report. An existing
-  # install's server has reported since its own first start.
+  # on, before the server starts. Until a server of this install has answered (the
+  # memory check's marker, below), this run's start is its first, which sends the
+  # first report; a server that started but failed its check is told the same.
   if [ "$(bool_of "$(get_env LOOM_ADOPTION_TELEMETRY_ENABLED)")" != false ]; then
     printf '\nAdoption telemetry is on. The server sends ClickHouse a usage report every 12 hours and an activity snapshot every 30 minutes: an installation UUID, versions, request and active-user counts, and the email domains of namespace contact addresses with their activity, which the public adoption page lists (https://loom.clickhouse.com/adoption). No full email address, name, content or credential is sent.\n'
-    if [ -n "${had_env:-}" ]; then
+    if [ ! -f "$INSTALL_DIR/.memory-check-pending" ]; then
       printf 'The server reports while it runs. To turn it off, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'
     elif [ "$SKIP_START" = 1 ]; then
       printf 'To turn it off before the server starts, run the install command again with LOOM_ADOPTION_TELEMETRY_ENABLED=false in front of `sh loom-install.sh`.'

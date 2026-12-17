@@ -47,8 +47,8 @@ This copy names no release, so its commands do not run as they are. Follow the
 ## 1. Install the release
 
 Before you run it, tell the person that the installer leaves adoption telemetry on: the
-server sends ClickHouse usage counts and the email domains of namespace contact addresses,
-which the public adoption page lists, from its first start
+server sends ClickHouse a usage report from its first start. The report carries counts and
+the email domains of namespace contact addresses, which the public adoption page lists
 ([what is sent](../features/observability/telemetry.md#self-hosted-adoption)). If they
 want it off, put `LOOM_ADOPTION_TELEMETRY_ENABLED=false` in front of `sh`, the one
 `LOOM_*` variable this page sets.

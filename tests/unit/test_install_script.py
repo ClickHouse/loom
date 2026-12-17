@@ -471,12 +471,17 @@ def test_the_telemetry_notice_comes_before_the_server_starts(
     _start_stubs(
         installer_env, docker_body='case "$*" in *" up -d"*) echo "compose up" ;; esac\nexit 0'
     )
+    # Files alone: the way out is a rerun before the server starts.
+    files = run()
+    assert files.returncode == 0, files.stderr
+    assert "To turn it off before the server starts, run the install command again" in files.stdout
+    # The first start, over the .env that run wrote: the server reports once it runs, so the
+    # way out is to stop this run.
     first = run(LOOM_SKIP_START="0", LOOM_PORT="28977")
     assert first.returncode == 0, first.stderr
     assert 0 <= first.stdout.index(TELEMETRY_NOTICE) < first.stdout.index("compose up\n")
-    # A new install's server reports once it runs: the way out is to stop this run.
     assert "press Ctrl-C now and run the install command again with" in first.stdout
-    # An existing install's server has been reporting: no first report, nothing to stop now.
+    # Once a server of this install answered, it has been reporting: nothing to stop now.
     again = run(LOOM_SKIP_START="0")
     assert again.returncode == 0, again.stderr
     assert (
