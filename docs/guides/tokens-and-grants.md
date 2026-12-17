@@ -95,7 +95,8 @@ the messages of the Python SDK (the client, its transport and the commands of
 or fragment, as a printed command does. The Python client and the `loom`
 commands send nothing to an address that holds a `user:password@`: the client
 refuses it when it is built, and a command ends with a line that says how to
-write the address.
+write the address or, for `loom init` and `loom demo`, that the address holds
+a credential.
 
 A command `loom` prints for you to run next repeats the `--server` you gave as
 the address without any `user:password@`, query or fragment. Where it cannot
