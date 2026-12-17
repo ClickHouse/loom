@@ -812,9 +812,11 @@ A token goes on a header only when every character of it is printable ASCII
 (U+0020 to U+007E), judged once the white space at its ends is stripped. The
 first source that holds a token decides. When that token holds a line break or
 another character outside printable ASCII, the hooks, the scripts and the
-header helper send nothing with it, no request that takes a token goes without
-one, no later source stands in, and nobody is signed up. One line names the
-source and holds no part of the token:
+header helper send nothing with it, no hook or script sends a request that
+takes a token without one, no later source stands in, and nobody is signed
+up. The Loom tools connect with no bearer, which a server that requires a
+token answers with 401. One line names the source and holds no part of the
+token:
 `Loom: the token from <source> must be printable ASCII: it holds a line break or another character outside printable ASCII`.
 A hook or a script writes it to standard error once, the SessionStart hook
 prints it to the session, and the status check fails its `token` line with it
