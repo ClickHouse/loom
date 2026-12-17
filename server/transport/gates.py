@@ -287,14 +287,14 @@ async def with_branch_name(
 
 
 # Ops whose namespace a no-token single-user call may leave out, mapped to the agent
-# filled when it names none ("": none, so the op reads every agent). Each value is
-# checked against the op: "http" where it is the writer, or a key read or delete
-# that falls back to any agent; "*" where MCP also reads across agents.
+# filled when it names none ("": none, so the op's own default applies). Each value is
+# checked against the op: "http" where it is the writer, or a key delete that falls
+# back to any agent; "*" where MCP also reads across agents.
 SINGLE_USER_FILLED_OPS: Final[dict[str, str]] = {
     "memory.set": "http",
     "memory.append_batch": "http",
     "memory.bulk_set": "http",
-    "memory.get": "http",
+    "memory.get": "",
     "memory.delete": "http",
     "memory.list": "*",
     "memory.history": "*",

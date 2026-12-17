@@ -291,3 +291,34 @@ async def test_a_claim_only_row_names_the_role_the_token_holds_there(
     assert [(r.namespace, r.role, r.token_role) for r in mine.rows] == [
         ("team", "jwt", role.name.lower())
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_gate_that_cannot_answer_lists_the_claim_only_row_without_its_role(
+    wired, monkeypatch
+) -> None:
+    """The role a token holds is a label: a gate that fails leaves `token_role` None,
+    noted, and the list still answers."""
+    from server.auth.authz import CachedGate
+    from server.identity.api.models import NamespaceListMineInput
+    from server.observability import degradations
+
+    async def _refuses(self: Any, namespace: str, role: Role) -> bool:
+        raise RuntimeError("registry unreadable")
+
+    monkeypatch.setattr(CachedGate, "admits", _refuses)
+    auth = AuthInfo(
+        subject="jdoe",
+        org=ORG,
+        namespaces=("team",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+    _install(monkeypatch, _FakeCH([], None), auth)
+    with degradations.scoped() as noted:
+        mine = await membership.handle_namespace_list_mine(
+            NamespaceListMineInput(org=ORG, subject="jdoe")
+        )
+        degraded = degradations.current()
+    assert [(r.namespace, r.role, r.token_role) for r in mine.rows] == [("team", "jwt", None)]
+    assert noted and degraded[0].startswith("namespace.list_mine: token_roles_unread")

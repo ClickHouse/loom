@@ -120,6 +120,28 @@ async def test_a_proposed_write_says_who_accepts_it(
     assert plain.next == ""
 
 
+async def test_a_write_the_review_rule_holds_says_who_accepts_it(
+    store: MemoryStore, announced: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write that the namespace's review rule stores as a proposal leaves
+    `next` empty, as a write that sent `proposed` does not."""
+    from server.memory.domain import review_policy
+    from server.memory.store import review_gate
+
+    async def _rule(_ch: Any, org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, review_policy.INDEPENDENT)
+
+    monkeypatch.setattr(review_gate, "_writer", lambda: "process:bot")
+    monkeypatch.setattr(review_gate, "read", _rule)
+    # The rule covers a shared write: no user, no session.
+    shared = {**IDENTITY, "user_id": "-", "session_id": "-"}
+    out = await write_mod.handle_memory_set(
+        MemorySetInput(**shared, memory_key="drinks", value="likes oolong tea", classify=False)
+    )
+    assert out.status == "proposed"
+    assert out.next.startswith("status=proposed: an admin of namespace 'n' accepts")
+
+
 async def _written_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The rows `memory.set` stores for three proposals that take the plain path and,
     beside each kind a read below serves, one write that is no proposal."""

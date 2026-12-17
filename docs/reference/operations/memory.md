@@ -1158,7 +1158,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `agent` | `str` | `'-'` | The agent whose row is tried first; none named ('-') tries the namespace-wide row. |
+| `agent` | `str` | `'-'` | The agent whose row is tried first; none named ('-') tries the row written under no agent. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |

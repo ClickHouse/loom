@@ -493,6 +493,13 @@ def test_get_without_a_user_names_the_user_that_holds_the_key(held) -> None:
     assert _get(agent="some-agent", user_id="alice").found is True
 
 
+def test_a_get_under_every_agent_that_misses_reads_the_key_once(held, world) -> None:
+    """A get under `*` already read the key across users: its miss asks nothing again."""
+    out = _get(agent="*")
+    assert (out.found, out.next) == (False, "")
+    assert world["lookups"] == [("*", "-", "-", "coffee_type")]
+
+
 def test_get_names_no_agent_and_reads_the_users_row_under_any_agent(held) -> None:
     """`agent` is optional on memory.get: a get that names none reads the user's row
     under any agent."""

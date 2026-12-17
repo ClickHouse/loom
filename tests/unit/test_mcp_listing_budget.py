@@ -685,7 +685,7 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram, the 16 of code.impact's count and code.rename_plan's 285 coding and 202
 # compact tokens count inside them, and so do the 12 that memory.set's `pinned` field
 # description adds net on coding: the text that tells a client how to keep a standing fact,
-# the 118 of the sentence on unconfirmed meeting and chat decisions, and the 45 of the
+# the 118 of the sentence on unconfirmed meeting and chat decisions, and the 44 of the
 # `proposed` and `namespace` field descriptions of memory.set.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052

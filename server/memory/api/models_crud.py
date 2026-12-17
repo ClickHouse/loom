@@ -69,7 +69,7 @@ from server.operations.read_projection import project as _project_fields
 
 
 class MemoryGetInput(_Identity):
-    # The agent whose row is tried first; none named ('-') tries the namespace-wide row.
+    # The agent whose row is tried first; none named ('-') tries the row written under no agent.
     agent: str = SENTINEL
     # The key to read: tried under this identity, then the same user's row under any
     # agent. A `chunk:<session_id>:<index>` key returns that chunk and its neighbours.
@@ -105,7 +105,7 @@ class MemoryGetInput(_Identity):
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A whitelist of output field names (`value`, `tags`,
     # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
-    # carries only those plus `found` / `unchanged` (and `resolved_from` when set);
+    # carries only those plus `found` / `unchanged` (and `resolved_from` and `next` when set);
     # an unknown name is a 422.
     # Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
@@ -159,7 +159,7 @@ class CodeLink(BaseModel):
 
 class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
     # `_projection` (a ProjectedRow) is the requested field
-    # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
+    # whitelist (plus `found` / `unchanged`, and `resolved_from` and `next` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
     @model_serializer(mode="wrap")
     def _omit_unset_canonical_and_project(

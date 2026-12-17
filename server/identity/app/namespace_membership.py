@@ -10,7 +10,7 @@ import time
 from collections.abc import Awaitable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from server.auth.aliases import lowered
 from server.auth.grant_claims import admins_change, grant_change
@@ -39,9 +39,6 @@ from server.identity.domain.grants import GrantRole, GrantState
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role, grant_rank
-
-if TYPE_CHECKING:
-    from server.auth.authz import CachedGate
 
 
 async def handle_namespace_join(
@@ -834,7 +831,7 @@ async def handle_namespace_list_mine(
             for r in grant_rows
         ]
 
-        from server.auth.authz import CachedGate, live_claims
+        from server.auth.authz import live_claims
         from server.auth.context import current_auth, named_claims
 
         auth = current_auth()
@@ -850,14 +847,14 @@ async def handle_namespace_list_mine(
             # token's claim would masquerade as a memory namespace and the header
             # picker would happily default to it.
             meta = await _namespace_meta(ch, input.org, jwt_only) if jwt_only else {}
-            gate = CachedGate(auth, input.org)
+            held = await _held_roles(auth, input.org, jwt_only)
             for ns in jwt_only:
                 m = meta.get(ns) or {}
                 out_rows.append(
                     _MineEntry(
                         namespace=ns,
                         role="jwt",
-                        token_role=await _held_role(gate, ns),
+                        token_role=held.get(ns),
                         visibility=m.get("visibility") or "private",  # type: ignore[arg-type]
                         kind=_kind(configured, ns, m.get("kind")),
                         title=m.get("title") or "",
@@ -890,13 +887,29 @@ async def handle_namespace_list_mine(
         return NamespaceListMineOutput(rows=out_rows)
 
 
-async def _held_role(gate: CachedGate, namespace: str) -> str:
-    """The highest of admin, writer and viewer the gate admits its token at on
-    `namespace`; viewer, the least a live claim reaches, when it admits neither above."""
-    for role in (Role.ADMIN, Role.WRITER):
-        if await gate.admits(namespace, role):
-            return role.name.lower()
-    return "viewer"
+async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str]:
+    """For each of `namespaces`, the highest of admin, writer and viewer the token is
+    admitted at there; viewer, the least a live claim reaches, when it is admitted at
+    neither above. {} when the gate could not answer, noted: the list answers without."""
+    from server.auth.authz import CachedGate
+    from server.auth.directory import repositories_read_once
+
+    gate, held = CachedGate(auth, org), dict.fromkeys(namespaces, "viewer")
+    try:
+        # one registry read answers a platform admin's checks of the rows no grant covers
+        with repositories_read_once(namespaces):
+            for ns in namespaces:
+                for role in (Role.ADMIN, Role.WRITER):
+                    if await gate.admits(ns, role):
+                        held[ns] = role.name.lower()
+                        break
+    except Exception as e:  # noqa: BLE001 — the list answers without the token roles
+        logging.getLogger(__name__).warning(
+            "namespace.list_mine: token roles unread (%s); none served", e
+        )
+        degradations.partial("namespace.list_mine", "token_roles_unread", e)
+        return {}
+    return held
 
 
 async def _say_review_counts(org: str, rows: list[_MineEntry]) -> None:

@@ -362,10 +362,11 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
 
 
 def same_user(row: Any, identity: Any) -> bool:
-    """A namespace-wide (`agent="*"`) lookup drops every identity filter in the repository,
-    so a row it returns is accepted only when it belongs to the caller's user. `user_id`
-    partitions memory (tests/integration/test_memory_get.py::test_per_user_isolation); the
-    agent does not."""
+    """Whether a row an any-agent (`agent="*"`) lookup returned belongs to the caller's
+    user. That lookup drops the identity filters in the repository, and only the scope it
+    is given (`user_scope`) narrows it to one user: the check keeps `user_id`'s partition
+    (tests/integration/test_memory_get.py::test_per_user_isolation) under any scope. The
+    agent does not partition memory."""
     return str(getattr(row, "user_id", "") or "") == str(getattr(identity, "user_id", "") or "")
 
 
@@ -391,6 +392,7 @@ async def _held_by_another_user(identity: Any, memory_key: str) -> str:
     read scope. The read keeps the request's scope, so it names no row the caller could
     not read by naming that user."""
     import server.memory.store as memory_repo
+    from server.observability.otel import traced
 
     if identity.user_id != SENTINEL:
         return ""
@@ -401,9 +403,10 @@ async def _held_by_another_user(identity: Any, memory_key: str) -> str:
         user_id=identity.user_id,
         session_id=identity.session_id,
     )
-    row = await memory_repo.get_by_key(
-        wide, memory_key, fresh=True, include_expired=False, scope=request_scope()
-    )
+    with traced("ch.query.memory", op="held_by_another_user", memory_key=memory_key):
+        row = await memory_repo.get_by_key(
+            wide, memory_key, fresh=True, include_expired=False, scope=request_scope()
+        )
     held = str(getattr(row, "user_id", "") or "") if row is not None else ""
     return held if held and held != identity.user_id else ""
 
@@ -416,9 +419,24 @@ def _held_elsewhere(user_id: str, verb: str) -> str:
 
 
 async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
-    """memory.get's answer for a key the caller's user holds no row of."""
-    held = await _held_by_another_user(identity, memory_key)
+    """memory.get's answer for a key the caller's user holds no row of. A get under the
+    `*` agent already read the key across users, so nothing is asked again."""
+    held = "" if identity.agent == "*" else await _held_by_another_user(identity, memory_key)
     return MemoryGetOutput(found=False, next=_held_elsewhere(held, "read") if held else "")
+
+
+def _nothing_deleted(user_id: str, held: str = "") -> MemoryDeleteOutput:
+    """memory.delete's answer when it deleted nothing: no row of the key for `user_id`, or,
+    for a call that named no user, the user_id `held` the key is live under."""
+    why = (
+        _held_elsewhere(held, "delete")
+        if held
+        else f"No live row of this key {_for_user(user_id)}, under any agent or session "
+        "(deleted already, or never written)."
+    )
+    return MemoryDeleteOutput(
+        tombstoned=False, found=False, version=next_version(), next=f"Nothing deleted. {why}"
+    )
 
 
 async def _point_lookup(
@@ -920,16 +938,8 @@ async def handle_memory_delete(
         session_id=input.session_id,
     )
     requested_scope = request_scope()
-    # Nothing found, in the words a key no row of the user holds gets.
-    none_found = MemoryDeleteOutput(
-        tombstoned=False,
-        found=False,
-        version=next_version(),
-        next=f"Nothing deleted. No live row of this key {_for_user(input.user_id)}, under "
-        "any agent or session (deleted already, or never written).",
-    )
     if requested_scope.narrowed and requested_scope.user_id != input.user_id:
-        return none_found
+        return _nothing_deleted(input.user_id)
     delete_scope = user_scope(input.user_id)
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # fresh: a delete right after a set must not no-op on a replica lag miss.
@@ -959,9 +969,7 @@ async def handle_memory_delete(
             if expected_version is not None
             else await _held_by_another_user(identity, input.memory_key)
         )
-        if held:
-            none_found.next = "Nothing deleted. " + _held_elsewhere(held, "delete")
-        return none_found
+        return _nothing_deleted(input.user_id, held)
     if expected_version is not None:
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
