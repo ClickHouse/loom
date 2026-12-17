@@ -263,17 +263,16 @@ def names_purge(scope_value: str) -> bool:
 @dataclass(frozen=True, slots=True)
 class Unfinished:
     """The scopes of the sagas the erasure ledger has not completed, abandoned ones
-    included: the rows a one-time copy of the first Postgres-mode boot leaves out, so a
-    saga resumed after it meets none it brought back. `orgs` holds the orgs of a
-    namespace list that cannot be read or a scope type no build knows, which may reach
-    any row of the org; `session_orgs` those of a session scope that cannot be read, which
-    may reach the rows of any session of the org, never a row outside one. The session
-    scopes reach only a step that passes a row's session to `covers`, as
-    `run_claims_copied`, `queue_carried:knowledge_uploads` and
-    `queue_carried:memory_extraction_queue` do. A speaker saga adds no
-    scope, read or not: its steps (`speaker_saga.SPEAKER_STEPS`) change its suppression
-    entries, documents, their versions and the decisions that quote the person, none of
-    which a step copies."""
+    included: the rows a one-time copy of the first Postgres-mode boot leaves out, so a saga
+    resumed after it meets none it brought back. `orgs` holds the orgs of a namespace list
+    that cannot be read or a scope type no build knows, which may reach any row of the org;
+    `session_orgs` those of a session scope that cannot be read, which may reach the rows of
+    any session of the org, never a row outside one. The session scopes reach only a step
+    that passes a row's session to `covers`, as `run_claims_copied`,
+    `queue_carried:knowledge_uploads` and `queue_carried:memory_extraction_queue` do. A
+    speaker saga adds no scope, read or not: its steps (`speaker_saga.SPEAKER_STEPS`) change
+    its suppression entries, documents, their versions and the decisions that quote the
+    person, none of which a step copies."""
 
     orgs: frozenset[str] = frozenset()
     namespaces: frozenset[tuple[str, str]] = frozenset()
