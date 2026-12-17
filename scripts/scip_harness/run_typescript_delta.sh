@@ -269,7 +269,7 @@ JSONEOF
         # One process indexed every project of the tree and left out one whose config
         # does not load. Nothing tells which tracked files the index lacks are that
         # project's, so each keeps its rows, marked stale, where the delta would retire
-        # them (`--rebuilt-files` here, `gone_documents` on a first run), and the other
+        # them (`--rebuilt-files` here, `gone_documents` on a full pass), and the other
         # projects move on. Unlike a failed member's files, none of them holds back a
         # file that refers to it: most were never indexed (`--failed-unless-indexed`).
         echo ">> a project's config did not load: the files the index lacks keep their" \

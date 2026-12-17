@@ -225,17 +225,23 @@ def umbrella_configs(checkout: Path) -> frozenset[str]:
 _BASE_CONFIG_LIMIT = 1 << 20
 
 
-def hubs_at(checkout: Path, commit: str, paths: Iterable[str]) -> set[str]:
+def hubs_at(
+    checkout: Path, commit: str, paths: Iterable[str], projects: Iterable[str] = ()
+) -> set[str]:
     """Of `paths`, the names that held an umbrella config at `commit`, or a link a hub's
     path can pass through: one named as a config (`.json`), or one that does not lead to
     a regular file there (`_resolved`). A hub that turns into a project, by an edit or a
     link's retarget, drops the members it named, and a member that does not run can own
     their files then (one whose directory holds theirs); no hub at the head names the
-    change (`umbrella_configs`). A config of that shape no reference reached, and such a
-    link to anything else, count too: the full set rebuilds where a narrower one would
-    do. tsc reads a config by a name that ends in `.json`, so only a file named so, or one
-    a link of that name leads to, is read, one at a time and up to the read limit; one
-    past it counts, unread."""
+    change (`umbrella_configs`). Such a link to anything else counts too: the full set
+    rebuilds where a narrower one would do. A file is read only by a name a project's
+    config has, a tsconfig, a jsconfig or the own config of one of `projects`
+    (`is_member_config_change`), or by one a `.json` link leads to, one at a time and up
+    to the read limit; one past it counts, unread. A hub of another name that turned into
+    a project is that project's own config at the head, and one no reference reaches
+    there left the member list through a change to the config that named it, which keeps
+    the full set itself; so a JSON file of a hub's shape, or one past the limit, that no
+    reference reaches, such as a fixture, is not read."""
     wanted = {posix_path(p) for p in paths if not is_typescript_path(p)}
     if not wanted:
         return set()
@@ -248,8 +254,9 @@ def hubs_at(checkout: Path, commit: str, paths: Iterable[str]) -> set[str]:
         if name.endswith(".json") or _resolved(name, links) not in tree.files
     }
     linked = {_resolved(name, links) for name in links if name.endswith(".json")}
+    members = list(projects)
     configs = {
-        oid: [n for n in names if n.endswith(".json") or n in linked]
+        oid: [n for n in names if is_member_config_change(n, members) or n in linked]
         for oid, names in tree.asked.items()
     }
     asked = {oid: names for oid, names in configs.items() if names}
@@ -1582,7 +1589,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.umbrella and args.checkout:
                 hubs = umbrella_configs(args.checkout)
                 if args.base:
-                    hubs |= hubs_at(args.checkout, args.base, changed)
+                    hubs |= hubs_at(args.checkout, args.base, changed, args.projects)
         except DiscoveryUnbounded as e:
             print(f"filter: {e}", file=sys.stderr)
             return 2

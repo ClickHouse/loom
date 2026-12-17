@@ -190,13 +190,16 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
             return
         if not scip_commit or FEATURE_FULL in delta.features:
             # A full run (the backfill, or a config rebuild that reindexed every member,
-            # whose delta the converter marked full) sees the whole tree, so a document
-            # with live compiler rows, a symbol or an edge alone, that the new index does
-            # not emit is gone (moved or deleted since the last full run); retire it. A
-            # failed member's files are in skipped_files, so a failing member never wipes
-            # its own rows. Another window lists the files its projects no longer compile
-            # as deleted itself, those it changed or, after a config change, any
-            # (`run_typescript_delta.sh`).
+            # or the whole workspace when there is no member list, whose delta the
+            # converter marked full) sees the whole tree, so a document with live
+            # compiler rows, a symbol or an edge alone, that the new index does not emit
+            # is gone (moved or deleted since the last full run); retire it. A failed
+            # member's files are in skipped_files, so a failing member never wipes its
+            # own rows. A window lists the files its projects no longer compile as
+            # deleted itself, those it changed or, after a config change, any
+            # (`run_typescript_delta.sh`): upload mode, which reads no live paths,
+            # retires by that list alone, and here a full pass adds the live paths git
+            # no longer tracks.
             delta.deleted_files = gone_documents(
                 await repo.live_scip_rowed_paths(cfg.org, cfg.namespace),
                 delta,

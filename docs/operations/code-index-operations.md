@@ -902,9 +902,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   umbrella at the window's base, or to a link the base held that a hub's path can pass
   through (one named as a `.json` config, or one that does not lead to a regular file): a
   hub that turns into a project drops the members it named, and a member whose directory
-  holds their files owns them then without compiling them. A `.json` file larger than
-  1 MiB at the base is not read and counts as such a config, a data file such as a
-  generated schema too, so a window that changes one rebuilds every member. The member
+  holds their files owns them then without compiling them. The base is read only for a
+  file named as a project's config (a tsconfig, a jsconfig or a member's own config) or
+  one a `.json` link leads to, and such a file larger than 1 MiB is not read and counts as
+  such a config. A data file such as a generated schema or a fixture is not read, so a
+  window that changes one rebuilds no member for it. The member
   list follows references as tsc 5.9.3 does, from the path a reference reached a config
   by: a nested umbrella reached by two paths, such as a directory link and its target,
   names the members each path's `../` reaches, and a directory link back into a hub's own

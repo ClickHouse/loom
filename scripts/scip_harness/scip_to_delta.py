@@ -2028,7 +2028,8 @@ class DeltaStream:
         self._claims_ctor_calls = self._full_cxx and self._run.src.available
         # A TypeScript pass sees the whole tier only when the harness says so
         # with --full: the backfill, or a config rebuild that reindexed every
-        # member. The worker retires gone documents on such a delta; a window,
+        # member, or the whole workspace when there is no member list. The
+        # worker retires gone documents on such a delta; a window,
         # or a rebuild of fewer than every member, bounds its claim to itself.
         # The flag, not `changed is None`: a member-only rebuild also converts
         # with no --changed-files and must not speak for the other members.

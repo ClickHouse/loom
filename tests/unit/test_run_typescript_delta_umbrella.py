@@ -1928,9 +1928,10 @@ def _compiled_delta(
 def test_a_config_rebuild_retires_a_file_its_project_no_longer_compiles(tmp_path: Path) -> None:
     """The root project's `files` lists consumer.ts and keep.ts, and the window drops the
     unimported consumer.ts from it, leaving the file tracked: tsc 5.9.3 `--showConfig`
-    then lists keep.ts alone. The window holds no deletion, and only a first run retires
-    what an index does not emit, so the delta lists consumer.ts as deleted itself: its
-    rows describe a build that no longer compiles it."""
+    then lists keep.ts alone. The window holds no deletion, and the pass rebuilt the
+    whole workspace, so the delta lists consumer.ts as deleted itself, its rows
+    describing a build that no longer compiles it, and is marked full, so the worker
+    retires any other document the index does not emit too."""
     repo, base = _layout(
         tmp_path,
         {
@@ -1945,6 +1946,7 @@ def test_a_config_rebuild_retires_a_file_its_project_no_longer_compiles(tmp_path
     assert [f["path"] for f in delta["files"]] == ["keep.ts"]
     assert delta["deleted_files"] == ["consumer.ts"]
     assert delta["skipped_files"] == []
+    assert "--full" in _convert_args(_run(tmp_path, repo, base, head))
 
 
 @pytest.mark.parametrize("member", [False, True], ids=["root project", "member"])
@@ -2304,7 +2306,7 @@ def test_a_root_pass_keeps_the_rows_of_a_project_whose_config_does_not_load(
     scip-typescript 0.4.0 prints the diagnostic on stdout, indexes nothing of b and exits 0
     on the other project's documents. The pass succeeds and lists b.ts as failed, as a
     failed member's file: skipped, its rows kept and marked stale, where a config window's
-    `--rebuilt-files` or a first run's `gone_documents` would have retired them. When b's
+    `--rebuilt-files` or a full pass's `gone_documents` would have retired them. When b's
     config loads and names none of b's files, the pass retires b.ts as before."""
     from server.code.app.index.compiler_tier import SKIPPED_WARNING, gone_documents
     from server.code.app.index.delta_file import open_delta
@@ -2653,9 +2655,9 @@ def test_delta_hub_inside_a_member_reindexes_every_member(tmp_path: Path) -> Non
     then `[app, extra, other]`). The hub sits below the member `packages/app`,
     so a rule keyed on member scopes owns it for `app` alone and the window
     selects only `app`: `lib` stays live and `extra` is never indexed. The
-    selector keeps the full set for any config but a member's own stop config,
-    so every member `discover` still finds is reindexed as a full pass and the
-    worker retires the departing member's rows."""
+    hub is an umbrella config the member list is read from, so the selector
+    keeps the full set: every member `discover` still finds is reindexed as a
+    full pass and the worker retires the departing member's rows."""
     repo = _hub_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")
     (repo / "packages/app/hub/tsconfig.json").write_text(

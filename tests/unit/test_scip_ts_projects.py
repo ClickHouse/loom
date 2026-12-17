@@ -113,21 +113,26 @@ def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pas
     tmp_path: Path,
 ) -> None:
     """Of the window's paths, those that held an umbrella config at the base, with
-    comments, under a `.json` name or one a `.json` link leads to, a `.json` blob past the
-    read limit, which is not read (a regular config's here), or a link named as a config
-    or one that does not lead to a regular file there: to a directory, a missing path or
-    outside the tree. A regular config, a JSON blob nested too deep for the parser, a file
-    that is no JSON object, a hub's shape under another name, a link to a regular file
-    (through another link too), a TypeScript file and a path the base lacks are none."""
+    comments, under a tsconfig name, a member's own config's or one a `.json` link leads
+    to, a tsconfig blob past the read limit, which is not read (a regular config's here),
+    or a link named as a config or one that does not lead to a regular file there: to a
+    directory, a missing path or outside the tree. A regular config, a tsconfig nested too
+    deep for the parser, a file that is no JSON object, a hub's shape under another name,
+    a `.json` of a hub's shape or past the limit that is no project's config, a link to
+    a regular file (through another link too), a TypeScript file and a path the base
+    lacks are none."""
     hub = '{"files": [], // a hub\n "references": [{"path": "../a"}]}'
     _write(tmp_path, "hubs/tsconfig.json", hub)
-    _write(tmp_path, "hubs/one.json", hub)
+    _write(tmp_path, "hubs/one.json", hub)  # the own config of a member the pass names
+    _write(tmp_path, "fixtures/hub.json", hub)  # a hub's shape, no project's config
     _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
-    _write(tmp_path, "big.json", json.dumps({"include": ["."], "x": "y" * 2**20}))  # unread
+    big = json.dumps({"include": ["."], "x": "y" * 2**20})
+    _write(tmp_path, "big/tsconfig.json", big)  # unread
+    _write(tmp_path, "fixtures/big.json", big)  # unread, no project's config
     _write(tmp_path, "notes.txt", "[1, 2]")
     _write(tmp_path, "hub.cfg", hub)  # a hub's shape, under a name tsc reads no config by
     _write(tmp_path, "deep/one.cfg", hub)  # the same, read through `deep.json`
-    _write(tmp_path, "nested.json", "[" * 100_000 + "]" * 100_000)
+    _write(tmp_path, "nested/tsconfig.json", "[" * 100_000 + "]" * 100_000)
     _write(tmp_path, "LICENSE", "text\n")
     _write(tmp_path, "a/x.ts", "export const x = 1;\n")
     for link, target in (
@@ -148,14 +153,15 @@ def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pas
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     base = _git(tmp_path, "rev-parse", "HEAD").strip()
-    paths = ["hubs/tsconfig.json", "./hubs/one.json", "a/tsconfig.json", "big.json"]
-    paths += ["notes.txt", "hub.cfg", "deep/one.cfg", "nested.json", "a/x.ts", "linked"]
-    paths += ["cfg.json", "gone", "chained", "deep.json", "up"]
-    paths += ["docs/LICENSE", "docs/hubs", "license-link", "a/y.ts", "deleted/tsconfig.json"]
-    assert _MOD.hubs_at(tmp_path, base, paths) == {
+    paths = ["hubs/tsconfig.json", "./hubs/one.json", "fixtures/hub.json", "a/tsconfig.json"]
+    paths += ["big/tsconfig.json", "fixtures/big.json", "notes.txt", "hub.cfg", "deep/one.cfg"]
+    paths += ["nested/tsconfig.json", "a/x.ts", "linked", "cfg.json", "gone", "chained"]
+    paths += ["deep.json", "up", "docs/LICENSE", "docs/hubs", "license-link", "a/y.ts"]
+    paths += ["deleted/tsconfig.json"]
+    assert _MOD.hubs_at(tmp_path, base, paths, ["hubs/one.json", "a"]) == {
         "hubs/tsconfig.json",
         "hubs/one.json",
-        "big.json",
+        "big/tsconfig.json",
         "linked",
         "deep/one.cfg",
         "cfg.json",
@@ -164,6 +170,8 @@ def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pas
         "up",
         "docs/hubs",
     }
+    # a member's own config of another name is read only as that member's
+    assert "hubs/one.json" not in _MOD.hubs_at(tmp_path, base, ["hubs/one.json"])
 
 
 def test_a_base_the_checkout_cannot_read_fails_the_filter(
@@ -2978,27 +2986,28 @@ def test_a_hub_inside_a_member_change_selects_every_member(tmp_path: Path) -> No
     assert discover_umbrella_projects(tmp_path) == ["app", "b", "other"]
 
 
-def test_filter_reads_a_json_at_base_whatever_it_is_named(tmp_path: Path) -> None:
-    """The filter reads a changed `.json` at BASE whatever it is named. An explicit
-    member's own config named something other than tsconfig* (`app/build.json`) that
-    collapsed from an umbrella keeps the full set. A JSON fixture that is no
-    umbrella's shape there selects nothing; one that is counts as one, as a hub an
-    explicit reference named need not be named tsconfig*, and the full set rebuilds
-    where a narrower one would do (`hubs_at`)."""
+def test_filter_reads_base_only_for_config_names(tmp_path: Path) -> None:
+    """The filter reads BASE only for config names. An explicit member's own
+    config named something other than tsconfig* (`app/build.json`) still reads
+    BASE, so its collapse from an umbrella keeps the full set; a non-member JSON
+    fixture is not loaded as a config even when its object has an umbrella's
+    shape, or is past the read limit (either would otherwise force a full
+    rebuild)."""
     _write(tmp_path, "tsconfig.json", _umbrella("app/build.json", "other"))
     _write(tmp_path, "app/build.json", _umbrella("../extra"))
     _write(tmp_path, "extra/tsconfig.json", json.dumps({"include": ["*.ts"]}))
     _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
     _write(tmp_path, "fixtures/rows.json", _umbrella("../app"))
-    _write(tmp_path, "fixtures/plain.json", json.dumps({"a": 1}))
+    _write(tmp_path, "fixtures/large.json", json.dumps({"rows": "x" * 2**20}))
     base = _commit(tmp_path, "base")
     _write(tmp_path, "app/build.json", json.dumps({"include": ["src"]}))
     _write(tmp_path, "fixtures/rows.json", json.dumps({"a": 2}))
-    _write(tmp_path, "fixtures/plain.json", json.dumps({"a": 2}))
+    _write(tmp_path, "fixtures/large.json", json.dumps({"rows": "y" * 2**20}))
     _commit(tmp_path, "head")
     projects = ["app/build.json", "other"]
     assert discover_umbrella_projects(tmp_path) == projects
-    assert _selected(tmp_path, projects, "fixtures/plain.json", base=base) == []
-    assert _selected(tmp_path, projects, "fixtures/rows.json", base=base) == projects
+    # the fixtures look like an umbrella, or are too large to read, but are no config
+    assert _selected(tmp_path, projects, "fixtures/rows.json", base=base) == []
+    assert _selected(tmp_path, projects, "fixtures/large.json", base=base) == []
     # an explicit member config keeps its BASE content whatever it is named
     assert _selected(tmp_path, projects, "app/build.json", base=base) == projects
