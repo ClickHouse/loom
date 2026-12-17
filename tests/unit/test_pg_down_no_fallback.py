@@ -68,6 +68,11 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "memory.import": ("memory.import", {**_IDENT, "entries": [{"memory_key": "k", "value": "v"}]}),
     "memory.import_curated": ("memory.import_curated", {**_DOC, "content": "a document"}),
+    # The key filter reads the authority's heads of its keys before any suggestion.
+    "memory.suggestions.keys": (
+        "memory.suggestions",
+        {"org": "o", "namespace": "n", "memory_keys": ["k"]},
+    ),
     # Its chunks are ClickHouse's alone, but their insert passes the refusal fence, which
     # Postgres holds under its authority.
     "memory.import_evidence": (
@@ -334,7 +339,6 @@ EXEMPT: dict[str, str] = {
             "memory.outcome_run",
             "memory.reindex",
             "memory.resolve_orphan_duplicates",
-            "memory.suggestions",
             "memory.sweep_expired",
         ),
         _NO_ROW_FOUND,

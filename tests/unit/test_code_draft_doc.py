@@ -479,7 +479,7 @@ async def test_skipped_and_edited_rows_name_the_one_path_command(world: World) -
 # ---- the purpose model ----
 
 
-def test_the_purpose_model_is_the_configured_one(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_purpose_model_is_the_configured_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a Purpose is asked of another model than `code_draft_doc_model` (the
     deployment's own model when it is empty), or of a provider whose key is missing."""
     client = SimpleNamespace(provider="anthropic")

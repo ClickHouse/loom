@@ -740,7 +740,7 @@ async def test_public_counts_are_registered() -> None:
     assert PUBLIC_COUNTS[worker.WORKER] == counted
 
 
-def test_a_pass_stops_starting_prs_at_three_quarters_of_its_deadline(
+async def test_a_pass_stops_starting_prs_at_three_quarters_of_its_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the pass budget is not read from `code_pr_decisions_interval_seconds`,
@@ -751,4 +751,5 @@ def test_a_pass_stops_starting_prs_at_three_quarters_of_its_deadline(
     spec = worker_spec(worker.WORKER)
     assert spec.interval_seconds == 120
     budget = worker._pass_budget()
-    assert budget.stop_after - budget.started == 0.75 * spec.deadline_seconds()
+    # The budget adds to the real monotonic clock, so the difference can lose its last bit.
+    assert budget.stop_after - budget.started == pytest.approx(0.75 * spec.deadline_seconds())
