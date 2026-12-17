@@ -7760,16 +7760,17 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `memory.list` and `memory.apply` misses that head, and a caller can store a trace
      with the prefix through N-1, which N then serves without it. A `memory.move` or
      `namespace.rollback` N-1 serves adds no prefix: the row it writes carries one only
-     where the version it copies already does. N's `memory.redact` drops the
-     `set-aside-note:` tag from every version it rewrites and keeps the other tags; a
-     version holding the live head's text keeps its note, as it keeps its text. A
-     redaction N-1 serves leaves the note on the versions it rewrites: the same
-     redaction run again on N drops it from the version it names, and a later copy N-1
-     already scrubbed keeps it until the row is erased. **Rollback**: the tags stay, and
-     N-1 serves them as plain tags; a stored trace keeps its prefix, served as above,
-     and so does each version N-1 writes over it. Erasure covers the rows and versions
-     (the memory step), and the op writes no edge and no record. The mixed-version gate
-     does not check this rule.
+     where the version it copies already does. N-1 reads no class behind the prefix, so a
+     move it serves of an extracted or observed row whose trace carries one stores the
+     destination `asserted`. N's `memory.redact` drops the `set-aside-note:` tag from
+     every version it rewrites and keeps the other tags; a version holding the live
+     head's text keeps its note, as it keeps its text. A redaction N-1 serves leaves the
+     note on the versions it rewrites: the same redaction run again on N drops it from
+     the version it names, and a later copy N-1 already scrubbed keeps it until the row
+     is erased. **Rollback**: the tags stay, and N-1 serves them as plain tags; a stored
+     trace keeps its prefix, served as above, and so does each version N-1 writes over
+     it. Erasure covers the rows and versions (the memory step), and the op writes no
+     edge and no record. The mixed-version gate does not check this rule.
 
 ## What checks them
 
