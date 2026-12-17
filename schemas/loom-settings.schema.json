@@ -4467,7 +4467,7 @@
           "default": 5.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds the assistant waits to read the start of a model server's HTTP error response. A stalled body cannot hold up the error beyond this deadline."
+          "description": "Seconds the assistant spends reading an HTTP error body for diagnostics. Gateway identity checks use llm_request_timeout_s."
         },
         "llm_fallback_model": {
           "default": "",

@@ -6123,8 +6123,8 @@ class ProviderSettings(ModelSettings):
     # can need longer (the local preset sets 900). Calls that must be fast set their
     # own, shorter deadline (HyDE, search budgets).
     llm_request_timeout_s: float = Field(300.0, gt=0)
-    # Seconds the assistant waits to read the start of a model server's HTTP error
-    # response. A stalled body cannot hold up the error beyond this deadline.
+    # Seconds the assistant spends reading an HTTP error body for diagnostics.
+    # Gateway identity checks use llm_request_timeout_s.
     llm_error_body_timeout_s: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     # Attempts an LLM call makes on a retryable failure (a 429, a 5xx, a dropped
     # connection) before the fallback model takes over.
