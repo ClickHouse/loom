@@ -55,11 +55,11 @@ POSTGRES_CELL = (*CELL, "-f", str(POSTGRES_CELL_FILE))
 PEAK_PROCESSES = 421
 RHO = 0.15
 # A web process's Postgres connections: a pool of 2, the tenant reserve's 2, the latch proof
-# connection, a short and a long session, the retirement proof and the listen session. A
-# hook Job's process opens all but the reserve's 2, the latch proof connection and the
-# listen session, which only a server opens.
-PROCESS_CONNECTIONS = 9
-SERVER_ONLY = 4
+# and heartbeat connections, a short and a long session, the retirement proof and the listen
+# session. A hook Job's process opens all but the reserve's 2, the latch proof and heartbeat
+# connections and the listen session, which only a server opens.
+PROCESS_CONNECTIONS = 10
+SERVER_ONLY = 5
 # The connections the budget keeps for operator commands (postgres.operatorReserve).
 OPERATOR_RESERVE = 16
 # The workers election's session, which the lease holder alone opens: one for the release.
@@ -296,8 +296,8 @@ def check_postgres_cell_routes(docs: list[dict[str, Any]]) -> None:
 
 
 def check_postgres_cell_sizes(cell: PostgresCell) -> None:
-    """Each web process at most RHO busy, with enough pods for the peak and no more; 9
-    connections a process and a budget of 1.25 x processes x 9 + 50; a web pod's cache on
+    """Each web process at most RHO busy, with enough pods for the peak and no more; 10
+    connections a process and a budget of 1.25 x processes x 10 + 50; a web pod's cache on
     its node; and the prices file's web and volume inputs are what the render provisions."""
     processes = int(cell.env["LOOM_WEB_WORKERS"])
     rho = cell.utilization / 100 * cell.cpu / processes

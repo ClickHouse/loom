@@ -1444,8 +1444,10 @@ _ORG_DELETE = ("server.erasure.app.org_delete",)
 LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.core.leases.sweep_dead_keys": ("server.workers.keeper_sweep",),
     "server.core.org_registry.sweep_readers": ("server.core.instances",),
-    # The cell heartbeat sweep, which the leader's beat (`tick`, its own module) runs.
+    # The instance and cell heartbeat sweeps, which the leader's beat (`tick`, its own
+    # module) runs.
     "server.core.instances._prune": (),
+    "server.core.pg_instances.prune": ("server.core.instances",),
     "server.erasure.store.pg_ledger.sweep": ("server.erasure.workers.recovery",),
     "server.erasure.store.pg_ledger.backfill": ("server.erasure.workers.recovery",),
     "server.memory.store.pg_memory.clear_payloads": ("server.memory.workers.pg_payload_clear",),

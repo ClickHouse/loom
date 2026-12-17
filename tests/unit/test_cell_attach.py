@@ -13,6 +13,7 @@ import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -131,7 +132,7 @@ async def test_the_beats_read_the_cell_rows_from_postgres_on_the_pool(
     ]
     sent: list[tuple[Any, ...]] = []
 
-    async def read_recent(_ch: Any, **_kw: Any) -> list[dict[str, Any]]:
+    async def read_recent(**_kw: Any) -> list[dict[str, Any]]:
         return recent
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -548,6 +549,46 @@ async def test_the_watch_refuses_a_process_seen_without_a_cell_row_once_it_is_go
         "it stopped while booting, runs under the ClickHouse authority, which writes none, or "
         "its LOOM_PG_DSN is not this cell's Postgres"
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_watch_starts_from_a_time_on_postgres_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when step 4 takes the watch's start from ClickHouse: its text, in that
+    server's timezone, does not order against the heartbeats Postgres stamps."""
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    started: list[Any] = []
+
+    class _Watch:
+        def __init__(self, _ch: Any, since: Any, _name: str) -> None:
+            started.append(since)
+
+        async def run(self) -> None:
+            await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def dedicated(**_kw: Any) -> Any:
+        yield None
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def scanned(*_a: Any) -> list[Any]:
+        raise Refused([Refusal("scan", "stopped here")])
+
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(apg, "wait_transactions", nothing)
+    monkeypatch.setattr(cell_attach.Run, "cheap_checks", nothing)
+    monkeypatch.setattr(beats, "Watch", _Watch)
+    monkeypatch.setattr(cell_scan, "list_tables", scanned)
+    run = cell_attach.Run(None, _args(), None, lambda _t: None)  # type: ignore[arg-type]
+    run.lock_conn = FakeConn([("SELECT clock_timestamp()", at)])
+    with pytest.raises(Refused, match="stopped here"):
+        await run.step4(100, None, None)
+    assert started == [at]
 
 
 def test_the_watch_refuses_up_front_with_a_very_long_heartbeat(
