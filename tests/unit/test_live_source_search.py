@@ -341,6 +341,7 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
         op=OPERATIONS_BY_NAME["search.query"],
         arguments={"query": "question", "top_k": 2},
         rl_ns="allowed",
+        auth=None,
         mcp_session_id="",
         request_id="req-live",
     )
