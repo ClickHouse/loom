@@ -5129,6 +5129,9 @@ type StewardshipReviewRow = wire.StewardshipReviewRow
 // StillHeld is a model used by Loom operations.
 type StillHeld = wire.StillHeld
 
+// StoreCheck is a model used by Loom operations.
+type StoreCheck = wire.StoreCheck
+
 // StoredFindingCode is a model used by Loom operations.
 type StoredFindingCode = wire.StoredFindingCode
 
