@@ -552,7 +552,8 @@ class Run:
         async with pg.dedicated(statement_timeout_ms=_LOCK_STATEMENT_MS) as conn:
             await apg.wait_transactions(conn, xmax, self.wait)
         await self.cheap_checks("wait")
-        since = str((await self.ch.query_one("SELECT toString(now64(3)) AS t"))["t"])
+        # On Postgres's clock, which stamps the heartbeats the watch reads.
+        since = await self.lock_conn.fetchval("SELECT clock_timestamp()")
         watch = beats.Watch(self.ch, since, self.name)
         task = asyncio.create_task(watch.run())
         try:

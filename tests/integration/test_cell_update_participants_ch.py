@@ -1,5 +1,6 @@
 """Update reads a scratch participant census and waits for actual stored successors; the
-successor's cell row is the cell's Postgres row, served by the owner's connection."""
+successor's instance row is in the cell's Postgres, and its cell row is served by the
+owner's connection."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import pytest
 
 from server.cli import cell_control
 from server.cli import cell_update_participants as update
-from server.core import cell, instances, provider_process
+from server.core import cell, instances, pg, pg_instances, provider_process
 from server.core.ch import CHClient, query_tag
 from tests.unit.cell_control_owner import owner
 from tests.unit.test_cell_attach import FakeConn
@@ -46,13 +47,13 @@ async def test_postcutoff_census_waits_for_certified_old_row_and_serving_success
                     "CREATE TABLE {db:Identifier}._provider_participants AS loom._provider_participants",
                     {"db": database},
                 )
-                await client.execute(
-                    "CREATE TABLE {db:Identifier}.instances AS loom.instances ENGINE=MergeTree ORDER BY instance_id",
-                    {"db": database},
-                )
                 monkeypatch.setattr(settings, "ch_database", database)
                 monkeypatch.setattr(settings, "ch_cluster", "")
                 old, new = uuid4(), uuid4()
+                successor_id = f"successor-{uuid4().hex}"
+                cleanup.push_async_callback(
+                    pg.execute, "DELETE FROM loom.instances WHERE instance_id = $1", successor_id
+                )
                 proof = provider_process.certified(provider_process.host_proof())
                 await client.insert(
                     "loom._provider_participants",
@@ -106,15 +107,10 @@ async def test_postcutoff_census_waits_for_certified_old_row_and_serving_success
                             },
                         ],
                     )
-                    instance = instances.row() | {
-                        "instance_id": "successor",
-                        "serving": 1,
-                        "stopped": 0,
-                    }
-                    await client.insert("loom.instances", [instance])
+                    await _beat(successor_id, serving=True)
                     cell_rows.append(
                         {
-                            "instance_id": "successor",
+                            "instance_id": successor_id,
                             "cell": "first",
                             "tenancy_mode": "enforced",
                             "fingerprint": json.dumps(
@@ -145,10 +141,7 @@ async def test_postcutoff_census_waits_for_certified_old_row_and_serving_success
                 assert reads >= 2
                 assert len(await actual_census(client)) == 2
                 # A workers-only heartbeat cannot replace the serving target.
-                await client.execute("TRUNCATE TABLE loom.instances")
-                await client.insert(
-                    "loom.instances", [instances.row() | {"instance_id": "successor", "serving": 0}]
-                )
+                await _beat(successor_id, serving=False)
                 assert not await update.replacement(
                     client, run, await actual_census(client), {str(old)}, target
                 )
@@ -156,3 +149,11 @@ async def test_postcutoff_census_waits_for_certified_old_row_and_serving_success
                 with contextlib.suppress(BaseException):
                     await cleanup.aclose()
                 raise
+
+
+async def _beat(instance_id: str, *, serving: bool) -> None:
+    """A live process's row in the cell's Postgres, as its beat writes it."""
+    async with pg.transaction() as conn:
+        await pg_instances.upsert(
+            conn, instances.row() | {"instance_id": instance_id, "serving": serving}
+        )
