@@ -124,8 +124,9 @@ export interface TransportOptions {
   onBehalfOf?: string;
   /**
    * Extra headers on every request: an object of header names and values, read by its own
-   * properties. An array of pairs, a `Headers` object, a `Map`, another iterable or a value
-   * that is not an object is refused when the transport is built.
+   * properties, or left out (`undefined` or `null`). An array of pairs, a `Headers` object,
+   * a `Map`, another iterable or a value that is not an object is refused when the transport
+   * is built.
    */
   headers?: Record<string, string>;
   /** Injected fetch (tests, custom agents). Default: globalThis.fetch. */
@@ -207,8 +208,8 @@ function checkHeaders(op: string, headers: Record<string, string>): void {
 /**
  * The `headers` option as the object of names and values it is read as, by its own
  * properties; none for `undefined` and `null`. A value that is not an object, or that is
- * iterable, holds no header under its name as an own property and is refused; `op` is the
- * request it was passed for, when there is one. The refusal holds no part of the option.
+ * iterable, is refused, with any own property it holds; `op` is the request it was passed
+ * for, when there is one. The refusal holds no part of the option.
  */
 function headersOption(headers: unknown, op?: string): Record<string, string> {
   if (headers === undefined || headers === null) return {};

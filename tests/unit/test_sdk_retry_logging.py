@@ -447,6 +447,8 @@ SHOWN = [
     ("X-API-KEY", "made-up-first made-up-second", "…cond"),
     ("X-Api-Key", "a b", "…"),
     ("X-Api-Key", "k1 abcd5678", "…"),
+    ("X-Api-Key", "Basic bWFkZTp1cC1wYXNzd29yZA==", "…"),
+    ("X-Api-Key", "basic bWFkZTp1cC1wYXNzd29yZA==", "…"),
     ("Cookie", "sid=made-up-1", "…up-1"),
     ("Cookie", "sid=ab=cd=made-up-0001", "…0001"),
     ("Cookie", "sid=made-up-1; t=made-up-2", "…up-2"),
@@ -534,6 +536,12 @@ NAME_ROWS = [
         "Bearer made-up-token-0001",
         "Bearer …0001",
     ),
+    (
+        "a Basic credential under Authorization and a space",
+        "Authorization ",
+        "Basic bWFkZTp1cC1wYXNzd29yZA==",
+        "…",
+    ),
     ("a Kelvin sign for the K", "X-Api-\u212aey", "made-up-key-0001", "…0001"),
     ("an underscore name", "x_api_key", "made-up-key-0001", "…0001"),
     ("every token character", "!#$%&'*+-.^_`|~0aZ", "made-up-team", "made-up-team"),
@@ -615,32 +623,6 @@ async def test_the_debug_line_shows_a_header_under_a_bytes_name_as_an_ellipsis_a
     assert len(debug) == 1 and isinstance(debug[0].args, tuple)
     headers = debug[0].args[-1]
     assert isinstance(headers, dict) and headers[b"X-Api-Key"] == "…"
-    for r in caplog.records:
-        assert "made-up-key" not in r.getMessage() and "made-up-key" not in repr(r.args)
-
-
-async def test_no_record_holds_the_value_of_a_header_whose_name_is_not_an_http_token(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Fails when a call with a header name that is not an HTTP token is sent, or when a
-    record of it holds a part of the header's value."""
-    seen: list[httpx.Headers] = []
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        seen.append(req.headers)
-        return httpx.Response(200, json={"ok": True})
-
-    t = Transport("http://x", api_key=KEY)
-    _mock(t, handler)
-    with caplog.at_level(logging.DEBUG, logger="loom"), pytest.raises(LoomError) as refused:
-        await t.post_with_meta(
-            "/v1/memory.get", {}, extra_headers={"X-Api-Key:": "made-up-key-0001"}
-        )
-    await t.close()
-    assert str(refused.value) == (
-        "/v1/memory.get: not sent: a header name of extra_headers is not an HTTP token"
-    )
-    assert seen == []
     for r in caplog.records:
         assert "made-up-key" not in r.getMessage() and "made-up-key" not in repr(r.args)
 

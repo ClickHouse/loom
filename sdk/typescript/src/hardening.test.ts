@@ -74,6 +74,7 @@ const UNSENDABLE_KEYS: Array<[string, string]> = [
 const KEY_PARTS = ["sk-made", "up-key"];
 const WORDS = "word-a\nword-b";
 const WORD_PARTS = ["word-a", "word-b"];
+const NO_PARTS: string[] = [];
 
 /** Made-up headers of the `headers` option, and the parts of their values no printed client holds. */
 const OPTION_HEADERS = {
@@ -445,7 +446,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
       "a header of the headers option holds a character it cannot carry",
-      true,
+      WORD_PARTS,
     ],
     [
       "a header name of the headers option",
@@ -453,7 +454,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
       "a header of the headers option holds a character it cannot carry",
-      false,
+      ["word-b"],
     ],
     [
       "onBehalfOf",
@@ -461,7 +462,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}),
       "memory.set",
       "the onBehalfOf option holds a character a header cannot carry",
-      false,
+      NO_PARTS,
     ],
     [
       "a call's idempotencyKey",
@@ -469,7 +470,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.post("memory.set", {}, { idempotencyKey: WORDS }),
       "memory.set",
       "the idempotencyKey option holds a character a header cannot carry",
-      false,
+      NO_PARTS,
     ],
     [
       "the namespace header of a stream",
@@ -477,7 +478,7 @@ describe("credential hygiene", () => {
       (t: Transport) => t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-Loom-Namespace": WORDS } }),
       ASSISTANT_ROUTE,
       "the namespace option holds a character a header cannot carry",
-      false,
+      NO_PARTS,
     ],
     [
       "another header of a stream",
@@ -485,11 +486,11 @@ describe("credential hygiene", () => {
       (t: Transport) => t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-Team": WORDS } }),
       ASSISTANT_ROUTE,
       "a header of the headers option holds a character it cannot carry",
-      false,
+      NO_PARTS,
     ],
   ])(
     "does not send a request with %s that the runtime refuses: the error names the option to fix, and it and the message text of each log line hold no part of the header",
-    async (_, opts, call, op, said, credential) => {
+    async (_, opts, call, op, said, masked) => {
       const f = runtimeFetch();
       const kept = keptLines();
       const t = new Transport({
@@ -511,10 +512,11 @@ describe("credential hygiene", () => {
       expect(refused.message).toBe(`${op}: not sent: ${said} (TypeError)`);
       expect(refused.cause).toBeUndefined();
       holdsNone(inspect(refused, { depth: 5, showHidden: true }), WORD_PARTS);
-      // A header outside the credential set is the debug line's argument as it is, so every row
-      // reads the message text of each line, and a credential header's row each line whole.
+      // A header's name, and a header outside the credential set, is the debug line's argument
+      // as it is, so every row reads the message text of each line, and a row whose header is a
+      // credential header reads each line whole for the parts of its value.
       holdsNone(kept.lines.map((l) => l.message).join("\n"), WORD_PARTS);
-      if (credential) holdsNone(inspect(kept.lines, { depth: 5 }), WORD_PARTS);
+      holdsNone(inspect(kept.lines, { depth: 5 }), masked);
       expect(kept.lines.filter((l) => l.level === "warn")).toEqual([]);
       expect(f.calls).toEqual([]);
     },
@@ -578,15 +580,17 @@ describe("credential hygiene", () => {
     ["null", null],
     ["undefined", undefined],
   ])("reads %s as the headers option as no headers", async (_, headers) => {
-    const f = runtimeFetch();
-    const t = new Transport({
-      baseUrl: "http://x",
-      headers: headers as unknown as Record<string, string>,
-      fetch: f.fetch,
-    });
-    await t.post("memory.get", {});
-    await t.stream(ASSISTANT_ROUTE, {}, { headers: headers as unknown as Record<string, string> });
-    expect(f.calls.map((c) => Object.keys(c).filter((name) => /^\d+$/.test(name)))).toEqual([[], []]);
+    // The headers of a post and of a stream, without the request id each call makes up.
+    const sent = async (opts: { headers?: Record<string, string> }) => {
+      const f = runtimeFetch();
+      const t = new Transport({ baseUrl: "http://x", fetch: f.fetch, ...opts });
+      await t.post("memory.get", {});
+      await t.stream(ASSISTANT_ROUTE, {}, opts);
+      return f.calls.map(({ "X-Request-Id": _id, ...rest }) => rest);
+    };
+    const without = await sent({});
+    expect(without.map((c) => c.Accept)).toEqual(["application/json", "text/event-stream"]);
+    expect(await sent({ headers: headers as unknown as Record<string, string> })).toEqual(without);
   });
 
   it.each([

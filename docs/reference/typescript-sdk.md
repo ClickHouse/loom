@@ -456,6 +456,10 @@ the server sent):
   end is removed here and kept there, and U+001C to U+001F and U+0085 are kept here and
   removed there, so a key or a token with one of them at an end is sent by one client
   and refused by the other;
+- a request one of whose other headers the runtime's `Headers` refuses is not sent and
+  raises an `input` `LoomError`, not retryable, that names the option to fix
+  (`onBehalfOf`, `idempotencyKey`, `namespace`, else the `headers` option) and holds no
+  header name a caller wrote and no header value;
 - a `headers` option that is not an object of header names and values (an array of
   pairs, a `Headers` object, a `Map`, another iterable, or a value that is not an
   object) is refused when the transport is built, with an `input` `LoomError`, not
@@ -463,10 +467,6 @@ the server sent):
   such a `headers` the same way, before it asks for a token and before it sends. A
   `headers` that is left out, `undefined` or `null` is no headers, and an object is
   read by its own properties;
-- a request one of whose other headers the runtime's `Headers` refuses is not sent and
-  raises an `input` `LoomError`, not retryable, that names the option to fix
-  (`onBehalfOf`, `idempotencyKey`, `namespace`, else the `headers` option) and holds no
-  header name a caller wrote and no header value;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store), `auth` when the caller is
   not signed in, else `input`. A sign-in the server or identity provider could not

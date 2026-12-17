@@ -118,8 +118,10 @@ export function redactHeaderValue(name: string, value: string): string {
   const secret = redactSecret(words[words.length - 1]);
   const scheme = words[0].toLowerCase();
   const keepsScheme = name.toLowerCase().endsWith("authorization") && SCHEMES.has(scheme);
+  // A Basic credential decodes to a user name and a password: it shows no character under
+  // any credential header, and its scheme word only where a name keeps one.
+  if (words.length > 1 && scheme === "basic" && !keepsScheme) return "…";
   if (words.length < 2 || !keepsScheme) return secret;
-  // A Basic credential decodes to a user name and a password: no character of it is shown.
   return scheme === "basic" ? `${words[0]} …` : `${words[0]} ${secret}`;
 }
 

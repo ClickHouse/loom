@@ -106,6 +106,9 @@ module ClickHouse
         # The eight characters are counted on the last word, so a short one shows no character.
         words = value.split
         scheme = words.first if words.size > 1 && lower.end_with?("authorization")
+        # A Basic credential decodes to a user name and a password: it shows no character
+        # under any credential header, and its scheme word only where a name keeps one.
+        return "…" if words.size > 1 && words.first.downcase == "basic" && !scheme
         return redact_secret(words.last) unless scheme && SCHEMES.include?(scheme.downcase)
 
         after_scheme(scheme, words.last)

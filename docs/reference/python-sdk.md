@@ -52,7 +52,7 @@ trimmed. A credential header is logged as `…` followed by the last four charac
 word of its value, and by none when that word is eight characters or fewer; a
 name that ends in `Authorization` keeps its scheme word when it is `Bearer`,
 `Basic` or `Token` in any letter case (`Bearer …1234`), and a `Basic`
-credential shows no character; a header whose name is not text, and a
+credential shows no character under any credential header; a header whose name is not text, and a
 credential header's value that is not text, are logged as `…` alone; any other
 header is logged as given, so a credential under another name belongs at a
 level above debug. A server address in the

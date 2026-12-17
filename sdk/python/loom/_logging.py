@@ -89,6 +89,10 @@ def redact_header_value(name: str, value: str) -> str:
     if not words:
         return "…"
     keeps_scheme = name.lower().endswith("authorization") and words[0].lower() in SCHEMES
+    # A Basic credential decodes to a user name and a password: it shows no character under
+    # any credential header, and its scheme word only where a name keeps one.
+    if len(words) > 1 and words[0].lower() == "basic" and not keeps_scheme:
+        return "…"
     if len(words) > 1 and keeps_scheme:
         return _after_scheme(words[0], words[-1])
     return redact_secret(words[-1])
