@@ -944,7 +944,7 @@ async def test_a_pass_under_the_id_its_row_names_reads_one_document_a_changed_fi
 ) -> None:
     """Fails when a pass under the id its head row names reads the former addresses
     before its writes, the holds, or a second address for the file it writes: a new
-    commit costs the statements it cost before a file could replace a document. Fails
+    commit costs one document read for each file it writes and no hold read. Fails
     too when that write loses what was set on the document."""
     world.commit(_TREE)
     world.option()

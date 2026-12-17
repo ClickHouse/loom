@@ -336,9 +336,9 @@ flowchart LR
    beside its own, in the one statement it already sends, and at an address that holds
    no live document the write copies the sticky columns
    (`knowledge/store/documents.py`, `STICKY_COLUMNS`) of the pass's own document read
-   there, the protected one or else the one written last, and names it as the document
-   the row is built from; a live document at the address keeps its own, and a document
-   a hold covers is not read and gives none.
+   under the other ids, the protected one or else the one written last, and names it
+   as the document the row is built from; a live document at the address keeps its
+   own, and a document a hold covers is not read and gives none.
    Once one of these retirements kept its document, the pass reads the holds again
    before each later file that has such a document, so a file whose former document is
    held by then is written as a new document.
