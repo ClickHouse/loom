@@ -1,7 +1,7 @@
 """Under the Postgres authority, the task inbox's tasks: `loom.tasks`, one row per task
 keyed by (org, task_id) with its lease in its own columns (owner, fence, lease_until),
 and `loom.task_counts`, the tasks per (inbox, namespace, status, blocked_on) that the
-table's statement triggers keep (Postgres migration 072_tasks.sql). ClickHouse-only keeps
+table's statement triggers keep (Postgres migration 074_tasks.sql). ClickHouse-only keeps
 the ReplacingMergeTree `loom.tasks` and the KeeperMap `loom.task_leases`
 (`server/tasks/store/repo.py`).
 

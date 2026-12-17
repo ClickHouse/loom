@@ -1,4 +1,4 @@
-"""Exhaustive models of the task stamp (schemas/pg_migrations/072_tasks.sql
+"""Exhaustive models of the task stamp (schemas/pg_migrations/074_tasks.sql
 `loom.task_stamp()`, server/tasks/store/pg_tasks.py `writing`).
 
 The draws. Each line of the function is one atomic step: `nextval`; a read of the clock,
