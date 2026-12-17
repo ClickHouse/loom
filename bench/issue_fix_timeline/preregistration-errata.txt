@@ -26,9 +26,9 @@ SHA-256 f0e9d30195711c07150f80904390ff1fff98f88d350c3bbe099dbdeb58d9c67e.
    The turns can also be handed on in part. The prompt hook asks the server for turns of earlier sessions when the
    prompt holds a cue about the past, such as "last time" or "have we tried". The plugin's pattern at the pin finds
    a cue in one of the 153 prompts, that of psf__black-3855, the fourth task of its repository. Its arm L session
-   can be handed excerpts of turns of the three sessions before it: three lines at most, each at most 200 characters
-   around a word of the prompt. The count of sessions handed a row does not look for such a line; the result states,
-   from the text of that session's hooks in each repetition, whether it was handed one.
+   can be handed excerpts of turns of the three sessions before it: three lines at most, each an excerpt of about
+   200 characters around a word of the prompt. The count of sessions handed a row does not look for such a line; the
+   result states, from the text of that session's hooks in each repetition, whether it was handed one.
    Two more passes of the hand-over run without a model. One looks for a request to forget in the user's own
    sentences and retires the stored rows it names. The user's text here is the prompt the benchmark gives a session,
    and the product's check at the pin finds no such request in any of the 153 prompts. The other writes a row when a
@@ -36,19 +36,20 @@ SHA-256 f0e9d30195711c07150f80904390ff1fff98f88d350c3bbe099dbdeb58d9c67e.
    not known before the run. Such a row is of none of the kinds lines 167 to 169 name. The result's reader counts it
    among the rows of another kind a namespace held, and prints that count beside the others.
    The server's advisories are also text a hook can hand on, and are none of these kinds. The block a session gets
-   at its start can hold three of them. Up to three hints of the server's mentor follow from the calls the agent
-   made in the session's memory namespace over the seven days before: one is given after about twenty write calls to
-   memory, or ten searches of it, when the agent itself has asked the code index nothing. A block on the health of
-   the namespace follows from an audit of those seven days. A line counts the rows of the namespace that the server
-   marked as in conflict, which it does without a model. So all three can change along a timeline. At a stop, a hook
-   can print one line when the audit of the namespace's last day has a critical finding, which costs the session one
-   more model request. And a hint of the mentor can follow a Loom tool call of the agent. In the dry run every arm L
+   at its start can hold three of them. Up to three hints of the server's mentor follow from three things: the calls
+   made under the agent's name in the namespace the hint is asked for, over seven days; the calls made to the code
+   index over the tool protocol under the credentials the agent used, in the code namespaces they can read, over the
+   same days; and the rows the namespace holds, with no bound in time. A block on the health of the namespace
+   follows from an audit of those seven days. A line counts the rows of the namespace that the server marked as in
+   conflict, which it does without a model. So all three can change along a timeline. At a stop, a hook can print
+   one line when the audit of the namespace's last day has a critical finding, which costs the session one more
+   model request. And a hint of the mentor can follow a Loom tool call of the agent. In the dry run every arm L
    session got one after its code search. It names the tool that lists the pull requests of a failing release, and
-   it was counted from calls the stage's own checks had made in the task's code namespace, 21 in most, the same for
-   a session that came first and one that came second. A session that then calls that tool is set aside, as line 122
-   sets aside every read of the code host's history. The result states, from the text of the hooks, how many arm L
-   sessions were handed each of these five, for each third and in all, and it lists any other kind of text a hook
-   handed a session with the same count.
+   it was counted from calls the stage's own checks had made under the sessions' agent name in the task's code
+   namespace, 21 in most, the same for a session that came first and one that came second. A session that then calls
+   that tool is set aside, as line 122 sets aside every read of the code host's history. The result states, from the
+   text of the hooks, how many arm L sessions were handed each of these five, for each third and in all, and it
+   lists any other kind of text a hook handed a session with the same count.
    For a session whose hand-over wrote a row, the hand-over also stores a digest of the session. Its text is those
    rows' own, the fix record's and a premise row's, joined, and adds none. Line 208 stands: no model draws a summary
    from a session.
@@ -65,8 +66,9 @@ SHA-256 f0e9d30195711c07150f80904390ff1fff98f88d350c3bbe099dbdeb58d9c67e.
    The records also hold the session's run: its prompt as the goal, its checks, its commits, the files it changed
    and its last reply. No hook hands a run to a later session by default, with one exception: before a first edit,
    and again after an edit, a hook can name another run that is still open and was active in the last hour, which a
-   session the hour stopped can leave. The line names the run and the file or symbol both touch, and holds no text
-   of a prompt. "the turns the session sent" are those of the hand-over of item 1, not the chat turns of line 49.
+   session the hour stopped can leave. The line names the run and the file or symbol both touch; it holds no text of
+   a prompt, and it can quote an intent that run's agent declared. "the turns the session sent" are those of the
+   hand-over of item 1, not the chat turns of line 49.
 
 3. Lines 87 to 89, a model dollar of the server that no session takes. It is added in the figure and in every draw
    of the figure's interval.
@@ -100,13 +102,13 @@ SHA-256 f0e9d30195711c07150f80904390ff1fff98f88d350c3bbe099dbdeb58d9c67e.
 
 7. Lines 64 to 65 and 80 to 82, the server's starts. The stage adds two things. When the harness was interrupted and
    the run is taken up again inside a repetition, the server is started again. That is not a run stopped for the
-   spend, which lines 191 to 193 end. The two caches of lines 80 to 81 are then empty from that point, and a session
-   whose agent had started is not run again (line 116). After each start of the server the stage stores one row in a
-   namespace of its own, which no session reads or writes, and sends at most 20 recall requests there, until three
-   in a row are answered inside 1.5 seconds, half of the 3 seconds the stage takes as the prompt hook's bound, so
-   that the first session after a start does not meet a cold server. "there is no warm-up" (lines 64 to 65) stands
-   for the namespaces of the repositories: no row of these requests reaches one. A model dollar spent there would be
-   one that no session takes (item 3).
+   spend, which lines 191 to 193 end. The two caches of lines 80 to 81 are then empty from that point, as are the
+   server's caches of the advisories of item 1, and a session whose agent had started is not run again (line 116).
+   After each start of the server the stage stores one row in a namespace of its own, which no session reads or
+   writes, and sends at most 20 recall requests there, until three in a row are answered inside 1.5 seconds, half of
+   the 3 seconds the stage takes as the prompt hook's bound, so that the first session after a start does not meet a
+   cold server. "there is no warm-up" (lines 64 to 65) stands for the namespaces of the repositories: no row of
+   these requests reaches one. A model dollar spent there would be one that no session takes (item 3).
 
 8. Line 160, "from the same draws". The sentence has two readings: the draws of each third's own reading, since line
    138 starts the generator anew for each reading and a third is one, or the draws of the reading of all tasks. The
