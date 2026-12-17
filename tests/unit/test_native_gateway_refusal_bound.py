@@ -31,11 +31,18 @@ class RefusalBody(httpx.AsyncByteStream):
                 self.cancelled = True
         if self.kind == "success":
             self.chunks += 1
-            answer = {
-                "choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-            }
-            yield b"data: " + json.dumps(answer).encode() + b"\n\ndata: [DONE]\n\n"
+            # The OpenAI provider's Responses API events, in one chunk.
+            frames = [
+                {"type": "response.output_text.delta", "output_index": 0, "delta": "answer"},
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "status": "completed",
+                        "usage": {"input_tokens": 1, "output_tokens": 1},
+                    },
+                },
+            ]
+            yield b"".join(b"data: " + json.dumps(f).encode() + b"\n\n" for f in frames)
         elif self.kind == "oversized":
             for _ in range(8):
                 self.chunks += 1

@@ -59,6 +59,39 @@ def anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def responses_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The conversation after the system message as Responses API input items: a tool call
+    goes back as a `function_call` item (by its `call_id`, without the item id the answer
+    gave it) and its result as a `function_call_output`."""
+    out: list[dict[str, Any]] = []
+    for message in messages:
+        role = message["role"]
+        if role == "system":
+            continue
+        if role == "tool":
+            out.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": message["tool_call_id"],
+                    "output": message["content"],
+                }
+            )
+            continue
+        if message.get("content"):
+            out.append({"role": role, "content": message["content"]})
+        for call in message.get("tool_calls", []):
+            fn = call["function"]
+            out.append(
+                {
+                    "type": "function_call",
+                    "call_id": call["id"],
+                    "name": fn["name"],
+                    "arguments": fn["arguments"],
+                }
+            )
+    return out
+
+
 class HTTPAgentModel:
     # The module that reports this client's usage (usage meter): this one fills
     # `Turn.usage`, and the answer's loop reports it.
@@ -79,7 +112,11 @@ class HTTPAgentModel:
             if self.provider == "local"
             else settings.openai_base_url
         ).rstrip("/")
-        url = root + ("/v1/messages" if anthropic else "/chat/completions")
+        # OpenAI's Chat Completions refuses function tools beside a reasoning model's default
+        # effort, so OpenAI is asked through the Responses API, as every other Loom call is.
+        url = root + {"anthropic": "/v1/messages", "openai": "/responses"}.get(
+            self.provider, "/chat/completions"
+        )
         key = provider_key(self.provider) if self.provider != "local" else ""
         bearer = await gateway.bearer(key, url)
         headers = dict(customer.headers(who))
@@ -103,17 +140,36 @@ class HTTPAgentModel:
                     for t in tools
                 ],
             }
+        elif self.provider == "openai":
+            # No temperature, reasoning effort or speculative capability negotiation: the
+            # model's defaults. An incompatible endpoint refuses this route; no paid 400 is
+            # retried with another field. `store: false`, as Loom's other Responses calls.
+            body = {
+                "model": self.model,
+                "instructions": messages[0]["content"],
+                "input": responses_input(messages),
+                "tools": [
+                    {
+                        "type": "function",
+                        "name": t["function"]["name"],
+                        "description": t["function"]["description"],
+                        "parameters": t["function"]["parameters"],
+                    }
+                    for t in tools
+                ],
+                "stream": True,
+                "store": False,
+                "max_output_tokens": max_tokens,
+            }
         else:
-            # No temperature or speculative capability negotiation. An incompatible
-            # endpoint refuses this route; no paid 400 is retried with another field.
-            cap = "max_tokens" if self.provider == "local" else "max_completion_tokens"
+            # A local model server speaks Chat Completions (Ollama, vLLM, llama.cpp).
             body = {
                 "model": self.model,
                 "messages": messages,
                 "tools": tools,
                 "stream": True,
                 "stream_options": {"include_usage": True},
-                cap: max_tokens,
+                "max_tokens": max_tokens,
             }
         return url, headers, body
 
@@ -140,11 +196,12 @@ class HTTPAgentModel:
             ) as response:
                 if self.provider == "local" and response.status_code == 404:
                     raise await _not_served(response, url, self.model)
-                # A streaming refusal's body may be endless or contain credentials.
+                if response.is_error:
+                    await _log_refusal(response, self.provider, self.model)
                 response.raise_for_status()
-                parser = (
-                    AnthropicStream(turn) if self.provider == "anthropic" else OpenAIStream(turn)
-                )
+                parser = {"anthropic": AnthropicStream, "openai": ResponsesStream}.get(
+                    self.provider, OpenAIStream
+                )(turn)
                 async for frame in sse(response):
                     text = parser.feed(frame)
                     if text:
@@ -209,6 +266,30 @@ def _shown(url: str) -> str:
     return str(httpx.URL(url).copy_with(userinfo=b""))
 
 
+async def _log_refusal(response: httpx.Response, provider: str, model: str) -> None:
+    """Log what a refusal's body names: its error type, code and the field it refused
+    (OpenAI's `error.param`), read from a bounded prefix. Not its message, which can quote
+    part of the key, and nothing to the caller."""
+    body = b""
+    with contextlib.suppress(httpx.HTTPError, httpx.StreamError):
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) >= _NOT_FOUND_BYTES:
+                break
+    fields: dict[str, Any] = {}
+    with contextlib.suppress(ValueError, UnicodeError):
+        error = json.loads(body[:_NOT_FOUND_BYTES]).get("error")
+        if isinstance(error, dict):
+            fields = {k: error[k] for k in ("type", "code", "param") if error.get(k)}
+    log.warning(
+        "the %s model %s refused the assistant's request (HTTP %d) %s",
+        provider,
+        model,
+        response.status_code,
+        json.dumps(fields)[:300],
+    )
+
+
 class OpenAIStream:
     def __init__(self, turn: Turn) -> None:
         self.turn = turn
@@ -271,8 +352,7 @@ class OpenAIStream:
         fn = raw.get("function") or {}
         call.name += str(fn.get("name") or "")
         call.arguments += str(fn.get("arguments") or "")
-        if len(call.arguments) > 20000 or len(call.name) > 200 or len(call.id) > 256:
-            raise AssistantUpstreamError("the model returned an oversized tool request")
+        _bounded(call)
 
     def finish(self) -> None:
         if not self.done:
@@ -281,6 +361,93 @@ class OpenAIStream:
             raise AssistantUpstreamError("the model omitted a tool frame")
         self.turn.calls = list(self.calls.values())
         self.turn.check()
+
+
+class ResponsesStream:
+    """The Responses API's events: output text, function calls by output index, and one
+    terminal `response.completed`, `response.incomplete` or `response.failed` (the stream
+    has no `[DONE]`; a gateway's trailing one is ignored)."""
+
+    def __init__(self, turn: Turn) -> None:
+        self.turn = turn
+        self.calls: dict[int, ToolCall] = {}
+        self.done = False
+
+    def feed(self, frame: dict[str, Any] | None) -> str:
+        if frame is None:
+            return ""
+        if self.done:
+            raise AssistantUpstreamError("the model sent data after its terminal event")
+        kind = frame.get("type")
+        if kind == "response.output_text.delta":
+            text = frame.get("delta")
+            if not isinstance(text, str):
+                raise AssistantUpstreamError("the model returned non-text content")
+            return text
+        if kind == "response.output_item.added":
+            item = frame.get("item") or {}
+            if item.get("type") == "function_call":
+                self._call(count(frame.get("output_index")), item)
+        elif kind == "response.function_call_arguments.delta":
+            call = self.calls.get(count(frame.get("output_index")))
+            if call is None:
+                raise AssistantUpstreamError("the model wrote to an unopened tool call")
+            call.arguments += str(frame.get("delta") or "")
+            _bounded(call)
+        elif kind in ("response.refusal.delta", "response.refusal.done"):
+            raise AssistantUpstreamError("the model refused the answer")
+        elif kind in ("response.completed", "response.incomplete", "response.failed"):
+            self._end(frame.get("response") or {})
+        elif kind == "error":
+            raise AssistantUpstreamError("the model returned a stream error")
+        return ""
+
+    def _call(self, index: int, item: dict[str, Any]) -> None:
+        if index in self.calls or len(self.calls) >= settings.assistant_max_tool_calls:
+            raise AssistantUpstreamError("the model repeated or exceeded its tool calls")
+        call = ToolCall(
+            str(item.get("call_id") or ""),
+            str(item.get("name") or ""),
+            str(item.get("arguments") or ""),
+        )
+        _bounded(call)
+        self.calls[index] = call
+
+    def _end(self, response: dict[str, Any]) -> None:
+        self.done = True
+        status = response.get("status")
+        if status == "failed":
+            raise AssistantUpstreamError("the model failed the answer")
+        usage = response.get("usage")
+        if isinstance(usage, dict):
+            total = count(usage.get("input_tokens"))
+            cached = count((usage.get("input_tokens_details") or {}).get("cached_tokens", 0))
+            if cached > total:
+                raise AssistantUpstreamError("the model returned invalid cache usage")
+            reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
+            self.turn.usage = Usage(
+                total - cached,
+                count(usage.get("output_tokens")),
+                cached,
+                reasoning=count(reasoning) if reasoning is not None else None,
+            )
+            self.turn.usage_complete = True
+        if status == "completed":
+            self.turn.stop = "tool_calls" if self.calls else "stop"
+        else:
+            # Cut at the output cap or filtered: `Turn.check` refuses the turn.
+            self.turn.stop = str((response.get("incomplete_details") or {}).get("reason") or status)
+
+    def finish(self) -> None:
+        if not self.done:
+            raise AssistantUpstreamError("the model stream ended without its terminal event")
+        self.turn.calls = [self.calls[i] for i in sorted(self.calls)]
+        self.turn.check()
+
+
+def _bounded(call: ToolCall) -> None:
+    if len(call.arguments) > 20000 or len(call.name) > 200 or len(call.id) > 256:
+        raise AssistantUpstreamError("the model returned an oversized tool request")
 
 
 class AnthropicStream:

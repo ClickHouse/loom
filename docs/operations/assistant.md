@@ -35,8 +35,10 @@ credential or a meter to (a workload token, userinfo in `LOOM_LOCAL_LLM_BASE_URL
 billed, so it needs one like any other route. A credential added outside Loom, such as
 mesh mTLS or an egress proxy that injects a key, is yours to declare: set
 `LOOM_ASSISTANT_PRICE_MODEL` for it.
-When the assistant and the general LLM both use the `openai` provider, their shared
-API root must serve both Chat Completions and Responses.
+The `openai` provider answers through the Responses API (`LOOM_OPENAI_BASE_URL` +
+`/responses`), as Loom's other OpenAI calls do: Chat Completions refuses function tools
+beside a reasoning model's default effort. A `local` server answers through Chat
+Completions. A refused request logs the field the provider named (its `error.param`).
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as
 `LOOM_ASSISTANT_MODEL=gemini-3.1-flash-lite`. The general LLM provider
 (`LOOM_LLM_PROVIDER`) is independent. Bedrock and Vertex answer only over their direct

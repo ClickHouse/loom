@@ -45,13 +45,25 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
             },
             {"type": "message_stop"},
         ]
+    elif provider == "openai":
+        frames = [
+            {"type": "response.created", "response": {"status": "in_progress"}},
+            {"type": "response.output_text.delta", "output_index": 0, "delta": "answer"},
+            {
+                "type": "response.completed",
+                "response": {
+                    "status": "completed",
+                    "usage": {"input_tokens": 100, "output_tokens": 10},
+                },
+            },
+        ]
     else:
         frames = [
             {"choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}]},
             {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 10}},
         ]
     wire = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
-    if provider != "anthropic":
+    if provider == "local":
         wire += "data: [DONE]\n\n"
 
     def reply(request):
@@ -100,7 +112,165 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
     asyncio.run(scenario())
     assert len(seen) == 1 and seen[0]["model"] == "explicit-model" and seen[0]["stream"]
     assert seen[0]["tools"] and "temperature" not in seen[0]
-    assert "reasoning_effort" not in seen[0]
+    assert "reasoning_effort" not in seen[0] and "reasoning" not in seen[0]
+    if provider == "openai":
+        # The Responses API: Chat Completions refuses function tools beside a reasoning
+        # model's default effort.
+        assert seen[0]["instructions"] == "rules" and seen[0]["store"] is False
+        assert seen[0]["input"] == [{"role": "user", "content": "question"}]
+        assert seen[0]["tools"] == [
+            {
+                "type": "function",
+                "name": "loom_memory_get",
+                "description": "read",
+                "parameters": {"type": "object"},
+            }
+        ]
+        assert seen[0]["max_output_tokens"] == 100
+
+
+def test_openai_tool_calls_go_back_as_responses_items():
+    messages = [
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "question"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "loom_memory_search", "arguments": '{"query": "q"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": '{"rows": []}'},
+    ]
+    assert agent_http.responses_input(messages) == [
+        {"role": "user", "content": "question"},
+        {
+            "type": "function_call",
+            "call_id": "call_1",
+            "name": "loom_memory_search",
+            "arguments": '{"query": "q"}',
+        },
+        {"type": "function_call_output", "call_id": "call_1", "output": '{"rows": []}'},
+    ]
+
+
+def _responses_turn(frames):
+    turn = Turn()
+    parser = agent_http.ResponsesStream(turn)
+    for frame in frames:
+        turn.text += parser.feed(frame)
+    parser.finish()
+    return turn
+
+
+def test_a_responses_stream_yields_tool_calls_in_output_order_with_usage():
+    call = {"type": "function_call", "call_id": "call_b", "name": "loom_code_search"}
+    turn = _responses_turn(
+        [
+            {
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {"type": "reasoning"},
+            },
+            {"type": "response.output_item.added", "output_index": 2, "item": call},
+            {
+                "type": "response.output_item.added",
+                "output_index": 1,
+                "item": {**call, "call_id": "call_a", "name": "loom_memory_search"},
+            },
+            {"type": "response.function_call_arguments.delta", "output_index": 1, "delta": '{"q"'},
+            {"type": "response.function_call_arguments.delta", "output_index": 1, "delta": ": 1}"},
+            {
+                "type": "response.completed",
+                "response": {
+                    "status": "completed",
+                    "usage": {
+                        "input_tokens": 120,
+                        "input_tokens_details": {"cached_tokens": 100},
+                        "output_tokens": 30,
+                        "output_tokens_details": {"reasoning_tokens": 20},
+                    },
+                },
+            },
+            None,  # a gateway's trailing [DONE]
+        ]
+    )
+    assert turn.stop == "tool_calls"
+    assert [(c.id, c.name, c.arguments) for c in turn.calls] == [
+        ("call_a", "loom_memory_search", '{"q": 1}'),
+        ("call_b", "loom_code_search", ""),
+    ]
+    assert (turn.usage.input, turn.usage.cache_read, turn.usage.output) == (20, 100, 30)
+    assert turn.usage.reasoning == 20
+
+
+@pytest.mark.parametrize(
+    ("frames", "said"),
+    [
+        (
+            [
+                {"type": "response.output_text.delta", "output_index": 0, "delta": "half"},
+                {
+                    "type": "response.incomplete",
+                    "response": {
+                        "status": "incomplete",
+                        "incomplete_details": {"reason": "max_output_tokens"},
+                        "usage": {"input_tokens": 10, "output_tokens": 5},
+                    },
+                },
+            ],
+            "refused or cut",
+        ),
+        ([{"type": "response.failed", "response": {"status": "failed"}}], "failed the answer"),
+        ([{"type": "error", "code": "server_error"}], "stream error"),
+        ([{"type": "response.output_text.delta", "output_index": 0, "delta": "x"}], "terminal"),
+    ],
+)
+def test_a_responses_stream_that_does_not_complete_is_refused(frames, said):
+    with pytest.raises(AssistantUpstreamError, match=said):
+        _responses_turn(frames)
+
+
+def test_a_provider_refusal_logs_the_refused_field_not_its_message(monkeypatch, caplog):
+    async def customer():
+        return Customer()
+
+    async def bearer(key, url):
+        return key
+
+    def answer(request):
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": "Incorrect API key provided: sk-ab***cd",
+                    "type": "invalid_request_error",
+                    "param": "reasoning_effort",
+                    "code": None,
+                }
+            },
+        )
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    monkeypatch.setattr(agent_http, "provider_key", lambda _: "k")
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            monkeypatch.setattr(agent_http, "get_model_client", lambda: client)
+            model = agent_http.HTTPAgentModel("openai", "gpt-6-luna")
+            async for _ in model.stream([{"role": "system", "content": "r"}], [], 10, Turn()):
+                pass
+
+    with caplog.at_level("WARNING", logger=agent_http.__name__):
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(scenario())
+    assert '"param": "reasoning_effort"' in caplog.text and "HTTP 400" in caplog.text
+    assert "sk-ab" not in caplog.text
 
 
 @pytest.mark.parametrize(
