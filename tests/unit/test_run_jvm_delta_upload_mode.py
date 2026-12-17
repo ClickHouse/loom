@@ -33,6 +33,7 @@ import pytest
 
 from server.code.app.index import compiler_tier, repo_registry
 from server.code.app.index.denylist import Denylist, denylist_for
+from server.code.app.index.producer_inference import TREE_KEY, tree_scope
 from server.code.domain.index import repos as repo_entries
 from server.code.store import index as store_index
 from server.code.workers import scip_jvm_delta
@@ -506,11 +507,17 @@ def _ident_snippet() -> str:
 @pytest.fixture
 def identity(monkeypatch):
     """`identity(entries, state)` gives the identity read `entries` as the configured
-    repos and `state` as the store's rows, for `org`/`code-x`; it returns the store."""
+    repos and `state` as the store's rows, for `all_state` and `get_states`, for
+    `org`/`code-x`; it returns the store."""
 
     def install(entries, state=None, *, worker_here=False):
         repo = AsyncMock()
         repo.all_state.return_value = state or {}
+        values = {key: row.get("value", "") for key, row in (state or {}).items()}
+        # `worker_owns` reads the head and the tree published with it in one statement
+        repo.get_states.side_effect = lambda _o, _n, keys: {
+            k: values[k] for k in keys if k in values
+        }
         monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
         monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
         monkeypatch.setattr(repo_entries, "configured_repos", lambda: list(entries))
@@ -656,14 +663,42 @@ def test_the_identity_read_names_the_worker_that_owns_the_tier(
     assert capsys.readouterr().out.split("\0")[5:7] == ["jvm", owner]
 
 
-def test_the_identity_read_of_an_entry_naming_no_jvm_tier_names_no_owner(identity, capsys) -> None:
-    """An entry whose producers name another tier gets neither the jvm tier nor an owner,
-    whether the worker runs here or not."""
-    identity([repo_config(org="org", namespace="code-x", scip_producer="python")], worker_here=True)
+@pytest.mark.parametrize("worker_here", [True, False], ids=["worker-here", "no-worker"])
+def test_the_identity_read_of_an_entry_naming_no_jvm_tier_names_no_owner(
+    identity, capsys, worker_here
+) -> None:
+    """An entry whose producers name another tier, whose head has a published tree that
+    calls for Python alone, gets neither the jvm tier nor an owner, whether the worker
+    runs here or not."""
+    cfg = repo_config(org="org", namespace="code-x", scip_producer="python")
+    head = "b" * 40
+    tree = f"{head}:{tree_scope(cfg)}:python"
+    identity(
+        [cfg],
+        {"git_head": {"value": head, "updated_at": None}, TREE_KEY: {"value": tree}},
+        worker_here=worker_here,
+    )
 
     exec(_ident_snippet(), {})
 
     assert capsys.readouterr().out.split("\0")[5:7] == ["", ""]
+
+
+@pytest.mark.parametrize(
+    ("worker_here", "owner"), [(True, "worker"), (False, "")], ids=["worker-here", "no-worker"]
+)
+def test_the_identity_read_of_an_entry_whose_tree_is_unknown_yields_to_a_jvm_worker_here(
+    identity, capsys, worker_here, owner
+) -> None:
+    """No tree is published with the head (a head an older build moved), so the entry may
+    run every tier it does not exclude, jvm among them. The upload names no jvm tier and
+    yields to a jvm worker that runs here."""
+    cfg = repo_config(org="org", namespace="code-x", scip_producer="python")
+    identity([cfg], {"git_head": {"value": "b" * 40, "updated_at": None}}, worker_here=worker_here)
+
+    exec(_ident_snippet(), {})
+
+    assert capsys.readouterr().out.split("\0")[5:7] == ["", owner]
 
 
 def test_upload_yields_to_the_worker(repos) -> None:
