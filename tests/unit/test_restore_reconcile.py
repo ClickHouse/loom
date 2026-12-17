@@ -572,7 +572,7 @@ def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
     monkeypatch.setattr(restore_reconcile, "republish", adding("republish", republished))
     monkeypatch.setattr(knowledge_reconcile, "hold", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", _zero_knowledge)
-    monkeypatch.setattr(knowledge_reconcile, "publish_held", _zero_knowledge)
+    monkeypatch.setattr(knowledge_reconcile, "publish_held", adding("knowledge_publish", 0))
 
 
 @pytest.mark.parametrize("restored", ["postgres", "clickhouse"])
@@ -586,7 +586,7 @@ def test_a_postgres_restore_copies_the_refusals_back_before_any_erasure_runs_aga
     _erasure_order(monkeypatch, order)
     rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=[]))
     assert rc == 0
-    ran = [name for name in order if name not in ("list", "republish")]
+    ran = [name for name in order if name not in ("list", "republish", "knowledge_publish")]
     if restored == "postgres":
         assert ran == ["leases", "latch", "link_cursors", "copy", "erase", "requeue", "reset"]
         assert "refusal rows in ClickHouse's twin: 3" in capsys.readouterr().out
@@ -668,8 +668,8 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
 def test_a_failed_index_reset_is_run_again_and_the_rest_runs(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The republication runs whatever the reset did, and the reconcile exits 1 so that it
-    is run again."""
+    """The republication and the publication of the held knowledge deliveries run whatever
+    the reset did, and the reconcile exits 1 so that it is run again."""
     order: list[str] = []
     _erasure_order(monkeypatch, order)
 
@@ -679,7 +679,7 @@ def test_a_failed_index_reset_is_run_again_and_the_rest_runs(
     monkeypatch.setattr(index_state, "request_restore_reset", unreachable)
     rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, ch=_CH(), steps=[]))
     assert rc == 1
-    assert order[-2:] == ["requeue", "republish"]
+    assert order[-3:] == ["requeue", "republish", "knowledge_publish"]
     out, err = capsys.readouterr()
     assert "  document vector indexes: failed" in out
     assert "failed: ConnectionError" in err and "did not complete; run again" in err
