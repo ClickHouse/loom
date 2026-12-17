@@ -104,10 +104,7 @@ async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCover
     await _authorize(org, ns, input.inbox)
     cfg = _repo_cfg(org, ns)
     sha = await _full_sha(cfg, input.commit)
-    watch = await repo.fetch_watch(org, ns, sha, input.inbox)
-    if watch is None:
-        watch = svc.new_watch(org, ns, sha, input.inbox, _caller_subject())
-        await repo.insert_watch_version(watch)
+    watch = await svc.watch(org, ns, sha, input.inbox, _caller_subject())
     coverage = await svc.coverage_for(cfg, sha, await CodeRepo().all_state(org, ns))
     emitted = False
     if coverage.get("ready") and watch.delivered_at is None:
@@ -133,8 +130,5 @@ async def handle_code_coverage_unwatch(
     org, ns = resolve_code_identity(input.org, input.namespace)
     await _authorize(org, ns, input.inbox)
     sha = await _full_sha(_repo_cfg(org, ns), input.commit)
-    watch = await repo.fetch_watch(org, ns, sha, input.inbox)
-    if watch is None:
-        return CodeCoverageUnwatchOutput(commit=sha, inbox=input.inbox, removed=False)
-    await repo.insert_watch_version(svc.next_watch_version(watch, is_deleted=1))
-    return CodeCoverageUnwatchOutput(commit=sha, inbox=input.inbox, removed=True)
+    removed = await svc.unwatch(org, ns, sha, input.inbox)
+    return CodeCoverageUnwatchOutput(commit=sha, inbox=input.inbox, removed=removed)
