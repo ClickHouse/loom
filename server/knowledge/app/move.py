@@ -1,9 +1,9 @@
 """knowledge.move: documents moved to another namespace of the org, each with its chunks
 and their vectors, its original file, its tables and its metadata. The source keeps the
-document deleted, and `knowledge.restore` there answers `moved` from the call's own audit
-row (`_audit_moved`): it is restored, or moved back, from where it went. The ordering, a
-cut-off move and an erasure meanwhile are in docs/architecture/failure-and-recovery.md,
-"Knowledge move"."""
+document deleted, and `knowledge.restore` there answers `moved` from the move's own audit
+row, written right after each document's tombstone (`_audit_moved`): it is restored, or
+moved back, from where it went. The ordering, a cut-off move and an erasure meanwhile are
+in docs/architecture/failure-and-recovery.md, "Knowledge move"."""
 
 from __future__ import annotations
 
@@ -186,8 +186,9 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         suppressed: dict[str, str] = {}
         failures: list[tuple[str, Exception]] = []
         # Each source is added the moment its tombstone is in, under its claims: what
-        # follows (their release, the table cleanup) may be cancelled.
-        moved: set[str] = set()
+        # follows (their release, the table cleanup) may be cancelled. True once the move's
+        # own row for it is written.
+        moved: dict[str, bool] = {}
 
         async def one(uri: str) -> None:
             async with slots:
@@ -201,8 +202,10 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         try:
             await asyncio.gather(*(one(u) for u in uris))
         finally:
-            # A cancel of the request too: the moves that were made are audited.
-            await _audit_moved(input, to, [u for u in uris if u in moved])
+            # A cancel of the request too: a move made whose own row was not written.
+            await _audit_moved(
+                input.org, input.namespace, to, [u for u in uris if moved.get(u) is False]
+            )
     if failures:
         _raise_first(failures, docs, uris, moved)
     return KnowledgeMoveOutput(
@@ -225,7 +228,7 @@ def _raise_first(
     failures: list[tuple[str, Exception]],
     docs: dict[str, DocumentRow],
     uris: list[str],
-    moved: set[str],
+    moved: dict[str, bool],
 ) -> NoReturn:
     """Raise the call's first failure; the others are logged. A hold refusal here was met
     under one document's claims, by a hold placed, or the holds unread, since the call's
@@ -272,31 +275,33 @@ async def _judge_move(
     )
 
 
-async def _audit_moved(input: KnowledgeMoveInput, to: str, moved: list[str]) -> None:
-    """The row where they went, run to its end however the request ends: the transport
-    writes its row under the source only for a call that answers."""
+async def _audit_moved(org: str, src: str, to: str, moved: list[str]) -> bool:
+    """The move's own row where they went, naming where they came from, run to its end
+    however the request ends: the transport writes its row under the source only for a
+    call that answers. False when it was not written (audit writes fail open)."""
     if not moved:
-        return
+        return True
     from server.observability import audit
 
-    await to_its_end(
+    written = await to_its_end(
         audit.emit(
             event_type="knowledge.move",
-            org=input.org,
+            org=org,
             namespace=to,
             actor=writer_actor(),
-            subject={"from_namespace": input.namespace, "source_uris": moved},
+            subject={"from_namespace": src, "source_uris": moved},
             request_id=request_id_var.get() or "",
         ),
         name=f"knowledge.move audit {to}",
     )
+    return bool(written)
 
 
 async def _move(
     doc: DocumentRow | None,
     dst: str,
     started: int,
-    moved: set[str],
+    moved: dict[str, bool],
     admission: DocumentAdmission,
     suppressed: dict[str, str],
 ) -> MoveReason:
@@ -378,7 +383,7 @@ async def _claimed(
     originals: dict[str, Any],
     arrived: int,
     started: int,
-    moved: set[str],
+    moved: dict[str, bool],
     admission: DocumentAdmission,
     suppressed: dict[str, str],
 ) -> MoveReason:
@@ -447,7 +452,7 @@ async def _claimed(
     # meanwhile: a tombstone that lands is a move made, and a refused one takes the copy
     # back.
     await to_its_end(
-        _delete_and_record(doc, moved, copy, _arrival(copy, now_there)),
+        _delete_and_record(doc, dst, moved, copy, _arrival(copy, now_there)),
         name=f"knowledge.move delete {uri}",
     )
     if kept_out is not None:
@@ -717,10 +722,15 @@ async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
 
 
 async def _delete_and_record(
-    doc: DocumentRow, moved: set[str], copy: _Copy | None, arrival: WriteContext | None
+    doc: DocumentRow,
+    dst: str,
+    moved: dict[str, bool],
+    copy: _Copy | None,
+    arrival: WriteContext | None,
 ) -> None:
-    """Delete the source and record it moved; then the effects of the document where it
-    went (`arrival`) and of its tombstone, once the move stands."""
+    """Delete the source and record it moved, with the move's own row right after its
+    tombstone; then the effects of the document where it went (`arrival`) and of its
+    tombstone, once the move stands."""
     try:
         deleted = await _delete_source(doc)
     # Refused under the Postgres authority, or by a legal hold placed, or the holds unread,
@@ -730,7 +740,10 @@ async def _delete_and_record(
         if copy is not None:
             await _remove_copy(copy)
         raise
-    moved.add(doc.source_uri)
+    moved[doc.source_uri] = False
+    # Within a moment of its tombstone, the one it counts for (`deletions.removal_events`);
+    # a row not written here is written at the call's end.
+    moved[doc.source_uri] = await _audit_moved(doc.org, doc.namespace, dst, [doc.source_uri])
     if deleted and arrival is not None and arrival.row is not None:
         # the code state and the sources go with the text: the arrival's parse then finds
         # its anchors and open marks, and the source's tombstone none left to close
