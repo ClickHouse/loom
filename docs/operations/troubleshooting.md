@@ -28,7 +28,7 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 - **Check:** `curl -s localhost:7777/v1/health | jq .ch_error`, then
   `docker exec loom-server loom doctor` (the `clickhouse_reachable` line).
 - **Busy, not down:** a 503 whose `clickhouse_unreachable` problem names `OVERLOADED` or
-  `BACKEND_TIMEOUT` belongs to
+  `BACKEND_TIMEOUT`, or `DatabaseError` with code 202 in the server log, belongs to
   [Requests fail with BACKEND_TIMEOUT or OVERLOADED](#requests-fail-with-backend_timeout-or-overloaded).
 - **Fix:** correct `LOOM_CH_HOST` / `LOOM_CH_PORT` / `LOOM_CH_USER` / `LOOM_CH_PASSWORD`.
   Port 8443 implies TLS; set `LOOM_CH_SECURE=true` for TLS on any other port. On
@@ -130,15 +130,13 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   (code 241, shared by every query; the server log has `ClickHouse is short of memory` with
   ClickHouse's line, once per 5 s). A statement or health ping refused with code 202
   (`TOO_MANY_SIMULTANEOUS_QUERIES`, a `DatabaseError` rather than `OVERLOADED`) met one of
-  ClickHouse's concurrent-query limits: the rows of `system.query_log` with
-  `exception_code = 202` and ClickHouse's line say whether it is the server's
-  (`max_concurrent_queries`, `max_concurrent_select_queries`) or the user's
-  (`max_concurrent_queries_for_user`), and a bigger Loom pool against a slow ClickHouse
-  reaches it sooner. From `conversation.compact`, `OVERLOADED` can also
-  mean writes to the thread's embeddings kept landing for 8 reconcile rounds; resend once
-  the thread's writes settle. From `conversation.delete`, it means a replica still runs a
-  build without session erasure (30 s) or the caller has three session deletes unfinished
-  (60 s).
+  ClickHouse's concurrent-query limits, a server's or a user's: ClickHouse's line names
+  which, and the rows of `system.query_log` with `exception_code = 202` show when. A bigger
+  Loom pool against a slow ClickHouse reaches it sooner. From `conversation.compact`,
+  `OVERLOADED` can also mean writes to the thread's embeddings kept landing for 8
+  reconcile rounds; resend once the thread's writes settle. From `conversation.delete`, it
+  means a replica still runs a build without session erasure (30 s) or the caller has
+  three session deletes unfinished (60 s).
 - **Check:** the slowest sources in `system.query_log` by `log_comment`
   ([monitoring](./monitoring.md#logs-traces-and-query-attribution)); `ops.health` for part
   pressure; for memory, the statements of `system.query_log` with `exception_code = 241`

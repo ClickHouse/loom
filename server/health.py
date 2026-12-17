@@ -194,7 +194,7 @@ def health_problems() -> list[dict[str, object]]:
 
 
 async def _ping_clickhouse() -> tuple[bool, str | None]:
-    """(answered, error): `SELECT 1`, the only liveness-load-bearing check."""
+    """(answered, error): `SELECT 1`, the check that sets the status code."""
     from server.core.ch import get_client
 
     try:
@@ -419,7 +419,7 @@ async def health(
 
     The status and alerting answer: pings CH (SELECT 1) and reports overall
     status. The JSON body always carries the detail; the status code says
-    whether this process's ClickHouse ping answered: 200 when it does, **503
+    whether this process's ClickHouse ping answered: 200 when it answers, **503
     when it does not**, so a monitor that reads only the code (an uptime check,
     a blackbox probe) sees the outage. A full pool fails the ping too, so it is
     no liveness probe: liveness is `/v1/health/live` and readiness
@@ -480,7 +480,7 @@ async def health(
     }
     if pg.enabled():
         out["pg_ok"] = await _pg_ok()
-        # The detail is opt-in: the default answer stays one ping for a liveness probe.
+        # The detail is opt-in: the default answer stays one ping for a monitor that polls it.
         if out["pg_ok"] and "postgres" in requested:
             out["postgres"] = await _postgres_block()
     out["deployment_config"] = _deployment_config_block()
