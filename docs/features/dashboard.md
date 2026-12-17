@@ -1172,7 +1172,8 @@ first page. When a later page cannot be read, the rows stay and **Retry** reads 
 again. The filters are sent with the read: all your namespaces or the header's alone, a
 state, **Waiting for review**, and **Built into this server**. When the server left some of
 your namespaces out of the read, the toolbar says how many. On a server that runs without
-sign-in, the empty state says that skills saved there stay drafts.
+sign-in, the empty state says that a skill saved there stays a draft until an administrator
+publishes it with a token.
 
 Above the list, the page names the namespaces whose published skills your sessions are not
 [listed](skills.md#what-a-session-is-listed): you can read them and have not opened them.
@@ -1428,7 +1429,8 @@ namespace you write, as a draft there.
 stores a [draft](skills.md#a-namespaces-skills): the namespace's writers read it, and no
 session is served it until an administrator of the namespace, signed in as a person,
 publishes it ([who may publish](skills.md#review-a-draft)). The editor says so under the text, or that the server runs without sign-in
-and its skills stay drafts, or, on a single-user server this machine alone reaches, that
+and a skill saved there stays a draft until an administrator publishes it with a token, or,
+on a single-user server this machine alone reaches, that
 you publish the draft yourself. After a save, **Import a folder** and a fork, a toast says
 the draft is not served yet and who may publish it, as the server answered: up to three
 administrators by name, why it may have nobody, or that you can publish it now. Then the

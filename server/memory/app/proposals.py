@@ -99,6 +99,11 @@ class Decider:
         """Decides only the captures `own_actor` wrote: an own namespace, no admin reach."""
         return bool(self.own_actor) and not self.admin and self.reviewer is None
 
+    def own_capture(self, row: Any) -> bool:
+        """Whether `row` is a capture `own_actor` wrote, which its writer keeps without
+        attesting and without the review rule (rule (c))."""
+        return bool(self.own_actor) and str(row.actor or "") == self.own_actor and is_capture(row)
+
 
 INTERNAL = Decider(internal=True)
 
@@ -474,7 +479,7 @@ async def _accepts_own(org: str, namespace: str, decider: Decider, picked: dict[
     """Whether the reviewer accepts the proposals they made (`reviewers.reviews_own`):
     asked only of a person's own call when a picked row names the reviewer as its
     proposer, so any other acceptance reads no rule. The captures the caller keeps as
-    their writer (`_refusal`'s `mine`) need no rule, and are left out."""
+    their writer (`Decider.own_capture`) need no rule, and are left out."""
     reviewer = decider.reviewer
     if reviewer is None or not reviewer.own_call:
         return False
@@ -483,7 +488,7 @@ async def _accepts_own(org: str, namespace: str, decider: Decider, picked: dict[
         for row in picked.values()
         if not isinstance(row, DecideResult)
         and is_valid_actor(actor := str(row.actor or ""))
-        and not (decider.own_actor and actor == decider.own_actor and is_capture(row))
+        and not decider.own_capture(row)
     }
     if all(reviewer.independent_of({proposer}) for proposer in proposers):
         return False
@@ -742,7 +747,7 @@ def _refusal(
     reviewer and the hash. A rejection and a reopen are bound by the hash
     (`_bound_by_hash`)."""
     proposer = str(row.actor or "")
-    mine = bool(decider.own_actor) and proposer == decider.own_actor and is_capture(row)
+    mine = decider.own_capture(row)
     if decision == "accept":
         if decider.reviewer is not None:
             known = is_valid_actor(proposer)

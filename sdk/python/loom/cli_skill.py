@@ -790,8 +790,8 @@ def lineage_line(answer: dict[str, Any]) -> str:
 # frontend/src/views/skills/revision.ts).
 _NO_PUBLISHER = {
     "sign_in_off": (
-        "Nobody can publish this draft: the server runs without sign-in, so no caller is "
-        "a person. Turn sign-in on."
+        "Nobody can publish this draft without a token: the server runs without sign-in, "
+        "so a call without one is no person."
     ),
     "no_other_admin": (
         "No other administrator of {namespace} holds a grant, so this draft may have "

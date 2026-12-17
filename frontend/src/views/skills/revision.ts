@@ -134,19 +134,20 @@ export function lineageLine(detail: SkillDetail): Lineage | null {
  *  there, who publishes its own drafts (`isSingleUser`). */
 export const singleUser = (whoami: WhoAmI | null) => whoami?.authenticated === false && isSingleUser();
 
-/** A server without sign-in that anyone else may reach: its callers are no person, so
- *  nothing is published there. */
+/** A server without sign-in that anyone else may reach: a call without a token is no
+ *  person there, so the dashboard publishes nothing. */
 export const signInOff = (whoami: WhoAmI | null) => whoami?.authenticated === false && !isSingleUser();
 
 /** What a server without sign-in does with a saved skill. */
-export const STAYS_DRAFT = "This server runs without sign-in, so skills saved here stay drafts.";
+export const STAYS_DRAFT =
+  "This server runs without sign-in, so a skill saved here stays a draft until an administrator publishes it with a token.";
 
 /** Why a draft may have nobody to publish it, and what fixes it, by the code the server
  *  answers (`no_publisher`). The command line prints the same sentences
  *  (`no_publisher_line` in sdk/python/loom/cli_skill.py). */
 const NO_PUBLISHER: Record<string, (namespace: string) => string> = {
   sign_in_off: () =>
-    "Nobody can publish this draft: the server runs without sign-in, so no caller is a person. Turn sign-in on.",
+    "Nobody can publish this draft without a token: the server runs without sign-in, so a call without one is no person.",
   no_other_admin: (namespace) =>
     `No other administrator of ${namespace} holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.`,
 };

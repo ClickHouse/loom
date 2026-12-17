@@ -349,6 +349,31 @@ async def test_an_unread_rule_leaves_the_hint_empty(store: Skills) -> None:
     assert store.admins_asked == []
 
 
+async def test_an_unread_role_still_leaves_the_caller_out_of_the_publishers(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller whose admin role could not be read is named among the others
+    who may publish their draft, or a sole administrator is not told that no other
+    administrator holds a grant."""
+    from server.auth import authz
+    from server.core.errors import OverloadedError
+    from server.operations.base import Role
+
+    read = authz.CachedGate.admits
+
+    async def admits(self: authz.CachedGate, namespace: str, role: Role) -> bool:
+        if role == Role.ADMIN:
+            raise OverloadedError("the role could not be read")
+        return await read(self, namespace, role)
+
+    monkeypatch.setattr(authz.CachedGate, "admits", admits)
+    store.admins = ["ada@example.com"]
+    out = await _save(ADA)
+    assert out.written
+    assert (out.no_publisher, out.self_publish, out.publishers) == (NO_OTHER_ADMIN, False, [])
+    assert store.admins_asked[-1][0] == ("ada@example.com",)
+
+
 def test_the_next_sentence_names_up_to_three_and_says_when_there_are_more() -> None:
     """Fails when the sentence lists the names in another form, drops the hint that more
     administrators may publish, or says anything but that nobody can on a server without
