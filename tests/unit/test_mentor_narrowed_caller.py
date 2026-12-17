@@ -133,12 +133,13 @@ def _profile(
 
 def _cache(profile: mentor_rules.MentorProfile) -> None:
     """Cache `profile` as each caller here that reads the whole namespace is told it: one
-    entry a token, and one set of said codes for the agent."""
-    said: set[str] = set()
+    entry a token, each built from one read of the agent, which holds the one set of
+    said codes."""
+    agent = (profile.org, profile.namespace, profile.agent)
+    read = m._AgentRead(profile, 1e12, set())
+    m._reads.put((*agent, m.WINDOW_SECONDS_DEFAULT), read, ttl_s=10**12)
     for auth in (None, _token(), contract._principal(Role.WRITER)):
-        m._cache_put(
-            (profile.org, profile.namespace, profile.agent), 10**12, profile, auth=auth, shown=said
-        )
+        m._cache_put(agent, 10**12, profile, auth=auth, read=read)
 
 
 def _said(org: str = "o", namespace: str = "ns", agent: str = "a") -> set[str]:

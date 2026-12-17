@@ -107,6 +107,8 @@ class _Kept:
 
     profile: MentorProfile | None
     shown: set[str]
+    # The agent's read the entry was built from; None for a profile kept on its own.
+    read: _AgentRead | None = None
 
 
 @dataclass
@@ -195,16 +197,32 @@ def _cache_put(
     window_seconds: int = WINDOW_SECONDS_DEFAULT,
     started: float | None = None,
     auth: AuthInfo | None = None,
-    shown: set[str] | None = None,
+    read: _AgentRead | None = None,
 ) -> None:
-    """Keep `value` as the profile `auth` is told. `shown` is the agent's read's set, the
-    same object for every token of the agent; None starts one from the profile."""
-    kept = _Kept(value, _shown_codes(value) if shown is None else shown)
+    """Keep `value` as the profile `auth` is told. `read` is the agent's read it was
+    built from, whose `shown` set every token's entry of the agent shares; None keeps
+    the profile on its own, with a set started from it."""
+    shown = _shown_codes(value) if read is None else read.shown
+    kept = _Kept(value, shown, read)
     _cache.put((*identity, window_seconds, auth), kept, ttl_s=ttl_s, started=started)
 
 
-def _kept(org: str, namespace: str, agent: str, auth: AuthInfo | None) -> _Kept | None:
-    return _cache.get((str(org), str(namespace), str(agent), WINDOW_SECONDS_DEFAULT, auth))
+def _kept(
+    org: str,
+    namespace: str,
+    agent: str,
+    auth: AuthInfo | None,
+    window_seconds: int = WINDOW_SECONDS_DEFAULT,
+) -> _Kept | None:
+    """The token's entry, while the agent's read it was built from is the kept one. The
+    two caches drop entries at their own caps, so an entry whose read was dropped or
+    replaced by a later read ends here: every live entry of an agent shares one `shown`
+    set. Asking marks the agent's read as in use."""
+    key = (str(org), str(namespace), str(agent), window_seconds)
+    kept = _cache.get((*key, auth))
+    if kept is None or (kept.read is not None and _reads.get(key) is not kept.read):
+        return None
+    return kept
 
 
 def cached_profile(
@@ -478,7 +496,7 @@ async def mentor_profile(
         return None
     agent = str(agent or "-")
     identity = (str(org), str(namespace), agent)
-    hit = _cache.get((*identity, window_seconds, auth))
+    hit = _kept(*identity, auth, window_seconds)
     if hit is not None:
         return hit.profile
     read = await _agent_read(identity, window_seconds)
@@ -499,7 +517,7 @@ async def mentor_profile(
         window_seconds=window_seconds,
         started=started,
         auth=auth,
-        shown=read.shown,
+        read=read,
     )
     return profile
 
@@ -522,7 +540,7 @@ def warm_profile(org: str, namespace: str, agent: str, *, auth: AuthInfo | None)
     key = (str(org), str(namespace), str(agent or "-"))
     if (
         not profile_read_applies(org, namespace)
-        or (*key, WINDOW_SECONDS_DEFAULT, auth) in _cache
+        or _kept(*key, auth) is not None
         or key in _inflight
     ):
         return

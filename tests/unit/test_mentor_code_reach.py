@@ -521,6 +521,42 @@ def test_a_profile_hint_is_said_once_to_an_agent_across_its_tokens(world: _World
     assert _call(TOKEN_A, "s3") is None and _call(TOKEN_B_NAMING, "s4") is None
 
 
+def test_a_tokens_entry_ends_when_the_agents_read_is_dropped_so_a_hint_is_said_once(
+    world: _World,
+) -> None:
+    """The two caches drop entries at their own caps. A token's entry whose read is gone
+    is not served, so the agent's tokens never hold two sets of said codes."""
+    ch = world.store(_CALLS)
+    mine = _profile(TOKEN_A)
+    codes = [h.code for h in mine.hints]
+    assert len(codes) == 2
+    # The cap drops the agent's read while the token's entry is kept.
+    assert m._reads.pop((ORG, NS, AGENT, m.WINDOW_SECONDS_DEFAULT)) is not None
+    assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is None
+    assert _call(TOKEN_A, "s0") is None
+    # Another token's read is a new read of the agent; the first token's entry is then
+    # built from that one, with its calls statement and no statement of the agent's.
+    _profile(TOKEN_B_NAMING)
+    assert _profile(TOKEN_A) is not mine
+    assert ch.statements() == [
+        *_AGENT_READ,
+        tm.M_CODE_CALLS,
+        *_AGENT_READ,
+        tm.M_CODE_CALLS,
+        tm.M_CODE_CALLS,
+    ]
+    told = [
+        _call(token, session)
+        for token, session in (
+            (TOKEN_A, "s1"),
+            (TOKEN_B_NAMING, "s2"),
+            (TOKEN_A, "s3"),
+            (TOKEN_B_NAMING, "s4"),
+        )
+    ]
+    assert [hint[0] for hint in told if hint is not None] == codes
+
+
 def test_the_handshake_line_and_a_background_read_are_for_the_token_handed_in(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
