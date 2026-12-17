@@ -548,6 +548,22 @@ async def test_a_failing_target_does_not_hold_the_low_water_mark(world: World) -
     assert out["targets_failing"] == 0 and dlp._FAILS[(ORG, "b")] == 0
 
 
+async def test_a_target_another_process_holds_stays_in_the_low_water_mark(world: World) -> None:
+    """Fails when a namespace whose lease another process holds counts as failing: after
+    FAILING_PASSES passes the mark would leave it out and pass the changes that holder has
+    not planned, which a cold start after it stops then skips."""
+    world.probes = {ORG: {"a": 1, "b": 1, "c": 1}}
+    await dlp.run()
+    world.lease_busy = {(ORG, "b")}
+    held = dlp._THROUGH[(ORG, "b")] // 10**9
+    for _ in range(dlp.FAILING_PASSES + 1):
+        _later(world)
+        world.marks = {ORG: dict.fromkeys("abc", world.now)}
+        out = await dlp.run()
+        assert out["targets_failing"] == 0 and _cursor(world)["w"] <= held
+    assert dlp._FAILS.get((ORG, "b"), 0) == 0
+
+
 async def test_an_evicted_target_still_bounds_the_low_water_mark(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -761,6 +777,7 @@ class Docs:
     waves: list[WavePlan] = field(default_factory=list)
     claimed: list[list[tuple[str, str]]] = field(default_factory=list)
     reads: Counter[str] = field(default_factory=Counter)
+    needles: list[list[str]] = field(default_factory=list)  # each episodes read's
     focused: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -790,11 +807,13 @@ def docs(monkeypatch: pytest.MonkeyPatch) -> Docs:
         s.reads["open_rows_of_documents"] += 1
         return [r for r in mine(s.open_rows, wanted) if r["tombstoned_at"] is None]
 
-    async def decision_episodes(org: str, wanted: Any, *, per: int) -> dict:
+    async def decision_episodes(org: str, wanted: Any, *, needles: Any = ()) -> dict:
         s.reads["decision_episodes"] += 1
+        s.needles.append(list(needles))
         out: dict = {}
         for r in mine(s.episodes, wanted):
-            out.setdefault((r["namespace"], r["source_uri"]), []).append(r)
+            if not needles or any(n in r["parts"] for n in needles):
+                out.setdefault((r["namespace"], r["source_uri"]), []).append(r)
         return out
 
     async def decision_open_rows(org: str, wanted: Any) -> list:
@@ -933,7 +952,8 @@ async def test_settle_scrubs_gone_addresses_from_every_episode(docs: Docs) -> No
     (end,) = wave.links
     assert end["tombstoned_at"] is not None and end["target_uri"] == D
     assert len(wave.episodes) == 2 and not _names(wave.episodes, addr_d)
-    assert docs.reads["decision_episodes"] == 2  # once before the claim, once under it
+    # every episode before the claim; under it, every one naming a gone address
+    assert docs.needles == [[], sorted(json.dumps(a) for a in (addr_d, addr_e))]
 
 
 async def test_settle_scrubs_a_page_whose_address_is_in_an_episode_alone(docs: Docs) -> None:

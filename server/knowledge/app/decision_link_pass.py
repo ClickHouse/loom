@@ -80,7 +80,6 @@ DECISION_PLANES: Final = ("memory", "record")  # the planes a decision changes i
 # low-water mark leaves it out
 FAILING_PASSES: Final = 30
 ORGS_AT_ONCE: Final = 8  # not a setting: orgs whose probes are read together
-SETTLE_EPISODES_MAX: Final = 200  # not a setting: one document's episodes a settle scrubs
 CURSOR_MAX: Final = 160  # not a setting: what _write_cursor may write; under MAX_CURSOR
 # The counts a pass's status row keeps (server.workers.status.PUBLIC_COUNTS).
 PUBLIC: Final = frozenset(
@@ -182,7 +181,9 @@ def _remember(target: Target, seen: _Seen) -> None:
 
 
 def _failed(target: Target) -> None:
-    """Count a failed step of `target`, at most once a pass."""
+    """Count a failed step of `target`, at most once a pass. A LeaseBusy is not counted:
+    another process is checking the target, and `w` must not pass the changes it has not
+    planned yet, which a cold start after that process stops reads from `w`."""
     if target not in _FAILED_NOW:
         _FAILED_NOW.add(target)
         _FAILS[target] = _FAILS.get(target, 0) + 1
@@ -472,7 +473,6 @@ async def check_namespace(
                 org, ns, seen, counts, read_at, mark=mark, probe=probe, low_water=low_water
             )
     except leases.LeaseBusy:
-        _failed(target)
         return
     except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
         log.warning("%s: %s/%s failed: %s", WORKER, org, ns, e)
@@ -580,7 +580,6 @@ async def backfill_step(
             seen.backfill = (got.frontier, until) if got.frontier else None
             counts["keys_backfilled"] += len(got.changes)
     except leases.LeaseBusy:
-        _failed(target)
         return
     except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
         log.warning("%s: %s/%s backfill failed: %s", WORKER, org, ns, e)
@@ -817,12 +816,13 @@ async def _scrub_rows(
 ) -> None:
     """New versions of the held documents' `decision` episodes and open-marks rows, open
     or closed, that name an address of `gone`, with it rewritten to `erased:<i>`: one
-    episodes read and one open-marks read for every document. The open row and the
-    episode a document's transition writes (`moved`) are left to it; a tombstoned row
-    keeps its tombstoned_at, so the purge removes it on time."""
+    read of every episode naming one and one open-marks read for every document. The
+    open row and the episode a document's transition writes (`moved`) are left to it; a
+    tombstoned row keeps its tombstoned_at, so the purge removes it on time."""
     docs = sorted(gone)
     at = naive_utc_now()
-    episodes = await document_marks.decision_episodes(org, docs, per=SETTLE_EPISODES_MAX)
+    needles = [json.dumps(a) for a in sorted({a for found in gone.values() for a in found})]
+    episodes = await document_marks.decision_episodes(org, docs, needles=needles)
     open_rows = await document_marks.decision_open_rows(org, docs)
     written = {
         (t.after.namespace, t.after.source_uri, t.after.mark_id) for t in plan.marks.transitions
@@ -900,7 +900,6 @@ async def sweep_step(
             async with leases.cluster_lease(f"{WORKER}:{org}:{ns}", ttl_s=NAMESPACE_LEASE_TTL_S):
                 read, last = await _sweep_slice(org, ns, after, budget, counts)
         except leases.LeaseBusy:
-            _failed((org, ns))
             break
         except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
             log.warning("%s: %s/%s sweep failed: %s", WORKER, org, ns, e)
@@ -959,7 +958,7 @@ async def settle_documents(org: str, docs: Sequence[DocKey]) -> int:
     # 1. Three batched reads without a claim.
     open_marks = await document_marks.open_of_documents(org, wanted)
     edges = _by_doc(await document_links.of_documents(org, wanted, kinds=RESTS_ON))
-    episodes = await document_marks.decision_episodes(org, wanted, per=SETTLE_EPISODES_MAX)
+    episodes = await document_marks.decision_episodes(org, wanted)
     decided = {d: m for d in wanted if (m := _decision(open_marks.get(d, []))) is not None}
     active = [d for d in wanted if d in decided or d in edges or d in episodes]
     if not active:

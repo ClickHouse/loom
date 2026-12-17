@@ -2387,10 +2387,12 @@ minutes (`backfill_step`) up to where the head began; the first pass of a deploy
 starts from the namespace's oldest live edge (`document_links.oldest_live_version`). The
 low-water mark `w` is the least `through` of the targets: what every target has read or
 holds for retry, leaving out the targets of refused orgs and a target whose check failed
-for `FAILING_PASSES` (30) passes in a row. A rolling sweep (`sweep_step`) reads the reverse
-table in key order (`document_links.linked_slice`, `SWEEP_KEYS` a pass) once a day and
-plans what the deltas missed: a version that reached ClickHouse more than ten minutes after
-its stamp waits for it. The worker's cursor is one compact JSON value
+for `FAILING_PASSES` (30) passes in a row. A namespace lease another process holds is no
+failure: the target stays in `w`, since a cold start after that process stops reads from
+`w`. A rolling sweep (`sweep_step`) reads the reverse table in key order
+(`document_links.linked_slice`, `SWEEP_KEYS` a pass) once a day and plans what the deltas
+missed: a version that reached ClickHouse more than ten minutes after its stamp waits for
+it. The worker's cursor is one compact JSON value
 (`{"a": ..., "s": {"n", "b", "d"}, "w": ...}`, at most 160 bytes) naming the ring's last
 target, the sweep's position and cycle times, and `w`, by index and an eight-hex tag of
 `(org, namespace)`, so a change in the target list keeps its place. A pass's status counts
@@ -2421,11 +2423,10 @@ switch reads. A user erasure's step finds the pages whose `rests_on` edges it de
 (`resting_pages_by_user`: an edge the user wrote, or naming a decision of the user). Both
 steps queue those pages as `settle` focus items (`anchor_reconcile.focus(...,
 settle=True)`) before any write: once the scrub and the deletes land no row names them, so
-a step that fails after them and runs again still leaves them queued. The user step queues
-them again after its deletes, with the pages those touched: an item served while the
-deletes run reads an edge they then delete and finds nothing owed. The namespace step needs
-no second item: its decisions already hold no row, which a settle closes with the edge live
-or gone. `purge_decisions`
+a step that fails after them and runs again still leaves them queued. Both queue them again
+after their deletes, with the pages those touched (the user's documents, the pages whose
+edges the namespace step scrubbed): an item served while the deletes run reads an edge they
+then delete or scrub, and nothing else queues the page. `purge_decisions`
 does the same once a group is confirmed (`resting_documents.focus_resting`, which adds the
 pages whose mark rows name a purged address, `document_marks.pages_naming`). The items are
 written whatever the anchors switch reads. The

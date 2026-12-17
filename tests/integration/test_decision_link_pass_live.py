@@ -449,7 +449,8 @@ async def test_erasing_ds_namespace_closes_the_part_gone(
 ) -> None:
     """AC13: S rests on D with an open decision part and a closed episode naming D. With
     the anchors worker off, erasing D's namespace leaves no row of S naming it and
-    queues one settle item for S; the reconcile then closes the part `decision_gone`."""
+    queues S to settle before its writes and again after them; the reconcile then
+    closes the part `decision_gone`."""
     from server.knowledge.app.anchor_pass import AnchorPassResult
     from server.settings import settings
 
@@ -469,7 +470,7 @@ async def test_erasing_ds_namespace_closes_the_part_gone(
     assert await _naming(world, f"{world.dns}/") == 0
     assert await _naming(world, d) == await _naming(world, e) == 0
     items = await _settle_items(world.org)
-    assert [(i["docs"], i.get("settle")) for i in items] == [([[world.ns, S]], True)]
+    assert [(i["docs"], i.get("settle")) for i in items] == [([[world.ns, S]], True)] * 2
 
     monkeypatch.setattr(settings, "code_doc_anchors_enabled", True)
     result = AnchorPassResult()

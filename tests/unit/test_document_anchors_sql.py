@@ -551,7 +551,7 @@ async def test_re_verify_keeps_what_was_written_since_a_users_census(
     theirs from before the census loses every version from before it, another writer's
     older one included, and keeps what anyone wrote since; a key only someone else wrote
     stays. The pages resting on what goes (none here) are queued to settle first, then
-    the documents touched are handed to the reconcile to parse again."""
+    the documents touched are queued to settle and parse again."""
     focused: list[Any] = []
 
     async def focus(
@@ -596,7 +596,7 @@ async def test_re_verify_keeps_what_was_written_since_a_users_census(
     parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
     assert parses == [{"source_uri": "doc://since.md"}]
     touched = [("docs", "doc://erased.md"), ("docs", "doc://guide.md")]
-    assert focused == [("acme", [], True, True), ("acme", touched, True, False)]
+    assert focused == [("acme", [], True, True), ("acme", touched, True, True)]
 
 
 async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(
@@ -860,6 +860,63 @@ async def test_a_decision_scrub_rewrites_open_closed_and_episode_rows(ch: KeptCH
             keys = [p["key"] for p in marks.decode_parts(row["parts"])]
             assert keys == [kept, "erased:1"], (table, row)
             assert bool(row["shut"]) == (row["source_uri"] == "doc://gone.md")
+
+
+async def test_the_settles_episode_read_takes_every_episode_of_a_page(ch: KeptCH) -> None:
+    """The settle's `decision` episode read on real SQL: every episode of a page, however
+    many, and with needles only those whose newest version names one. A defect it fails
+    on: a per-page cap that leaves a page's older episodes naming a decision that holds
+    no row after a settle."""
+    erased, kept, uri = "docs/decision:00112233445566ff", "docs/decision:8899aabbccddeeff", "p.md"
+
+    def episode(key: str, at: datetime, version: int = 1) -> dict[str, Any]:
+        change = marks.PartChange(
+            key=key,
+            kind="decision",
+            channel="frontmatter",
+            declared="",
+            state="revised",
+            change_kind="",
+            commit="",
+            author="",
+            place=None,
+            was=None,
+        )
+        mark = marks.raise_parts(
+            None,
+            [change],
+            namespace="notes",
+            source_uri=uri,
+            cause="decision",
+            section_key="",
+            section_path=(),
+            section_sha256="",
+            at=at,
+            mark_id=marks.episode_id("acme", "notes", uri, "", "decision", f"{key}@{at}"),
+        )
+        assert mark is not None
+        w = DocRow("acme", DocIdentity("writer", "ada", "s1"), "user:ada", {}, version)
+        return dict(document_marks.mark_row(mark, w))
+
+    oldest = episode(erased, AT - timedelta(days=30))
+    later = episode(erased, AT - timedelta(days=20))
+    scrubbed = later | {"parts": later["parts"].replace(erased, "erased:0"), "version": 2}
+    newer = episode(kept, AT)
+    await document_marks.insert(document_marks.EPISODES, [oldest, later, scrubbed, newer], ch=ch)  # type: ignore[arg-type]
+    copies = 250  # newer episodes than any per-page cap would keep before `oldest`
+    await ch.execute(
+        f"INSERT INTO {document_marks.EPISODES} SELECT e.* REPLACE (generateUUIDv4(c.number)"
+        f" AS mark_id) FROM {document_marks.EPISODES} AS e, numbers({copies}) AS c"
+        " WHERE e.mark_id = {id:UUID}",
+        {"id": newer["mark_id"]},
+    )
+    page = ("notes", uri)
+    found = await document_marks.decision_episodes("acme", [page], ch=ch)  # type: ignore[arg-type]
+    assert len(found[page]) == copies + 3
+    named = await document_marks.decision_episodes(  # type: ignore[arg-type]
+        "acme", [page], needles=[json.dumps(erased)], ch=ch
+    )
+    assert [r["mark_id"] for r in named[page]] == [oldest["mark_id"]]
 
 
 async def test_the_section_index_of_a_page_reads_live_records(ch: KeptCH) -> None:

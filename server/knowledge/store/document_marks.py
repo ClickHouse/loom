@@ -356,20 +356,29 @@ async def open_key_versions(
 
 
 async def decision_episodes(
-    org: str, docs: Sequence[tuple[str, str]], *, per: int, ch: _CHClient | None = None
+    org: str,
+    docs: Sequence[tuple[str, str]],
+    *,
+    needles: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], list[MarkRow]]:
-    """(namespace, source_uri) -> the `decision` episodes of each of `docs`, newest first,
-    at most `per` a document: point ranges of the episodes' key prefix (org, namespace,
-    source_uri, cause), the documents bound a slice at a time."""
+    """(namespace, source_uri) -> every `decision` episode of each of `docs`, with
+    `needles` only those whose `parts` hold one (as `pages_naming` takes them): point
+    ranges of the episodes' key prefix (org, namespace, source_uri, cause), the documents
+    bound a slice at a time. No cap: a settle scrubs every episode naming a decision that
+    holds no row, and only the rare pages of an erasure or a purge are read."""
     wanted = sorted(set(docs))
+    params: dict[str, Any] = {"org": org, "docs": wanted}
+    named = ""
+    if needles:
+        params["needles"] = list(needles)
+        named = " AND arrayExists(n -> position(parts, n) > 0, {needles:Array(String)})"
     rows = await query_all_sliced(
         ch or _default_client(),
         f"SELECT * FROM {EPISODES} FINAL WHERE org = {{org:String}}"
         " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
-        " AND cause = 'decision'"
-        " ORDER BY namespace, source_uri, opened_at DESC, mark_id"
-        " LIMIT {per:UInt32} BY namespace, source_uri",
-        {"org": org, "docs": wanted, "per": per},
+        f" AND cause = 'decision'{named}",
+        params,
         "docs",
     )
     out: dict[tuple[str, str], list[MarkRow]] = defaultdict(list)

@@ -250,14 +250,17 @@ async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
     other namespaces built from them, which find them gone. The pages resting on its
     decisions are queued first to settle their decision marks, then scrubbed, before
     the deletes: once the scrub and the deletes land, no row names them, and a retried
-    step would find none."""
+    step would find none. They are queued again after, with the pages whose edges were
+    scrubbed: an item served while the writes run reads an edge they then change."""
     from server.knowledge.app import anchor_reconcile
 
     resting = await living_steps.resting_pages_by_namespace(org, namespace)
     await anchor_reconcile.focus(org, documents=sorted(resting), live_only=True, settle=True)
     await living_steps.scrub_namespace_addresses(org, resting, namespace)
     deleted, scrubbed = await living_steps.delete_by_namespace(org, namespace)
-    await anchor_reconcile.focus(org, documents=sorted(scrubbed - resting), live_only=True)
+    await anchor_reconcile.focus(
+        org, documents=sorted(scrubbed | resting), live_only=True, settle=True
+    )
     return deleted
 
 
