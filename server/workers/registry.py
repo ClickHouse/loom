@@ -618,6 +618,14 @@ _WORKERS: tuple[_Worker, ...] = (
         pass_attr="run_reconcile_pass",
         max_pass_attr="RECONCILE_PASS_S",
     ),
+    # Marks the documents resting on a decision that changed; a namespace whose memory
+    # and record writes, rests_on edges and lapses have not moved costs no statement.
+    _Worker(
+        "doc_decision_links",
+        "server.knowledge.workers.doc_decision_links",
+        "code_doc_anchors_enabled",
+        "code_doc_decision_links_interval_seconds",
+    ),
     _Worker(
         "memory_expiry_sweep",
         "server.memory.workers.expiry_sweep",
@@ -787,6 +795,17 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.knowledge.workers.turn_backfill",
         "knowledge_source_sync_enabled",
         600,
+    ),
+    # Asks Zoom about the stored transcripts of a recording source whose store check runs
+    # or which follows the store; spends the store's quota for an org. A pass that left
+    # checking to do is followed by the next one after the behind interval.
+    _Worker(
+        "knowledge_store_check",
+        "server.knowledge.workers.store_check",
+        "knowledge_source_sync_enabled",
+        300,
+        max_pass_attr="MAX_PASS_SECONDS",
+        behind_interval="knowledge_store_check_behind_interval_seconds",
     ),
     _Worker(
         "knowledge_source_requests",
@@ -1378,6 +1397,14 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.knowledge.app.link_pass._step",
         ),
     ),
+    "doc_decision_links": _picks(
+        "server.knowledge.store.document_links.rests_on_namespaces",
+        (
+            "server.knowledge.app.decision_link_pass.check_namespace",
+            "server.knowledge.app.decision_link_pass.backfill_step",
+            "server.knowledge.app.decision_link_pass.sweep_step",
+        ),
+    ),
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
     ),
@@ -1402,6 +1429,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
+    # spends an org's store quota: the pick read takes `refused`, each source's slice is
+    # checked with org_registry.takes_work
+    "knowledge_store_check": _picks(
+        "server.knowledge.app.store_check.due_sources",
+        "server.knowledge.app.store_check.run_lane",
+    ),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
@@ -1468,6 +1501,7 @@ NOT_PICKS: dict[str, str] = {
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
     "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
     "server.knowledge.store.pg_uploads._EXPIRE": "deletes expired uploads",
+    "server.memory.store.pg_extraction_jobs._DROPPABLE": "fails requests waiting too long",
     "server.memory.store.pg_memory.clear_payloads": "drops payloads ClickHouse holds",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
@@ -1519,7 +1553,11 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
         "server.memory.store.pg_delete_checks",
         "server.workers.pg_publish_jobs",
     ),
-    "server.core.jobs.sweep_enqueued": ("server.memory.store.pg_delete_checks",),
+    "server.core.jobs.sweep_enqueued": (
+        "server.memory.store.pg_delete_checks",
+        "server.memory.app.extraction_queue",
+    ),
+    "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
     "server.memory.store.pg_delete_checks.sweep_finished": _MEMORY_RETENTION,
     "server.memory.store.pg_delete_checks.sweep_expired": _MEMORY_RETENTION,
     # Each publish kind's sweep of its finished jobs.
@@ -1582,6 +1620,10 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.core.jobs._ERASE_FINISHED_NAMESPACES": "(a) an erasure's step, a request's too",
     "server.core.jobs._ERASE_FINISHED_USER": "(a) an erasure's step, a request's too",
     "server.knowledge.store.pg_jobs._TAKE": "(b) a job's claim, by its lease",
+    "server.memory.store.pg_extraction_jobs._DROPPABLE": (
+        "(b) a SKIP LOCKED pick of waiting jobs, each failed with its token raised: an "
+        "overlapping pass finds it failed"
+    ),
     "server.cli.instance_jobs._run": "(b) a ledger transfer's run, under its lease",
     "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",
     "server.memory.store.pg_journal.drop_past": (

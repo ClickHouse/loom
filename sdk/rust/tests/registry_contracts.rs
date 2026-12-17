@@ -5846,6 +5846,16 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:retention_unreadable"
     );
     assert_eq!(
+        encoded["follow_store"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:follow_store"
+    );
+    assert_eq!(
+        encoded["store_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:store_check"
+    );
+    assert_eq!(
         encoded["recording_links"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.inspect:recording_links"
@@ -6304,6 +6314,16 @@ fn knowledge_source_set_retention() {
         encoded["retention_unreadable"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.set_retention:retention_unreadable"
+    );
+    assert_eq!(
+        encoded["follow_store"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.set_retention:follow_store"
+    );
+    assert_eq!(
+        encoded["store_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.set_retention:store_check"
     );
 }
 #[test]

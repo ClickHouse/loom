@@ -79,6 +79,7 @@ const RETENTION_LABELS: Record<string, string> = {
   cancel: "Retention change cancelled",
   preview: "Retention previewed",
   unchanged: "Retention saved unchanged",
+  store_check: "Store check started",
 };
 const RULES_LABELS: Record<string, string> = {
   add: "Exclusion rule added",

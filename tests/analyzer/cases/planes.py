@@ -1094,6 +1094,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await B.tombstone_pattern(_UUID, _DT, ch=ch)
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
+    await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
     await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
     await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)
@@ -2643,6 +2644,24 @@ async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.deferred_rule_removals(ORG, [NS, "n2"], ch=ch)
 
 
+async def _store_check(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of a recording source's store check: its state rows read and
+    written, the worker's deployment-wide discovery of following sources and of every
+    state row, and the stored transcripts a slice asks Zoom about (a page after a cursor,
+    within the recent window and over every transcript, then the retry list's addresses)."""
+    from server.knowledge.store import source_controls as controls
+    from server.knowledge.store import store_check as store
+
+    tag = "source:calls"
+    await store.read_checks(ORG, NS, ["calls", "decks"], ch=ch)
+    await store.write_checks(ORG, NS, {"calls": store.StoredCheck(_UUID, "{}")}, ch=ch)
+    await controls.following_sources(ch=ch)
+    await store.check_rows(ch=ch)
+    await store.stored_transcripts(ORG, NS, tag, after="zoom://rec/1", recent_after=_DT, ch=ch)
+    await store.stored_transcripts(ORG, NS, tag, after="", recent_after=None, ch=ch)
+    await store.transcripts_at(ORG, NS, tag, ["zoom://rec/1", "zoom://rec/2"], ch=ch)
+
+
 async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of `server.knowledge.store.legal_holds`: a namespace's active holds
     (and those of several namespaces), their count and the namespaces holding one, a page
@@ -3615,6 +3634,7 @@ def cases() -> list[Case]:
             rows=versioned,
         )
     )
+    out.append(Case("store_check", "server.knowledge.store.store_check", _store_check, {}))
     out.append(
         Case(
             "source_rules",

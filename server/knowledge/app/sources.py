@@ -114,6 +114,7 @@ from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain import store_check as check_domain
 from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -144,6 +145,7 @@ from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store import sources as store
+from server.knowledge.store import store_check as check_store
 from server.knowledge.store.source_retirements import REMOVED
 from server.memory.app import decision_lineage
 from server.memory.app.provenance import writer_actor
@@ -1521,14 +1523,17 @@ async def _insert_add_controls(
 def _add_controls(
     input: KnowledgeSourceAddInput, name: str, kind: str
 ) -> tuple[controls_domain.Controls, str] | None:
-    """The controls an add sets, its `retention` and `recording_links`, validated before
+    """The controls an add sets, its `retention` (follow-the-store included: a new source
+    stores nothing to check, so it is on at once) and `recording_links`, validated before
     any probe (a dry run validates and writes nothing), with the scope it sent; None when
     it sets nothing. A crawl or connected source keeps its copies elsewhere and takes
     none."""
     if input.recording_links and kind != "recording":
         raise BadConfigError("recording_links applies to a recording source")
     asked = input.retention
-    retention = asked is not None and bool(asked.retention_days or asked.retention_scope)
+    retention = asked is not None and bool(
+        asked.retention_days or asked.retention_scope or asked.follow_store
+    )
     if not retention and not input.recording_links:
         return None
     if input.credential_mode in ("crawl", "connected"):
@@ -1536,7 +1541,9 @@ def _add_controls(
     blank = controls_domain.StoredControls(controls_domain.defaults(kind, ""), "")
     controls, raw_scope = blank.controls, ""
     if asked is not None and retention:
-        request = controls_domain.RetentionRequest(asked.retention_days, asked.retention_scope)
+        request = controls_domain.RetentionRequest(
+            asked.retention_days, asked.retention_scope, asked.follow_store or None
+        )
         controls = controls_domain.merge(kind, blank, request)
         raw_scope = asked.retention_scope or ""
     if controls.retention_days and kind not in controls_domain.RETENTION_KINDS:
@@ -2424,17 +2431,21 @@ async def _drop_governance(
     controls row of the live id written back to the defaults under the nil id (which
     stops a running governance leg before its next batch), each active rule written
     `removed` and blanked, and the governance rows reset keeping their `unsettled` ids
-    plus the changes just cancelled. Answers {name: ids cancelled}, whose
-    candidates the caller cancels after the lease. The caller holds the sources lease."""
+    plus the changes just cancelled. A recording source's store check row is written
+    empty, and its follow-mode id, its check's id and the id of the check that one
+    replaced join those ids. Answers {name: ids cancelled}, whose candidates the caller
+    cancels after the lease. The caller holds the sources lease."""
     served = [s for s in srcs if domain.served(s)]
     if not served:
         return {}
     names = [s.name for s in served]
+    recordings = [s.name for s in served if s.kind == "recording"]
     with sequential_reads():
         controls = await controls_store.read_controls(org, namespace, names)
         pending = await controls_store.read_changes(org, namespace, names, states=("pending",))
         states = await gov_store.read_states(org, namespace, names)
         rules = await rules_store.read_active(org, namespace, names)
+        checks = await check_store.read_checks(org, namespace, recordings) if recordings else {}
     by_name = {s.name: s for s in served}
     cancelled: dict[str, list[str]] = {}
     change_rows: list[dict[str, Any]] = []
@@ -2460,7 +2471,19 @@ async def _drop_governance(
         for s in served
         if (kept := controls.get(s.name)) is not None and str(kept.get("source_id")) == s.source_id
     ]
+    emptied: dict[str, check_store.StoredCheck] = {}
+    for s in served:
+        own, stored = controls.get(s.name), checks.get(s.name)
+        if own is not None and str(own.get("source_id")) == s.source_id and own.get("follow_store"):
+            cancelled.setdefault(s.name, []).append(check_domain.follow_change_id(s.source_id))
+        if stored is not None and stored.source_id == s.source_id:
+            emptied[s.name] = check_store.StoredCheck("", "")
+            ran = check_domain.decode(stored.source_id, stored.detail, source_id=s.source_id)
+            if ids := [i for i in (ran.check_id, ran.replaces) if i]:
+                cancelled.setdefault(s.name, []).extend(ids)
     governed = {s.name for s in blanks} | set(cancelled) | set(states)
+    if emptied:
+        await check_store.write_checks(org, namespace, emptied)
     if change_rows:
         version = await controls_store.change_next_version(org, namespace)
         await controls_store.insert_changes([{**r, "version": version} for r in change_rows])

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params, lease_writes, rmt_carry
+from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import decision_purge as store
@@ -52,6 +53,8 @@ class _World:
         self.block_s = 57.0
         self.sends_left: list[list[Any]] = []
         self.waits: list[float] = []
+        self.focused: list[tuple[str, str, list[str]]] = []  # focus_resting calls
+        self.focus_fails = False
 
 
 @pytest.fixture
@@ -220,6 +223,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.decision_reviews, "delete_by_memory_ids", delete_reviews)
     monkeypatch.setattr(app.content_deliveries, "in_scope", in_scope)
     monkeypatch.setattr(app.content_deliveries, "wait_gone", wait_gone)
+
+    async def focus_resting(org: str, ns: str, keys: list[str]) -> int:
+        note("focus_resting")
+        w.focused.append((org, ns, list(keys)))
+        if w.focus_fails:
+            raise RuntimeError("focus store down")
+        return len(keys)
+
+    monkeypatch.setattr(resting_documents, "focus_resting", focus_resting)
     return w
 
 
@@ -309,6 +321,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "pg_heads",
         "edges",
         "set_edge_state",
+        "focus_resting",
     ]
     # every incarnation's id reaches Postgres, and their review records go with them
     assert sorted(world.pg_pairs[0]) == [("team", "m1"), ("team", "m2")]
@@ -625,3 +638,25 @@ async def test_no_pairs_send_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(pg_memory.pg, "dedicated", dedicated)
     assert await pg_memory.delete_pg_memory_keys(ORG, [], rows=[]) == 0
+
+
+async def test_a_confirmed_group_focuses_its_resting_pages(world: _World) -> None:
+    world.versions_left = {"decision:b"}
+    keys = [_key("team", "decision:a"), _key("team", "decision:b")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert world.focused == [(ORG, "team", ["decision:a"])]
+    assert world.log.index("focus_resting") > world.log.index("set_edge_state")
+
+
+async def test_a_group_with_nothing_confirmed_focuses_nothing(world: _World) -> None:
+    world.versions_left = {"decision:a"}
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 0
+    assert world.focused == []
+
+
+async def test_a_failed_focus_leaves_the_purge_confirmed(world: _World) -> None:
+    world.focus_fails = True
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert len(world.edge_writes) == 1 and world.focused == [(ORG, "team", ["decision:a"])]

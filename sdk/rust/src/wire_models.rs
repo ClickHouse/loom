@@ -47203,6 +47203,12 @@ pub struct SourceRetentionInput {
         deserialize_with = "present_nullable"
     )]
     pub retention_scope: Option<Option<SourceRetentionInputRetentionScope>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub follow_store: Option<Option<bool>>,
 }
 impl Default for SourceRetentionInput {
     fn default() -> Self {
@@ -47214,6 +47220,7 @@ impl SourceRetentionInput {
         Self {
             retention_days: None,
             retention_scope: None,
+            follow_store: None,
         }
     }
     pub fn retention_days(mut self, retention_days: impl Into<Integer>) -> Self {
@@ -47230,6 +47237,14 @@ impl SourceRetentionInput {
     }
     pub fn retention_scope_null(mut self) -> Self {
         self.retention_scope = Some(None);
+        self
+    }
+    pub fn follow_store(mut self, follow_store: bool) -> Self {
+        self.follow_store = Some(Some(follow_store));
+        self
+    }
+    pub fn follow_store_null(mut self) -> Self {
+        self.follow_store = Some(None);
         self
     }
 }
@@ -47899,6 +47914,43 @@ pub struct PendingChange {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum StoreCheckState {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "stale")]
+    Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StoreCheck {
+    pub state: StoreCheckState,
+    #[serde(default = "default_store_check_check_id")]
+    pub check_id: String,
+    #[serde(default = "default_store_check_checked")]
+    pub checked: Integer,
+    #[serde(default = "default_store_check_total")]
+    pub total: Integer,
+    #[serde(default = "default_store_check_missing_at_store")]
+    pub missing_at_store: Integer,
+    #[serde(default = "default_store_check_started_at")]
+    pub started_at: Option<String>,
+    #[serde(default = "default_store_check_finished_at")]
+    pub finished_at: Option<String>,
+    #[serde(default = "default_store_check_usable_until")]
+    pub usable_until: Option<String>,
+    #[serde(default = "default_store_check_error")]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSourceInspectOutputParticipants {
     #[serde(rename = "")]
     Empty,
@@ -48022,6 +48074,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub pending_changes: Vec<PendingChange>,
     #[serde(default = "default_knowledge_source_inspect_output_retention_unreadable")]
     pub retention_unreadable: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_follow_store")]
+    pub follow_store: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_store_check")]
+    pub store_check: Option<StoreCheck>,
     #[serde(default = "default_knowledge_source_inspect_output_recording_links")]
     pub recording_links: bool,
     #[serde(default = "default_knowledge_source_inspect_output_optout_reaction")]
@@ -48176,6 +48232,10 @@ pub struct KnowledgeSourceEntry {
     pub pending_changes: Vec<PendingChange>,
     #[serde(default = "default_knowledge_source_entry_retention_unreadable")]
     pub retention_unreadable: bool,
+    #[serde(default = "default_knowledge_source_entry_follow_store")]
+    pub follow_store: bool,
+    #[serde(default = "default_knowledge_source_entry_store_check")]
+    pub store_check: Option<StoreCheck>,
     #[serde(default = "default_knowledge_source_entry_recording_links")]
     pub recording_links: bool,
     #[serde(default = "default_knowledge_source_entry_optout_reaction")]
@@ -48863,6 +48923,8 @@ pub struct WouldDelete {
     pub expires_at: String,
     #[serde(default = "default_would_delete_preview_sha256")]
     pub preview_sha256: String,
+    #[serde(default = "default_would_delete_store_check")]
+    pub store_check: Option<StoreCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48870,6 +48932,8 @@ pub struct WouldDelete {
 pub struct RetentionValues {
     pub retention_days: Integer,
     pub retention_scope: String,
+    #[serde(default = "default_retention_values_follow_store")]
+    pub follow_store: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48891,6 +48955,10 @@ pub struct KnowledgeSourceSetRetentionOutput {
     pub restored: String,
     #[serde(default = "default_knowledge_source_set_retention_output_retention_unreadable")]
     pub retention_unreadable: bool,
+    #[serde(default = "default_knowledge_source_set_retention_output_follow_store")]
+    pub follow_store: bool,
+    #[serde(default = "default_knowledge_source_set_retention_output_store_check")]
+    pub store_check: Option<StoreCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48954,6 +49022,18 @@ pub struct KnowledgeSourceSetRetentionInput {
         deserialize_with = "present_value"
     )]
     pub preview_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub follow_store: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub start_store_check: Option<bool>,
 }
 impl KnowledgeSourceSetRetentionInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -48967,6 +49047,8 @@ impl KnowledgeSourceSetRetentionInput {
             dry_run: None,
             confirm: None,
             preview_sha256: None,
+            follow_store: None,
+            start_store_check: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -49010,6 +49092,18 @@ impl KnowledgeSourceSetRetentionInput {
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
         self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub fn follow_store(mut self, follow_store: bool) -> Self {
+        self.follow_store = Some(Some(follow_store));
+        self
+    }
+    pub fn follow_store_null(mut self) -> Self {
+        self.follow_store = Some(None);
+        self
+    }
+    pub fn start_store_check(mut self, start_store_check: bool) -> Self {
+        self.start_store_check = Some(start_store_check);
         self
     }
     pub async fn send(
@@ -108498,6 +108592,36 @@ fn default_knowledge_source_inspect_output_pending_changes() -> Vec<PendingChang
 fn default_knowledge_source_inspect_output_retention_unreadable() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_follow_store() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_store_check_check_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_store_check_checked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_store_check_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_store_check_missing_at_store() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_store_check_started_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_store_check_finished_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_store_check_usable_until() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_store_check_error() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_store_check() -> Option<StoreCheck> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -108668,6 +108792,12 @@ fn default_knowledge_source_entry_pending_changes() -> Vec<PendingChange> {
 fn default_knowledge_source_entry_retention_unreadable() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_entry_follow_store() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_store_check() -> Option<StoreCheck> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_entry_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -108799,11 +108929,17 @@ fn default_would_delete_documents_on_hold() -> Option<Integer> {
 fn default_would_delete_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_would_delete_store_check() -> Option<StoreCheck> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_set_retention_output_would_delete() -> Option<WouldDelete> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_set_retention_output_pending_change() -> Option<PendingChange> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_retention_values_follow_store() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_set_retention_output_previous() -> Option<RetentionValues> {
     serde_json::from_str("null").expect("schema default")
@@ -108813,6 +108949,12 @@ fn default_knowledge_source_set_retention_output_restored() -> String {
 }
 fn default_knowledge_source_set_retention_output_retention_unreadable() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_set_retention_output_follow_store() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_set_retention_output_store_check() -> Option<StoreCheck> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_set_rules_output_rules() -> Vec<RuleOut> {
     serde_json::from_str("[]").expect("schema default")
