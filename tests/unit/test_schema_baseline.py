@@ -338,7 +338,7 @@ def test_the_journal_files() -> None:
         "276_read_receipts_private.sql",
         "277_read_receipts_remove_ttl.sql",
         "278_turn_usage_prompt.sql",
-        "262_authority_copy_gate.sql",
+        "263_authority_copy_gate.sql",
     ]
 
 
