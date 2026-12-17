@@ -207,8 +207,9 @@ async def require_holds_rollout(org: str, scope_type: str, scope_value: str) -> 
 async def admin_namespaces(org: str, namespaces: Sequence[str]) -> set[str] | None:
     """Of `namespaces`, those whose legal holds the caller may read: an org-wide admin
     reads the ones its org-wide view admits (not a restricted namespace it holds no grant
-    and claim for, nor a collection it may not read); anyone else the ones it
-    administers. None when an org-wide admin's view cannot be classified."""
+    and claim for, a repository an org admin's reach does not cover, nor a collection it
+    may not read); anyone else the ones it administers. None when an org-wide admin's
+    view cannot be classified."""
     names = sorted(set(namespaces))
     auth = auth_context.current_auth()
     if auth is None:

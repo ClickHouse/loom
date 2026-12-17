@@ -181,9 +181,13 @@ Commands fall into three kinds:
     default is `LOOM_BASE_URL`, then the server `loom login` signed in to, then
     `http://localhost:7777`; with `--profile` it is the server that profile signed in to.
     `loom login` reads no stored session, so its `--server` defaults to `LOOM_BASE_URL`,
-    then `http://localhost:7777`. `loom logout` and `loom whoami` act on the stored
-    session and take `--profile` alone; `loom instructions sync` and `loom git-hook` work
-    on local files and take neither.
+    then `http://localhost:7777`. `loom logout` acts on the stored session, and
+    `loom whoami` asks with the credential `loom call` would send, at its server: with
+    no `--profile`, `LOOM_API_KEY`, else a bot's `LOOM_CLIENT_ID`, else the stored
+    session, else `~/.loom/token`. Refused, it names the `loom login` to run for a
+    session; a key or bot is to be replaced or unset, and `~/.loom/token` replaced,
+    deleted or outranked by a `loom login`. Both take `--profile` alone;
+    `loom instructions sync` and `loom git-hook` work on local files and take neither.
   - `loom token create|list|revoke` makes, lists and revokes your own tokens for CI and
     agents, and `loom call` reaches any operation or route with the session
     ([Calling an operation](#calling-an-operation)).
@@ -799,7 +803,7 @@ python scripts/codegen/docs_reference.py
 | `loom set-host` | Designate the Loom host(s) for this deployment. | `<emails>`, `--env-file`, `--append`, `--dry-run` |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
-| `loom whoami` | Show who the stored session signs you in as. | `--profile` |
+| `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile` |
 | `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
 | `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days` |
@@ -879,7 +883,7 @@ python scripts/codegen/docs_reference.py
 | `loom reports evidence` | add references to a report you filed | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--run`, `--ref` |
 | `loom reports file` | file a report on a memory, a document or missing knowledge | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `--target-kind`, `--target-key`, `--problem`, `--suggest`, `name=value` [fields](#operation-fields) of `knowledge.reports.submit` |
 | `loom reports request-removal` | ask the namespace's admins to remove a meeting, a thread or your words in it | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--document`, `--memory-id`, `--remove`, `--note` |
-| `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). | `--namespace`, `--kind`, `--upstream`, `--limit`, `--window-days`, `--json`, `--org`, `--server`, `--profile` |
+| `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). | `--namespace`, `--verbose`, `--kind`, `--upstream`, `--limit`, `--window-days`, `--json`, `--org`, `--server`, `--profile` |
 | `loom holds` | Place, change, list, read and release a namespace's legal holds, with what each covers and what a release lets run (`loom holds --help`). |  |
 | `loom holds place` | place a legal hold over sources and documents | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--reason`, `--source`, `--document`, `--dry-run` |
 | `loom holds update` | add or remove targets, or change the matter | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--add-source`, `--remove-source`, `--add-document`, `--remove-document`, `--reason`, `--dry-run`, `--confirm`, `--preview-sha256` |

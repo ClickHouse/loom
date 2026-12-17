@@ -31,6 +31,7 @@ import {
   ownsMcpEntry,
   PRIMER_BUNDLE_MAX,
   PRIMER_BUNDLE_MIN,
+  PRIMER_CUT_LINE,
   PRIMER_TEXT_MAX,
   primerBundleBudget,
   primerPackText,
@@ -2920,44 +2921,46 @@ test("the primer bundle is off unless a budget is set, held to what the primer c
   assert.equal(bundleBlock(null, new Set()), "");
 });
 
-test("a sentence in place of a bundle stays in a primer already past what Claude Code shows whole", () => {
+test("a sentence in place of a bundle stays in a primer cut to what Claude Code shows whole", () => {
   const rendered = "Deploys go out on Tuesdays.\n".repeat(400);
   for (const total of [120_000, 800]) {
     const bundle = unfitBundleLine({ total_tokens: total, budget: 2000, fits: false });
     assert.ok(bundle.length <= BUNDLE_PAST_TEXT_LINE.length);
     const out = renderPrimer({ project: "app", rendered, bundle });
-    assert.ok(out.length > PRIMER_TEXT_MAX, String(out.length));
+    assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
     assert.ok(out.startsWith(`${bundle}\n\n# Loom memory primer — project: app\n\n`), out.slice(0, 200));
     assert.equal(out.includes(BUNDLE_PAST_TEXT_LINE), false);
+    assert.ok(out.endsWith(`\n\n${PRIMER_CUT_LINE}\n`), out.slice(-200));
   }
 });
 
 test("a primer is held to the host's limit by the text it prints", () => {
   const parts = { project: "app", rendered: "Deploys go out on Tuesdays." };
   const head = "# Loom code bundle: 1 file\n";
-  const rest = renderPrimer({ ...parts, bundle: head }).length - head.length;
-  /** A bundle with `marks` byte order marks that makes a primer of `total` characters as it is built. */
-  const sized = (marks, total) => head + "\ufeff".repeat(marks) + "x".repeat(total - rest - head.length - marks);
-  // Three characters under the limit as built; five escapes of six characters over it as printed.
+  const rest = Buffer.byteLength(renderPrimer({ ...parts, bundle: head })) - head.length;
+  /** A bundle with `marks` byte order marks, three bytes each, that makes a primer of `total` bytes as it is built. */
+  const sized = (marks, total) => head + "\ufeff".repeat(marks) + "x".repeat(total - rest - head.length - 3 * marks);
+  // Three bytes under the limit as built; five escapes, each three bytes more than its mark, over it as printed.
   const over = sized(5, PRIMER_TEXT_MAX - 3);
-  assert.equal(rest + over.length, PRIMER_TEXT_MAX - 3);
+  assert.equal(rest + Buffer.byteLength(over), PRIMER_TEXT_MAX - 3);
   const out = renderPrimer({ ...parts, bundle: over });
   assert.ok(out.startsWith(`${BUNDLE_PAST_TEXT_LINE}\n\n# Loom memory primer — project: app\n\n`), out.slice(0, 200));
-  assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
+  assert.ok(Buffer.byteLength(out) <= PRIMER_TEXT_MAX, String(Buffer.byteLength(out)));
+  assert.equal(out.includes(PRIMER_CUT_LINE), false);
   // A bundle whose printed text is the limit itself stays, its mark as an escape.
-  const kept = renderPrimer({ ...parts, bundle: sized(1, PRIMER_TEXT_MAX - 5) });
-  assert.equal(kept.length, PRIMER_TEXT_MAX);
+  const kept = renderPrimer({ ...parts, bundle: sized(1, PRIMER_TEXT_MAX - 3) });
+  assert.equal(Buffer.byteLength(kept), PRIMER_TEXT_MAX);
   assert.ok(kept.startsWith(`${head}\\ufeffxxx`), kept.slice(0, 60));
 });
 
 test("a primer whose pack text prints past the host's limit loses whole trailing lines of that text", () => {
-  // A zero width space is one character as the primer is built and six as it is printed.
+  // A zero width space is three bytes as the primer is built and six as it is printed.
   const fact = (i, space) => `- fact ${i} ${space.repeat(60)}`;
   const rendered = [DATA_NOTE, "", "<memories>", ...Array.from({ length: 40 }, (_, i) => fact(i, "\u200b"))].join("\n");
   const parts = { ...PRIMER_PARTS, rendered: `${rendered}\n</memories>` };
-  assert.ok(rendered.length < PRIMER_TEXT_MAX / 2, String(rendered.length));
+  assert.ok(Buffer.byteLength(rendered) < PRIMER_TEXT_MAX - 1_000, String(Buffer.byteLength(rendered)));
   const out = renderPrimer(parts);
-  assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
+  assert.ok(Buffer.byteLength(out) <= PRIMER_TEXT_MAX, String(Buffer.byteLength(out)));
   assert.doesNotMatch(out, /\u200b/);
   // Whole lines went from the end: each fact left is whole, in order, and one more would not fit.
   const kept = out.split("\n").filter((line) => line.startsWith("- fact "));
@@ -2966,27 +2969,95 @@ test("a primer whose pack text prints past the host's limit loses whole trailing
     kept,
     kept.map((_, i) => fact(i, "\\u200b")),
   );
-  assert.ok(out.length + fact(kept.length, "\\u200b").length + 1 > PRIMER_TEXT_MAX, String(out.length));
-  // The block keeps its closing tag, and the parts after the pack text stay.
+  assert.ok(Buffer.byteLength(out) + fact(kept.length, "\\u200b").length + 1 > PRIMER_TEXT_MAX, String(out.length));
+  // The block keeps its closing tag, the cut line follows it, and the parts after the pack text stay.
+  const tail = `">\n\n${PRIMER_CUT_LINE}\n\ntask line\n\n# Loom: recording line\n`;
   assert.match(out, /^Loom: a notice\n\n# Loom memory primer — project: loom\n\n<loom-recalled-data id="/);
-  assert.match(out, /\\u200b\n<\/loom-recalled-data id="[0-9a-f]+">\n\ntask line\n\n# Loom: recording line\n$/);
+  assert.match(out, /\\u200b\n<\/loom-recalled-data id="[0-9a-f]+">\n\n# Loom memory primer: cut /);
+  assert.ok(out.endsWith(tail), out.slice(-200));
   // A bundle gives way first, and the pack text then loses its lines the same way.
   const bundled = renderPrimer({ ...parts, bundle: `# Loom code bundle: 1 file\n${"x".repeat(200)}` });
   assert.ok(
     bundled.startsWith(`Loom: a notice\n\n${BUNDLE_PAST_TEXT_LINE}\n\n# Loom memory primer`),
     bundled.slice(0, 200),
   );
-  assert.ok(bundled.length <= PRIMER_TEXT_MAX, String(bundled.length));
-  assert.match(bundled, /\\u200b\n<\/loom-recalled-data id="[0-9a-f]+">\n\ntask line\n\n# Loom: recording line\n$/);
-  // Escapes in another part: the pack text goes and that part is printed whole.
-  assert.equal(
-    renderPrimer({ ...parts, lines: [`task ${"\u200b".repeat(2000)}`] }),
-    `Loom: a notice\n\ntask ${"\\u200b".repeat(2000)}\n\n# Loom: recording line\n`,
-  );
+  assert.ok(Buffer.byteLength(bundled) <= PRIMER_TEXT_MAX, String(Buffer.byteLength(bundled)));
+  assert.ok(bundled.endsWith(tail), bundled.slice(-200));
+  // Escapes in a line of the hook's own that alone prints past the limit: no cut of the
+  // pack text brings the primer under, so the pack text stays whole beside that line.
+  const whole = renderPrimer({ ...PRIMER_PARTS, rendered: packText(2), lines: [`task ${"\u200b".repeat(2000)}`] });
+  assert.ok(Buffer.byteLength(whole) > PRIMER_TEXT_MAX);
+  assert.ok(whole.includes("\n- run 1\n</runs>\n</loom-recalled-data id="), whole.slice(0, 600));
+  assert.equal(whole.includes(PRIMER_CUT_LINE), false);
+  assert.ok(whole.endsWith(`">\n\ntask ${"\\u200b".repeat(2000)}\n\n# Loom: recording line\n`), whole.slice(-80));
   // A pack text of one-character lines is not rendered again for each line that goes.
   const short = { ...PRIMER_PARTS, rendered: Array.from({ length: 4800 }, () => "\u200b").join("\n") };
-  const best = bestOfThree(() => assert.ok(renderPrimer(short).length <= PRIMER_TEXT_MAX));
+  const best = bestOfThree(() => assert.ok(Buffer.byteLength(renderPrimer(short)) <= PRIMER_TEXT_MAX));
   assert.ok(best < 500, `${Math.round(best)} ms`);
+});
+
+/** A pack past the limit: the home sections at the default 1,200-token budget, the
+ *  pins of the namespaces the user took up, three guides of 2,000 characters each and
+ *  the taken-up namespaces' rows. */
+function packPastTheLimit() {
+  const rows = (name, chars) =>
+    Array.from({ length: chars / 160 }, (_, i) => `- [${name}:${i}] ${"word ".repeat(40)}`.slice(0, 160)).join("\n");
+  const guide = (ns) =>
+    [`- [guide:${ns}/3 by=alice] How ${ns} works`, ...Array(12).fill(`  ${"step ".repeat(40)}`.slice(0, 160))]
+      .join("\n")
+      .slice(0, 2000);
+  return [
+    `<memories>\n${rows("memory", 4800)}\n</memories>`,
+    `<other_namespaces>\n${rows("pin", 1600)}\n${["ops", "infra", "data"].map(guide).join("\n")}\n</other_namespaces>`,
+    `<taken_up_memories>\n${rows("taken", 1280)}\n</taken_up_memories>`,
+  ].join("\n\n");
+}
+
+test("a primer past what Claude Code shows whole loses whole trailing lines of its pack and says so", () => {
+  const rendered = packPastTheLimit();
+  assert.ok(rendered.length > PRIMER_TEXT_MAX, String(rendered.length));
+  const out = renderPrimer({ project: "app", rendered });
+  assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
+  // The block closes with the tag that names its id, and the cut line follows it.
+  const id = out.match(/<loom-recalled-data id="([0-9a-f]{16})">/)[1];
+  assert.ok(out.endsWith(`\n</loom-recalled-data id="${id}">\n\n${PRIMER_CUT_LINE}\n`), out.slice(-300));
+  // Every line kept is a whole line of the pack, in its order.
+  const body = out
+    .slice(out.indexOf("\n", out.indexOf("<loom-recalled-data")) + 1)
+    .split("\n")
+    .slice(1);
+  const kept = body.slice(0, body.indexOf(`</loom-recalled-data id="${id}">`));
+  assert.ok(kept.length > 0 && rendered.startsWith(kept.join("\n")), kept.at(-1));
+  // The hook's own lines are kept whole.
+  const lines = ["Task inbox: 2 open.", "Recording is on."];
+  const withLines = renderPrimer({ project: "app", rendered, lines });
+  assert.ok(withLines.length <= PRIMER_TEXT_MAX, String(withLines.length));
+  assert.ok(withLines.endsWith(`${PRIMER_CUT_LINE}\n\n${lines.join("\n\n")}\n`), withLines.slice(-200));
+});
+
+test("a primer of non-ASCII text is cut to the limit in UTF-8 bytes, as Codex counts it", () => {
+  const rendered = "- Развёртывание идёт по вторникам.\n".repeat(240).trim();
+  assert.ok(rendered.length < PRIMER_TEXT_MAX && Buffer.byteLength(rendered) > PRIMER_TEXT_MAX);
+  const out = renderPrimer({ project: "app", rendered });
+  assert.ok(Buffer.byteLength(out) <= PRIMER_TEXT_MAX, String(Buffer.byteLength(out)));
+  assert.ok(out.endsWith(`">\n\n${PRIMER_CUT_LINE}\n`), out.slice(-200));
+});
+
+test("a primer whose own lines already pass the limit keeps its memory primer whole", () => {
+  // No cut of the memory primer brings it under: the host spills the text, memory included.
+  const parts = { project: "app", rendered: "Deploys go out on Tuesdays.", codeBlock: "x".repeat(11000) };
+  const out = renderPrimer(parts);
+  assert.ok(Buffer.byteLength(out) > PRIMER_TEXT_MAX);
+  assert.match(out, /<loom-recalled-data [^\n]+\n[^\n]+\nDeploys go out on Tuesdays\.\n<\/loom-recalled-data /);
+  assert.equal(out.includes(PRIMER_CUT_LINE), false);
+});
+
+test("a primer within what Claude Code shows whole is not cut", () => {
+  const rendered = packPastTheLimit().slice(0, 6000);
+  const out = renderPrimer({ project: "app", rendered, recordingLine: "Recording is on." });
+  assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
+  assert.equal(out.includes(PRIMER_CUT_LINE), false);
+  assert.ok(out.includes(`\n${rendered.trim()}\n</loom-recalled-data`), out.slice(-300));
 });
 
 /** A checkout of x/y with src/a.py and src/b.py committed, and its HEAD. */

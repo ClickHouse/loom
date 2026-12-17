@@ -219,46 +219,42 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * already over the budget without the section (the pack serves some sections
  * on top of its `token_budget`, and the hook adds its own lines) loses only
  * the section's size: the section never costs the session more of its pack
- * than it adds. A bundle that takes the text past PRIMER_TEXT_MAX characters
- * gives way to BUNDLE_PAST_TEXT_LINE, so the rest of the primer is shown
- * whole; a sentence no longer than that line, which stands in for a bundle,
- * stays.
+ * than it adds. A bundle that takes the text past PRIMER_TEXT_MAX UTF-8 bytes
+ * gives way to BUNDLE_PAST_TEXT_LINE; a sentence no longer than that line, which
+ * stands in for a bundle, stays. A primer still past PRIMER_TEXT_MAX loses whole
+ * trailing lines of the pack text, the same way, and PRIMER_CUT_LINE follows the
+ * block: the hook's own lines are kept whole. When those lines alone pass it, no
+ * cut brings the text under, and it is printed uncut.
  *
- * The answer is the text as the host gets it, what is not drawn written as
- * its escape (lib/host-text.mjs), and PRIMER_TEXT_MAX counts that text: the
- * host counts what it is handed. So the bundle gives way for escapes anywhere
- * in the primer, and a primer with no bundle left to give way that is within
- * PRIMER_TEXT_MAX as built and past it as printed loses whole trailing lines
- * of the pack text, as it does for the token budget, until what is printed
- * fits.
+ * The answer is the text as the host gets it, what is not drawn written as its
+ * escape (lib/host-text.mjs), and PRIMER_TEXT_MAX counts that text: the host
+ * counts what it is handed. So the bundle gives way, and the pack text loses its
+ * lines, for escapes anywhere in the primer.
  */
 export function renderPrimer(parts) {
   const text = hostText(primerText(parts));
-  if (text.length <= PRIMER_TEXT_MAX) return text;
-  const left =
-    parts.bundle?.length > BUNDLE_PAST_TEXT_LINE.length ? { ...parts, bundle: BUNDLE_PAST_TEXT_LINE } : parts;
-  return hostText(primerText(left, PRIMER_TEXT_MAX));
+  if (Buffer.byteLength(text) <= PRIMER_TEXT_MAX) return text;
+  const swapped = parts.bundle?.length > BUNDLE_PAST_TEXT_LINE.length;
+  return hostText(
+    primerText({ ...parts, ...(swapped && { bundle: BUNDLE_PAST_TEXT_LINE }), textMax: PRIMER_TEXT_MAX }),
+  );
 }
 
-/** The primer as it is built, before its escapes. With `printedMax`, a text
- *  within that many characters whose printed form (hostText) is past it loses
- *  whole trailing lines of the pack text until the printed form fits. */
-function primerText(
-  {
-    notices = [],
-    project,
-    repo,
-    rendered = "",
-    codeBlock = "",
-    bundle = "",
-    lines = [],
-    recordingLine = "",
-    ownEntry = false,
-    attention = "",
-    tokenBudget = Infinity,
-  },
-  printedMax = Infinity,
-) {
+/** The primer as it is built, before its escapes. `textMax` counts it as printed. */
+function primerText({
+  notices = [],
+  project,
+  repo,
+  rendered = "",
+  codeBlock = "",
+  bundle = "",
+  lines = [],
+  recordingLine = "",
+  ownEntry = false,
+  attention = "",
+  tokenBudget = Infinity,
+  textMax = Infinity,
+}) {
   const code = codeBlock.trim();
   const tag = repoTagLine(repo, { ownEntry });
   // One line for the checkout when its code text is one line under a prefix
@@ -269,9 +265,9 @@ function primerText(
     code.startsWith("# Loom code index") && !code.includes("\n")
       ? [code, tag].filter(Boolean).join(" ")
       : [code, tag && `# Loom memory primer: ${tag}`].filter(Boolean).join("\n\n");
-  const render = (primer, section = attention) => {
+  const render = (primer, section = attention, cut = "") => {
     const memory = primer ? `# Loom memory primer — project: ${project}\n\n${recalledDataBlock(primer)}` : "";
-    const parts = [...notices, checkout, bundle, memory, ...lines, recordingLine, section].filter(Boolean);
+    const parts = [...notices, checkout, bundle, memory, cut, ...lines, recordingLine, section].filter(Boolean);
     return parts.length ? `${parts.join("\n\n")}\n` : "";
   };
   const packLines = rendered.trim() ? rendered.trim().split("\n") : [];
@@ -281,30 +277,27 @@ function primerText(
     dropLastLine(packLines);
     text = render(packLines.join("\n"));
   }
-  // Whole lines go, never part of a line or of an escape, and the block that
-  // wraps them keeps its closing tag. A primer past `printedMax` as built is
-  // left as it is, and so is what remains once the pack text is gone: the
-  // other parts are not cut.
-  const over = () => (text.length <= printedMax ? hostText(text).length - printedMax : 0);
-  for (let excess = over(); excess > 0 && packLines.length; excess = over()) {
-    // The lines whose printed text covers the excess go before the next
-    // render: a render for each line would take a pack of short lines seconds.
-    let cut = 0;
-    while (cut < excess && packLines.length) {
-      cut += hostText(packLines.at(-1)).length + 1;
-      dropLastLine(packLines);
-    }
-    text = render(packLines.join("\n"));
+  const printed = (built) => Buffer.byteLength(hostText(built));
+  // Lines that pass the limit with no memory primer: no cut of it brings the text under.
+  if (printed(render("", attention, PRIMER_CUT_LINE)) > textMax) return text;
+  for (let over = printed(text) - textMax; over > 0 && packLines.length; over = printed(text) - textMax) {
+    // The lines whose printed text covers the excess go before the next render:
+    // a render for each line would take a pack of short lines seconds.
+    for (let cut = 0; cut < over && packLines.length; ) cut += printed(dropLastLine(packLines).join("\n")) + 1;
+    text = render(packLines.join("\n"), attention, PRIMER_CUT_LINE);
   }
   return text;
 }
 
 /** Remove the last line of `lines`, then any blank line or heading left at
  *  the end with nothing under it: a markdown heading, or a pack section's
- *  opening tag (`<procedures>`). */
+ *  opening tag (`<procedures>`). Returns the lines removed, in their order. */
 function dropLastLine(lines) {
-  lines.pop();
-  while (lines.length && (lines.at(-1).trim() === "" || /^(#{1,6}\s|<[a-z_]+>$)/.test(lines.at(-1)))) lines.pop();
+  const gone = [lines.pop()];
+  while (lines.length && (lines.at(-1).trim() === "" || /^(#{1,6}\s|<[a-z_]+>$)/.test(lines.at(-1)))) {
+    gone.unshift(lines.pop());
+  }
+  return gone;
 }
 
 /** What the SessionStart hook prints: the primer as plain text, or, with a
@@ -582,9 +575,15 @@ export function groupsLine(status) {
 
 // Not a setting: Claude Code shows a hook's text whole up to 10,000 characters
 // and a longer one only as a saved file and its first 2,000 (bench/agent_arms.py
-// HOOK_PREVIEW_CHARS); Codex spills hook text over 2,500 tokens, about as long,
-// to a file. The primer holds its bundle only within it (renderPrimer).
+// HOOK_PREVIEW_CHARS); Codex spills hook text over 2,500 tokens, about 4 bytes
+// each, to a file. renderPrimer cuts the memory primer to keep the text within it,
+// counted in UTF-8 bytes of the text as printed (lib/host-text.mjs), which are never
+// fewer than its characters, when a cut can.
 export const PRIMER_TEXT_MAX = 10_000;
+
+/** The line after a memory primer cut to PRIMER_TEXT_MAX, under a prefix the server
+ *  knows as Loom's own words. */
+export const PRIMER_CUT_LINE = "# Loom memory primer: cut to fit session start; loom_search reaches the rest.";
 
 // Where the agent reads the files a primer bundle does not hold.
 const READ_THEM = 'loom_code_read with prefix="" reads them.';
