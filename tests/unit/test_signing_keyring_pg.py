@@ -84,8 +84,8 @@ class _Postgres:
         self._call("listing")
         return sorted(self.rows.values(), key=lambda r: r["activate_at"])
 
-    async def now(self) -> datetime:
-        self._call("now")
+    async def store_now(self) -> datetime:
+        self._call("store_now")
         return self.clock
 
     async def record_root(self, kid: str, record: str, *, force: bool) -> None:
@@ -169,7 +169,7 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
     monkeypatch.setattr(settings, "jwt_secret", ROOT_SECRET)
     monkeypatch.setattr(leases, "take", _always_held)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    for name in ("get", "listing", "now", "record_root", "insert", "retire", "root_record"):
+    for name in ("get", "listing", "store_now", "record_root", "insert", "retire", "root_record"):
         monkeypatch.setattr(pg_keyring, name, getattr(fake, name))
     monkeypatch.setattr(pg_keyring, "rows", fake.rows_)
     keyring._reset_for_tests()
@@ -578,7 +578,7 @@ async def test_under_clickhouse_only_the_statements_are_mains(
     def no_postgres(*_: Any, **__: Any) -> Any:
         raise AssertionError("a Postgres statement under ClickHouse-only")
 
-    for name in ("rows", "get", "listing", "now", "record_root", "insert", "retire", "kids"):
+    for name in ("rows", "get", "listing", "store_now", "record_root", "insert", "retire", "kids"):
         monkeypatch.setattr(pg_keyring, name, no_postgres)
     monkeypatch.setattr(mode_steps, "require_passed", no_postgres)
     monkeypatch.setattr(pg, "enabled", lambda: False)
