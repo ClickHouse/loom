@@ -699,6 +699,30 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
         rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
 
 
+# One experiment record holding the assessment id read.
+_ASSESSED_ROWS = rows_by_substring(
+    {
+        "value_string": [
+            {
+                "rec": "00000000-0000-0000-0000-000000000001",
+                "field_name": "assessment_id",
+                "value_string": "a1",
+            }
+        ]
+    }
+)
+
+
+async def _assessed_fields(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The assessed fields of the experiment records holding some assessment ids, and
+    which of those records lie inside a caller's narrowed read scope."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import records
+
+    scope = ReadFilters(c["scope"], "u1", "s1" if c["scope"] == "own_session" else None)
+    await records.assessed_fields(ORG, NS, "experiment", {"a1", "a2"}, scope=scope, ch=ch)
+
+
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The documents resting on some decisions: the reverse table's prefix."""
     from server.knowledge.store import document_links
@@ -910,6 +934,13 @@ def cases() -> list[Case]:
             "server.memory.store.records",
             _kind_records,
             {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
+            "workers.assessed_fields",
+            "server.memory.store.records",
+            _assessed_fields,
+            {"scope": ("own_user", "own_session")},
+            rows=_ASSESSED_ROWS,
         ),
         Case(
             "knowledge.resting_pages",

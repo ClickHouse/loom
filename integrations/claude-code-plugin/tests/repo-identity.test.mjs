@@ -96,6 +96,30 @@ test("resolveScope carries repo + relDir and the repo tag beside the project tag
   }
 });
 
+test("resolveScope writes where the token's saves_to claim says, and LOOM_NAMESPACE still wins", () => {
+  const dir = tmpRepo(null);
+  const saved = { ...process.env };
+  const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+  delete process.env.LOOM_NAMESPACE;
+  delete process.env.LOOM_PROJECT_SCOPE;
+  try {
+    // A personal-first token: the team namespace is listed first, the writes go to u-me.
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
+    assert.equal(resolveScope(dir).namespace, "u-me");
+    // No claim, or one that is no name: the first namespace other than `*`.
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["*", "team", "u-me"] });
+    assert.equal(resolveScope(dir).namespace, "team");
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: 7 });
+    assert.equal(resolveScope(dir).namespace, "team");
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
+    process.env.LOOM_NAMESPACE = "scratch";
+    assert.equal(resolveScope(dir).namespace, "scratch");
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
 test("observations and runs record the repository by its remote", () => {
   const scope = {
     org: "o",

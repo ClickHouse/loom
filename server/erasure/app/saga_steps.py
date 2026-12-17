@@ -56,7 +56,7 @@ from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.app import run_feedback
+from server.memory.app import kind_status, run_feedback
 from server.memory.app.code_links import queue_lease
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import budget
@@ -204,6 +204,13 @@ async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.delete_read_receipts_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+async def _step_recompute_kinds_of_user(org: str, user_id: str) -> int:
+    """The status of the hypotheses the user's experiments assessed, set again once the
+    user's rows are tombstoned: those experiments no longer count. As the process, over
+    each whole namespace, never the user's scope."""
+    return await kind_status.after_erased_user(org, user_id, actor=_INDEX_RESET_ACTOR)
 
 
 async def _step_delete_code_links_by_user(org: str, user_id: str) -> int:
@@ -507,6 +514,14 @@ async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
     return n + await living_steps.scrub_document_people(org, spellings)
 
 
+async def _step_delete_pg_document_catalog_by_user(org: str, user_id: str) -> int:
+    """The upload records Postgres holds of the user's originals, after
+    `documents.tombstone` read them to erase the originals; and the catalog rows of those
+    originals, which the tombstone deleted unless a Postgres restore brought them back."""
+    own = await memory_steps.own_uploaded_originals(org, user_id)
+    return await pg_steps.delete_pg_document_catalog_by_user(org, user_id, own)
+
+
 async def _step_scrub_decision_sources_by_user(org: str, user_id: str) -> int:
     return await lineage_steps.scrub_user_edges(org, user_id)
 
@@ -702,6 +717,7 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "chunk_terms.erase",
         "chunk_vectors.drop",
         "documents.tombstone",
+        "pg_document_catalog.delete",
         "living_documents.delete",
         "document_drafts.delete",
         "discussion_turns.delete",
@@ -964,6 +980,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_vector_state.delete",
         "pg_task_outbox.delete",
         "pg_working_memory.delete",
+        "pg_document_catalog.delete",
     }
 )
 
@@ -1012,6 +1029,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
     ("consolidated.tombstone", graph_steps.tombstone_consolidated_dependents_by_user),
+    # An experiment written after the step is recomputed by its own write.
+    ("kinds.recompute", _step_recompute_kinds_of_user),
     # The search rows of the user, of those summaries and of the shared copies of either,
     # once neither can be promoted again: the copies' are found through the copies.
     ("memory_embeddings.tombstone", graph_steps.delete_search_rows_by_user),
@@ -1073,6 +1092,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # while the documents still name an edge written before its `doc_user_id` was known.
     ("decision_sources.scrub", _step_scrub_decision_sources_by_user),
     ("documents.tombstone", _step_delete_documents_by_user),
+    # The upload records Postgres holds, once `documents.tombstone` has read them to erase
+    # the user's originals.
+    ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_user),
     # After the documents, as the parse records: a draft held after this step is residue
     # the census finds, and a resumed saga runs it again.
     ("document_drafts.delete", _step_delete_document_drafts_by_user),
@@ -1181,6 +1203,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     ("documents.tombstone", _step_delete_documents_by_ns),
+    ("pg_document_catalog.delete", pg_steps.delete_pg_document_catalog_by_namespace),
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     ("legal_holds.release_erased", _step_release_erased),

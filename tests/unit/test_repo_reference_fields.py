@@ -121,13 +121,12 @@ TYPED_FIELDS = {
 UNBOUNDED = {"CodeReposInput.repos", "SkillSource.repo"}
 # A field with one of these names that is not read by the rule, and why.
 _REGISTERS = "registers a remote: `parse_remote` refuses a URL with credentials and quotes none"
+_ALLOWLISTED = "an allowlisted Org/repo, refused by pattern with its position"
 EXCEPTIONS = {
     "CodeRepoAddInput.repo": _REGISTERS,
     "CodeRepoRemoteBranchesInput.repo": _REGISTERS,
-    "TrackerSourceNamespaceSpec.repos": "an allowlisted Org/repo, refused by pattern",
-    "TrackerSourceInspectInput.repos": (
-        "an allowlisted Org/repo, not checked: answered to the sender in the proposal"
-    ),
+    "TrackerSourceNamespaceSpec.repos": _ALLOWLISTED,
+    "TrackerSourceInspectInput.repos": _ALLOWLISTED,
     "ConversationSearchInput.repo": (
         "a repository id, compared with the id a turn was stamped with: neither stored nor answered"
     ),

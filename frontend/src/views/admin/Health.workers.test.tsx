@@ -701,6 +701,50 @@ describe("WorkersPanel state, mode and details", () => {
     expect(screen.queryByText("stale")).toBeNull();
   });
 
+  it("a failing row sent without its error text shows the kind of the failure and where the text is", async () => {
+    await show({
+      // The server sends the text only to a caller every org admits; the kind to everyone.
+      embedding_worker: {
+        ...stored,
+        state: "degraded",
+        last_pass_status: "failed",
+        consecutive_failures: 2,
+        last_error_kind: "BackendUnavailableError",
+        detail: JSON.stringify({ embedded: 3 }),
+      },
+      // A pass this process ran and that failed: the outcome is an older pass's.
+      entity_extractor: {
+        ...on,
+        state: "degraded",
+        source: "registry",
+        last_pass_status: "failed",
+        consecutive_failures: 1,
+        last_error_kind: "RuntimeError",
+        last_outcome: { old: 1 },
+      },
+      // The text, where the server sent it, is the line.
+      audit_verifier: {
+        ...stored,
+        state: "degraded",
+        last_error: "ConnectionError: refused",
+        last_error_kind: "ConnectionError",
+      },
+      // A healthy row draws no error line.
+      erasure_recovery: { ...stored, last_error_kind: "RuntimeError" },
+    });
+    const inLog = "the error's text is in the server log";
+    expect(cells("embedding_worker")[2]).toHaveTextContent(`Error: BackendUnavailableError · ${inLog}`);
+    expect(listed(open("embedding_worker"))).toEqual([["embedded", "3"]]);
+    expect(cells("entity_extractor")[2]).toHaveTextContent(`Error: RuntimeError · ${inLog}`);
+    expect(details("entity_extractor")).toBeNull();
+    expect(screen.queryByText("old")).toBeNull();
+    // The note is words in the muted tone, beside a class set in the error's tone.
+    expect(within(cells("embedding_worker")[2]).getByText(`· ${inLog}`)).toHaveClass("text-text-muted");
+    expect(cells("audit_verifier")[2]).toHaveTextContent("Error: ConnectionError: refused");
+    expect(cells("audit_verifier")[2]).not.toHaveTextContent(inLog);
+    expect(cells("erasure_recovery")[2]).not.toHaveTextContent("Error:");
+  });
+
   it("counts read as sentences for a worker the page knows and as pairs for any other, once", async () => {
     const counts = { lag_seconds: 7200, pending_windows: 2, windows_closed: 3 };
     await show({

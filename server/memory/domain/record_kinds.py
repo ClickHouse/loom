@@ -32,6 +32,8 @@ from server.memory.domain.memory_types import KIND_TYPES
 
 Kind = Literal["requirement", "hypothesis", "experiment", "decision"]
 SetAsideReason = Literal["priority", "constraint", "scope", "premise", "other"]
+# What an experiment found for one hypothesis it tests.
+Outcome = Literal["supports", "refutes", "inconclusive"]
 # What keeps a row from being pursued: refuted wins over set aside.
 Pursuit = Literal["refuted", "set_aside", ""]
 
@@ -101,9 +103,28 @@ EVIDENCE: Final[Mapping[str, str | None]] = {
     "tests": None,
 }
 EVIDENCE_RELATIONS: Final = frozenset(EVIDENCE)
+# The evidence relations that set a status: every one but `tests`, and only from an
+# experiment that is done (`planned_experiment`).
+OUTCOME_RELATIONS: Final = frozenset(r for r, status in EVIDENCE.items() if status)
+# The edge an experiment's outcome for a hypothesis is written as.
+OUTCOME_RELATION: Final[Mapping[str, str]] = {
+    "supports": "supports",
+    "refutes": "refutes",
+    "inconclusive": "tests",
+}
+# Why `experiment.record` and `memory.link` refuse an outcome from a planned experiment.
+PLANNED_HAS_OUTCOME: Final = (
+    "a planned experiment cannot support or refute a hypothesis; record it as done with its result"
+)
 # A hypothesis record's stated status, when and by whom: only `hypothesis.record` writes
 # them, at the server's time and as the caller's actor from its token (`writer_actor`).
 STATED_FIELDS: Final = ("stated_status", "stated_at", "stated_by")
+# An experiment record's assessment id: an opaque id the server sets, new whenever the
+# result or the evidence references change. The evidence edges `experiment.record` writes
+# name it, never the text, which an edge has no user to erase it by.
+ASSESSMENT: Final = "assessment_id"
+# The experiment record fields an assessment id stands for.
+ASSESSED_FIELDS: Final = ("result", "evidence_refs")
 # not a setting: the longest key a record op derives from a name, after its prefix
 SLUG_CHARS: Final = 64
 
@@ -150,6 +171,10 @@ SCHEMA_FIELDS: Final[Mapping[str, list[dict[str, Any]]]] = {
             "tests", "The hypotheses it tests, each with its outcome, as JSON [{key, outcome}]."
         ),
         _field("evidence_refs", "Links, run ids or file paths behind the result, one a line."),
+        _field(
+            ASSESSMENT,
+            "Set by the server: an opaque id, new whenever result or evidence_refs changes.",
+        ),
     ],
 }
 
@@ -231,6 +256,12 @@ _RANK: Final[Mapping[str, int]] = {"refuted": 3, "supported": 2, "open": 1}
 def tag_value(tags: Iterable[str], prefix: str) -> str:
     """The rest of the first tag that starts with `prefix` (exact case), else ''."""
     return next((t[len(prefix) :] for t in tags if t.startswith(prefix)), "")
+
+
+def planned_experiment(memory_type: str, tags: Iterable[str]) -> bool:
+    """Whether a row is an experiment still planned, whose outcome edges assess nothing
+    until it is done. An experiment row with no status tag reads done, so it assesses."""
+    return memory_type == "experiment" and tag_value(tags, STATUS) == "planned"
 
 
 def row_text(kind: str, fields: Mapping[str, Any]) -> str:

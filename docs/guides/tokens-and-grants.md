@@ -430,7 +430,9 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   (anything else, such as a repository, a collection or a namespace it only reads, is
   a 422 naming it), else the first such namespace in the list's order, else nowhere by
   default: a call names where it saves (with no write role it only reads). So a token
-  can search a shared namespace first and save to another. Switching namespace on the
+  can search a shared namespace first and save to another; the coding-agent plugins'
+  hooks save their captures there too, unless `LOOM_NAMESPACE` or `~/.loom/config.json`
+  names another namespace. Switching namespace on the
   dashboard never moves it. If the token may no longer write there, a call lands in the
   first memory namespace of its list it may write (never a collection), then, to read,
   in the recorded one or the first namespace of its list it may read, a collection only
@@ -981,8 +983,10 @@ platform admin does the same from anywhere with `POST /v1/admin/revoke_subject`
 ([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)), and reads
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
 `?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
-(an org admin removal there, or a revocation of one of its end users); `loom revoke-token
---list` on the host lists every row.
+(an org admin removal there, or a revocation of one of its end users) and a row of a bot
+registered in such an org, or of one of the bot's agents, whether the row's key or its
+revoker names the bot; a revoked service account's row (`sa:<name>-<6 hex>`) names no org
+and is listed. `loom revoke-token --list` on the host lists every row.
 
 Every process that verifies tokens keeps its own copy of the set, loaded at start-up and
 refreshed every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (default 30 s), so a revocation

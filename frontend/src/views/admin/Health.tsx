@@ -79,6 +79,9 @@ interface WorkerRow {
   consecutive_failures?: number;
   total_runs?: number;
   last_error?: string;
+  // The class of the last failure. The server sends it to every caller, and the text only
+  // to one every org admits.
+  last_error_kind?: string;
   // The store's contribution. Under blue/green this process (the web tier) runs no
   // worker; the backend merges the freshest loom.worker_status row per worker in, and
   // says where it came from.
@@ -146,6 +149,7 @@ function parseWorkerRow(name: string | undefined, b: unknown): WorkerRow | null 
     consecutive_failures: num(b.consecutive_failures),
     total_runs: num(b.total_runs),
     last_error: str(b.last_error),
+    last_error_kind: text(b.last_error_kind),
     last_pass_status: isPassStatus(b.last_pass_status) ? b.last_pass_status : undefined,
     reporting_from: str(b.reporting_from),
     rows_written: num(b.rows_written),
@@ -408,8 +412,8 @@ const WORKER_HEADERS = [
  *  `asSent` is a stored detail that is no JSON object. */
 function passOutcome(w: WorkerRow): { outcome?: Record<string, unknown>; asSent?: string } {
   // After a failed pass the registry's outcome is an older pass's, or on a private source the
-  // code the row's error line says.
-  if (w.source === "registry") return w.last_error ? {} : { outcome: w.last_outcome };
+  // code the row's error line says. A failed pass sent without its text still names its kind.
+  if (w.source === "registry") return w.last_error || w.last_error_kind ? {} : { outcome: w.last_outcome };
   if (w.source !== "store" || !w.detail) return {};
   try {
     const parsed: unknown = JSON.parse(w.detail);
@@ -773,8 +777,15 @@ export function WorkersPanel() {
                           ) : (
                             <>No pass reported yet</>
                           )}
-                          {w.last_error && w.state !== "healthy" && (
-                            <span className="block text-danger mt-0.5">Error: {w.last_error.slice(0, 200)}</span>
+                          {/* The kind stands in for a text the server did not send, and a
+                              note in words says where that text is. */}
+                          {(w.last_error || w.last_error_kind) && w.state !== "healthy" && (
+                            <span className="block text-danger mt-0.5">
+                              Error: {(w.last_error || w.last_error_kind || "").slice(0, 200)}
+                              {!w.last_error && (
+                                <span className="text-text-muted"> · {workerWords.ERROR_TEXT_IN_LOG}</span>
+                              )}
+                            </span>
                           )}
                           {w.name === RETIRE_WORKER && <RetirementCounts w={w} />}
                           <WorkerDetails w={w} />
