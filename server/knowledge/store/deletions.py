@@ -7,13 +7,14 @@ Each read is on `loom.audit_log`'s `(org, namespace, event_type, ts)` prefix fro
 lower time bound; a move's own row, written where the documents went, is found by the
 namespace it names in `from_namespace`. An address's rows count only from its tombstone:
 a row from before it is of an earlier deletion a restore undid. A move's own row names
-only the documents that moved and is written after their tombstones, so it outranks any
-delete row, which a later call that found the document already gone also writes."""
+only the documents that moved and is written right after each one's tombstone, so it
+outranks any delete row, which a later call that found the document already gone also
+writes, and counts only until `MOVE_ROW_MAX` after its tombstone."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.core import ch_params
@@ -23,6 +24,12 @@ from server.knowledge.domain.deleted_reasons import RETIREMENT_MATCH
 
 # not a setting: a page spanning more retirement rows of its sources loses the rest
 RETIREMENTS_MAX: Final = 10_000
+# not a setting: how far before its tombstone a move's own row may read, written by the
+# same process right after it: the two clocks' rounding
+MOVE_ROW_SLACK: Final = timedelta(seconds=1)
+# not a setting: how long after its tombstone a move's own row still counts, written
+# under the same claims right after it: a later row may follow a move back and a delete
+MOVE_ROW_MAX: Final = timedelta(seconds=60)
 
 _REMOVAL_EVENTS: Final = """SELECT src AS source_uri,
        argMax(kind, rank) AS event_type, argMax(actor, rank) AS actor, argMax(at, rank) AS ts,
@@ -48,9 +55,11 @@ FROM (
                AND JSONExtractString(subject, 'from_namespace') = {ns:String}))
 )
 WHERE src IN {uris:Array(String)}
-  -- a move's own row from its own tombstone, which the same process wrote first (a second
-  -- for the clocks' rounding); a delete's from RETIREMENT_MATCH before it
-  AND lag >= if(kind = 'knowledge.move', -1000, -{match_ms:Int64})
+  -- a move's own row from its own tombstone, which the same process wrote just before it,
+  -- until MOVE_ROW_MAX after; a delete's from RETIREMENT_MATCH before it
+  AND if(kind = 'knowledge.move',
+         lag BETWEEN -{move_slack_ms:Int64} AND {move_max_ms:Int64},
+         lag >= -{match_ms:Int64})
 GROUP BY src
 LIMIT {lim:UInt32}"""
 
@@ -71,6 +80,8 @@ async def removal_events(
     at = {u: as_aware_utc(t) for u, t in deleted_at.items()}
     ms = {u: int(t.timestamp() * 1000) for u, t in at.items()}
     match_ms = int(RETIREMENT_MATCH.total_seconds() * 1000)
+    move_slack_ms = int(MOVE_ROW_SLACK.total_seconds() * 1000)
+    move_max_ms = int(MOVE_ROW_MAX.total_seconds() * 1000)
     out: list[dict[str, Any]] = []
     for part in ch_params.chunks_multi(
         sorted(ms), widths=lambda u: (ch_params.rendered_width(u), ch_params.rendered_width(ms[u]))
@@ -84,6 +95,8 @@ async def removal_events(
                 "uris": part,
                 "deleted_ms": [ms[u] for u in part],
                 "match_ms": match_ms,
+                "move_slack_ms": move_slack_ms,
+                "move_max_ms": move_max_ms,
                 "lim": len(part),
             },
         )

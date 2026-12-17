@@ -93,8 +93,8 @@ class _World:
         # The address's removed and purged records, per read (the last one repeats).
         self.removal_reads: list[list[Removal]] = [[]]
         self.removal_calls = 0
-        # The address's newest delete or move row since its tombstone, and the namespaces
-        # the caller reads.
+        # The address's move row, else its newest delete row, that counts for its
+        # tombstone, and the namespaces the caller reads.
         self.events: dict[str, Any] = {}
         self.readable: set[str] = set()
         w = self

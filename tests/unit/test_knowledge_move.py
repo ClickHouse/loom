@@ -70,6 +70,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "deleted": [],
         "taken_back": [],
         "audited": [],
+        # What each audit write answers, in order; past the list, a written row.
+        "audit_answers": [],
         "originals": [],
         "tables": {"src": [], "dst": []},
         "head_moved": False,
@@ -165,7 +167,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def emit(**row: Any) -> str:
         state["audited"].append(row)
-        return ""
+        answers = state["audit_answers"]
+        return answers.pop(0) if answers else "hash"
 
     monkeypatch.setattr(move.documents_repo, "get_one", get_one)
     monkeypatch.setattr(move.documents_repo, "get_many_by_uris", get_many)
@@ -245,7 +248,7 @@ async def test_the_arrival_ends_the_edges_there_unless_the_carry_ended_them(
     for carry in (carried, fails):
         monkeypatch.setattr(move, "_carry", carry)
         arrival = WriteContext(ORG, "dst", URI, "knowledge.move", "human:ada", None, there)
-        await move._delete_and_record(src, set(), None, arrival)
+        await move._delete_and_record(src, "dst", set(), None, arrival)
     assert [[(c.namespace, c.row is None, c.inert_edges) for c in cs] for cs in handed] == [
         [("dst", False, "ended"), ("src", True, "end")],
         [("dst", False, "end"), ("src", True, "end")],
@@ -347,6 +350,46 @@ async def test_a_failure_of_the_request_answers_as_itself_after_the_others_moved
         await _run(uris=uris)
     assert sorted(store["taken_back"]) == ["doc://1", "doc://3"]
     assert store["deleted"] == []
+
+
+async def test_the_moves_own_row_is_written_right_after_its_tombstone(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the move's own row waits for the end of its call: a row that lands after
+    the document was moved back and deleted would count for that delete's tombstone, and
+    the source would read moved."""
+    events: list[str] = []
+
+    async def deleted(doc: DocumentRow) -> bool:
+        events.append("tombstone")
+        return True
+
+    async def effects(ctxs: list[WriteContext]) -> list[AnchorOutcome]:
+        events.append(f"row {len(store['audited'])}")
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(move, "_delete_source", deleted)
+    monkeypatch.setattr(move.document_effects, "after_publish_many", effects)
+    moved: set[str] = set()
+    await move._delete_and_record(_doc("src"), "dst", moved, None, None)
+    [row] = store["audited"]
+    assert (row["namespace"], row["subject"]) == (
+        "dst",
+        {"from_namespace": "src", "source_uris": [URI]},
+    )
+    assert moved == {URI} and events == ["tombstone", "row 1"]
+
+
+async def test_a_row_that_failed_at_its_tombstone_is_not_written_later(
+    store: dict[str, Any],
+) -> None:
+    """Fails when the call writes a move's row that failed at its tombstone once more, after
+    its claims are given up: if the document was moved back and deleted meanwhile, that row
+    lands within a minute of the delete's tombstone, and the source reads moved. Without
+    the row the move reads as a plain delete."""
+    store["audit_answers"] = [""]  # the write at the tombstone fails open
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert len(store["audited"]) == 1
 
 
 async def test_the_moves_that_finished_before_a_failure_are_audited(
