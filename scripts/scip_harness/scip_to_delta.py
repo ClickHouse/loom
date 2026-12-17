@@ -2380,8 +2380,9 @@ def main() -> int:
     )
     ap.add_argument(
         "--rebuilt-files",
-        help="NUL-separated list of the files of the projects the index rebuilt whole (a "
-        "TypeScript window): one the index holds no document for, and that is neither "
+        help="NUL-separated list of the files the index was rebuilt to hold (a TypeScript "
+        "pass's rebuilt projects, a TypeScript or Python window's changed files): one the "
+        "index holds no document for, and that is neither "
         "skipped nor failed, is listed as deleted, so the rows an older build wrote for it "
         "are retired; with --changed-files, only one of those",
     )
