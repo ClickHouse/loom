@@ -529,6 +529,23 @@ def test_clickhouse_down_is_the_problem_a_degraded_status_names(
         assert "clickhouse_unreachable" not in _codes(collect_problems(s, state))
 
 
+def test_a_busy_clickhouse_is_not_told_it_is_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a ping refused for a busy pool, a slow statement or a memory shortage
+    reads as an outage of every write, or sends the operator only to the host setting."""
+    s = _settings(monkeypatch)
+    busy = _by_code(
+        collect_problems(s, HealthState(ch_ok=False, ch_error="OVERLOADED", env={})),
+        "clickhouse_unreachable",
+    )
+    assert busy.message.startswith("ClickHouse did not answer this server's ping (OVERLOADED):")
+    assert "every read and write" not in busy.message
+    assert "OVERLOADED or BACKEND_TIMEOUT" in busy.fix
+    assert (
+        "'Requests fail with BACKEND_TIMEOUT or OVERLOADED' in docs/operations/troubleshooting.md"
+        in busy.fix
+    )
+
+
 # --- /v1/health -------------------------------------------------------------
 
 
