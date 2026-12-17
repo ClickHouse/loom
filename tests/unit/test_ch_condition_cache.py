@@ -1,4 +1,4 @@
-"""The query condition cache guard in server/core/ch.py: every Loom session
+"""The query condition cache guard in server/core/ch.py: every Loom connection
 runs with the cache off when any replica predates ClickHouse's condition-cache fixes (26.12)."""
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ def test_the_condition_cache_is_safe_from_26_12(version: str) -> None:
     ],
 )
 @pytest.mark.asyncio
-async def test_a_session_turns_the_condition_cache_off_when_any_replica_is_old(
+async def test_a_connection_turns_the_condition_cache_off_when_any_replica_is_old(
     replicas: list[str] | None, turned_off: bool
 ) -> None:
     class _Client:

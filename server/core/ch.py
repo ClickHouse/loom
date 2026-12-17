@@ -1044,7 +1044,7 @@ def condition_cache_unsafe(oldest_version: str) -> bool:
 
 
 async def _turn_off_unsafe_condition_cache(client: AsyncClient) -> None:
-    """Run every Loom session with the query condition cache off when any
+    """Run every Loom connection with the query condition cache off when any
     replica predates the fixes `condition_cache_unsafe` names, or when the
     replicas cannot be asked. Each new connection asks, so a reconnect keeps
     the setting."""
@@ -1069,7 +1069,7 @@ async def _turn_off_unsafe_condition_cache(client: AsyncClient) -> None:
         return
     if condition_cache_unsafe(oldest):
         client.set_client_setting("use_query_condition_cache", 0)
-        log.info("ClickHouse %s: sessions run with use_query_condition_cache = 0", oldest)
+        log.info("ClickHouse %s: connections run with use_query_condition_cache = 0", oldest)
 
 
 _STORED_KINDS = "('MATERIALIZED', 'ALIAS', 'EPHEMERAL')"  # as rmt_carry reads the lists
