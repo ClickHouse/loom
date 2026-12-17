@@ -84,8 +84,8 @@ main() {
   given() {
     eval "printf '%s' \"\${$1-}\""
   }
-  # Any value the server reads as a boolean, kept in .env as true or false: read first,
-  # so a value such as `no thanks` is refused as not a boolean.
+  # Any value the server reads as a boolean, read as true or false: read first, so a
+  # value such as `no thanks` is refused as not a boolean.
   if [ -n "${LOOM_ADOPTION_TELEMETRY_ENABLED-}" ]; then
     telemetry=$(bool_of "$LOOM_ADOPTION_TELEMETRY_ENABLED")
     [ -n "$telemetry" ] \
@@ -437,10 +437,19 @@ main() {
   for key in $KEPT_SETTINGS; do
     given_value=$(given "$key")
     [ -n "$given_value" ] || continue
-    # On is the default: a run that turns it on removes the switch's line, so the
-    # template's commented opt-out line stays the one to uncomment.
+    # On is the default: a run that turns it on leaves no line that sets the switch, and
+    # one commented opt-out line to uncomment (the template's, or the first line it had).
     if [ "$key" = LOOM_ADOPTION_TELEMETRY_ENABLED ] && [ "$given_value" = true ]; then
-      awk '!/^LOOM_ADOPTION_TELEMETRY_ENABLED=/' "$INSTALL_DIR/.env" >"$tmp_dir/env.updated"
+      awk -v off="# $key=false" -v key="$key=" '
+        { line[NR] = $0 }
+        $0 == off { commented = 1 }
+        END {
+          for (i = 1; i <= NR; i++) {
+            if (index(line[i], key) != 1) print line[i]
+            else if (!commented) { print off; commented = 1 }
+          }
+        }
+      ' "$INSTALL_DIR/.env" >"$tmp_dir/env.updated"
       mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
       continue
     fi

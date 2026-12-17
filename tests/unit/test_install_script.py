@@ -565,6 +565,14 @@ def test_turning_telemetry_on_keeps_the_template_opt_out_the_one_line(install) -
     assert re.findall(r"(?m)^LOOM_ADOPTION_TELEMETRY_ENABLED=.*$", env_file.read_text()) == [
         "LOOM_ADOPTION_TELEMETRY_ENABLED=false"
     ]
+    # On again, that line goes back to the commented opt-out, in its place under the template's comment.
+    before = env_file.read_text()
+    again = run(LOOM_ADOPTION_TELEMETRY_ENABLED="true")
+    assert again.returncode == 0, again.stderr
+    assert TELEMETRY_NOTICE in again.stdout
+    assert env_file.read_text() == before.replace(
+        "\nLOOM_ADOPTION_TELEMETRY_ENABLED=false\n", "\n# LOOM_ADOPTION_TELEMETRY_ENABLED=false\n"
+    )
 
 
 def test_compose_reads_each_hand_set_false_value_as_false(tmp_path: Path) -> None:
