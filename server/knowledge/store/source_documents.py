@@ -10,6 +10,14 @@ from typing import Any
 from server.core import pg
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.sealed_documents import (
+    ENCODED,
+    LISTED,
+    PREVIEW_BYTES,
+    key_sql,
+    open_document,
+    open_listed,
+)
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
 from server.knowledge.domain.sources import json_object
@@ -302,15 +310,17 @@ async def list_projection(
                 "revision": revision,
             },
         )
-    fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in (*_LIST_COLUMNS, "metadata"))
-    # Return only the materialized preview's byte bound, including encoded text.
+    fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in (*_LIST_COLUMNS, "metadata", LISTED))
+    # Return only the materialized preview's byte bound, including encoded text. A sealed
+    # row's statement returns its preview, sealed apart (`LISTED`), not its text.
     saved = await pg.fetchrow(
         f"SELECT jsonb_build_object({fields}) AS row, "
+        f"CASE WHEN h.row ? '{LISTED}' THEN {key_sql('h')} END AS content_key, "
         "encode(substring(CASE WHEN jsonb_typeof(h.row -> 'content') = 'string' "
         "THEN convert_to(h.row ->> 'content', 'UTF8') "
         "WHEN jsonb_typeof(h.row -> 'content') = 'object' "
-        "THEN decode(h.row -> 'content' ->> '$loom_base64', 'base64') "
-        "ELSE ''::bytea END from 1 for 220), 'base64') AS preview "
+        f"THEN decode(h.row -> 'content' ->> '{ENCODED}', 'base64') "
+        f"ELSE ''::bytea END from 1 for {PREVIEW_BYTES}), 'base64') AS preview "
         "FROM loom.knowledge_heads h "
         "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
         "AND NOT h.deleted AND h.row ->> 'version' = $4 AND h.revision = $5 "
@@ -324,8 +334,9 @@ async def list_projection(
     )
     if saved is None:
         return None
-    row = decode_row(saved["row"])
-    row["content_preview"] = base64.b64decode(saved["preview"] or "").decode("utf-8", "replace")
+    row = decode_row(open_listed(saved["row"], saved["content_key"]))
+    if "content_preview" not in row:  # a plain row's, cut by the statement
+        row["content_preview"] = base64.b64decode(saved["preview"] or "").decode("utf-8", "replace")
     row.update(_metadata_fields(row.pop("metadata", None)))
     return row
 
@@ -365,7 +376,7 @@ async def contents(
 ) -> DocumentRow | None:
     if pg.enabled():
         saved = await pg.fetchrow(
-            "SELECT h.row FROM loom.knowledge_heads h "
+            f"SELECT h.row, {key_sql('h')} AS content_key FROM loom.knowledge_heads h "
             "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
             "AND NOT h.deleted AND h.row ->> 'version' = $4 AND h.revision = $5 "
             "AND h.row ->> 'revision' = $6 LIMIT 1",
@@ -376,7 +387,7 @@ async def contents(
             revision,
             str(revision),
         )
-        row = decode_row(saved["row"]) if saved else None
+        row = decode_row(open_document(saved["row"], saved["content_key"])) if saved else None
     else:
         columns = ", ".join(
             f"toString({col}) AS {col}"

@@ -106,11 +106,11 @@ def test_the_evidence_read_pages_each_namespace_by_its_key_and_reads_sequentiall
             assert "namespace = {ns:String}" in sql and "ORDER BY source_uri, id" in sql
             return answers[params["ns"]].pop(0)
 
-    async def collect(namespaces: Any, user: Any) -> list[list[tuple[str, str]]]:
+    async def collect(namespaces: Any, user: Any) -> list[list[tuple[str, str, str]]]:
         return [p async for p in steps_pg.documents_in_clickhouse("o", namespaces, user, ch=_CH())]
 
     got = asyncio.run(collect(None, "alice"))
-    assert got == [[("a", "1"), ("a", "2")], [("a", "3")]]
+    assert got == [[("a", "u1", "1"), ("a", "u2", "2")], [("a", "u3", "3")]]
     assert asked == [("a", "", "", True), ("a", "u2", "2", True), ("b", "", "", True)]
 
 
@@ -129,10 +129,10 @@ def test_a_namespace_scope_pages_each_named_namespace_with_a_bound_the_key_analy
             seen.append(params["ns"])
             return [{"source_uri": "u", "id": params["ns"]}]
 
-    async def collect() -> list[list[tuple[str, str]]]:
+    async def collect() -> list[list[tuple[str, str, str]]]:
         return [p async for p in steps_pg.documents_in_clickhouse("o", ["b", "a"], None, ch=_CH())]
 
-    assert asyncio.run(collect()) == [[("a", "a")], [("b", "b")]]
+    assert asyncio.run(collect()) == [[("a", "u", "a")], [("b", "u", "b")]]
     assert seen == ["a", "b"]
 
 
@@ -242,3 +242,70 @@ def test_the_knowledge_erasure_deletes_the_scope_s_dataset_catalog_rows_last(
     monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 1)
     removed, _ = asyncio.run(steps_pg._erase_knowledge_once("o", ["a"], None))
     assert deleted == ["loom.knowledge_jobs", "loom.knowledge_datasets"] and removed == 3
+
+
+def test_the_knowledge_erasure_deletes_unheld_keys_under_their_namespaces_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user's erasure deletes the key of each source whose rows it removed, and of each
+    source ClickHouse alone holds whose key no row holds, in the rows' transaction, and
+    marks the saga so its rewrite runs. A key goes only under its namespace's lock: a
+    namespace the scope reaches only through ClickHouse is locked first, and only when it
+    holds such a key."""
+    from server.knowledge.domain.sealed_documents import DROP_KEYS, UNHELD_KEYS
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _KeyConn:
+        async def execute(self, sql: str, *args: Any) -> str:
+            sent.append((sql, args))
+            return "DELETE 1" if sql == DROP_KEYS else ""
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            sent.append((sql, args))
+            if "SELECT namespace FROM loom.knowledge_heads" in sql:  # the user's namespaces
+                return [{"namespace": "a"}]
+            if "DELETE FROM loom.knowledge_deliveries" in sql:
+                return [{"namespace": "a", "source_uri": "u1", "doc_id": "d0", "left_s": 0.0}]
+            if "DELETE FROM loom.knowledge_heads" in sql:
+                return [{"namespace": "a", "source_uri": "u1", "doc_id": "d1", "live": True}]
+            if sql == UNHELD_KEYS:  # of ClickHouse's page, only u3 in b
+                assert args == ("o", ["a", "b", "c"], ["u2", "u3", "u4"])
+                return [{"namespace": "b", "uri": "u3"}]
+            return []
+
+        async def fetchval(self, sql: str, *args: Any) -> int | None:
+            return 0 if "count(*)" in sql else None
+
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> Any:
+            yield
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> Any:
+        yield _KeyConn()
+
+    async def in_clickhouse(*_a: Any, **_k: Any) -> Any:
+        yield [("a", "u2", "d2"), ("b", "u3", "d3"), ("c", "u4", "d4")]
+
+    marked: list[str] = []
+
+    async def mark(conn: Any, org: str) -> None:
+        marked.append(org)
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "documents_in_clickhouse", in_clickhouse)
+    monkeypatch.setattr(steps_pg, "_mark_keys_deleted", mark)
+    monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 1)
+    asyncio.run(steps_pg._erase_knowledge_once("o", None, "alice"))
+    locks = [a[1] for s, a in sent if "pg_advisory_xact_lock(" in s]
+    drops = [(i, a) for i, (s, a) in enumerate(sent) if s == DROP_KEYS]
+    assert locks == ["a", "b"]  # never c, whose sources hold no unheld key
+    assert [a for _, a in drops] == [("o", ["a"], ["u1"]), ("o", ["b"], ["u3"])]
+    # After the rows' deletes, and the second after b's lock.
+    deleted = max(i for i, (s, _) in enumerate(sent) if s.startswith("DELETE FROM loom.knowledge"))
+    b_lock = next(
+        i for i, (s, a) in enumerate(sent) if "pg_advisory_xact_lock(" in s and a[1] == "b"
+    )
+    assert deleted < drops[0][0] and b_lock < drops[1][0]
+    assert marked == ["o"]

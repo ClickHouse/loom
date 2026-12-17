@@ -77,7 +77,13 @@ async def test_postgres_projects_only_bounded_preview_and_preserves_other_fields
     saved = {k: v for k, v in row.items() if k != "content_preview"}
     saved["ingested_at"] = row["ingested_at"].isoformat()
     saved["title"] = {"$loom_base64": base64.b64encode(b"a\x00b").decode()}
-    fetch = AsyncMock(return_value={"row": saved, "preview": base64.b64encode(preview).decode()})
+    fetch = AsyncMock(
+        return_value={
+            "row": saved,
+            "content_key": None,
+            "preview": base64.b64encode(preview).decode(),
+        }
+    )
     monkeypatch.setattr(store.pg, "fetchrow", fetch)
     result = await store.list_projection("acme", row["namespace"], row["source_uri"], 11, 0)
     assert result["content_preview"] == preview.decode("utf-8", "replace")
@@ -88,6 +94,30 @@ async def test_postgres_projects_only_bounded_preview_and_preserves_other_fields
     assert "h.revision = $5" in sql and "h.row ->> 'revision' = $6" in sql
     assert "h.row FROM" not in sql and "SELECT h.row," not in sql
     assert "for 220" in sql and "$loom_base64" in sql
+    assert not ch.calls
+
+
+async def test_a_sealed_heads_listing_returns_its_sealed_preview_not_its_text(world, monkeypatch):
+    import os
+
+    from server.core.seal import SEALED
+    from server.knowledge.domain.sealed_documents import LISTED, seal_document
+
+    row, ch = world
+    monkeypatch.setattr(store.pg, "enabled", lambda: True)
+    key = os.urandom(32)
+    plain = {k: v for k, v in row.items() if k != "content_preview"}
+    plain["ingested_at"] = row["ingested_at"].isoformat()
+    sealed = seal_document({**plain, "content": "a" + "é" * 200}, key)
+    listed = {k: v for k, v in sealed.items() if k not in (SEALED, "content_bytes")}
+    fetch = AsyncMock(return_value={"row": listed, "content_key": key, "preview": ""})
+    monkeypatch.setattr(store.pg, "fetchrow", fetch)
+    result = await store.list_projection("acme", row["namespace"], row["source_uri"], 11, 0)
+    # The preview's 220 bytes end inside a character, as the statement cuts a plain one.
+    assert result["content_preview"] == "a" + "é" * 109 + "\ufffd"
+    assert result["description"] == "Description" and LISTED not in result
+    sql = fetch.await_args.args[0]
+    assert f"h.row -> '{LISTED}'" in sql and f"h.row -> '{SEALED}'" not in sql
     assert not ch.calls
 
 

@@ -48,7 +48,7 @@ async def publish_due(limit: int) -> tuple[int, int, int]:
         try:
             older = {d.source_uri} if d.targets & pg_documents.RETIRE_OLDER else frozenset()
             with pg_lease.leased(deadline):
-                await documents_repo.publish([d.row], retire_older=older)
+                await documents_repo.publish([d.document()], retire_older=older)
         except Exception as e:  # noqa: BLE001 — one delivery's failure holds back only itself
             cause = documents_repo.OlderNotRetired.unwrap(e)
             if isinstance(e, PublicationPending) or await ch_errors.refused_nothing(

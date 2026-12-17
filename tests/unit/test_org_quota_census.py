@@ -32,7 +32,7 @@ PG_SITES: dict[tuple[str, str], str] = {
     ("memory/store/pg_memory.py", "redact"): (
         "liveness-neutral: a redaction scrubs a head's text and keeps its tombstoned_at"
     ),
-    ("memory/store/pg_content_keys.py", "seal_plain_heads"): (
+    ("core/content_keys.py", "_update"): (
         "liveness-neutral: the boot seal rewrites a head's row in place, sealed"
     ),
     ("cli/authority_mover.py", "copy_scope"): (

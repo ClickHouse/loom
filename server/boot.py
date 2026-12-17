@@ -23,6 +23,7 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.core.cell_probe import Listener
     from server.core.leases import Lease
+    from server.core.seal import SealedTable
 
 # What a process that skipped the boot step is serving without — the pending migration files
 # named at boot, carried by /v1/health.
@@ -410,15 +411,31 @@ async def check_pg_repack() -> None:
         await key_rewrite.check_pg_repack()
 
 
+def sealed_tables() -> tuple[SealedTable, ...]:
+    """The tables whose writers seal what they store, which the boot seals where it finds
+    rows stored plain."""
+    from server.core import idempotency
+    from server.knowledge.domain import sealed_documents
+    from server.memory.domain import sealed_memory
+
+    return (
+        sealed_memory.HEADS,
+        sealed_memory.REVISIONS,
+        sealed_documents.HEADS,
+        sealed_documents.DELIVERIES,
+        idempotency.ANSWERS,
+    )
+
+
 async def prepare_postgres_rows(ch: Any) -> None:
     """Under the Postgres authority, before this process or a worker it leads serves: the
     regression suite rows a ClickHouse-only deployment left, copied into Postgres, and the
-    memory rows stored plain, sealed under their content keys. Each is a no-op once done."""
+    rows stored plain, sealed under their content keys. Each is a no-op once done."""
+    from server.core import content_keys
     from server.knowledge.app import suites_boot
-    from server.memory.app import content_seal
 
     await suites_boot.copy_at_boot(ch)
-    await content_seal.seal_at_boot()
+    await content_keys.seal_at_boot(sealed_tables())
 
 
 async def require_storage_authority(ch: Any) -> None:

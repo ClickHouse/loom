@@ -6,8 +6,9 @@ from typing import Any
 
 import pytest
 
+from server.core import content_keys
 from server.memory import store
-from server.memory.store import pg_content_keys, write_fence
+from server.memory.store import write_fence
 from server.memory.store.rows import identity_key
 from tests.unit.test_memory_verify import _row
 
@@ -163,7 +164,7 @@ async def test_native_commit_checks_decoded_review_state_before_publishing(monke
 
     class Conn:
         async def fetch(self, sql, *args):
-            if sql == pg_content_keys._READ_KEYS:
+            if sql == content_keys._READ_KEYS:
                 return [
                     {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
                     for o, n, k in zip(*args, strict=True)

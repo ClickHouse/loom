@@ -6393,8 +6393,8 @@ settings:
 
   # Postgres sessions a process opens outside the pool for request-bounded work (a
   # document source write's lock, on a session kept idle up to 5 minutes; a regression
-  # suite write; the capacity read) and a CLI command's work at once; more wait.
-  # [restart]
+  # suite write; a knowledge take-back's wait for its namespace's lock; the capacity
+  # read) and a CLI command's work at once; more wait. [restart]
   # pg_dedicated_max_sessions: 4
 
   # Postgres sessions a process opens outside the pool for work with no statement

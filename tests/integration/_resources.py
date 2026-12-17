@@ -312,6 +312,7 @@ _PG_TABLES = (
     "loom.memory_revisions",
     "loom.memory_current",
     "loom.idempotency",
+    "loom.content_keys",
     "loom.scope_generations",
     "loom.erased_memories",
     "loom.erased_documents",

@@ -28,11 +28,11 @@ _DEDICATED = {
     "server/cli/cell_restore.py": 2,  # the restore session (`connect_dedicated`)
     "server/core/schema/pg_migrate.py": 4,  # the migration session (`pg.dedicated`)
     "server/core/schema/pg_online_index.py": 2,  # the migration session (`pg.dedicated`)
+    "server/core/content_keys.py": 1,  # the boot seal lock (`pg.migration_session`)
     "server/core/usage_counts.py": 1,  # the recount lock (`pg.dedicated`)
     # the partition rewrite lock and pg_repack's own (`pg.dedicated`)
     "server/erasure/store/key_rewrite.py": 2,
     "server/knowledge/store/pg_source_lock.py": 3,  # the source lease (`pg.lock_session`)
-    "server/memory/app/content_seal.py": 1,  # the boot seal lock (`pg.migration_session`)
     "server/memory/store/pg_journal.py": 2,  # the journal partitions' drops (`pg.dedicated`)
 }
 

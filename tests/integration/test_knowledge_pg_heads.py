@@ -83,14 +83,22 @@ def call(control_plane_url: str, mint_test_token: Any, org: str, ns: str) -> Any
     return _call
 
 
-async def _head(pg_conn: Any, org: str, ns: str, uri: str) -> Any:
-    return await pg_conn.fetchrow(
-        "SELECT version, revision, deleted, row FROM loom.knowledge_heads "
-        "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+async def _head(pg_conn: Any, org: str, ns: str, uri: str) -> dict[str, Any] | None:
+    """The head, its row's text opened from under its source's content key."""
+    from server.knowledge.domain.sealed_documents import key_sql, open_document
+
+    got = await pg_conn.fetchrow(
+        f"SELECT h.version, h.revision, h.deleted, h.row, {key_sql('h')} AS content_key "
+        "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3",
         org,
         ns,
         uri,
     )
+    if got is None:
+        return None
+    head = dict(got)
+    head["row"] = open_document(head["row"], head.pop("content_key"))
+    return head
 
 
 async def _owed(pg_conn: Any, org: str, ns: str) -> int:
@@ -247,10 +255,18 @@ def _by_key(node: dict[str, Any], index: str, *conditions: str) -> bool:
 
 
 def _scans(plan: Any) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
-    """The plan's one scan of the deliveries, its one scan of the heads, every node."""
+    """The plan's one scan of the deliveries, its one scan of the heads, every node. A read
+    of the text selects a sealed row's content key beside it, from the key partitions,
+    which a plain row never reads."""
     walked = _plan_nodes((json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"])
+    keys = [n for n in walked if n.get("Relation Name", "").startswith("content_keys")]
+    assert all(n["Actual Loops"] == 0 for n in keys), walked
     read = sorted(
-        (n for n in walked if "Relation Name" in n and n["Node Type"] != "ModifyTable"),
+        (
+            n
+            for n in walked
+            if "Relation Name" in n and n["Node Type"] != "ModifyTable" and n not in keys
+        ),
         key=lambda n: n["Relation Name"],
     )
     assert [n["Relation Name"] for n in read] == ["knowledge_deliveries", "knowledge_heads"]
@@ -393,9 +409,12 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
         sent.append((sql, args))
         return []
 
+    async def sent_alone(sql: str, *args: Any) -> str:
+        return ""  # the drop's lock and key statements, which read no heads
+
     @contextlib.asynccontextmanager
     async def recording() -> AsyncIterator[Any]:
-        yield SimpleNamespace(fetchval=record)
+        yield SimpleNamespace(fetchval=record, execute=sent_alone)
 
     monkeypatch.setattr(pg, "fetch", record)
     monkeypatch.setattr(pg, "transaction", recording)

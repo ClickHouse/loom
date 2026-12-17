@@ -205,6 +205,7 @@ async def test_ordinary_sources_read_only_metadata_and_respect_the_current_revis
             {
                 "source_uri": "changed",
                 "row": {"source_uri": "changed", "version": 2, "access_json": "{}"},
+                "content_key": None,
                 "owed": True,
             }
         ]
@@ -648,7 +649,15 @@ def _address_check(monkeypatch: pytest.MonkeyPatch, ch: StubCH, *, owed: bool = 
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         statements.append(sql)
-        return [{"source_uri": "kb://head", "version": 3, "row": head, "owed": owed}]
+        return [
+            {
+                "source_uri": "kb://head",
+                "version": 3,
+                "row": head,
+                "content_key": None,
+                "owed": owed,
+            }
+        ]
 
     async def execute(sql: str, *args: Any) -> None:
         raise AssertionError("an address check writes nothing")

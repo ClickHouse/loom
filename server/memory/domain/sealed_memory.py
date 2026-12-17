@@ -7,24 +7,29 @@ their JSON as AES-256-GCM ciphertext in `enc`, and `value_len`, the length the h
 filters read in SQL, in their place. The key is the memory's in its namespace, a row of
 `loom.content_keys` a reader selects beside the row (`key_sql`, as `content_key`). Every
 reader opens a row with `open_row`, which refuses a sealed row read without its key.
+A commit makes each memory's key (`server/core/content_keys.py`) after it holds the
+memories' head locks, and stores its heads and revisions sealed under it. Pure: no I/O.
 """
 
 from __future__ import annotations
 
-import base64
-import json
-import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
+from uuid import UUID
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from server.core.seal import (
+    SEALED,
+    KeyRef,
+    SealedTable,
+    open_fields,
+    row_sealed_sql,
+    seal_fields,
+)
 
 # The fields a redaction clears (`pg_memory._SCRUB_VALUES`): what a sealed row seals.
 CONTENT_FIELDS = ("value", "value_json", "evidence", "rejection_reason", "entities", "concepts")
-# A sealed row's ciphertext, and the plain length of its value beside it.
-SEALED = "enc"
+# The plain length of a sealed row's value, beside its ciphertext (`SEALED`).
 VALUE_LEN = "value_len"
-_NONCE_BYTES = 12
 
 
 def key_sql(alias: str) -> str:
@@ -51,28 +56,54 @@ def value_len(row: Mapping[str, Any]) -> int:
 
 def seal_row(row: Mapping[str, Any], key: bytes) -> dict[str, Any]:
     """`row` with its content sealed under `key`, its memory's content key."""
-    content = {f: row[f] for f in CONTENT_FIELDS if f in row}
-    nonce = os.urandom(_NONCE_BYTES)
-    sealed = AESGCM(key).encrypt(nonce, json.dumps(content).encode(), None)
-    out = {c: v for c, v in row.items() if c not in CONTENT_FIELDS}
-    out[SEALED] = base64.b64encode(nonce + sealed).decode()
-    out[VALUE_LEN] = value_len(row)
-    return out
+    return {**seal_fields(row, CONTENT_FIELDS, key), VALUE_LEN: value_len(row)}
 
 
 def open_row(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
     """`row` with its content in place: a sealed row opened with `key`, its memory's
     content key, and a plain row as stored."""
-    out = dict(row)
-    sealed = out.pop(SEALED, None)
-    if sealed is None:
-        return out
+    if SEALED not in row:
+        return dict(row)
     if key is None:
         # A key goes only with its memory's last row: the statement did not select it, or
         # read it on a snapshot older than the row (a row lock that waited on a commit).
         raise RuntimeError("a sealed memory row was read without its content key")
+    out = open_fields(row, key)
     out.pop(VALUE_LEN, None)
-    blob = base64.b64decode(sealed)
-    nonce, sealed_content = blob[:_NONCE_BYTES], blob[_NONCE_BYTES:]
-    out.update(json.loads(AESGCM(key).decrypt(nonce, sealed_content, None)))
     return out
+
+
+def key_ref(row: Any) -> KeyRef:
+    """The key of a memory row: its org, namespace and memory_id."""
+    return (str(row["org"]), str(row["namespace"]), UUID(str(row["memory_id"])))
+
+
+def sealed_rows(
+    stored: Sequence[Any], rows: Sequence[dict[str, Any]], keys: dict[KeyRef, bytes]
+) -> list[dict[str, Any]]:
+    """Each of `rows` (the sparse form of `stored[i]`) sealed under its memory's key."""
+    return [seal_row(row, keys[key_ref(s)]) for s, row in zip(stored, rows, strict=True)]
+
+
+# The memory tables the boot seals, in key order as a commit locks them.
+HEADS = SealedTable(
+    table="memory_current",
+    key=tuple(
+        (c, "text") for c in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    ),
+    column="row",
+    sealed_sql=row_sealed_sql("row"),
+    key_ref=key_ref,
+    seal=seal_row,
+    extra=("memory_id",),
+)
+# Only the revisions whose payload is kept.
+REVISIONS = SealedTable(
+    table="memory_revisions",
+    key=(("org", "text"), ("namespace", "text"), ("seq", "bigint")),
+    column="row",
+    sealed_sql=row_sealed_sql("row"),
+    key_ref=key_ref,
+    seal=seal_row,
+    extra=("memory_id",),
+)

@@ -141,6 +141,25 @@ def test_a_failing_delivery_holds_back_only_itself_and_parks_at_the_limit(
     assert store["completed"] == [("a", 7, 2)]
 
 
+def test_a_sealed_delivery_is_opened_in_its_own_publish(store: Any) -> None:
+    """A sealed row is opened with its source's key; one that cannot be opened (read
+    without its key, or under another) fails alone, as a refused publish does."""
+    from server.core.seal import seal_fields
+
+    key = bytes(32)
+
+    def sealed(uri: str, content_key: bytes | None) -> pg_documents.Delivery:
+        plain = _delivery(uri, targets=pg_documents.DOCUMENT_ROW)
+        row = seal_fields({**plain.row, "content": f"text of {uri}"}, ("content",), key)
+        return plain._replace(row=row, content_key=content_key)
+
+    store["due"] += [sealed("keyless", None), sealed("other", bytes([1]) * 32), sealed("a", key)]
+    assert asyncio.run(pg_delivery.publish_due(10)) == (3, 1, 2)
+    assert store["failed"] == [("keyless", False), ("other", False)]
+    assert store["published"] == [("a", set())] and store["completed"] == [("a", 7, 2)]
+    assert store["due"][2].document()["content"] == "text of a"
+
+
 def test_clickhouse_unavailable_counts_no_attempt_and_releases_the_rest(store: Any) -> None:
     store["due"] += [
         _delivery("a", targets=pg_documents.DOCUMENT_ROW),
