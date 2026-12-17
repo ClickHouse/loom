@@ -794,7 +794,7 @@ describe("AddDocumentDialog", () => {
     await user.click(within(dialog).getByRole("button", { name: "Upload" }));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(vi.mocked(toast).mock.calls.at(-1)).toEqual([
-      "spec.pdf goes on extracting; it is in the Library once it publishes and the list is reloaded",
+      "spec.pdf goes on extracting; it is listed in Documents once it publishes and the list is reloaded",
       "info",
     ]);
     expect(onAdded).not.toHaveBeenCalled(); // nothing has published yet
@@ -1247,7 +1247,7 @@ describe("AddDocumentDialog", () => {
     vi.mocked(knowledgeIngestStatus).mockReset().mockRejectedValue(new TypeError("Failed to fetch"));
     await sendFile((m) => expect(m.onOpenChange).toHaveBeenCalledWith(false));
     expect(vi.mocked(toast).mock.calls.at(-1)).toEqual([
-      `spec.pdf goes on extracting; it is in the Library once it publishes and the list is reloaded. ${behind}`,
+      `spec.pdf goes on extracting; it is listed in Documents once it publishes and the list is reloaded. ${behind}`,
       "info",
       lasting,
     ]);
@@ -1624,7 +1624,7 @@ describe("AddDocumentDialog", () => {
       vi.mocked(liveRevision).mockResolvedValue(null);
       const { dialog, onReload } = mount(vi.fn(), vi.fn(), { sourceUri: "kb://spec", title: "Spec" });
       const alert = await within(dialog).findByRole("alert");
-      expect(alert).toHaveTextContent("kb://spec is no longer in the Library.");
+      expect(alert).toHaveTextContent("kb://spec is no longer in Documents.");
       // Found as the dialog opened: nothing was sent, so the notice does not say nothing was.
       expect(alert).not.toHaveTextContent("Nothing was replaced.");
       await paste(dialog, "The spec, third draft.");
@@ -2064,7 +2064,7 @@ describe("AddDocumentDialog", () => {
       });
       expect(
         await screen.findByText(
-          "1 folder was not read (folders are taken once the Library has listed its collections, and not when it holds too many to list): drop or pick the files inside it.",
+          "1 folder was not read (folders are taken once Documents has listed its collections, and not when it holds too many to list): drop or pick the files inside it.",
         ),
       ).toBeInTheDocument();
     });
@@ -2097,7 +2097,7 @@ describe("AddDocumentDialog", () => {
       expect(await screen.findByText(/^1 folder was not read/)).toBeInTheDocument();
       rerender(<AddDocumentDialog {...props} tree={{ rows: [team], shown: team }} />);
       dropFolder(dir(".notes", [file("a.md")]));
-      expect(await screen.findByText(/^The folder holds no files the Library could take/)).toBeInTheDocument();
+      expect(await screen.findByText(/^The folder holds no files Documents could take/)).toBeInTheDocument();
       expect(screen.queryByText(/^1 folder was not read/)).not.toBeInTheDocument();
     });
 
@@ -2122,7 +2122,7 @@ describe("AddDocumentDialog", () => {
       await mountTree();
       dropFolder(dir(".notes", [file("a.md")]));
       expect(
-        await screen.findByText("The folder holds no files the Library could take. Hidden folders not read: .notes."),
+        await screen.findByText("The folder holds no files Documents could take. Hidden folders not read: .notes."),
       ).toBeInTheDocument();
     });
 
@@ -2130,7 +2130,7 @@ describe("AddDocumentDialog", () => {
       await mountTree();
       dropFolder(dir("x", [dir(".git", [file("HEAD")])]));
       expect(
-        await screen.findByText("The folder holds no files the Library could take. Hidden folders not read: x/.git."),
+        await screen.findByText("The folder holds no files Documents could take. Hidden folders not read: x/.git."),
       ).toBeInTheDocument();
       const user = userEvent.setup({ applyAccept: false });
       await user.upload(screen.getByLabelText("Choose a file to upload"), [

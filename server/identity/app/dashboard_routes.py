@@ -3,7 +3,7 @@
 `GET /` and every page path (`/memories`, `/admin/review_queue`, ...) answer
 `index.html` with the boot snippet; `/assets/*` serves the built Vite bundle
 and `/favicon.svg` the tab icon. Only the first path segments of the app's
-views (`PAGE_SEGMENTS`) are pages, with `assistant` and `help` for bookmarked
+views (`PAGE_SEGMENTS`) are pages, with `assistant`, `help` and `library` for bookmarked
 addresses, and `/me`, where a sign-in lands; any other path keeps the router's 404.
 """
 
@@ -29,16 +29,18 @@ _FRONTEND_DIST = FRONTEND_DIST
 MAX_ASSET_PATH_CHARS = 1024  # not a setting: longer than any bundle path
 
 # The first URL segment of every dashboard view: `viewToPath` over `ALL_VIEWS`
-# in frontend/src/lib/state.ts (a unit test keeps the two equal), and `assistant` and
-# `help`, bookmarked addresses the dashboard answers: it opens the assistant over the
-# account's landing page, or the page a `help` address names on the docs site
-# (docs/architecture/rolling-upgrades.md, rules 46 and 71).
+# in frontend/src/lib/state.ts (a unit test keeps the two equal), and `assistant`, `help`
+# and `library`, bookmarked addresses the dashboard answers: it opens the assistant over the
+# account's landing page, the page a `help` address names on the docs site, or Documents
+# for a `library` address, which links in sent emails, invites and agent answers name
+# (docs/architecture/rolling-upgrades.md, rules 46, 71 and 429).
 PAGE_SEGMENTS = frozenset(
     {
         "admin",
         "assistant",
         "conversations",
         "copy-rules",
+        "documents",
         "flow",
         "graph",
         "help",

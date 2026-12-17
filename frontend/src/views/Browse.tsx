@@ -518,9 +518,9 @@ export function Browse() {
         )}
         {managedCollections > 0 && (
           <p className="mb-6 text-xs text-text-muted">
-            {managedCollections === 1 ? "The collection you manage is" : "Collections you manage are"} in the{" "}
+            {managedCollections === 1 ? "The collection you manage is" : "Collections you manage are"} in{" "}
             <Link component="button" type="button" size="sm" onClick={() => setView("knowledge")}>
-              Library
+              Documents
             </Link>
             .
           </p>
@@ -642,8 +642,8 @@ export function Browse() {
               ) : (
                 <>
                   {typedRole
-                    ? "is a collection you read: open it in the"
-                    : "is a collection: ask its admin for a grant; the collections you can read are in the"}{" "}
+                    ? "is a collection you read: open it in"
+                    : "is a collection: ask its admin for a grant; the collections you can read are in"}{" "}
                   {/* One you read opens selected in the Library, which reads `?collection=`. */}
                   <Link
                     component="button"
@@ -653,7 +653,7 @@ export function Browse() {
                       typedRole ? navigate("knowledge", { query: { collection: typedName } }) : setView("knowledge")
                     }
                   >
-                    Library
+                    Documents
                   </Link>
                 </>
               )}

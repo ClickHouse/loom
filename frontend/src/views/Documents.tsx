@@ -286,7 +286,7 @@ async function findDocument(
 
 /** What an open of a document no longer in the namespace says. */
 function sayGone(uri: string): void {
-  toast(`${uri} is no longer in this library`, "info");
+  toast(`${uri} is no longer here`, "info");
 }
 
 /** What the browser tab names: the collection shown, else the namespace shown (`shelf`), else
@@ -690,7 +690,7 @@ export function Documents() {
       icon="calendar-with-time"
       type={datesInForce ? "secondary" : "ghost"}
       label={datesInForce ? "Dates, some in force" : "Dates"}
-      tooltip="Document dates, and the library as recorded at another time"
+      tooltip="Document dates, and the documents as recorded at another time"
       className="shrink-0"
       aria-expanded={datesOpen}
       aria-controls={datesOpen ? DATES_PANEL_ID : undefined}
@@ -2467,7 +2467,7 @@ export function Documents() {
   if (noPlace && trunk.loading) {
     return libraryPage(
       <PageContainer>
-        <PageHeader title="Library">
+        <PageHeader title="Documents">
           <ScopeBadge kind="namespace" value={picked.namespace} />
         </PageHeader>
         {listSkeleton}
@@ -2509,7 +2509,7 @@ export function Documents() {
         : "Your token reaches no namespace yet. ";
     const page = (
       <PageContainer>
-        <PageHeader title="Library">
+        <PageHeader title="Documents">
           <ScopeBadge kind="namespace" value={picked.namespace} />
         </PageHeader>
         {picker}
@@ -2548,7 +2548,7 @@ export function Documents() {
     return libraryPage(
       <PageContainer>
         <PageHeader
-          title={repository ? `Documents in ${repository}` : "Library"}
+          title={repository ? `Documents in ${repository}` : "Documents"}
           tab={repository || placeTitle(shown, repeated, ownShelf && !resolving ? picked.namespace : null)}
         />
         <Suspense fallback={<Loading label="Loading the deleted documents" />}>
@@ -2569,7 +2569,7 @@ export function Documents() {
   return libraryPage(
     <PageContainer>
       <PageHeader
-        title={repository ? `Documents in ${repository}` : "Library"}
+        title={repository ? `Documents in ${repository}` : "Documents"}
         description={collection === null ? "Browse documents and find the passages your agents can cite." : undefined}
         tab={
           all
@@ -2642,7 +2642,8 @@ export function Documents() {
                 room for it; a phone has it under the toolbar. */}
             {!phone && datesButton}
             {share.button}
-            {/* The empty state's own Add is the one primary while it shows. */}
+            {/* The empty state's own Add is the one primary while it shows. "Add" beside the
+                title Documents says enough, and at 1400 px the title row has no room for more. */}
             {!emptyLibrary && !resolving && !repository && (
               <Unavailable reason={writeReason}>
                 <Button
@@ -2652,8 +2653,7 @@ export function Documents() {
                   aria-label="Add document"
                   onClick={() => setAddOpen(true)}
                 >
-                  <span className="sm:hidden">Add</span>
-                  <span className="hidden sm:inline">Add document</span>
+                  Add
                 </Button>
               </Unavailable>
             )}
@@ -2668,8 +2668,8 @@ export function Documents() {
       </PageHeader>
       {picker}
       {seesGaps && !resolving && !all && <KnowledgeGaps org={identity.org} namespace={identity.namespace} />}
-      {/* One line: who can see the collection shown, the library's figures once they are read,
-          what the library is behind the tip. A phone, with the place picker above the list, has
+      {/* One line: who can see the collection shown, the page's figures once they are read,
+          what documents are behind the tip. A phone, with the place picker above the list, has
           room for who can see it only: the bar's count says how many are shown. */}
       <div
         className={`mb-4 min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-sm text-text-muted tabular ${headerCollection ? "flex" : "hidden sm:flex"}`}
@@ -2697,8 +2697,8 @@ export function Documents() {
           <IconButton
             icon="info-in-circle"
             size="xs"
-            label="About the library"
-            tooltip="Reference docs your agents can read. Memories are what the agent remembered; the library is what you gave it to read."
+            label="About documents"
+            tooltip="Documents are files and pages; a collection groups them and is what you share. Memories are what an agent remembered; documents are what you gave it to read."
           />
         </span>
         {/* Its negative margin keeps the line the height of its text. */}
@@ -2787,7 +2787,7 @@ export function Documents() {
             placeholder={
               phone || besideTree ? "Search, or tag:specs" : "Search title, filename, description, or tag (tag:specs)"
             }
-            aria-label="Search library"
+            aria-label="Search documents"
           />
         </ListToolbarSearch>
         {queryTags.length > 0 && (
@@ -3039,7 +3039,7 @@ export function Documents() {
                 ? "This collection is empty"
                 : repository
                   ? `No documents in ${repository} yet`
-                  : "Your library is empty"
+                  : "No documents yet"
           }
           // Nobody adds a document to a trunk here: it says where they come from, the same for
           // a reader and a maintainer.

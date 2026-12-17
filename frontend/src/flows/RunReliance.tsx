@@ -560,7 +560,7 @@ function ItemChip({ item, back }: { item: Placed; back: string }) {
       ) : item.kind === "document" && item.namespace !== pageNamespace ? (
         <Chip label={item.key} mono />
       ) : item.kind === "document" ? (
-        <Chip label={item.key} mono tip="Open this document in the Library" onClick={() => openDocument(item.key)} />
+        <Chip label={item.key} mono tip="Open this document in Documents" onClick={() => openDocument(item.key)} />
       ) : (
         <>
           {item.kind === "skill" ? (

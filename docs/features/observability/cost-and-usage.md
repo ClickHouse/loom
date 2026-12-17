@@ -172,7 +172,7 @@ A token pinned to one user cannot select another user's status. Caps and routing
 recorded estimated cost even when the response withholds its amount.
 
 Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
-a collection, `collection.budget_set` or the Library's **Budget…**) to an existing task
+a collection, `collection.budget_set` or the Documents page's **Budget…**) to an existing task
 inbox owned by that namespace. Empty disables warnings. A point budget check or
 `cost.budget_status` poll sends `budget.warning` when the observed spend reaches
 `LOOM_COST_BUDGET_ALERT_SHARE` (default 0.8) of a cap. Namespace checks warn for the

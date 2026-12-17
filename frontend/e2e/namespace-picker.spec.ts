@@ -94,8 +94,8 @@ test("a collection is not in the open picker, which links to the Library instead
   const dialog = page.getByRole("dialog", { name: "Namespaces" });
   await expect(dialog.getByRole("button", { name: new RegExp(`\\b${NAMESPACE}\\b`) })).toBeVisible();
   await expect(dialog.getByText(/col-research|col-handbook|Research/)).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Open collections in the Library" }).click();
-  await expect(page).toHaveURL(/\/library/);
+  await dialog.getByRole("button", { name: "Open collections in Documents" }).click();
+  await expect(page).toHaveURL(/\/documents/);
 });
 
 test("a search opens the group it matches", async ({ page }) => {

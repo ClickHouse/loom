@@ -315,7 +315,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "any descriptive slug), optional `title`/`description`/`tags`. "
         "`expected_revision: 0` stores only when no document is live at `source_uri`. "
         "To attach the original binary file: tell the user to open the "
-        "Library page, find the row at the returned `source_uri`, and "
+        "Documents page, find the row at the returned `source_uri`, and "
         "click 'Attach file'."
     ),
     "knowledge.search": (

@@ -340,12 +340,12 @@ def test_a_choice_says_who_authorizes_the_profile_and_where(settings_override) -
     settings_override(public_base_url="https://loom.example/")
     person = choice("team docs/a&b", person=True)
     assert person.authorization == "person"
-    # The collection's Library, with the namespace percent-encoded as one parameter.
+    # The collection's Documents page, with the namespace percent-encoded as one parameter.
     assert person.connect_url == (
-        "https://loom.example/library?namespace=team%20docs%2Fa%26b&sources=open"
+        "https://loom.example/documents?namespace=team%20docs%2Fa%26b&sources=open"
     )
     operator = choice("team", person=False)
     assert (operator.authorization, operator.connect_url) == ("operator", None)
     # No public address set: a relative address, as `connection.list` answers.
     settings_override(public_base_url="")
-    assert choice("team", person=True).connect_url == "/library?namespace=team&sources=open"
+    assert choice("team", person=True).connect_url == "/documents?namespace=team&sources=open"

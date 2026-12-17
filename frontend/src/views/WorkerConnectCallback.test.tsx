@@ -98,7 +98,7 @@ describe("the return from a worker profile's authorization server", () => {
     expect(sent.map((r) => r.search).filter((search) => /state|code/.test(search))).toEqual([]);
     expect(finishes()[0].body).toEqual({ state: "st-1", code: "code-proof" });
     await waitFor(() =>
-      expect(replacePage).toHaveBeenCalledWith("/library?namespace=team&sources=open&worker_account=connected"),
+      expect(replacePage).toHaveBeenCalledWith("/documents?namespace=team&sources=open&worker_account=connected"),
     );
   });
 
@@ -109,7 +109,7 @@ describe("the return from a worker profile's authorization server", () => {
       finish = () => json({ status: word, namespace: "team docs" });
       arrive("?state=st-1&code=c-1");
       await waitFor(() =>
-        expect(replacePage).toHaveBeenCalledWith(`/library?namespace=team+docs&sources=open&worker_account=${word}`),
+        expect(replacePage).toHaveBeenCalledWith(`/documents?namespace=team+docs&sources=open&worker_account=${word}`),
       );
       expect(replacePage).toHaveBeenCalledTimes(1);
     },
@@ -118,9 +118,9 @@ describe("the return from a worker profile's authorization server", () => {
   it("expired stays on the page with a link to the Library", async () => {
     arrive("?state=st-1&code=c-1");
     expect(await screen.findByText("That attempt expired: connect again.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open the Library" })).toHaveAttribute("href", "/library");
+    expect(screen.getByRole("link", { name: "Open Documents" })).toHaveAttribute("href", "/documents");
     expect(replacePage).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("link", { name: "Open the Library" }));
+    await userEvent.click(screen.getByRole("link", { name: "Open Documents" }));
     expect(useStore.getState().view).toBe("knowledge");
   });
 
@@ -133,7 +133,7 @@ describe("the return from a worker profile's authorization server", () => {
     finish = answer;
     arrive("?state=st-1&code=c-1");
     expect(await screen.findByText("The account could not be connected.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open the Library" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Documents" })).toBeInTheDocument();
     expect(replacePage).not.toHaveBeenCalled();
   });
 
@@ -182,7 +182,7 @@ describe("the return from a worker profile's authorization server", () => {
   ])("no state shows nothing to finish: %s", async (_name, query) => {
     arrive(query);
     expect(await screen.findByText("Nothing to finish")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open the Library" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Documents" })).toBeInTheDocument();
     await act(() => new Promise((r) => setTimeout(r, 50)));
     expect(sent).toEqual([]);
   });

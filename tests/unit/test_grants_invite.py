@@ -542,7 +542,7 @@ async def test_a_repositorys_emails_name_its_roles_as_it_does(world: World) -> N
 
 
 def test_a_notice_opens_each_kind_of_namespace_where_the_dashboard_shows_it() -> None:
-    assert mod._opens("col-q3", "memory") == "/library?collection=col-q3"
+    assert mod._opens("col-q3", "memory") == "/documents?collection=col-q3"
     assert mod._opens("code-acme-api", "code") == "/repositories?repo=code-acme-api"
     assert mod._opens("bugs", "tracker") == "/graph?mode=patterns&namespace=bugs"
     assert mod._opens("bugs", "qa") == "/graph?mode=patterns&namespace=bugs"
@@ -1278,7 +1278,7 @@ async def test_the_notice_says_where_the_role_is(monkeypatch: pytest.MonkeyPatch
     sent: list[Any] = []
     monkeypatch.setattr(mail, "_send", sent.append)
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
-    url = "https://x/library?collection=col-q3"
+    url = "https://x/documents?collection=col-q3"
     args = {"namespace": "col-q3", "role": "viewer", "url": url}
     assert await mail.send_notice("m@bücher.example", inviter="ann", **args)
     msg = sent[0]

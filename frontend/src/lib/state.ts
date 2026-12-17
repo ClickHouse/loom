@@ -89,7 +89,7 @@ export const ALL_VIEWS: View[] = [
  *  code, tests and the ledger); a view without an entry here uses its id as its path. */
 const CANONICAL_PATH: Partial<Record<View, string>> = {
   code: "repositories",
-  knowledge: "library",
+  knowledge: "documents",
   sessions: "conversations",
   sharing: "flow",
   browse: "spaces",
@@ -523,6 +523,9 @@ function openedByUrl(v: View): Partial<AppState> {
  *  `?memory=` link opens on Memories. */
 export function pathnameView(): View | null {
   if (typeof window === "undefined") return null;
+  // Links already sent (emails, invites, agent answers) name `/library`: it is Documents.
+  if (/^\/library\/?$/.test(window.location.pathname))
+    patchEntry({}, `${viewHref("knowledge")}${window.location.search}${window.location.hash}`);
   const p = window.location.pathname;
   const m = p.match(/^\/(.+?)\/?$/);
   if (m) return pathToView(m[1]);

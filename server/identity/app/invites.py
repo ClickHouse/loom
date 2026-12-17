@@ -283,11 +283,11 @@ async def tell_admins(
 
 
 def _opens(namespace: str, kind: str | None) -> str:
-    """The dashboard path that opens `namespace`: a collection in the Library, a repository
+    """The dashboard path that opens `namespace`: a collection in Documents, a repository
     in Repositories, a tracker namespace on its bug board, any other in Memories."""
     name = quote(namespace, safe="")
     if is_collection(namespace):
-        return f"/library?collection={name}"
+        return f"/documents?collection={name}"
     if kind == CODE_KIND:
         return f"/repositories?repo={name}"
     if kind in ("tracker", "qa"):  # a tracker row can carry either, as the dashboard reads

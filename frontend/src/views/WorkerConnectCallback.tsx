@@ -87,7 +87,7 @@ export function WorkerConnectCallback() {
               navigate("knowledge", { query: {} });
             }}
           >
-            Open the Library
+            Open Documents
           </Link>
         </>
       )}

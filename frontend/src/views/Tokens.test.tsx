@@ -908,9 +908,9 @@ describe("the token form", () => {
     const group = screen.getByText("Collections", { selector: ".section-label" }).parentElement as HTMLElement;
     expect(within(group).getByText("Research")).toBeInTheDocument();
     // Its place is where it sits, its own title shown once, beside it.
-    await waitFor(() => expect(group).toHaveTextContent("Library / Papers"), WAIT);
+    await waitFor(() => expect(group).toHaveTextContent("Documents / Papers"), WAIT);
     // The place describes the checkbox, so two collections of one title differ by ear too.
-    expect(box).toHaveAccessibleDescription("Library / Papers");
+    expect(box).toHaveAccessibleDescription("Documents / Papers");
     expect(within(group).getAllByText(/Research/)).toHaveLength(1);
     // Never under the namespaces, never by its address, and none it reads only through a parent.
     expect(screen.queryByRole("checkbox", { name: "Read col-r" })).toBeNull();

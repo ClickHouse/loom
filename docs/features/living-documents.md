@@ -640,7 +640,7 @@ A write links a decision its writer can read. A key Loom cannot find and a key i
 namespace the writer cannot read get the same warning. A repository's document and a
 copy of a synced source link only decisions in their own namespace, since their text is
 changed outside Loom. Decisions link only from text written with `knowledge.add` or
-`knowledge.upsert` (the Library's Paste text, or Replace… with text), or from the
+`knowledge.upsert` (the Documents page's Paste text, or Replace… with text), or from the
 `decisions` argument with `content`: an uploaded file's frontmatter is stored as text
 and links nothing. Links start once every server can read them (every replica holds the
 links migration); until then each key is stored `not_linked_yet`, and the reconcile pass
@@ -936,7 +936,7 @@ you took up, of the kinds a knowledge search spans (`LOOM_KNOWLEDGE_SEARCH_FANOU
 first you cannot read). Those rows say `not_taken_up`: the coding plugins' file hook reads
 the first three places only.
 
-A collection is taken up by a visit: **Take it up** in the Library (the collection's
+A collection is taken up by a visit: **Take it up** on the Documents page (the collection's
 header or its menu), or `namespace.mark_seen`. A grant someone sent counts once you opened
 the collection after it. Your own personal collection (**My files**) is always taken up,
 so the hook reads its documents wherever the knowledge search spans personal collections.
@@ -1036,7 +1036,7 @@ The dashboard shows the same marks, notes and check states as the ops above. It 
 the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` and
 `reason_text`) as served and composes no wording of its own for them.
 
-### Library
+### Documents page
 
 - **Trust word.** A row shows its open marks counted by class, worst first: **Possibly
   stale (n)**, **Code changed (body) (n)** for a body change its repository labels, and
@@ -1077,7 +1077,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   server fills the template. **Fix in …** opens where the text is owned: the repository
   file, the source page, **Upload a new revision**, or **Replace…** with the current text,
   stored only over the revision it was read at
-  ([Library writes](./dashboard.md#library-writes-and-the-revision-you-opened)). When an
+  ([document writes](./dashboard.md#document-writes-and-the-revision-you-opened)). When an
   open draft clears the section, **Review the draft** comes first and opens its
   [review](#reviewing-drafts), and the **Replace…** dialog of a document with open drafts
   says the new revision outdates them, with **Review the draft**. Each
@@ -1103,7 +1103,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   mark's `mark_id` when a source is no longer available. When the section's code changed
   again, the dialog shows the server's note and **Reload the document**; when the
   document was written after the revision read, it says what is live now and offers
-  **Reload**, as a Library write does. When every open part is missing or unresolved,
+  **Reload**, as a write on the Documents page does. When every open part is missing or unresolved,
   **Ignore the missing anchors** takes its place and lists the anchors it mutes. A caller
   who cannot read the change sees the mark's `cannot_check_note` instead. A known viewer
   of the namespace sees these controls disabled with the writer role they need. On a
@@ -1138,7 +1138,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   **Built from** lists each source with the revision used and its state (**Current**,
   **Revised to n**, **Deleted**, **No longer available**, **Back to the text used**), a
   source the caller cannot read as **A source you can't read** with no name, and opens a
-  source in the Library. **Built into**, read when it first opens (`knowledge.inspect`),
+  source on the Documents page. **Built into**, read when it first opens (`knowledge.inspect`),
   lists the pages built from the document that the caller reads, with **and more** past
   the first hundred, or says they could not be read. **Stale history** lists every
   episode: its anchors, or the sources the caller reads for a page built from others,
@@ -1165,7 +1165,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
 ### Elsewhere in the dashboard
 
 - **Assistant worklist.** A `stale_section` entry is listed as **Possibly stale
-  sections** and opens its document in the Library at the section's callout.
+  sections** and opens its document on the Documents page at the section's callout.
 - **Stewardship.** On the Review queue's Stewardship tab, a document's row shows **Open
   marks: n** when its `open_marks` is above 0, and **n drafts waiting** when its
   `open_drafts` is.
@@ -1369,14 +1369,14 @@ With only the SDK installed, the command is `python -m loom docs check`:
 
 ### In the dashboard
 
-The Library's **Checks** button opens the document check of the namespace shown: links
+The Documents page's **Checks** button opens the document check of the namespace shown: links
 and anchors, the repositories' flag precision, and the content checks. Each finding lists
 its places, each opening its document, and **Load more** pages the rest. A check that did
 not run says `Not checked:` with the reason, never clean, and shared boilerplate is
 listed apart and not counted. **Leave out of content checks**, on each place of a content
 finding and in a document's preview, sends `check: false` for that document. A
 repository's card has **Check documents**, which runs the check of its trunk code
-namespace when pressed and links to the Library's Checks of that namespace.
+namespace when pressed and links to the Documents page's Checks of that namespace.
 
 ### Counted by the curator
 
@@ -1500,7 +1500,7 @@ acts as the user's agent.
 under a protected prefix of their namespace, a mirrored source's copies under a prefix
 included: an agent lists what it must not write and tells the user what should change.
 It reads the namespaces' prefixes first, and answers 503 `rules_unread` when it cannot;
-it does not combine with `delimiter`. The dashboard's Library shows a lock on each
+it does not combine with `delimiter`. The dashboard's Documents page shows a lock on each
 protected document, and its **Protected only** filter sends this
 ([dashboard](./dashboard.md#document-rules-and-protection)).
 
@@ -1543,7 +1543,7 @@ serving the live revision, and no draft reaches them. The answer is `outcome: "d
 a note for the user:
 
 ```text
-Held as a draft for review; readers still get revision 4. Your next write to this document must build on this draft (expected_draft_sha256: 9f2c…). A person with writer role on docs publishes it in the Library: tell the user a draft waits: https://loom.example.com/library?namespace=docs&doc=doc%3A%2F%2Fbilling.md&draft=…
+Held as a draft for review; readers still get revision 4. Your next write to this document must build on this draft (expected_draft_sha256: 9f2c…). A person with writer role on docs publishes it on the Documents page: tell the user a draft waits: https://loom.example.com/documents?namespace=docs&doc=doc%3A%2F%2Fbilling.md&draft=…
 ```
 
 An agent's new document publishes as before, unless its `replaces`, or its frontmatter
@@ -1584,7 +1584,7 @@ promotion onto a live `learning://` document) cannot be held as drafts and answe
 `AUTH_INSUFFICIENT`, `reason: "review_required"`:
 
 ```text
-knowledge.delete refused: agent changes to published documents in docs need a person's review; only text edits can be held as drafts. Leave it and tell the user; a person can do it in the Library. Don't do it yourself another way.
+knowledge.delete refused: agent changes to published documents in docs need a person's review; only text edits can be held as drafts. Leave it and tell the user; a person can do it on the Documents page. Don't do it yourself another way.
 ```
 
 An agent's `ingest` over a live document fails with that refusal rather than storing a
@@ -1675,12 +1675,12 @@ the drafts in `drafts`, and neither combines with `delimiter`.
 
 A draft waits where a person who can publish it looks:
 
-- **The Library.** A row with an open draft shows **Draft waiting**, and **Has draft**
+- **The Documents page.** A row with an open draft shows **Draft waiting**, and **Has draft**
   lists only those rows, above them each new document whose first draft waits (**New
   document, draft waiting**), whose **Review** opens that draft. A document's preview
   lists its drafts of the last 30 days, outdated and decided ones included, and
   **Review** opens one. The link in an agent's answer
-  (`/library?...&doc=<uri>&draft=<id>`) opens the same review, and a new document's
+  (`/documents?...&doc=<uri>&draft=<id>`) opens the same review, and a new document's
   review on its own.
 - **The Review queue.** The **Document drafts** tab lists the namespace's open drafts by
   document, each with its author, change note, age and size change, and links to its
@@ -1744,7 +1744,7 @@ loom docs review-policy agent_drafts --apply
 `drafts` lists the open drafts of `--namespace`'s documents (`--mine`: your own, open
 and decided), then those outdated or decided in the last 30 days, and saves the listing
 for `--row`; a new document's draft reads `a new document replacing <addresses>`. `diff`
-prints the same lines as the Library's review and a unified diff of the published
+prints the same lines as the Documents page's review and a unified diff of the published
 revision and the draft, with the same escapes and count. A draft id, whole or its first
 characters, finds its document through `--uri`, which matches it against the document's
 drafts of the last 30 days, else through the saved drafts or `loom docs stale`

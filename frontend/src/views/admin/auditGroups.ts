@@ -51,7 +51,7 @@ const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : ma
 
 /** The words an event type's group reads as, where the dashboard calls it something else. */
 const GROUP_NOUN: Record<string, string> = {
-  knowledge: "Library",
+  knowledge: "Document",
   grants: "Access",
   blacklist: "Guardrail",
   code: "Repository",

@@ -109,7 +109,7 @@ export function collectionPlace(namespace: string, rows: readonly CollectionEntr
     titles.unshift(collectionTitle(at));
     parent = at.parent;
   }
-  return ["Library", ...titles];
+  return ["Documents", ...titles];
 }
 
 /** The first page of the collections the caller reads (one shared read per page), or null

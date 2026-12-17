@@ -1302,8 +1302,8 @@ those its agent reported relying on, "at least" the first on a cut list. It show
 Namespace column when an item was read outside the run's namespace, and says under the
 list which namespaces were read and how many were not. After a refusal it offers the
 run's namespace alone. A memory's key opens the memory in the namespace that holds it; a
-document's opens it in the Library only when the page's namespace holds it, since the
-Library reads that namespace.
+document's opens it on the Documents page only when the Runs page's namespace holds it,
+since the Documents page reads that namespace.
 
 Each memory and document row with a revision listed offers **Report a problem…**, which
 files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace
@@ -1526,7 +1526,7 @@ In the dashboard, **Runs that read this** in a memory's More menu opens the Runs
 `/runs?namespace=<namespace>&served_key=<memory_key>`. The page then lists the runs that
 were served the memory, shows runs with no memory activity too, and names the key in a
 chip that removes the filter. **Runs that were served this**, under a document's preview
-in the Library and on a skill's **Fetches** tab, opens the page the same way, with
+on the Documents page and on a skill's **Fetches** tab, opens the page the same way, with
 `served_kind=document` or `served_kind=skill` beside the key.
 
 ## What an item's revisions were served to

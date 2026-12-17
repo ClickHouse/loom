@@ -369,6 +369,6 @@ def open_draft(
 
 
 def review_path(namespace: str, source_uri: str, draft_id: str, *, collection: bool) -> str:
-    """Where a person reviews the draft in the Library."""
+    """Where a person reviews the draft on the Documents page."""
     scope = "collection" if collection else "namespace"
-    return "/library?" + urlencode({scope: namespace, "doc": source_uri, "draft": draft_id})
+    return "/documents?" + urlencode({scope: namespace, "doc": source_uri, "draft": draft_id})

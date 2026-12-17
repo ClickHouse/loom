@@ -1226,7 +1226,7 @@ const steps = {
     await expect(page.getByRole("dialog").getByText("Linked code")).toBeVisible();
   },
   async documentSearch(page: Page) {
-    await page.goto("/library");
+    await page.goto("/documents");
     await expect(page.getByText("Refunds policy").first()).toBeVisible();
     await page.getByRole("button", { name: "Find a passage" }).click();
     const field = page.getByRole("textbox", { name: "Passage to find" });

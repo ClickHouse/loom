@@ -189,7 +189,7 @@ function sourceRow() {
 
 /** My files' Add a source, and the dialog it opens with nothing picked. */
 async function openFromOwnLibrary(page: Page) {
-  await page.goto(`/library?collection=${OWN}`);
+  await page.goto(`/documents?collection=${OWN}`);
   await page.getByRole("main").getByRole("button", { name: "Add a source", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add a document source", exact: true });
   await expect(dialog.getByLabel("Destination", { exact: true })).toContainText("Pick a collection");
@@ -241,7 +241,7 @@ test("from a person's own Library, New collection, Check and Add end on the coll
   await expect(page).toHaveURL(new RegExp(`collection=${OWN}`));
   const added = page.locator("[data-toast-kind]").filter({ hasText: "Added selected-reading to Plans" });
   await expect(added).toBeVisible();
-  await expect(page.getByText(/stays in the Library, with no source/)).toHaveCount(0);
+  await expect(page.getByText(/stays in Documents, with no source/)).toHaveCount(0);
   await added.getByRole("button", { name: "Open", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`collection=${PLANS}`));
   // It lands on the collection, which shows its source and offers its sharing.
@@ -298,6 +298,6 @@ test("a destination changed after Check asks for another check", async ({ page }
   // Closed with no source: the collection it made stays, and the person is told so.
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("Plans stays in the Library, with no source.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Plans stays in Documents, with no source.", { exact: true })).toBeVisible();
   expect(state.addedTo).toBe("");
 });

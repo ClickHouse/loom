@@ -844,7 +844,7 @@ async def test_accounts_say_which_profiles_a_person_authorizes_and_where(world: 
     assert answer.status == "ok"
     person, operator = answer.profiles
     assert (person.profile_digest, person.authorization) == (world.digest, "person")
-    assert person.connect_url == "https://loom.example/library?namespace=team&sources=open"
+    assert person.connect_url == "https://loom.example/documents?namespace=team&sources=open"
     assert person.account_linked and person.connection_generation == "1"
     assert (operator.profile_digest, operator.authorization) == ("c" * 64, "operator")
     assert operator.connect_url is None and not operator.account_linked

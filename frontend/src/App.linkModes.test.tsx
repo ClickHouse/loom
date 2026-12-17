@@ -108,7 +108,7 @@ describe("a link whose namespace is a collection, with auth off", () => {
   });
 
   it("opens the Library at that collection, its document kept", async () => {
-    window.history.replaceState(null, "", "/library?namespace=col-r&doc=notes.md");
+    window.history.replaceState(null, "", "/documents?namespace=col-r&doc=notes.md");
     render(<App />);
     await waitFor(() => expect(useStore.getState().view).toBe("knowledge"));
     const params = new URLSearchParams(window.location.search);
@@ -118,7 +118,7 @@ describe("a link whose namespace is a collection, with auth off", () => {
   });
 
   it("drops the root's view key when it rewrites the link for the Library", async () => {
-    window.history.replaceState(null, "", "/?view=library&namespace=col-r&doc=notes.md");
+    window.history.replaceState(null, "", "/?view=documents&namespace=col-r&doc=notes.md");
     render(<App />);
     await waitFor(() => expect(useStore.getState().view).toBe("knowledge"));
     const params = new URLSearchParams(window.location.search);
