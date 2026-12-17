@@ -354,6 +354,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
         steps_living_documents,
         steps_memory,
     )
+    from server.knowledge.app import resting_documents
 
     scopes: list[Any] = []
 
@@ -365,7 +366,12 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
         scopes.append(scope)
         return 0
 
+    async def _no_residue(org: str, namespaces: Any, **_: Any) -> Any:
+        scopes.append(namespaces)
+        return resting_documents.NO_RESIDUE
+
     monkeypatch.setattr(steps_graph, "count_orphan_row_links", _orphans)
+    monkeypatch.setattr(resting_documents, "erased_residue", _no_residue)
     monkeypatch.setattr(steps_ledgers, "count_late_read_receipts", _none_left)
     monkeypatch.setattr(steps_memory, "count_shared_versions_before", _none_left)
     monkeypatch.setattr(steps_living_documents, "count_before", _none_left)
@@ -378,8 +384,9 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
         "verified_at": datetime(2026, 3, 4, 5, 9, 0),
     }  # fmt: skip
     assert asyncio.run(hygiene._re_verify_completed(None, row, resume=False)) == 0
-    # Each check reads the namespace and its mirror, as the saga erased them.
-    assert scopes == [["team", MIRROR]] * 7
+    # Each check reads the namespace and its mirror, as the saga erased them, the decision
+    # marks naming their addresses too.
+    assert scopes == [["team", MIRROR]] * 8
 
 
 def test_a_listing_row_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:

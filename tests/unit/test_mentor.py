@@ -923,14 +923,14 @@ def _h(code: str, severity: str = "warning", text: str | None = None) -> mentor_
 
 
 def test_pack_section_renders_three_hints_within_the_cap_and_nothing_when_quiet() -> None:
-    assert m.render_pack_section(None) == ""
-    assert m.render_pack_section(_fake_profile()) == ""
+    assert m.pack_section(None)[0] == ""
+    assert m.pack_section(_fake_profile())[0] == ""
     p = _fake_profile(_h("a"), _h("b"), _h("c"), _h("d"))
-    body = m.render_pack_section(p)
+    body = m.pack_section(p)[0]
     assert body.startswith("Loom mentor — a: a text · b: b text · c: c text")
     assert "d: d text" not in body and "mentor.brief" in body
     long = _fake_profile(*[_h(f"c{i}", text="x" * mentor_rules.HINT_CHARS) for i in range(3)])
-    body = m.render_pack_section(long)
+    body = m.pack_section(long)[0]
     assert len(body) <= m.PACK_CHARS and body.count("·") <= 1
 
 
@@ -940,10 +940,10 @@ def test_the_pack_section_names_ops_for_the_mcp_listing_rendered_whole() -> None
         _h("a", text="search.query recalls by meaning; keep it with working_memory.set." + note),
         _h("b", text="working_memory.set holds it."),
     )
-    assert "search.query" in m.render_pack_section(p)  # HTTP: as stored
+    assert "search.query" in m.pack_section(p)[0]  # HTTP: as stored
     token = m.hint_namer.set(mcp_tools.mentor_namer("core"))
     try:
-        body = m.render_pack_section(p)
+        body = m.pack_section(p)[0]
     finally:
         m.hint_namer.reset(token)
     assert "loom_search recalls" in body and "search.query" not in body
