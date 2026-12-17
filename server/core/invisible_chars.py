@@ -3,8 +3,9 @@
 One rule for every reader who cannot see such a character: a skill package's check
 refuses or reports it (`server/identity/domain/skill_format.py`), and the file hook writes
 it as `⟨U+XXXX⟩` before a coding agent reads a document's text, or as a JSON `\\uXXXX`
-escape inside a ready-to-run call or an MCP tool result's text block (`json_literal`). The
-ranges are written as code points, never as literal characters, and exported to
+escape inside a ready-to-run call or an MCP tool result's text block (`json_literal`), or
+as a backslash escape inside a quoted name (`backslash_escape_invisible`). The ranges are
+written as code points, never as literal characters, and exported to
 `tests/fixtures/invisible_chars.json` (`scripts/codegen/invisible_chars.py`) so the
 dashboard's and the SDK's ports test against the same table. Pure."""
 

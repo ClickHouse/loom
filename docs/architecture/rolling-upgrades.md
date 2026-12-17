@@ -7812,11 +7812,12 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      refusal of a claim capped at its subject's grant `the reach of this token on …`.
      `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
      that could not be checked and the transports' own errors that quote a name the
-     caller sent read the same on both builds for a name that can be listed and holds
-     no quote mark and no character that renders as nothing; N writes a name that
-     holds one by the same rule, and `(name not shown)` for one that cannot be listed.
-     Codes, statuses and fields are the same on both builds, except for a name that
-     cannot be listed: N's index refusal has no `namespace` field and N's
+     caller sent read the same on both builds for a name that can be listed, holds no
+     quote mark and no character that renders as nothing, and whose quoted form is
+     within the bound; N writes a name that holds one by the same rule, and
+     `(name not shown)` for one that cannot be listed or whose quoted form is past
+     the bound. Codes, statuses and fields are the same on both builds, except for a
+     name that cannot be listed: N's index refusal has no `namespace` field and N's
      `UNKNOWN_BRANCH` has an empty `branch`. A client reads the code and the fields,
      never the words. The ledger row's error text is built from the text each build
      answers, within the same 200 characters, so the same refused call can read

@@ -251,16 +251,21 @@ def test_a_quoted_name_holds_no_character_that_renders_as_nothing() -> None:
 
 def test_a_quoted_name_is_within_the_bound_as_it_is_written() -> None:
     """Fails when a quoted name is longer, as written, than the longest name an answer
-    lists (2,046 bytes). The escape of a quote mark is longer than the bound counts the
-    mark, so a name that can be listed and whose quoted form is past the bound is
-    `(name not shown)`. The escape of a character that renders as nothing is within what
-    the bound counts for the character."""
+    lists (2,046 bytes). The escape of a quote mark, a backspace or a form feed is longer
+    than the bound counts the character, so a name that can be listed and whose quoted
+    form is past the bound is `(name not shown)`. The escape of a character that renders
+    as nothing is within what the bound counts for the character."""
     marks = "'\"" * 255 + "'"
     at_bound = quoted_name(marks)
     assert at_bound == "'" + r"\x27\x22" * 255 + r"\x27'"
     assert len(at_bound.encode()) == 2_046
     assert shown_name(marks + "a") == marks + "a"
     assert quoted_name(marks + "a") == NAME_NOT_SHOWN
+    for control, escape in (("\b", r"\x08"), ("\f", r"\x0c")):
+        assert quoted_name(control * 511) == "'" + escape * 511 + "'"
+        assert len(quoted_name(control * 511).encode()) == 2_046
+        assert shown_name(control * 512) == control * 512
+        assert quoted_name(control * 512) == NAME_NOT_SHOWN
     # 227 fillers and three letters, and 170 supplementary selectors and four letters, are
     # the longest such names an answer lists.
     fillers = "\u3164" * 227 + "abc"

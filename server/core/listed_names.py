@@ -90,8 +90,8 @@ def quoted_name(name: Any) -> str:
     """The name as an answer's sentence holds it: whole between single quotes and escaped
     (`_escaped`), so the text between the quotes holds no quote mark and nothing a reader
     cannot see. `NAME_NOT_SHOWN` when the name cannot be listed, or when its quoted form
-    is past the bound on a listed name: the escape of a quote mark is longer than
-    `names_fit` counts the mark."""
+    is past the bound on a listed name: the escape of a quote mark, a backspace or a form
+    feed is longer than `names_fit` counts the character."""
     shown = shown_name(name)
     if shown is None:
         return NAME_NOT_SHOWN
