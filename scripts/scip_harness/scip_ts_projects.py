@@ -531,12 +531,17 @@ def _outside_entries(
 
 def _local_directory_entry(checkout: Path, config: Path, known: list[str]) -> str | None:
     """Checkout-relative directory of a kept project no member owns: its local
-    documents are unowned outside documents of the member whose merge keeps it."""
+    documents are unowned outside documents of the member whose merge keeps it.
+    A directory holding a member scope is not any member's directory as a whole
+    — its entry would also cover the sibling members' files, so it contributes
+    nothing and those files keep the unowned full-set fallback."""
     try:
         rel = posix_path(str(config.parent.relative_to(checkout)))
     except ValueError:
         return None
-    return None if any(project_owns(project, rel) for project in known) else rel
+    if any(project_owns(project, rel) or project_owns(rel, project) for project in known):
+        return None
+    return rel
 
 
 def _member_outside_entries(

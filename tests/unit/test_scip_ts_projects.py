@@ -1731,6 +1731,30 @@ def test_delta_dropped_reference_rebuilds_competing_emitters(tmp_path: Path) -> 
     ) == ["alpha", "zeta"]
 
 
+def test_delta_ancestor_reference_keeps_the_full_set_for_an_unowned_file(
+    tmp_path: Path,
+) -> None:
+    """app references its parent packages, whose own config includes shared, so
+    the merge keeps packages' project for app. packages is an ancestor of both
+    members, not a directory either of them owns as a whole: its local files
+    must not cover the sibling member's files, so the unowned shared/util.ts
+    keeps the full set — a narrower set would write fewer `calls` edges."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src"], "references": [{"path": ".."}]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/tsconfig.json", json.dumps({"include": ["shared"]}))
+    _write(tmp_path, "packages/shared/util.ts", "export {}\n")
+    assert select_projects_for_delta(
+        projects,
+        ["packages/shared/util.ts", "packages/app/src/a.ts"],
+        checkout=tmp_path,
+    ) == ["packages/app", "packages/other"]
+
+
 def test_delta_glob_star_at_component_start_never_consumes_a_leading_dot(
     tmp_path: Path,
 ) -> None:
