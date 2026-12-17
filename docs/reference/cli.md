@@ -39,14 +39,33 @@ Commands fall into three kinds:
   proxy that redirects `http` to `https`, ends the call with that status and a line that
   says the address answers a redirect, and the address to give is the one it redirects
   to. `loom doctor --client` reports such an address as a failed `client:server` check.
-  The address a command takes is an `http` or `https` address with a host, and the
-  command sends nothing to any other value: `ingest-transcript`, `workers status` and
-  the `knowledge source`, `knowledge vector-search`, `knowledge schema-checks` and
-  `knowledge query-history` commands say so in a line. For a value that holds no `@`,
-  `?` or `#` the line shows it as given, with a character that is not printable escaped
-  and, for all but `ingest-transcript`, the path of the request after it; for any other
-  value it shows `<server-url>`. `init` and `demo` say so for a value that holds none of
-  the three. A token from `--token`,
+  `reextract` follows none either: a call answered with any status outside 2xx is a
+  failed call, which the report counts and names by that status. The line of a redirect
+  holds nothing of its body and says to give `--base-url` the address it redirects to.
+  The address a command takes is an `http` or `https` address with a host that holds no
+  `@`, and no `%40` in its host part, where it would read as an `@`. The command sends
+  nothing to any other value: `ingest-transcript`, `workers status` and the
+  `knowledge source`, `knowledge vector-search`, `knowledge schema-checks` and
+  `knowledge query-history` commands say so in a line.
+  For a value that is no `http` or `https` address with a host, the line shows it as
+  given when it holds no `@`, `?` or `#` and no `%40` in its host part, with a character
+  that is not printable escaped and, for all but `ingest-transcript`, the path of the
+  request after it, and `<server-url>` otherwise; `init` and `demo` say so for a value
+  the line shows as given. For an `http` or `https` address with a host that holds an
+  `@`, the line shows the address without its `user:password@`, query or fragment,
+  followed for all but `ingest-transcript` by the path of the request when the address
+  holds no query or fragment, and says
+  `give the server's address alone, without user:password@`; where what stands before
+  the `@` cannot be told from a path, and for a `%40` in the host part, it shows
+  `<server-url>` and adds `an @ in its path is written %40`. The commands send no
+  credential to a proxy in front of the server, so such a proxy has to let the Loom
+  token through; a forward proxy is named by the `HTTPS_PROXY`, `HTTP_PROXY` and
+  `NO_PROXY` variables, which the commands read. `memory-search`, `export-okf`,
+  `import-okf` and `reextract`, and `import-recall` and `import-brain` with
+  `--base-url`, print the line of an address they do not take alone on standard error
+  and exit 1 before they send anything; a `--dry-run` of `reextract`, `import-recall` or
+  `import-brain`, which sends nothing, does not, and neither does an `import-recall`
+  that finds nothing to import. A token from `--token`,
   `LOOM_API_KEY`, a token file or the config file is sent without the white space at its
   ends. One that holds a character outside printable ASCII, such as a line break inside it,
   ends the command (exit 1) before a request is built or an entry is written, with a line

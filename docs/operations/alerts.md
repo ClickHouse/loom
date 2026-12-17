@@ -211,7 +211,9 @@ new holder's passes decide.
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, the process that ran it and its error
 ([worker status](monitoring.md#worker-status),
-[troubleshooting](troubleshooting.md#a-worker-fails-every-pass)).
+[troubleshooting](troubleshooting.md#a-worker-fails-every-pass)). For `erasure_reclaim`,
+the steps are those under [LoomErasureCompactionBehind](#loomerasurecompactionbehind),
+including the grants to check when a remote replica answers code 497.
 
 ## LoomWorkerFailingOften
 
@@ -467,7 +469,8 @@ No compaction pass without a failed mask has run for more than two hours past
 among them, may still be in a table's parts and in every backup taken of them, and the
 receipts of the erasures whose saga deletes from that table wait for `storage_clear_at`. The
 gauge reads the interval each time the worker looks, so a changed interval needs no change
-to the alert.
+to the alert. Until a pass has gone through its tables, such as on a fresh install whose
+listing fails, it counts from the worker's first look.
 
 The `erasure_reclaim` worker runs the compaction pass on the process that holds the workers'
 lease, which alone reports the gauge ([the compaction

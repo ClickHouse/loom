@@ -700,13 +700,21 @@ def test_a_refusal_names_the_listing_command_of_its_run(
 def test_a_refusal_names_its_server_without_a_credential(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the listing command a refusal names holds the `user:password@` of the
-    `--server` the run was given."""
+    """Fails when the listing command a refusal names holds the fragment of the
+    `--server` the run was given, where a credential can ride, or when a run given a
+    `--server` with a `user:password@` sends a call or prints part of it."""
     server = wired(ScriptedServer())
-    given = ["--server", "http://ci:made-up@example.invalid"]
+    given = ["--server", f"{BASE_URL}#made-up"]
     code, out, err = docs(capsys, "confirm", "--row", "1", "--note", "x", *given)
     assert code == 2
     assert session_of(err.split("`")[1]) == ("acme", BASE_URL, None)
+    assert not holds_user_info(server, out, err)
+    sent = len(server.bodies)
+    given = ["--server", "http://ci:made-up@example.invalid"]
+    code, out, err = docs(capsys, "confirm", "--row", "1", "--note", "x", *given)
+    assert (code, out, len(server.bodies)) == (2, "", sent)
+    refusal = "Transport: base_url must be an http(s) URL without user:password@"
+    assert err == f"loom docs confirm: {refusal} (INTERNAL_ERROR)\n"
     assert not holds_user_info(server, out, err)
 
 
