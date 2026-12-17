@@ -50,6 +50,10 @@ async function open(page: Page) {
 
 const row = (page: Page, title: string) => page.locator("main [data-doc-row]").filter({ hasText: title });
 
+// The Library's five bulk actions are drawn in a toolbar of 960 px or more (`ListToolbar`);
+// in a narrower one, beside the sidebar at 1440 px too, they fold into its Actions menu.
+const ACTIONS_INLINE_FROM = 960;
+
 for (const width of [1440, 375]) {
   test.describe(`${width} px`, () => {
     test.use({ viewport: { width, height: 900 } });
@@ -192,19 +196,20 @@ for (const width of [1440, 375]) {
       await page.getByRole("checkbox", { name: "Select Drain a lane", exact: true }).click();
       await page.getByRole("checkbox", { name: "Select Team plan", exact: true }).click();
       const bar = page.getByLabel("Search and filters");
+      const folded = (await bar.boundingBox())!.width < ACTIONS_INLINE_FROM;
       const action = () =>
-        width < 640
+        folded
           ? page.getByRole("menuitem", { name: "Add to collection…" })
           : bar.getByRole("button", { name: "Add to collection…" });
-      if (width < 640) await bar.getByRole("button", { name: "Actions", exact: true }).click();
+      if (folded) await bar.getByRole("button", { name: "Actions", exact: true }).click();
       await expect(action()).toHaveAttribute("aria-disabled", "true");
       await expect(action()).toHaveAccessibleDescription(
         "Add to collection… takes documents from one place at a time.",
       );
-      if (width < 640) await page.keyboard.press("Escape");
+      if (folded) await page.keyboard.press("Escape");
       await page.getByRole("checkbox", { name: "Select Team plan", exact: true }).click();
       await page.getByRole("checkbox", { name: "Select Fill a lane", exact: true }).click();
-      if (width < 640) await bar.getByRole("button", { name: "Actions", exact: true }).click();
+      if (folded) await bar.getByRole("button", { name: "Actions", exact: true }).click();
       await action().click();
       const dialog = page.getByRole("dialog", { name: "Add 2 documents to a collection" });
       await expect(
@@ -229,7 +234,7 @@ for (const width of [1440, 375]) {
 }
 
 test("bulk actions fit the toolbar beside the sidebar and Ask AI", async ({ page }, info) => {
-  for (const width of [768, 800, 900, 1280, 1440]) {
+  for (const width of [768, 800, 900, 1280, 1440, 1700]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page);
     await page.getByRole("checkbox", { name: "Select Drain a lane", exact: true }).click();
@@ -240,7 +245,7 @@ test("bulk actions fit the toolbar beside the sidebar and Ask AI", async ({ page
       const bounds = await bar.boundingBox();
       expect(bounds?.height).toBe(48);
       const inline = bar.getByRole("button", { name: "Add to collection…" });
-      if (bounds!.width < 680) {
+      if (bounds!.width < ACTIONS_INLINE_FROM) {
         await expect(inline).toBeHidden();
         await bar.getByRole("button", { name: "Actions", exact: true }).click();
         await expect(page.getByRole("menuitem", { name: "Add to collection…" })).toBeVisible();

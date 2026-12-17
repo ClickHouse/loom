@@ -316,7 +316,8 @@ the name were too long to compare, it says so in one line with the same link. Se
 In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
 at the source** (newest first by the date of each document at its source, or its write
 time when it has none: `knowledge.list` with `order: "recent"`), both ordered and paged
-by the server, or by title, chunks or size over the documents loaded so far. A server a
+by the server, or by title, chunks or size over the documents loaded so far (on a phone,
+the sort is in the **View** menu beside **Dates**). A server a
 release behind lists by upload only, so the sort goes back to **Latest upload** and says
 the other is not available. See [listing by date](knowledge.md#listing-by-date).
 
@@ -1724,7 +1725,8 @@ The Library (`/library`) holds knowledge documents. There a person can:
   them (`knowledge.inspect` `decisions_of`; `knowledge.source.inspect` `decisions`), and
   a restore's notice counts the decisions it brought back;
 - list a namespace's or a collection's deleted documents with **Recently deleted**, an
-  icon beside **Dates** (`knowledge.list` `deleted_only`; on All documents it stays in view,
+  icon at the end of the figures line (on a phone, in the **View** menu beside **Dates**)
+  (`knowledge.list` `deleted_only`; on All documents it stays in view,
   unavailable with its reason): newest first, each with why it was deleted, by whom for
   a writer, and what a restore brings back of its decisions, with a search over the
   rows read and **Load more**. **Restore** brings one back; **Restore…** first says the
@@ -1848,7 +1850,7 @@ dashboard](living-documents.md#library)).
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for
 it **Not checked for hidden text**, and **Holds hidden text**, in the figures line
-(under the search on a phone), lists only those holding it
+(on a phone, in the **View** menu), lists only those holding it
 (`knowledge.list holds_hidden_text`; a server a release behind lists
 every document, and the page drops the filter and says so). Its preview reads the
 passages (`knowledge.get include_hidden`): a banner above **Extracted text** lists each
@@ -2027,8 +2029,9 @@ prefix another admin set since the dialog opened stays.
 
 In the Library, a lock on a row says the document is protected (its words name who
 protected it and when, or the prefix that covers it), and the preview says the same with
-**Remove protection** for a document protected one by one. **Protected only**, beside
-**Dates**, lists only protected documents (`knowledge.list` `protected`); a server that
+**Remove protection** for a document protected one by one. **Protected only**, in the
+figures line beside **Holds hidden text** (on a phone, in the **View** menu), lists only
+protected documents (`knowledge.list` `protected`); a server that
 ignores it drops the filter and says why. With documents selected, **Protect…** protects
 each one (`knowledge.update_metadata` `protected`), skipping a repository's documents
 (protected in the repository) and those protected already, and **Remove protection**
@@ -2047,7 +2050,8 @@ queue says it is a new document and names the documents publishing marks replace
 callout of a marked section an open draft clears offers **Review the draft** first, and
 **Replace…** on a document with open drafts says the new revision outdates them, with
 **Review the draft**. A row with an open draft shows **Draft waiting**, and **Has draft**
-beside **Protected only** lists only those rows (`knowledge.list` `has_open_draft`; a
+beside **Protected only** (on a phone, in the **View** menu) lists only those rows
+(`knowledge.list` `has_open_draft`; a
 server that ignores it drops the filter and says why).
 
 The dialog shows the change note first, then who made the draft and when, the revision it
