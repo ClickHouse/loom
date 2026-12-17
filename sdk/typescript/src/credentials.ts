@@ -15,7 +15,9 @@
  * `%40`, and refuses any other before it sends a request: one that holds a
  * `user:password@`, a query or a fragment. Every message here that names a
  * server, and the `server` that `whoami()` answers, show the address without
- * them (`serverShown`).
+ * them (`serverShown`). A session stored under an address that holds an `@` is
+ * sent nothing: its token is not read, renewed or revoked, and the error names
+ * the sign-in command.
  *
  * A message that tells you to sign in, to sign out or to check a session names
  * the whole command, with the profile and, for a sign-in, the server
@@ -970,15 +972,27 @@ function usable(entry: Entry, refused: string): boolean {
   return Number(entry.expires_at) - REFRESH_MARGIN_S > Date.now() / 1000 && entry.access_token !== refused;
 }
 
+/** Whether a session's stored address holds an `@`: user information, or an `@` no text can tell from one. No request goes to it. */
+function addressRefused(entry: Entry): boolean {
+  return String(entry.server).includes("@");
+}
+
 /**
  * The profile's tokens, which must still be the ones for `server` (when
  * given): a profile signed in again to another server never lends its
  * token to a client made for the first. A profile that holds none is told to
- * sign in at `server`, the one its client was built for.
+ * sign in at `server`, the one its client was built for. A session stored under
+ * an address that holds an `@` hands no token: its profile is told to sign in
+ * again, and the stored entry stays as it is.
  */
 function entryFor(n: NodeModules, profile: string, server?: string): Entry {
   const entry = read(n).profiles[profile];
   if (!entry) throw new AuthError(`not signed in (profile '${profile}'); run \`${loginCommand(profile, server)}\``);
+  if (addressRefused(entry))
+    throw new AuthError(
+      `the session for profile '${profile}' is stored under an address the client does not send to; ` +
+        `run \`${loginCommand(profile, entry.server)}\``,
+    );
   if (server !== undefined && entry.server !== server) {
     const [held, asked] = [serverShown(entry.server), serverShown(server)];
     // The two differ only in what a text does not show.
@@ -1103,8 +1117,12 @@ export async function logout(profile?: string, opts: CredentialOptions = {}): Pr
   }
 }
 
-/** End the session `profile` stored as `entry` at the server it signed in to; whether it confirmed. */
+/**
+ * End the session `profile` stored as `entry` at the server it signed in to; whether it
+ * confirmed. A session stored under an address that holds an `@` is asked nothing.
+ */
 async function endSession(f: FetchFn | undefined, entry: Entry, profile: string): Promise<boolean> {
+  if (addressRefused(entry)) return false;
   try {
     const meta = await endpoints(f, entry.server, profile, true);
     const r = await exchange(f, meta.revocation_endpoint, {

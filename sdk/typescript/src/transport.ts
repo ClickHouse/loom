@@ -34,6 +34,10 @@
  * A key, or a provider's token, that is not printable ASCII once its ends are
  * trimmed is refused before a request is built on it, and a request whose headers
  * the runtime's `Headers` refuses is not sent: neither error holds a header value.
+ *
+ * No redirect is followed: a request's body, its headers and its token go to `baseUrl`
+ * alone. An answer with status 301, 302, 303, 307 or 308 is an error, never the op's
+ * answer, and is not asked again.
  */
 
 import { checkBaseUrl } from "./address.js";
@@ -129,7 +133,7 @@ export interface TransportOptions {
    * is built.
    */
   headers?: Record<string, string>;
-  /** Injected fetch (tests, custom agents). Default: globalThis.fetch. */
+  /** Injected fetch (tests, custom agents). Default: globalThis.fetch. Every request asks it for `redirect: "manual"`. */
   fetch?: FetchLike;
   /** Injected sleep (tests); it may return early on `signal`, the transport checks it after. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -448,8 +452,9 @@ export class Transport {
    * caller to read as it arrives. It is not resent after a 429 or a failure: a streamed
    * answer runs once. A 401 with a token provider is sent once more with a fresh token,
    * as an op is: the server refuses it before the answer starts. A 4xx/5xx throws its
-   * typed error; a failed connection throws `BackendUnavailable` with code `NETWORK`;
-   * an abort through `signal`, at any point, throws "aborted by caller".
+   * typed error; a redirect is not followed and throws the transport's error for one; a
+   * failed connection throws `BackendUnavailable` with code `NETWORK`; an abort through
+   * `signal`, at any point, throws "aborted by caller".
    */
   async stream(
     path: string,
@@ -501,7 +506,13 @@ export class Transport {
       checkHeaders(path, headers);
       let res: Response;
       try {
-        res = await this.fetchImpl(url, { method: "POST", headers, body: payload, signal: opts.signal });
+        res = await this.fetchImpl(url, {
+          method: "POST",
+          headers,
+          body: payload,
+          redirect: "manual",
+          signal: opts.signal,
+        });
       } catch (e) {
         if (opts.signal?.aborted) throw aborted(e);
         const err = new BackendUnavailable(`${path}: cannot reach ${this.baseUrl}: ${describe(e)}`, {
@@ -528,6 +539,7 @@ export class Transport {
       const observed = roots.length
         ? await boundProtection(observeJsonResponse(text, res.status, roots), roots, this.timeoutMs, opts.signal)
         : parseBody(text);
+      if (redirected(res)) throw redirectError(path, res.status, echoed);
       const err = errorFromResponse(path, res.status, observed, echoed, retryAfterS);
       if (res.status !== 401 || !bearer || refusal) throw err;
       // The token may have been revoked or rotated: once more with a fresh one.
@@ -657,6 +669,7 @@ export class Transport {
           headers: ctx.headers,
           // A byte array is a fetch body; TypeScript's lib types narrow it to ArrayBuffer-backed views.
           body: ctx.payload as BodyInit | undefined,
+          redirect: "manual",
           signal: ctrl.signal,
         });
       } catch (e) {
@@ -912,6 +925,8 @@ export class Transport {
           hintCode,
         };
       }
+      // Raised before the retry test: a policy that names the status does not ask again.
+      if (redirected(res)) throw redirectError(op, res.status, echoed);
       const body = parseBody(text);
       const retryAfterS = res.status === 429 ? retryAfterFrom(res.headers, this.now()) : undefined;
       const err = errorFromResponse(op, res.status, body, echoed, retryAfterS);
@@ -987,6 +1002,26 @@ interface AttemptContext {
   refused?: string;
   /** The error for that 401, raised when the provider has no other token. */
   refusal?: LoomError;
+}
+
+/** The statuses that send a client to another address. */
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+/** Whether `res` is a redirect the send did not follow; a browser hands one over as `opaqueredirect`, status 0. */
+function redirected(res: Response): boolean {
+  return res.type === "opaqueredirect" || REDIRECT_STATUSES.has(res.status);
+}
+
+/**
+ * The error for a redirect, in place of the op's answer: its status, where the runtime
+ * gives one, and one fixed sentence. It holds nothing of the `Location` header or of the
+ * body, and is the caller's to fix, so it is not asked again.
+ */
+function redirectError(op: string, status: number, requestId: string): LoomError {
+  const said =
+    `the server answered a redirect${status ? ` (HTTP ${status})` : ""}, ` +
+    "which the client does not follow: set baseUrl to the address it redirects to";
+  return classed(errorFromResponse(op, status, { detail: said }, requestId), "input", false);
 }
 
 /** An error answer's JSON, else its text. */

@@ -5,6 +5,8 @@
  */
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingHttpHeaders } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
@@ -14,6 +16,7 @@ import { LoomClient, readEnv } from "./client.js";
 import { AuthError, LoomError, RateLimited } from "./errors.js";
 import { DEFAULT_RETRY_AFTER_S, parseRetryAfter, retryAfterFrom } from "./retry-after.js";
 import { runtimeIdent } from "./runtime.js";
+import { SessionProtection, SessionProtectionUnavailable } from "./session-protection.js";
 import { Transport } from "./transport.js";
 import { SDK_IDENT, SDK_VERSION } from "./version.js";
 
@@ -859,5 +862,221 @@ describe("identifying headers and the response envelope", () => {
     expect(r2.serverTimingMs).toBeUndefined();
     expect(r2.rateLimit).toBeUndefined();
     expect(r2.requestId).toMatch(/.+/);
+  });
+});
+
+describe("a redirect", () => {
+  const STATUSES = [301, 302, 303, 307, 308];
+  const ELSEWHERE = "https://other.example/x";
+  const PAGE = `moved to ${ELSEWHERE}`;
+  /** No part of the redirect's `Location` or of its body. */
+  const ANSWER_PARTS = ["moved", "other.example", "word-a"];
+  const said = (status: number) =>
+    `the server answered a redirect${status ? ` (HTTP ${status})` : ""}, ` +
+    "which the client does not follow: set baseUrl to the address it redirects to";
+
+  /** A fetch double that answers every call with `answer()` and keeps what it was handed. */
+  function answering(answer: () => Response) {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+      calls.push({ url, init });
+      return answer();
+    };
+    return { fetch, calls };
+  }
+
+  const redirect = (status: number, body = PAGE) => new Response(body, { status, headers: { Location: ELSEWHERE } });
+
+  /** What a browser hands a caller for a redirect it was told not to follow. */
+  const opaque = () =>
+    ({
+      type: "opaqueredirect",
+      status: 0,
+      ok: false,
+      headers: new Headers(),
+      body: null,
+      text: async () => "",
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }) as unknown as Response;
+
+  /** The three sends of a transport, each on a route of its kind. */
+  const SENDS: Array<[string, string, (t: Transport) => Promise<unknown>]> = [
+    ["a post", "memory.set", (t) => t.post("memory.set", { value: "word-b" })],
+    ["a get", "me/service_accounts", (t) => t.get("me/service_accounts")],
+    ["a stream", ASSISTANT_ROUTE, (t) => t.stream(ASSISTANT_ROUTE, { question: "word-b" })],
+  ];
+
+  /** The redirect error of `send`, which holds no part of the answer and was asked once, unfollowed. */
+  async function refused(
+    f: ReturnType<typeof answering>,
+    op: string,
+    send: (t: Transport) => Promise<unknown>,
+    options: Partial<ConstructorParameters<typeof Transport>[0]> = {},
+  ): Promise<LoomError> {
+    const t = new Transport({
+      baseUrl: "http://x",
+      fetch: f.fetch,
+      sleep: async () => {},
+      logLevel: "off",
+      ...options,
+    });
+    const err = (await send(t).catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(LoomError);
+    expect([err.category, err.retryable, err.op, err.code]).toEqual(["input", false, op, ""]);
+    expect(err.cause).toBeUndefined();
+    holdsNone(`${err.message} ${JSON.stringify(err.detail)} ${inspect(err, { depth: 5 })}`, ANSWER_PARTS);
+    expect(f.calls.map((c) => c.init.redirect)).toEqual(["manual"]);
+    return err;
+  }
+
+  describe.each(SENDS)("%s answered a redirect is an error and is sent once", (_, op, send) => {
+    it.each(STATUSES)("HTTP %d", async (status) => {
+      const err = await refused(
+        answering(() => redirect(status)),
+        op,
+        send,
+      );
+      expect([err.status, err.message]).toEqual([status, said(status)]);
+    });
+
+    it("an opaque redirect is the same error", async () => {
+      const err = await refused(answering(opaque), op, send);
+      expect([err.status, err.message]).toEqual([0, said(0)]);
+    });
+  });
+
+  it("a redirect's JSON body names neither its message, its code nor whether it is retryable", async () => {
+    const body = JSON.stringify({
+      detail: { message: "word-a", code: "OVERLOADED", category: "capacity", retryable: true },
+    });
+    const err = await refused(
+      answering(() => redirect(307, body)),
+      "memory.set",
+      SENDS[0][2],
+    );
+    expect([err.status, err.message]).toEqual([307, said(307)]);
+    expect(err.detail).toEqual({ message: said(307) });
+  });
+
+  it("a redirect is not retried under a policy that names its status", async () => {
+    const f = answering(() => redirect(307));
+    // memory.set is idempotent: a retried status is asked again up to maxAttempts.
+    const err = await refused(f, "memory.set", SENDS[0][2], {
+      retry: { statuses: [307, 503], maxAttempts: 3, backoffMs: 1 },
+    });
+    expect(err.message).toBe(said(307));
+    expect(f.calls).toHaveLength(1);
+  });
+
+  type Asked = { method: string; path: string; headers: IncomingHttpHeaders; body: string };
+
+  /** A listener on loopback that keeps each request it is sent and answers it with `answer()`. */
+  async function listener(answer: () => { status: number; headers?: Record<string, string>; body?: string }) {
+    const asked: Asked[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        asked.push({
+          method: req.method ?? "",
+          path: req.url ?? "",
+          headers: req.headers,
+          body: Buffer.concat(chunks).toString(),
+        });
+        const { status, headers, body } = answer();
+        res.writeHead(status, headers ?? {});
+        res.end(body ?? "");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const close = () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      });
+    return { asked, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close };
+  }
+
+  it("nothing reaches the address a redirect names", async () => {
+    const named = await listener(() => ({ status: 200, body: JSON.stringify({ stored: true }) }));
+    let location = `${named.url}/v1/memory.set`;
+    const first = await listener(() => ({ status: 307, headers: { Location: location }, body: PAGE }));
+    try {
+      // The runtime's own fetch: no double stands between the transport and the redirect.
+      const t = new Transport({
+        baseUrl: first.url,
+        apiKey: "key-1",
+        onBehalfOf: "word-c",
+        headers: { "X-Team": "word-d" },
+        sleep: async () => {},
+        logLevel: "off",
+      });
+      const send = () => t.post("memory.set", { value: "word-b" }).catch((e: unknown) => e);
+      expect(await send()).toMatchObject({ status: 307, message: said(307) });
+      expect(first.asked.map((r) => `${r.method} ${r.path}`)).toEqual(["POST /v1/memory.set"]);
+      // A `Location` no parser takes is the same answer, and is asked once.
+      location = "http://[not-a-host:made-up/secret-path";
+      expect(await send()).toMatchObject({ status: 307, message: said(307) });
+      expect(first.asked).toHaveLength(2);
+      expect(named.asked).toEqual([]);
+    } finally {
+      await first.close();
+      await named.close();
+    }
+  });
+
+  /** A session protection handle over a store that counts its marks. */
+  function family() {
+    const state = { value: "clean" as "clean" | "protected", marks: 0 };
+    const root = new SessionProtection({
+      read: async () => state.value,
+      mark: async () => {
+        state.marks++;
+        state.value = "protected";
+      },
+    });
+    return { state, root };
+  }
+
+  describe.each(SENDS)("%s answered a redirect under a session protection store", (_, op, send) => {
+    it("is observed first when its body is a JSON object, then raised as the redirect", async () => {
+      const { state, root } = family();
+      // The store reads the marker of a private source in the redirect's body, as in any answer.
+      const body = JSON.stringify({ mirrored: true, detail: { message: "word-a" } });
+      const err = await refused(
+        answering(() => redirect(307, body)),
+        op,
+        send,
+        { sessionProtection: root },
+      );
+      expect([err.status, err.message]).toEqual([307, said(307)]);
+      expect(state).toEqual({ value: "protected", marks: 1 });
+    });
+
+    it.each([
+      ["an empty body", () => redirect(307, "")],
+      ["a page", () => redirect(307)],
+      ["an opaque redirect", opaque],
+    ])("is withheld and marks the store when it is %s", async (_, answer) => {
+      const { state, root } = family();
+      const f = answering(answer);
+      const t = new Transport({ baseUrl: "http://x", fetch: f.fetch, sessionProtection: root, logLevel: "off" });
+      await expect(send(t)).rejects.toBeInstanceOf(SessionProtectionUnavailable);
+      expect(state).toEqual({ value: "protected", marks: 1 });
+      expect(f.calls).toHaveLength(1);
+    });
+  });
+
+  it("a 300 and a 304 are handled as before", async () => {
+    const choices = answering(
+      () => new Response(JSON.stringify({ detail: { message: "word-a", code: "X" } }), { status: 300 }),
+    );
+    const t = new Transport({ baseUrl: "http://x", fetch: choices.fetch, logLevel: "off" });
+    const err = (await t.post("memory.get", {}).catch((e: unknown) => e)) as LoomError;
+    expect([err.status, err.code, err.message]).toEqual([300, "X", "word-a"]);
+    const unchanged = answering(() => new Response(null, { status: 304 }));
+    const again = new Transport({ baseUrl: "http://x", fetch: unchanged.fetch, logLevel: "off" });
+    const bare = (await again.post("memory.get", {}).catch((e: unknown) => e)) as LoomError;
+    expect([bare.status, bare.code, bare.message]).toEqual([304, "", "memory.get: HTTP 304"]);
   });
 });

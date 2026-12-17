@@ -441,6 +441,11 @@ the server sent):
 - a `baseUrl` that is not an http(s) URL, or that holds a `user:password@`, a query, a
   fragment or an `@` in its path (written `%40`), is refused when the transport is built,
   with an `input` `LoomError`, not retryable, whose message holds no part of it;
+- an answer with a redirect status (301, 302, 303, 307 or 308) is an `input`
+  `LoomError`, not retryable, whose `status` is that status, whatever its `Location`
+  header and its body hold. The client follows no redirect and sends the request once:
+  give `baseUrl` the address the server redirects to. A browser hands a redirect over
+  with no status, and the error's `status` is then 0;
 - an `apiKey` (or `LOOM_API_KEY`) that holds a character outside printable ASCII once its
   ends are trimmed, such as a line break inside it, is refused the same way when the
   transport is built. A token that holds one, from a `tokenProvider`, a bot
