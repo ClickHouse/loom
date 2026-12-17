@@ -1496,6 +1496,115 @@ async def test_the_fence_counts_an_unreadable_directory_as_reaching(
     assert await gaps_app.erasure_since("o", "ns", 0, {"alice"}) is True
 
 
+class _Directory:
+    """The directory as `aliases.spellings` reads it: `Alice` ties `alice@example.com`, and
+    each read is recorded."""
+
+    def __init__(self) -> None:
+        self.read: list[str] = []
+        self.down = False
+
+    async def spellings(self, org: str, subject: str) -> list[str]:
+        self.read.append(subject)
+        if self.down:
+            raise RuntimeError("directory down")
+        return [subject, "Alice@Example.com"] if subject == "alice" else [subject]
+
+
+@pytest.fixture
+def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
+    d = _Directory()
+    monkeypatch.setattr("server.auth.aliases.spellings", d.spellings)
+    return d
+
+
+def _open_erasures(monkeypatch: pytest.MonkeyPatch, *rows: dict[str, Any]) -> list[Any]:
+    """The ledger answers `rows`; the returned list holds the `conn` of each read."""
+    conns: list[Any] = []
+
+    async def unfinished(*_: Any, conn: Any = None, **__: Any) -> list[dict[str, Any]]:
+        conns.append(conn)
+        return list(rows)
+
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", unfinished)
+    return conns
+
+
+_BOB = {"scope_type": "user_id", "scope_value": "bob"}
+
+
+async def test_inside_a_transaction_an_open_user_erasure_asks_for_the_spellings(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The directory is a ClickHouse read: never made under the caller's Postgres locks.
+    conns = _open_erasures(monkeypatch, _BOB)
+    with pytest.raises(gaps_app.SpellingsNeeded):
+        await gaps_app.erasure_since("o", "ns", 0, {"alice"}, conn="conn")
+    assert conns == ["conn"] and directory.read == []
+
+
+async def test_inside_a_transaction_the_given_spellings_decide(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open_erasures(monkeypatch, {"scope_type": "user_id", "scope_value": "Alice@example.COM"})
+    spelled = await gaps_app.asker_spellings("o", {"alice"})
+    directory.read.clear()
+    assert await gaps_app.erasure_since("o", "ns", 0, {"alice"}, conn="conn", spelled=spelled)
+    assert not await gaps_app.erasure_since("o", "ns", 0, {"bob"}, conn="conn", spelled={"bob"})
+    assert directory.read == []
+
+
+async def test_inside_a_transaction_no_asker_or_every_asker_needs_no_spellings(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open_erasures(monkeypatch, _BOB)
+    assert not await gaps_app.erasure_since("o", "ns", 0, set(), conn="conn")
+    assert await gaps_app.erasure_since("o", "ns", 0, None, conn="conn")
+    # The namespace's own erasure counts before any user erasure is read.
+    _open_erasures(monkeypatch, {"scope_type": "namespace", "scope_value": "ns"}, _BOB)
+    assert await gaps_app.erasure_since("o", "ns", 0, {"alice"}, conn="conn")
+    # With no erasure open nothing is asked for.
+    _open_erasures(monkeypatch)
+    assert not await gaps_app.erasure_since("o", "ns", 0, {"alice"}, conn="conn")
+    assert directory.read == []
+
+
+async def test_outside_a_transaction_the_directory_is_read_as_before(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conns = _open_erasures(monkeypatch, _BOB, {"scope_type": "user_id", "scope_value": "ALICE"})
+    assert await gaps_app.erasure_since("o", "ns", 0, {"Alice"})
+    assert conns == [None] and directory.read == ["alice"]
+    directory.down = True
+    assert await gaps_app.erasure_since("o", "ns", 0, {"carol"})
+
+
+async def test_an_unreadable_ledger_inside_a_transaction_counts_as_an_erasure(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        raise RuntimeError("ledger down")
+
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", broken)
+    assert await gaps_app.erasure_since("o", "ns", 0, {"alice"}, conn="conn") is True
+    assert await gaps_app.erasure_since("o", "ns", 0, {"alice"}, conn="conn", spelled=set())
+
+
+async def test_asker_spellings_lower_cases_and_raises_on_an_unreadable_directory(
+    directory: _Directory,
+) -> None:
+    assert await gaps_app.asker_spellings("o", {"Alice", "alice", "Bob"}) == {
+        "alice",
+        "alice@example.com",
+        "bob",
+    }
+    assert sorted(directory.read) == ["alice", "bob"]
+    assert await gaps_app.asker_spellings("o", set()) == set()
+    directory.down = True
+    with pytest.raises(RuntimeError, match="directory down"):
+        await gaps_app.asker_spellings("o", {"alice"})
+
+
 @pytest.mark.parametrize(
     ("closed", "walk_code"),
     [

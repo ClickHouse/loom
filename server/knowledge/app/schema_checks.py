@@ -48,6 +48,7 @@ schema-check lock shared, in place of the namespace's lease and the write fence
 from __future__ import annotations
 
 import json
+import logging
 import math
 import time
 import uuid
@@ -85,7 +86,7 @@ from server.knowledge.api.models_schema_checks import (
     SchemaCheckSummary,
 )
 from server.knowledge.app import document_reads
-from server.knowledge.app.gaps import erasure_since
+from server.knowledge.app.gaps import SpellingsNeeded, asker_spellings, erasure_since
 from server.knowledge.domain import schema_checks as rules
 from server.knowledge.store import pg_schema_checks, schema_check_remote
 from server.knowledge.store import query_history as registrations
@@ -100,6 +101,8 @@ from server.memory.domain.stewardship import (
     next_at,
 )
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 # The first build whose erasure has a step for the schema-check table: the number
 # of the migration that makes it (tests/unit/test_schema_check_set.py ties it to
@@ -355,7 +358,9 @@ async def _set_in_postgres(
     answers 503, as a busy lease does. Text Postgres cannot store is refused in the row's
     key, the source and the actor before any read, and in the objects once the
     registration and the head are read. A detach deletes the target's row: it writes
-    nothing an erasure would have to reach."""
+    nothing an erasure would have to reach. No ClickHouse read runs under the locks: while
+    another person's user erasure is open, the first transaction rolls back, the caller's
+    spellings are read, and a second one decides from them."""
     org, ns, source = input.org, input.namespace, input.source
     bound = {"org": org, "namespace": ns, "target_key": target[1], "agent": target[2]}
     if not input.objects:
@@ -370,30 +375,53 @@ async def _set_in_postgres(
     pg_schema_checks.refuse_unstorable({"objects": objects})
     with own_write_reads():
         last = await _newest_result(org, ns, target)
-    async with pg_schema_checks.turn(org, ns) as conn:
-        # A Postgres row is always an attached definition.
-        newest = await pg_schema_checks.newest(org, ns, target, conn=conn)
-        if newest is not None and _same(newest, objects, source, head):
-            return _unchanged(target, source, declared, newest, head, last)
-        if newest is None:
-            held = await pg_schema_checks.attached_count(conn, org, ns, rules.MAX_CHECKS)
-            if held >= rules.MAX_CHECKS:
-                raise ValidationError(_CEILING.format(ns=ns, cap=rules.MAX_CHECKS))
-        definition_id = str(uuid.uuid4())
-        at = next_at(_now_ms(), to_naive_utc(newest["at"]) if newest is not None else None)
-        await _put(
-            conn, _define_row(input, target, head, at, definition_id, objects, actor), started
-        )
-    return _defined(target, source, declared, definition_id, actor, at, head, last)
+
+    async def decide(spelled: set[str] | None) -> SchemaCheckSetOutput:
+        async with pg_schema_checks.turn(org, ns) as conn:
+            # A Postgres row is always an attached definition.
+            newest = await pg_schema_checks.newest(org, ns, target, conn=conn)
+            if newest is not None and _same(newest, objects, source, head):
+                return _unchanged(target, source, declared, newest, head, last)
+            if newest is None:
+                held = await pg_schema_checks.attached_count(conn, org, ns, rules.MAX_CHECKS)
+                if held >= rules.MAX_CHECKS:
+                    raise ValidationError(_CEILING.format(ns=ns, cap=rules.MAX_CHECKS))
+            definition_id = str(uuid.uuid4())
+            at = next_at(_now_ms(), to_naive_utc(newest["at"]) if newest is not None else None)
+            row = _define_row(input, target, head, at, definition_id, objects, actor)
+            await _put(conn, row, started, spelled)
+        return _defined(target, source, declared, definition_id, actor, at, head, last)
+
+    try:
+        return await decide(None)
+    except SpellingsNeeded:
+        # Another person's user erasure is open. The turn rolled back with nothing written;
+        # the caller's spellings are read with no lock held, and the set decides again.
+        spelled = await _caller_spellings(org)
+    return await decide(spelled)
 
 
-async def _put(conn: Any, row: dict[str, Any], started: int) -> None:
+async def _put(conn: Any, row: dict[str, Any], started: int, spelled: set[str] | None) -> None:
     """Write the definition row in the set's transaction, unless an erasure reached the
     namespace or the caller since the call began. The ledger is read on the transaction's
-    connection, so a set holds one pooled connection, not two."""
-    if await erasure_since(row["org"], row["namespace"], started, _callers(), conn=conn):
-        raise ValidationError("an erasure reached this namespace or the caller; retry the change")
+    connection, so a set holds one pooled connection, not two. The caller's spellings are
+    a ClickHouse read, never made under the set's locks: without `spelled`, an open user
+    erasure raises SpellingsNeeded."""
+    if await erasure_since(
+        row["org"], row["namespace"], started, _callers(), conn=conn, spelled=spelled
+    ):
+        raise ValidationError(_ERASED)
     await pg_schema_checks.put(conn, row)
+
+
+async def _caller_spellings(org: str) -> set[str]:
+    """The caller's spellings, read with no transaction open. An unreadable directory
+    refuses the set, as the erasure check counts it on a read inside the check."""
+    try:
+        return await asker_spellings(org, _callers())
+    except Exception as e:  # an unread directory refuses the set: fail closed
+        log.warning("schema checks: directory unreadable for %s: %s", org, e)
+        raise ValidationError(_ERASED) from e
 
 
 async def handle_schema_checks_get(input: SchemaCheckGetInput) -> SchemaCheckGetOutput:
@@ -715,6 +743,7 @@ async def _reviewable_head(org: str, ns: str, target: _Target) -> Head:
 
 
 _CEILING = "{ns} has {cap} schema checks; detach one first"
+_ERASED = "an erasure reached this namespace or the caller; retry the change"
 
 
 async def _admit(org: str, ns: str) -> None:

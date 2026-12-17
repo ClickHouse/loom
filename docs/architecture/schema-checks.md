@@ -592,7 +592,12 @@ and the newest results are read there with sequential consistency.
   namespace's and the org's, the second shared, and both end with it. A set that finds
   either held answers 503 with a one-second retry and has written nothing. Under the
   locks an attach reads whether an erasure of the namespace or of the caller started
-  since the call began, and refuses with 422 if one did. A detach reads no erasure: it
+  since the call began, and refuses with 422 if one did. The caller's spellings, which a
+  user erasure is matched against, are a ClickHouse read and never run under the locks:
+  while another person's user erasure is open, the first transaction ends with nothing
+  written, the spellings are read, and a second transaction decides from them, so an
+  erasure waiting for the org's lock never waits for ClickHouse. A directory that cannot
+  be read refuses the set with 422, as an erasure does. A detach reads no erasure: it
   writes nothing an erasure would have to reach.
 - Text Postgres cannot store, a NUL character or a lone surrogate, is refused with 422
   on a set: in the row's key, the source and the actor before any read, in the objects

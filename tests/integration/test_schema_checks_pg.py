@@ -1,18 +1,21 @@
 """Schema checks under the Postgres authority, against Postgres on a database of the test's
 own (LOOM_PG_DSN) and the ClickHouse the run names: concurrent sets at one below the
 ceiling attach exactly one target; a set beside a namespace erasure answers 503 and then
-reads it, writing nothing, and a set the erasure waits on is deleted by it; the user step
-rewrites only the user's definitions, which the residue counts by actor; a detach deletes
-the row; and the first boot's step copies each attached target's newest ClickHouse
-definition, resuming after a stop, also from a page that ends on a key Postgres cannot
-store, leaving a definition Postgres cannot store and every ClickHouse row in place, so the
-definitions and the list read from Postgres answer what the ClickHouse authority's reads
-answer (server/knowledge/store/pg_schema_checks.py,
+reads it, writing nothing, and a set the erasure waits on is deleted by it; while another
+person's user erasure is open a set reads the directory between two turns, holding no lock
+an eraser waits for, and the caller's own erasure or an unreadable directory refuses it;
+the user step rewrites only the user's definitions, which the residue counts by actor; a
+detach deletes the row; and the first boot's step copies each attached target's newest
+ClickHouse definition, resuming after a stop, also from a page that ends on a key Postgres
+cannot store, leaving a definition Postgres cannot store and every ClickHouse row in place,
+so the definitions and the list read from Postgres answer what the ClickHouse authority's
+reads answer (server/knowledge/store/pg_schema_checks.py,
 server/knowledge/app/schema_checks_boot.py)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -231,6 +234,119 @@ async def test_a_set_the_namespace_erasure_waits_on_is_deleted_by_it(
     assert await _definitions(org) == []
     assert not await steps_pg.pg_holds_namespace(org, NS)
     assert (await steps_pg.pg_residue(org, "namespace", NS))["pg:loom.knowledge_schema_checks"] == 0
+
+
+async def _open_user_erasure(org: str, user: str) -> None:
+    await pg.execute(
+        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at, "
+        "requester) VALUES ($1, $2, 'user_id', $3, now(), 'ops')",
+        org,
+        uuid.uuid4(),
+        user,
+    )
+
+
+class _Watched:
+    """The set's turns and every ClickHouse statement, in the order they ran: `locked` once
+    the turn holds its locks, then `committed` or `rolled back`. A ClickHouse read waits
+    for `release` once `held` is set."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.events: list[str] = []
+        self.down = False
+        self.held = False
+        self.reading, self.release = asyncio.Event(), asyncio.Event()
+        turn = app.pg_schema_checks.turn
+
+        @contextlib.asynccontextmanager
+        async def watched(org: str, ns: str) -> AsyncIterator[Any]:
+            try:
+                async with turn(org, ns) as conn:
+                    self.events.append("locked")
+                    yield conn
+            except BaseException:
+                self.events.append("rolled back")
+                raise
+            self.events.append("committed")
+
+        monkeypatch.setattr(app.pg_schema_checks, "turn", watched)
+        monkeypatch.setattr("server.core.ch.get_client", lambda: self)
+
+    async def query_all(self, sql: str, **_: Any) -> list[dict[str, Any]]:
+        self.events.append("clickhouse")
+        if self.held:
+            self.reading.set()
+            await self.release.wait()
+        if self.down:
+            raise ConnectionError("ClickHouse did not answer")
+        return []
+
+
+async def test_another_person_s_erasure_reads_the_directory_with_no_lock_held(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first turn ends with nothing written, the caller's spellings are read with no
+    turn open, and the second turn writes the definition."""
+    org = world["org"]
+    await _open_user_erasure(org, "ana")
+    watched = _Watched(monkeypatch)
+
+    assert (await _set(org, "k")).changed
+
+    assert watched.events == ["locked", "rolled back", "clickhouse", "locked", "committed"]
+    assert [r["target_key"] for r in await _definitions(org)] == ["k"]
+
+
+async def test_an_eraser_takes_the_lock_while_a_set_reads_the_directory(
+    world: dict[str, Any], dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An eraser waits only for a set's Postgres statements, never for its ClickHouse
+    read."""
+    org = world["org"]
+    await _open_user_erasure(org, "ana")
+    watched = _Watched(monkeypatch)
+    watched.held = True
+    setting = asyncio.create_task(_set(org, "k"))
+    await watched.reading.wait()
+
+    eraser = await asyncpg.connect(dsn)
+    try:
+        async with eraser.transaction():
+            await eraser.execute("SET LOCAL lock_timeout = '2s'")
+            await pg.fence_schema_checks(eraser, org)
+    finally:
+        await eraser.close()
+        watched.release.set()
+
+    assert (await setting).changed
+    assert [r["target_key"] for r in await _definitions(org)] == ["k"]
+
+
+async def test_the_caller_s_own_erasure_or_an_unreadable_directory_refuses_the_set(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = world["org"]
+    await _open_user_erasure(org, "ana")
+    watched = _Watched(monkeypatch)
+    watched.down = True
+    with pytest.raises(ValidationError, match="an erasure reached"):
+        await _set(org, "k")
+    assert watched.events == ["locked", "rolled back", "clickhouse"]
+
+    watched.down = False
+    await _open_user_erasure(org, "BO")
+    with pytest.raises(ValidationError, match="an erasure reached"):
+        await _set(org, "k")
+    assert await _definitions(org) == []
+
+
+async def test_a_set_with_no_user_erasure_open_reads_no_directory(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = world["org"]
+    watched = _Watched(monkeypatch)
+    assert (await _set(org, "k")).changed
+    assert watched.events == ["locked", "committed"]
 
 
 async def test_the_user_step_rewrites_only_the_user_s_definitions_and_the_residue_counts_them(

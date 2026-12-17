@@ -1,10 +1,11 @@
 """Schema checks under the Postgres authority (`server/knowledge/store/pg_schema_checks.py`):
 the definitions are Postgres rows and the results stay ClickHouse rows; a set decides and
 writes in one transaction holding the namespace's lock, with no lease, and refuses text
-Postgres cannot store before that transaction; the first boot's step walks the ClickHouse
+Postgres cannot store before that transaction, reading the directory another person's open
+user erasure needs between two such transactions; the first boot's step walks the ClickHouse
 definitions once, in pages, keeping each target's newest; the erasure has a Postgres-only
-step a Postgres restore replays alone. The ClickHouse authority reads the definitions
-from ClickHouse alone and opens no Postgres pool. The statements run on Postgres in
+step a Postgres restore replays alone. The ClickHouse authority reads the definitions from
+ClickHouse alone and opens no Postgres pool. The statements run on Postgres in
 tests/integration/test_schema_checks_pg.py."""
 
 from __future__ import annotations
@@ -33,8 +34,8 @@ from server.erasure.domain.scopes import ERASED, Unfinished
 from server.erasure.store import org_scope, steps_pg
 from server.erasure.store.predicates import label_actors
 from server.knowledge.api.models_schema_checks import SchemaCheckSetInput
+from server.knowledge.app import gaps, schema_checks_boot
 from server.knowledge.app import schema_checks as app
-from server.knowledge.app import schema_checks_boot
 from server.knowledge.domain import schema_checks as rules
 from server.knowledge.store import pg_schema_checks
 from server.knowledge.store import schema_checks as store
@@ -400,7 +401,11 @@ class _Postgres:
     async def turn(self, org: str, ns: str) -> AsyncIterator[str]:
         self.turns.append((org, ns))
         self.calls.append("turn")
-        yield "conn"
+        try:
+            yield "conn"
+        except BaseException:
+            self.calls.append("rollback")
+            raise
         self.calls.append("commit")
 
     async def newest(self, org: str, ns: str, target: Any, *, conn: Any = None) -> Any:
@@ -450,7 +455,7 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
     async def fleet_at(*_: Any) -> bool:
         return True
 
-    async def erasure_since(*_: Any, conn: Any = None) -> bool:
+    async def erasure_since(*_: Any, conn: Any = None, spelled: Any = None) -> bool:
         # The ledger is read on the turn's connection: a set holds one, not two.
         assert conn == "conn"
         db.calls.append("erasure")
@@ -522,6 +527,93 @@ def test_under_postgres_an_erasure_since_the_call_began_refuses_the_write(
     with pytest.raises(ValidationError, match="an erasure reached"):
         _set()
     assert not postgres.rows
+
+
+class _Ledger:
+    """The real erasure check over a ledger whose open erasures are `open`, and a
+    directory that ties every subject to itself; each read lands in the set's calls."""
+
+    def __init__(self, db: _Postgres, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.db = db
+        self.open: list[dict[str, Any]] = []
+        self.down = False
+        monkeypatch.setattr(app, "erasure_since", gaps.erasure_since)
+        monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", self.reaching)
+        monkeypatch.setattr("server.auth.aliases.spellings", self.spellings)
+
+    async def reaching(self, *_: Any, conn: Any = None, **__: Any) -> list[dict[str, Any]]:
+        assert conn == "conn"
+        self.db.calls.append("ledger")
+        return self.open
+
+    async def spellings(self, org: str, subject: str) -> list[str]:
+        self.db.calls.append("directory")
+        if self.down:
+            raise RuntimeError("directory down")
+        return [subject]
+
+
+@pytest.fixture
+def ledger(postgres: _Postgres, monkeypatch: pytest.MonkeyPatch) -> _Ledger:
+    return _Ledger(postgres, monkeypatch)
+
+
+_DECIDE = ["turn", "newest", "count", "ledger"]
+
+
+def test_under_postgres_another_person_s_erasure_reads_the_directory_between_two_turns(
+    postgres: _Postgres, ledger: _Ledger
+) -> None:
+    """The caller's spellings are a ClickHouse read: the first turn rolls back with nothing
+    written, the directory is read with no lock held, and the second turn writes."""
+    ledger.open = [{"scope_type": "user_id", "scope_value": "ana"}]
+
+    assert _set().changed
+
+    assert postgres.calls == [
+        "results",
+        *_DECIDE,
+        "rollback",
+        "directory",
+        *_DECIDE,
+        "put",
+        "commit",
+    ]
+    assert list(postgres.rows) == [("memory", KEY, "-")]
+
+
+def test_under_postgres_the_caller_s_own_erasure_refuses_the_set(
+    postgres: _Postgres, ledger: _Ledger
+) -> None:
+    ledger.open = [{"scope_type": "user_id", "scope_value": "BO@example.com"}]
+
+    with pytest.raises(ValidationError, match="an erasure reached"):
+        _set()
+
+    assert postgres.calls == ["results", *_DECIDE, "rollback", "directory", *_DECIDE, "rollback"]
+    assert not postgres.rows
+
+
+def test_under_postgres_an_unreadable_directory_refuses_the_set(
+    postgres: _Postgres, ledger: _Ledger
+) -> None:
+    """As the erasure check counts an unreadable directory on its own read: 422, never the
+    directory's error."""
+    ledger.open = [{"scope_type": "user_id", "scope_value": "ana"}]
+    ledger.down = True
+
+    with pytest.raises(ValidationError, match="an erasure reached"):
+        _set()
+
+    assert postgres.calls == ["results", *_DECIDE, "rollback", "directory"]
+    assert not postgres.rows
+
+
+def test_under_postgres_no_open_user_erasure_reads_no_directory(
+    postgres: _Postgres, ledger: _Ledger
+) -> None:
+    assert _set().changed
+    assert postgres.calls == ["results", *_DECIDE, "put", "commit"]
 
 
 def test_under_postgres_the_ceiling_counts_inside_the_turn(postgres: _Postgres) -> None:
