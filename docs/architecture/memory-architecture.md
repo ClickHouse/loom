@@ -239,7 +239,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     conflicted event an older build judged is read once more for its release (`_UNJUDGED`
     matches its vector row by the distiller's tags and the `observed` class). An event
     joins no cluster (`_LIVE_VECTORS`, `_PEER_ROWS_SQL`), so the resolver never judges,
-    flags or retires one.
+    flags or retires one. A release makes no model call but runs on the resolver's passes,
+    so it waits where a judgement waits: a deployment with no resolver model runs no pass,
+    and a namespace over its cost cap is left out of the queue read until the cap allows
+    it.
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))
