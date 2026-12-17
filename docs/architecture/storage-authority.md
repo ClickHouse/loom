@@ -1810,10 +1810,11 @@ once done or cancelled and no run of them may send;
 deliveries, ingestion jobs no run has saved for 30 days and uploads 7 days past their
 expiry; `auth_pg_retention_sweep` deletes sign-in and sign-up attempt counts once past the
 longest window their kind counts over, a day for the kinds that count over a day and an hour
-for every other, and sign-in state keys once expired. They run whatever
-`LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not stop retention, on the
-delivery passes' busy and idle intervals, and run only under the Postgres authority. One
-worker per plane, because each plane's sweeps live in its own store.
+for every other, and sign-in state keys once expired; `code_pg_retention_sweep` deletes
+compiler-tier uploads (`code_scip` jobs) 30 days after their enqueue, whatever their state.
+They run whatever `LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not stop
+retention, on the delivery passes' busy and idle intervals, and run only under the Postgres
+authority. One worker per plane, because each plane's sweeps live in its own store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
 (SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), batches of
@@ -1830,7 +1831,9 @@ harmless: each skips the rows the other holds.
 `loom.jobs` has several sweeps, each with its own cursor: two of the check jobs, the
 finished ones by when they finished and all of them by when they were enqueued, and one per
 publish kind, its done and cancelled jobs by when they finished. Their gauges read as one
-table's: the largest backlog and the oldest rescan among them.
+table's: the largest backlog and the oldest rescan among them. `code_pg_retention_sweep`'s
+sweep of the `code_scip` jobs is the exception: its gauges carry `table="jobs:code_scip"`,
+apart from the memory worker's `jobs`, which would overwrite them.
 
 Rows can arrive below a cursor (one a concurrent sweep skipped, a job imported with an
 older update time, a delivery settled after its lease), so once every
