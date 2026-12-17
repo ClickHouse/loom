@@ -622,13 +622,9 @@ def _minted_from(monkeypatch: pytest.MonkeyPatch, parent: str, subject: str) -> 
     `delegation.delegate` allows it, so the token is the identity that mint verifies as,
     with the creator and the parent chain it signs."""
 
-    async def _none_revoked(*_a: Any, **_k: Any) -> None:
-        return None
-
     async def _roles(*_a: Any, **_k: Any) -> dict[str, Role]:
         return {"n": Role.WRITER}
 
-    monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _none_revoked)
     monkeypatch.setattr(delegation, "_allowed_roles", _roles)
     allowed = asyncio.run(
         delegation.delegate(
