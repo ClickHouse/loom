@@ -72,7 +72,7 @@ from loom.ops import OPS, MemorySearchBody
 body: MemorySearchBody = {"query": "deploy window", "top_k": 5, "exclude_keys": ["seen_1"]}
 out = await agent.call(
     "memory.search", body, user_id="u-42"
-)  # identity stamped; Idempotency-Key when OPS says idempotent
+)  # identity stamped; a read-only op such as this one gets no Idempotency-Key
 p = await agent.probe(
     ops=["memory.ask", "context.pack"], fields={"memory.search": ["exclude_keys"]}
 )

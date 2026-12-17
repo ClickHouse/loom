@@ -921,6 +921,29 @@ _REFUSED_NAMES: dict[str, Any] = {
     "bytes with a space": b"X Team",
 }
 
+#: The header names the HTTP library keeps for itself, as a refusal lists them.
+_KEPT_NAMES = (
+    "Connection",
+    "Content-Length",
+    "Expect",
+    "Host",
+    "Keep-Alive",
+    "Proxy-Connection",
+    "TE",
+    "Transfer-Encoding",
+    "Upgrade",
+)
+_KEPT_RULE = (
+    "is one the HTTP library keeps for itself: Connection, Content-Length, Expect, Host, "
+    "Keep-Alive, Proxy-Connection, TE, Transfer-Encoding or Upgrade"
+)
+#: Each kept name as a caller can write it: as listed, in lower case and as `bytes`.
+_KEPT_AS_GIVEN: dict[str, Any] = {
+    **{name: name for name in _KEPT_NAMES},
+    **{name.lower(): name.lower() for name in _KEPT_NAMES},
+    **{f"{name} as bytes": name.encode("ascii") for name in _KEPT_NAMES},
+}
+
 #: Idempotency keys a header cannot carry.
 _REFUSED_KEYS: dict[str, Any] = {
     "a line break inside": "word-a\nword-b",
@@ -1049,6 +1072,38 @@ async def test_a_header_name_a_request_cannot_carry_raises_one_error_and_nothing
     given = {"X-Auth-Token": "made-up-token-0002", name: "made-up-team"}
     said = await _refusal(entry, given, caplog)
     assert said == f"{entry[1]}: not sent: a header name of {entry[2]} is not an HTTP token"
+
+
+@pytest.mark.parametrize("entry", _ENTRIES.values(), ids=_ENTRIES.keys())
+@pytest.mark.parametrize("name", _KEPT_AS_GIVEN.values(), ids=_KEPT_AS_GIVEN.keys())
+async def test_a_header_name_the_http_library_keeps_for_itself_raises_one_error_and_nothing_is_sent(
+    entry: tuple[Any, str, str], name: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a header whose name the HTTP library reads or writes itself, in any
+    letter case, in `str` or in `bytes`, is sent beside a header a request carries, raises
+    another error than the SDK's refusal, or when a text of the refusal or a log record
+    holds a part of a header's value."""
+    given = {"X-Auth-Token": "made-up-token-0002", name: "made-up-team"}
+    said = await _refusal(entry, given, caplog)
+    assert said == f"{entry[1]}: not sent: a header name of {entry[2]} {_KEPT_RULE}"
+
+
+@pytest.mark.parametrize("entry", _ENTRIES.values(), ids=_ENTRIES.keys())
+@pytest.mark.parametrize(
+    ("given", "rule"),
+    [
+        ({"Host": "made-up-first\nmade-up-second"}, _KEPT_RULE),
+        ({"Host:": "made-up-team"}, "is not an HTTP token"),
+    ],
+    ids=["a kept name with a value no request carries", "a kept name followed by a colon"],
+)
+async def test_a_header_is_refused_for_a_name_that_is_no_token_then_a_kept_name_then_its_value(
+    entry: tuple[Any, str, str], given: Any, rule: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a header whose name the HTTP library keeps for itself is refused for its
+    value, or when a name that is no HTTP token is refused as a kept name."""
+    said = await _refusal(entry, given, caplog)
+    assert said == f"{entry[1]}: not sent: a header name of {entry[2]} {rule}"
 
 
 @pytest.mark.parametrize("key", _REFUSED_KEYS.values(), ids=_REFUSED_KEYS.keys())
@@ -1188,6 +1243,26 @@ async def test_a_header_a_request_cannot_carry_opens_no_connection_on_either_htt
 
 
 @pytest.mark.parametrize("http2", [False, True], ids=["HTTP/1.1", "HTTP/2"])
+@pytest.mark.parametrize("name", ["TE", "Host"])
+async def test_a_header_name_the_http_library_keeps_for_itself_opens_no_connection_on_either_version(
+    name: str, http2: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a call with a header named `TE` or `Host` is sent on one HTTP version or
+    the other, is refused by another error than the SDK's own, opens a connection, or when
+    a text or a record holds the header's value."""
+    t, backend = _on_the_library_path(http2)
+    given = {name: "made-up-team"}
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await _in_extra_headers(t, given)
+    await t.close()
+    _is_the_refusal(refused.value, caplog)
+    assert str(refused.value) == (
+        f"{_CALL_PATH}: not sent: a header name of extra_headers {_KEPT_RULE}"
+    )
+    assert backend.connects == 0
+
+
+@pytest.mark.parametrize("http2", [False, True], ids=["HTTP/1.1", "HTTP/2"])
 @pytest.mark.parametrize(("name", "value"), _CARRIED.values(), ids=_CARRIED.keys())
 async def test_a_header_a_request_can_carry_is_answered_on_either_http_version(
     name: Any, value: Any, http2: bool
@@ -1316,9 +1391,17 @@ async def test_post_with_meta_returns_the_server_metadata() -> None:
     await t.close()
 
 
+@pytest.mark.parametrize(
+    "given",
+    ["my id", "A" * 4000 + "!", "made-up\nid-0004"],
+    ids=["a space inside", "4,000 characters", "a line break inside"],
+)
 async def test_a_request_id_the_server_would_replace_is_not_sent(
-    caplog: pytest.LogCaptureFixture,
+    given: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Fails when a `request_id` of another form than the server keeps is sent, is
+    replaced with another number of WARNING records than one, or when that record holds a
+    part of the id."""
     sent: list[str] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -1329,8 +1412,13 @@ async def test_a_request_id_the_server_would_replace_is_not_sent(
     _mock(t, handler)
     kept = await t.post_with_meta("/v1/memory.search", {}, request_id="dbg-0001")
     with caplog.at_level("WARNING", logger="loom"):
-        replaced = await t.post_with_meta("/v1/memory.search", {}, request_id="my id")
-    assert [r.levelname for r in caplog.records if "'my id'" in r.getMessage()] == ["WARNING"]
+        replaced = await t.post_with_meta("/v1/memory.search", {}, request_id=given)
+    warned = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert [r.getMessage() for r in warned] == [
+        "/v1/memory.search request_id is not 1-64 letters, digits, '.', '_' or '-'; "
+        "sending a generated id"
+    ]
+    assert [r.name for r in caplog.records if given[:4] in r.getMessage() + repr(r.args)] == []
     assert sent[0] == "dbg-0001" and kept.request_id == "dbg-0001"
     assert str(uuid.UUID(sent[1])) == sent[1] and replaced.request_id == sent[1]
     await t.close()

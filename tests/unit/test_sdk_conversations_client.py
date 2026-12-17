@@ -1,20 +1,26 @@
 """`agent.conversations` passes the search filters and the `ref` reads through to the
-server, every body it sends is one the server's input model accepts, and an id it sends
-as a call's idempotency key is one a header carries."""
+server, every body it sends is one the server's input model accepts, and the idempotency
+key of a call that names an id is the id when a header carries it, else a digest of it."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import traceback
 from datetime import UTC, date, datetime
 from typing import Any
 
+import httpx
 import pytest
 from loom import Agent
 from loom.errors import LoomError
+from loom.transport import check_header_value
 from pydantic import BaseModel
 
 from server.knowledge.api.models_conversations import (
+    ConversationAppendInput,
+    ConversationCreateInput,
     ConversationDeleteInput,
     ConversationGetInput,
     ConversationSearchInput,
@@ -180,42 +186,121 @@ async def test_get_and_delete_take_exactly_one_of_thread_id_and_ref(
     assert agent.transport.calls == []  # type: ignore[attr-defined]
 
 
-#: Made-up ids a header cannot carry; each holds the part `word-` no refusal repeats.
+#: Made-up ids a header cannot carry; each holds the part `word-` no log record repeats.
 _UNSENDABLE_IDS = {
     "a line break inside": "word-a\nword-b",
     "a character outside ASCII": "word-a€word-b",
     "a space at its end": "word-a ",
 }
 
+#: Made-up ids that are not text.
+_NOT_TEXT: dict[str, Any] = {"a number": 5, "None": None, "bytes": b"word-a"}
 
-async def _create(agent: Agent, given: str) -> None:
+
+async def _create(agent: Agent, given: Any) -> None:
     await agent.conversations.create(given)
 
 
-async def _append(agent: Agent, given: str) -> None:
+async def _append(agent: Agent, given: Any) -> None:
     await agent.conversations.append("thread-0001", given, "user", "hello")
 
 
-@pytest.mark.parametrize(
-    ("send", "op", "argument"),
-    [(_create, "conversation.create", "thread_id"), (_append, "conversation.append", "msg_id")],
+#: What sends an id, the op it is sent to, the argument that names it and the server's
+#: input model of that op.
+_ID_CALLS = pytest.mark.parametrize(
+    ("send", "op", "argument", "model"),
+    [
+        (_create, "conversation.create", "thread_id", ConversationCreateInput),
+        (_append, "conversation.append", "msg_id", ConversationAppendInput),
+    ],
     ids=["create", "append"],
 )
+
+
+def _digest_key(given: str) -> str:
+    """The key of a call that names `given`, an id no header carries, written here apart
+    from the SDK: `sha256-` and the hex SHA-256 of the id's UTF-8 bytes."""
+    return "sha256-" + hashlib.sha256(given.encode("utf-8")).hexdigest()
+
+
+@_ID_CALLS
 @pytest.mark.parametrize("given", _UNSENDABLE_IDS.values(), ids=_UNSENDABLE_IDS.keys())
-async def test_an_id_a_header_cannot_carry_is_refused_naming_its_own_argument(
-    agent: Agent, send: Any, op: str, argument: str, given: str, caplog: pytest.LogCaptureFixture
+async def test_an_id_a_header_cannot_carry_is_sent_as_given_under_a_digest_as_its_key(
+    agent: Agent,
+    send: Any,
+    op: str,
+    argument: str,
+    model: type[BaseModel],
+    given: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Fails when `create` or `append` hands the transport an id it sends as the call's
-    idempotency key and a header cannot carry, or when the refusal names another argument
-    than the id's own, or when a text of it or a log record holds a part of the id.
-    Records are captured on the root logger at DEBUG."""
+    """Fails when `create` or `append` refuses an id that is text, sends another id in the
+    body than the one given or a body the server's input model refuses, hands the
+    transport a key a header cannot carry or another than the digest of the id, or when a
+    log record holds a part of the id. Records are captured on the root logger at DEBUG."""
+    with caplog.at_level(logging.DEBUG):
+        await send(agent, given)
+    body = _sent(agent, op, model)
+    assert body[argument] == given
+    transport: Any = agent.transport
+    (key,) = transport.keys
+    assert key == _digest_key(given) and len(key) == len("sha256-") + 64
+    check_header_value(f"/v1/{op}", key, "idempotency_key")
+    assert [r.name for r in caplog.records if "word-" in r.getMessage() + repr(r.args)] == []
+
+
+async def test_a_repeat_of_a_call_sends_the_same_digest_key_and_another_id_sends_another(
+    agent: Agent,
+) -> None:
+    """Fails when two calls that name one id no header carries send two keys, so that the
+    second is not a repeat of the first, or when two such ids share a key."""
+    for given in ("word-a€word-b", "word-a€word-b", "word-a€word-c"):
+        await agent.conversations.append("thread-0001", given, "user", "hello")
+    transport: Any = agent.transport
+    first, again, other = transport.keys
+    assert first == again and first != other
+
+
+async def test_an_id_no_header_carries_reaches_the_server_in_the_body_under_its_digest_key() -> (
+    None
+):
+    """Fails when the request of an `append` whose `msg_id` no header carries is not sent,
+    holds another `msg_id` in its JSON body than the one given, or another
+    `Idempotency-Key` than the digest of the id."""
+    sent: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req)
+        return httpx.Response(200, json={})
+
+    a = Agent(org="o", namespace="n", agent="ag", base_url="http://x", api_key="x")
+    a.transport._client._transport = httpx.MockTransport(handler)
+    await a.conversations.append("thread-0001", "msg-é-0001", "user", "hello")
+    await a.close()
+    (req,) = sent
+    assert json.loads(req.content)["msg_id"] == "msg-é-0001"
+    assert req.headers["Idempotency-Key"] == _digest_key("msg-é-0001")
+
+
+@_ID_CALLS
+@pytest.mark.parametrize("given", _NOT_TEXT.values(), ids=_NOT_TEXT.keys())
+async def test_an_id_that_is_not_text_is_refused_naming_its_own_argument(
+    agent: Agent,
+    send: Any,
+    op: str,
+    argument: str,
+    model: type[BaseModel],
+    given: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when `create` or `append` hands the transport an id that is not `str`, or
+    when the refusal names another argument than the id's own, or when a text of it or a
+    log record holds a part of the id. Records are captured on the root logger at DEBUG."""
     with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
         await send(agent, given)
     err = refused.value
     assert type(err) is LoomError
-    assert str(err) == (
-        f"/v1/{op}: not sent: {argument} must be printable ASCII text with no space at either end"
-    )
+    assert str(err) == f"/v1/{op}: not sent: {argument} must be text"
     assert (err.category, err.retryable) == ("input", False)
     assert err.__cause__ is None and err.__context__ is None
     assert agent.transport.calls == []  # type: ignore[attr-defined]
