@@ -14,7 +14,7 @@ def _capture_reads(monkeypatch) -> tuple[list[tuple[str, str, str]], list[list[s
     its text and its query tag, and the names of each fence they take."""
     from contextlib import asynccontextmanager
 
-    from server.core import lease_writes
+    from server.core import lease_writes, pg
     from server.core.ch import current_query_tag
     from server.erasure.store import refusals
 
@@ -32,8 +32,12 @@ def _capture_reads(monkeypatch) -> tuple[list[tuple[str, str, str]], list[list[s
         fences.append(names)
         yield lambda uncertain: None
 
+    async def no_jobs(sql, *args):
+        return []  # the scope holds no extraction job (`refusals._record_jobs`)
+
     monkeypatch.setattr(refusals, "_default_client", CH)
     monkeypatch.setattr(lease_writes, "fenced_many", fenced)
+    monkeypatch.setattr(pg, "fetch", no_jobs)
     return read, fences
 
 

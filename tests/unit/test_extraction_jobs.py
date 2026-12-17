@@ -69,6 +69,7 @@ def _job(payload: dict[str, Any], **kw: Any) -> jobs.Job:
         "payload": payload,
         "attempts": 1,
         "token": 4,
+        "created_at": NOW,
         "deadline": time.monotonic() + 600,
         "agent": "a",
         "user_id": "u1",
@@ -147,7 +148,7 @@ def test_a_job_holds_the_request_under_its_user_and_the_replay_reads_it_back() -
     assert request["messages"] and request["observation_date"] == "2026-09-10"
     assert payload[q.ENQUEUED_BY_KEY] == "sa:bot"
     assert json.loads(q._stored_payload(payload, "u1")) == stored
-    row = q._row_of(_job(payload), NOW)
+    row = q._row_of(_job(payload))
     assert q.rebuild_input(row) == q.rebuild_input({"payload": json.dumps(stored)})
     assert q.replay_actor(row) == "sa:bot"
     assert row["enqueued_at"] == NOW and row["queue_id"] == JOB_ID.hex
@@ -210,7 +211,7 @@ async def test_a_done_run_stops_its_renewals_then_clears_the_request_in_one_tran
 ) -> None:
     _recorded(monkeypatch, postgres, "save", "complete")
     held = jobs.Held(_job(q._job_payload(_stored(), "u1")))
-    row = {**q._row_of(held.job, NOW), q.HELD_KEY: held}
+    row = {**q._row_of(held.job), q.HELD_KEY: held}
 
     await q.mark_done(row, written=2)
 
@@ -232,7 +233,7 @@ async def test_a_job_lost_before_its_end_is_left_as_it_is(
 
     monkeypatch.setattr(jobs, "save", _lost)
     monkeypatch.setattr(jobs, "fail", _lost)
-    row = q._row_of(_job(q._job_payload(_stored(), "u1")), NOW)
+    row = q._row_of(_job(q._job_payload(_stored(), "u1")))
     with pytest.raises(jobs.JobLost):
         await q.mark_done(row, written=1)
     with pytest.raises(jobs.JobLost):
@@ -251,7 +252,7 @@ async def test_an_error_spends_an_attempt_and_keeps_the_request(
 
     monkeypatch.setattr(jobs, "save", _never)
     job = _job(q._job_payload(_stored(), "u1"))
-    row = {**q._row_of(job, NOW), "attempts": attempts}
+    row = {**q._row_of(job), "attempts": attempts}
 
     status = await q.mark_error(row, error="boom\x00\ud800", max_attempts=8)
 
@@ -271,7 +272,7 @@ async def test_a_hold_defers_its_identity_s_other_jobs_in_its_transaction(
     monkeypatch.setattr(jobs, "fail", _fail)
     job = _job(q._job_payload(_stored(), "u1"))
 
-    await q.mark_held(q._row_of(job, NOW), reason="org off", seconds=90)
+    await q.mark_held(q._row_of(job), reason="org off", seconds=90)
 
     # The deferral first: it locks the identity's jobs, the held one among them, in id
     # order, as an erasure's fence locks them.
@@ -344,7 +345,7 @@ async def test_a_run_renews_its_job_and_replays_it_while_held(
     monkeypatch.setattr(worker, "_replay", _replay)
     monkeypatch.setattr(q, "mark_done", _done)
 
-    result = await _run(monkeypatch, q._row_of(_job(q._job_payload(_stored(), "u1")), NOW))
+    result = await _run(monkeypatch, q._row_of(_job(q._job_payload(_stored(), "u1"))))
 
     assert replayed == [renewed] and result.done_count == 1 and result.left == 0
 
@@ -357,7 +358,7 @@ async def test_a_turn_past_the_claim_s_deadline_leaves_the_job_to_its_lease(
 
     monkeypatch.setattr(pg_jobs, "take_turn", _never)
     late = _job(q._job_payload(_stored(), "u1"), deadline=time.monotonic() - 1)
-    result = await _run(monkeypatch, q._row_of(late, NOW))
+    result = await _run(monkeypatch, q._row_of(late))
     assert (result.left, result.done_count) == (1, 0)
 
 
@@ -372,7 +373,7 @@ async def test_a_job_lost_at_its_turn_is_not_replayed(
 
     monkeypatch.setattr(pg_jobs, "take_turn", _lost)
     monkeypatch.setattr(worker, "_replay", _never)
-    result = await _run(monkeypatch, q._row_of(_job(q._job_payload(_stored(), "u1")), NOW))
+    result = await _run(monkeypatch, q._row_of(_job(q._job_payload(_stored(), "u1"))))
     assert (result.left, result.done_count, result.failures) == (1, 0, [])
 
 
@@ -397,7 +398,7 @@ async def test_a_job_lost_at_its_end_is_left(
     monkeypatch.setattr(q, "drop_refused", _not_refused)
     monkeypatch.setattr(worker, "_replay", _replay)
     monkeypatch.setattr(q, "mark_done", _lost)
-    result = await _run(monkeypatch, q._row_of(_job(q._job_payload(_stored(), "u1")), NOW))
+    result = await _run(monkeypatch, q._row_of(_job(q._job_payload(_stored(), "u1"))))
     assert (result.left, result.done_count, result.failures) == (1, 0, [])
 
 
@@ -416,7 +417,7 @@ async def test_a_job_whose_content_is_now_refused_is_dropped_unrun(
     monkeypatch.setattr(pg_jobs, "take_turn", _renew)
     monkeypatch.setattr(q, "drop_refused", _refused)
     monkeypatch.setattr(worker, "_replay", _never)
-    result = await _run(monkeypatch, q._row_of(_job(q._job_payload(_stored(), "u1")), NOW))
+    result = await _run(monkeypatch, q._row_of(_job(q._job_payload(_stored(), "u1"))))
     assert result.failures == [f"{JOB_ID.hex}: failed"] and result.done_count == 0
 
 
@@ -446,7 +447,7 @@ async def test_a_refused_drop_keeps_the_request(
     monkeypatch.setattr(jobs, "fail", _fail)
     job = _job(q._job_payload(_stored(), "u1"))
 
-    assert await q.drop_refused(q._row_of(job, NOW))
+    assert await q.drop_refused(q._row_of(job))
     # The request stays, as a queue row's payload does: a retry of it is dropped again.
     assert sent == [("fail", "dropped: refusal policy", None)]
 
@@ -602,28 +603,6 @@ async def test_a_filter_postgres_cannot_store_reads_nothing(
 async def test_a_claim_under_postgres_takes_no_org_filter(postgres: list[Any]) -> None:
     with pytest.raises(ValueError, match="no org filter"):
         await q.claim_batch(limit=1, lease_seconds=60, org_filter="o", exclude_orgs=())
-
-
-async def test_a_claimed_job_deleted_before_its_enqueue_time_is_read_is_left_out(
-    postgres: list[Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A session's erasure deletes a claimed job waiting its turn without waiting for it,
-    so it can commit between the claim and the read of the enqueue times: the claim
-    answers the jobs the read found. Fails with a KeyError when it indexes the read."""
-    answers = iter([("o", [_job(_stored()), _job(_stored(), id=OTHER_ID)]), (None, [])])
-
-    async def claim(kind: str, **_: Any) -> tuple[str | None, list[jobs.Job]]:
-        return next(answers)
-
-    async def enqueue_times(org: str, ids: list[UUID]) -> dict[UUID, datetime]:
-        assert (org, ids) == ("o", [JOB_ID, OTHER_ID])
-        return {OTHER_ID: NOW}
-
-    monkeypatch.setattr(jobs, "claim", claim)
-    monkeypatch.setattr(pg_jobs, "enqueue_times", enqueue_times)
-    monkeypatch.setattr(q, "_served_last", None)
-    rows = await q.claim_batch(limit=5, lease_seconds=60, exclude_orgs=())
-    assert [(row["queue_id"], row["enqueued_at"]) for row in rows] == [(OTHER_ID.hex, NOW)]
 
 
 async def test_a_drop_stores_its_error_as_a_failed_run_does() -> None:

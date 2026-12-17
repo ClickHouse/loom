@@ -41,7 +41,7 @@ import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Sequence
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, NamedTuple
 
 from server.core import jobs, org_registry, pg
@@ -492,11 +492,7 @@ async def _claim_jobs(limit: int, lease_seconds: int, refused: list[str]) -> lis
         )
         if org is None:
             break
-        if got:
-            # A job missing from the read is gone: a session's erasure deletes a claimed
-            # job still waiting its turn without waiting for it.
-            enqueued = await pg_jobs.enqueue_times(org, [job.id for job in got])
-            rows += [_row_of(job, enqueued[job.id]) for job in got if job.id in enqueued]
+        rows += [_row_of(job) for job in got]
         if org in asked:  # past the last org and back: every org was asked
             break
         asked.add(org)
@@ -504,7 +500,7 @@ async def _claim_jobs(limit: int, lease_seconds: int, refused: list[str]) -> lis
     return rows
 
 
-def _row_of(job: jobs.Job, enqueued_at: datetime) -> dict[str, Any]:
+def _row_of(job: jobs.Job) -> dict[str, Any]:
     """A claimed job as the worker reads a queue row: its request with its stamps as
     `payload`, its summary's counts, and the job itself."""
     summary = job.summary
@@ -522,7 +518,7 @@ def _row_of(job: jobs.Job, enqueued_at: datetime) -> dict[str, Any]:
         "attempts": int(summary.get("spent") or 0),
         "last_error": "",
         "written": int(summary.get("written") or 0),
-        "enqueued_at": enqueued_at,
+        "enqueued_at": job.created_at,
         "enqueued_by": str(summary.get("enqueued_by") or ""),
         JOB_KEY: job,
     }
@@ -914,7 +910,8 @@ async def sweep_jobs() -> int:
     """Under the Postgres authority, as the table's TTL removes its rows: the jobs enqueued
     over `TTL_DAYS` days ago deleted, whatever their state, the drops of their last day
     recorded before. Returns how many."""
-    return await jobs.sweep_enqueued(pg_jobs.KIND, TTL_DAYS * 86400, limit=_SWEEP_PER_PASS)
+    swept, _ = await jobs.sweep_enqueued(pg_jobs.KIND, TTL_DAYS * 86400, limit=_SWEEP_PER_PASS)
+    return swept
 
 
 def _prior_error(last_error: str) -> str:

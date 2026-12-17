@@ -13,7 +13,7 @@ from server.memory.store import pg_extraction_jobs as pg_jobs
 
 # The org's (and namespace's) due extraction jobs, earliest due first.
 _DUE = (
-    "SELECT j.id, j.created_at FROM loom.jobs j WHERE j.org = $1 AND j.kind = 'extraction' "
+    "SELECT j.id FROM loom.jobs j WHERE j.org = $1 AND j.kind = 'extraction' "
     "AND j.state IN ('ready', 'running') AND j.lease_until <= now() "
     "AND ($2::text IS NULL OR j.namespace = $2) "
     "ORDER BY j.lease_until, j.created_at, j.id LIMIT $3"
@@ -33,6 +33,6 @@ async def claim_org(
             namespace_filter=namespace,
             exclude_orgs=(),
         )
-    due = {r["id"]: r["created_at"] for r in await pg.fetch(_DUE, org, namespace, int(limit))}
-    got = await jobs.claim_ids(org, pg_jobs.KIND, list(due), lease_s=max(1, int(lease_seconds)))
-    return [q._row_of(job, due[job.id]) for job in got]
+    due = [r["id"] for r in await pg.fetch(_DUE, org, namespace, int(limit))]
+    got = await jobs.claim_ids(org, pg_jobs.KIND, due, lease_s=max(1, int(lease_seconds)))
+    return [q._row_of(job) for job in got]

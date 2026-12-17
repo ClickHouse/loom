@@ -18,7 +18,6 @@ import dataclasses
 import json
 import time
 from collections.abc import Sequence
-from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -99,8 +98,6 @@ UPDATE loom.jobs j SET state = 'failed', token = j.token + 1, last_error = d.err
 FROM unnest($1::text[], $2::uuid[], $3::text[]) AS d(org, id, error)
 WHERE j.org = d.org AND j.id = d.id AND j.kind = 'extraction'
 """
-# The jobs a claim took, with their enqueue times, which order a namespace's replays.
-_ENQUEUED = "SELECT j.id, j.created_at FROM loom.jobs j WHERE j.org = $1 AND j.id = ANY($2::uuid[])"
 
 
 def fair_key(namespace: str, user_id: str, enqueuer: str) -> str:
@@ -257,12 +254,6 @@ async def pending_requests(
         "ON o.org = p.org AND o.id = p.id ORDER BY o.created_at DESC",
         *where.args,
     )
-
-
-async def enqueue_times(org: str, ids: Sequence[UUID]) -> dict[UUID, datetime]:
-    """When each of the org's jobs `ids` was enqueued."""
-    rows = await pg.fetch(_ENQUEUED, org, list(ids))
-    return {r["id"]: r["created_at"] for r in rows}
 
 
 async def take_turn(job: jobs.Job, lease_s: float) -> jobs.Job:
