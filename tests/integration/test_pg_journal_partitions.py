@@ -759,8 +759,9 @@ async def test_an_org_deletion_behind_a_late_carry_deletes_the_copy(conn: Any, l
 async def test_an_org_deletions_journal_batch_reads_on_from_its_cursor(conn: Any) -> None:
     """Postgres estimates a row comparison by its first column alone: past a cursor of
     literals in the org's only namespace it would expect no row and sort every row of the
-    org left, on each batch. The journal batch's lock and delete read the primary keys from
-    the cursor on, merged across the partitions, whatever is left of the org."""
+    org left, on each batch. The journal batch's lock, and its delete's pick of the keys,
+    read the partitions' primary keys from the cursor on, merged, whatever is left of the
+    org."""
     assert (await pg_journal_partitions.run_pass())["added"] == 49
     await conn.execute(
         "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
@@ -786,6 +787,8 @@ async def test_an_org_deletions_journal_batch_reads_on_from_its_cursor(conn: Any
     assert len(plans) == 2
     for plan in plans:
         assert "Merge Append" in plan, plan
+        conds = [line for line in plan.splitlines() if "Index Cond" in line]
+        assert any("ROW(namespace, seq, committed_at) > ROW(" in c for c in conds), plan
 
 
 async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revisions(

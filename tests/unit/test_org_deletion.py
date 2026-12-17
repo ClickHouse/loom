@@ -120,8 +120,14 @@ def test_a_batch_reads_one_org_in_key_order_past_its_cursor() -> None:
     assert "WHERE org = $1 ORDER BY org, namespace, seq LIMIT $2" in first
     assert "make_interval(secs => greatest(left_s, 0) + $3)" in first
     after = org_scope._batch_sql(deliveries, ["ns", "7"])
-    assert "(namespace, seq) > (SELECT $3::text::text, $4::text::bigint)" in after
+    assert "(namespace, seq) > ($3::text::text, $4::text::bigint)" in after
     assert "+ $5)" in after  # the insert bound follows the cursor
+    # Only the journal, partitioned by time, compares its cursor with a subquery's row.
+    for batch in org_scope.PG_ORG_BATCHES:
+        if batch.keys:
+            picked = org_scope._next_keys(batch, ["x"] * len(batch.keys))
+            subquery = batch.table == "loom.memory_journal"
+            assert (picked.count("SELECT") == 2) == subquery, batch.table
     fences = next(b for b in org_scope.PG_ORG_BATCHES if not b.keys)
     assert "DELETE FROM loom.idempotency_fences WHERE org = $1" in org_scope._batch_sql(
         fences, None

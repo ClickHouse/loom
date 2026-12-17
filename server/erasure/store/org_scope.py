@@ -464,16 +464,20 @@ async def part_residue(org: str) -> int:
 
 def _next_keys(batch: Batch, after: Sequence[str] | None) -> str:
     """The query of the keys of the next rows of one org ($1, at most $2) in `batch`'s
-    table, past the key `after` ($3...), in key order. The cursor is a subquery's row:
-    Postgres estimates a row comparison by its first column alone, so past a cursor of
-    literals in the org's last namespace it expects no row and sorts every row of the org
-    left, on each batch. Past a subquery it expects a third of them and reads the batch
-    from the cursor in key order."""
+    table, past the key `after` ($3...), in key order. Postgres estimates a row comparison
+    by its first column alone, so past a cursor in the org's last namespace it expects
+    almost no row. On most tables that is harmless: the primary key gives the order, and
+    the low estimate keeps the delete's join to index lookups. The journal is partitioned
+    by time, and there the planner would sort every row of the org left, on each batch.
+    Its cursor is a subquery's row instead, past which the planner expects a third of the
+    rows and merges the partitions' keys from the cursor on."""
     cols = ", ".join(k for k, _ in batch.keys)
     past = ""
     if after is not None:
-        casts = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
-        past = f" AND ({cols}) > (SELECT {casts})"
+        cursor = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
+        if batch.table == "loom.memory_journal":
+            cursor = f"SELECT {cursor}"
+        past = f" AND ({cols}) > ({cursor})"
     return f"SELECT {cols} FROM {batch.table} WHERE org = $1{past} ORDER BY org, {cols} LIMIT $2"
 
 
