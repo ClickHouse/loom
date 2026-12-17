@@ -70,7 +70,7 @@ const SOURCE_CHANGED = new Set(["superseded", "missing", "too_large"]);
 const DECIDABLE = new Set(["awaiting_review", "partly_applied"]);
 
 export const PLAN_STALE_WARNING =
-  "A target or a source changed since this plan was prepared. Accepting will mark it stale; an item another writer changed is not published.";
+  "A target or a source changed since this plan was prepared. Accepting will mark it stale and publish none of its items that are not published yet.";
 export const PLAN_CHANGED = "The plan changed since you opened it. Read it again before accepting.";
 
 /** What the accept's confirm says: of a plan an accept would mark stale, that; of one with
@@ -79,7 +79,7 @@ export const PLAN_CHANGED = "The plan changed since you opened it. Read it again
 function acceptConfirmText(left: CorrectionPlanItem[], openReports: number, warned: boolean): string {
   if (warned) return `${PLAN_STALE_WARNING} An accept is not undone.`;
   if (left.length === 0)
-    return `Every item is published. The accept resolves what it can of the ${openReports === 1 ? "report" : `${fmtInt(openReports)} reports`} still open.`;
+    return `Every item is published. The accept resolves what it can of the ${openReports === 0 ? "reports" : openReports === 1 ? "report" : `${fmtInt(openReports)} reports`} still open.`;
   const procedures = left.filter((item) => item.action === "procedure").length;
   const facts = left.length - procedures;
   const said: string[] = [];
@@ -189,6 +189,8 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
   // An accept judges only the items it has not published.
   const left = items.filter((item) => !published.has(item.item));
   const warned = decidable && left.some(staleNow);
+  // An accept that publishes nothing new is not called a publish.
+  const publishes = !warned && left.length > 0;
 
   useEffect(() => {
     // The buttons leave with the decision: the focus they held goes to the plan's heading.
@@ -198,9 +200,7 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
   const accept = async () => {
     if (inFlight.current) return;
     inFlight.current = true;
-    // An accept is not undone, so a stray click asks first. One that publishes nothing new
-    // is not called a publish.
-    const publishes = !warned && left.length > 0;
+    // An accept is not undone, so a stray click asks first.
     const yes = await confirmAction({
       title: publishes ? "Accept and publish this plan?" : "Accept this plan?",
       message: acceptConfirmText(left, reports.filter((report) => report.state === "open").length, warned),
@@ -286,7 +286,7 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
               reason={actions.includes("apply") ? null : acceptRefusal(correction.action_reasons?.apply ?? "")}
             >
               <BusyButton type="primary" htmlType="button" busy={busy} onClick={() => void accept()}>
-                Accept and publish
+                {publishes ? "Accept and publish" : "Accept"}
               </BusyButton>
             </Unavailable>
             {actions.includes("cancel") && (

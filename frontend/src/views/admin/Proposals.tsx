@@ -86,9 +86,13 @@ const HASH_NOT_LISTED =
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
 /** What a reopen of the rejected `keys` answered: how many came back, and why each other
- *  did not, in the words of its code; `rejected` is the panel's word for a rejection. */
+ *  did not, in the words of its code; `rejected` is the panel's word for a rejection. A key
+ *  already waiting (`not_rejected` on a proposed row, after an Undo whose answer was lost)
+ *  is back too. */
 function reopenedLine(keys: string[], r: { decided: number; results: ProposalDecision[] }, rejected: string) {
-  const left = r.results.filter((one) => !one.decided);
+  const undecided = r.results.filter((one) => !one.decided);
+  const left = undecided.filter((one) => !(one.code === "not_rejected" && one.status === "proposed"));
+  const back = r.decided + undecided.length - left.length;
   const why = left
     .slice(0, 3)
     .map(
@@ -97,27 +101,28 @@ function reopenedLine(keys: string[], r: { decided: number; results: ProposalDec
     );
   if (left.length > 3) why.push(`and ${left.length - 3} more`);
   const notReopened = why.length > 0 ? `Not reopened: ${why.join("; ")}.` : "Not reopened.";
-  const all = r.decided === keys.length;
-  if (r.decided === 0) return { line: notReopened, all };
+  const all = back === keys.length;
+  if (back === 0) return { line: notReopened, all };
   const head = all
     ? keys.length === 1
       ? "Back in the queue"
-      : `Back in the queue: ${r.decided}`
-    : `Back in the queue: ${r.decided} of ${keys.length}`;
+      : `Back in the queue: ${back}`
+    : `Back in the queue: ${back} of ${keys.length}`;
   return { line: all ? head : `${head}. ${notReopened}`, all };
 }
 
 /** Why a reopen failed, and what follows: a server a release behind refuses `reopen` as a
  *  value its `decision` does not take, which no later Undo changes (`unavailable`); a
- *  failure the server marks retryable, a 429, a 503, a lost connection or a timeout may
- *  pass, so the Undo is offered again (`retry`); any other is an error. */
+ *  failure the server marks retryable, a 429, a 503, a sign-in in another tab, a lost
+ *  connection or a timeout may pass, so the Undo is offered again (`retry`); any other is
+ *  an error. */
 function reopenFailure(e: unknown): { line: string; kind: "unavailable" | "retry" | "error" } {
   if (refusedField(e, ["decision"]))
     return { line: "Not reopened: this deployment does not undo a rejection yet.", kind: "unavailable" };
   const name = typeof e === "object" && e !== null && "name" in e ? String(e.name) : "";
   const retry =
     e instanceof ApiError
-      ? e.detail.retryable === true || e.status === 429 || e.status === 503
+      ? e.detail.retryable === true || e.status === 429 || e.status === 503 || e.code === "SIGNED_IN_ELSEWHERE"
       : name === "TimeoutError" || isLostConnection(e instanceof Error ? e.message : String(e));
   return { line: `Undo failed: ${errorLine(e)}`, kind: retry ? "retry" : "error" };
 }
@@ -1611,7 +1616,6 @@ function BatchDialog({
   const undoRejected = async () => {
     if (!result || undo.busy) return;
     const keys = Object.keys(result.rejected);
-    // A retried Undo keeps the line of the last one while it runs.
     setUndo((last) => ({ ...last, busy: true }));
     try {
       const r = await decideProposals(scope, keys, "reopen", result.rejected);
@@ -1653,7 +1657,8 @@ function BatchDialog({
       {/* Mounted with the plan, so the result is said when it lands. */}
       <p role="status" className={`m-0 text-sm ${result ? "mb-3" : ""}`}>
         {/* After an Undo, what it answered takes the result's place. */}
-        {result && (undo.line || `${done} ${result.decided} of ${result.sent}`)}
+        {/* "Undoing…" while one runs, so a second answer like the first is said again. */}
+        {result && (undo.busy ? "Undoing…" : undo.line || `${done} ${result.decided} of ${result.sent}`)}
       </p>
       {result ? (
         <>

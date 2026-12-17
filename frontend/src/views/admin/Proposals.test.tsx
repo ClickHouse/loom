@@ -1635,7 +1635,8 @@ describe("a batch of proposals", () => {
         decided: 1,
         results: [
           { memory_key: "deploy_window", decided: true, status: "proposed", reason: "" },
-          { memory_key: "standup_time", decided: false, status: "proposed", reason: "", code: "not_rejected" },
+          // Accepted since: not waiting, and not rejected either.
+          { memory_key: "standup_time", decided: false, status: "active", reason: "", code: "not_rejected" },
         ],
       });
     await show([P, SECOND, THIRD]);
@@ -1661,9 +1662,9 @@ describe("a batch of proposals", () => {
     await waitFor(() => expect(vi.mocked(api.listProposals).mock.calls.length).toBeGreaterThan(reads));
   });
 
-  // Fails if a batch Undo that may pass takes its Undo away or the focus from it, a running
-  // Undo drops the last line or lets Escape close the plan, or a 422 that is not an older
-  // server's refusal of `reopen` reads as one.
+  // Fails if a batch Undo that may pass (retryable, a rate limit, a sign-in in another tab)
+  // takes its Undo away or the focus from it, a running Undo does not say so or lets Escape
+  // close the plan, or a 422 that is not an older server's refusal of `reopen` reads as one.
   it("a batch Undo that may pass stays offered, and a 422 of this build is an error", async () => {
     let answer: (e: unknown) => void = () => {};
     vi.mocked(api.decideProposals)
@@ -1680,6 +1681,7 @@ describe("a batch of proposals", () => {
             answer = reject;
           }),
       )
+      .mockRejectedValueOnce(new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE", message: "signed in again" }))
       .mockRejectedValueOnce(
         new ApiError({
           status: 422,
@@ -1695,18 +1697,64 @@ describe("a batch of proposals", () => {
     const failed = await within(dialog).findByText(/^Undo failed: /);
     const undo = within(dialog).getByRole("button", { name: "Undo" });
     expect(undo).toHaveFocus();
-    // A rate limit may pass too. While the retry runs the last line stays and the plan stays open.
+    // While the retry runs the line says so and the plan stays open; a rate limit may pass too.
     await userEvent.click(undo);
-    expect(failed).toBeInTheDocument();
+    expect(failed).toHaveTextContent("Undoing…");
     await userEvent.keyboard("{Escape}");
     expect(dialog).toBeInTheDocument();
     await act(async () => answer(new ApiError({ status: 429, code: "RATE_LIMITED", message: "slow down" })));
+    expect(failed).toHaveTextContent(/^Undo failed: /);
     expect(within(dialog).getByRole("button", { name: "Undo" })).toHaveFocus();
+    // So may a sign-in in another tab.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(4));
+    expect(await within(dialog).findByRole("button", { name: "Undo" })).toHaveFocus();
+    expect(failed).toHaveTextContent(/^Undo failed: /);
     // A 422 of the current build is an error: no Undo again, and the reason is said.
     await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Undo" })).toBeNull());
     expect(within(dialog).getByText(/^Undo failed: /)).not.toHaveTextContent("this deployment");
     expect(document.activeElement?.textContent).toBe("Close");
+  });
+
+  // Fails if a key a lost answer already brought back reads as not reopened, or the count
+  // of the reasons not shown is not after the last one.
+  it("a batch Undo counts a key already waiting as back, and names three reasons then the rest", async () => {
+    const rows = ["k1", "k2", "k3", "k4", "k5", "k6"].map((key, n) => ({
+      ...P,
+      memory_id: `m${n}`,
+      memory_key: key,
+      content_sha256: String(n).repeat(64),
+    }));
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 6,
+        results: rows.map((row) => ({ memory_key: row.memory_key, decided: true, status: "rejected", reason: "" })),
+      })
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [
+          { memory_key: "k1", decided: true, status: "proposed", reason: "" },
+          { memory_key: "k2", decided: false, status: "proposed", reason: "", code: "not_rejected" },
+          ...["k3", "k4", "k5", "k6"].map((key) => ({
+            memory_key: key,
+            decided: false,
+            status: "rejected",
+            reason: "",
+            code: "changed",
+          })),
+        ],
+      });
+    await show(rows);
+    await pick(...rows.map((row) => row.memory_key));
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 6 proposals" }));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Undo" }));
+    expect(
+      await within(dialog).findByText(
+        "Back in the queue: 2 of 6. Not reopened: k3: Changed since you read it. Read it again; k4: Changed since you read it. Read it again; k5: Changed since you read it. Read it again; and 1 more.",
+      ),
+    ).toBeInTheDocument();
   });
 
   // Fails if a single Undo blames "decided again" for a key the server left for another
