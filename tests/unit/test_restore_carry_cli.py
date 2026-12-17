@@ -2971,6 +2971,7 @@ def test_a_session_census_before_the_point_whose_checkpoints_a_merge_replaced_is
     written since the census, or, with a point later than the backup's start, the turns
     the steps deleted: no step runs, the entry is not carried and the apply exits 3. A copy
     that holds no row of the session runs every step, which finds nothing to delete."""
+    from server.core.datetimes import to_naive_utc_second
     from server.erasure.app.saga import SESSION_CARRIED_STEPS
     from server.erasure.store.ledger import trusted_row
     from server.storage.retention_state import CLOCK_MARGIN_S
@@ -2998,7 +2999,7 @@ def test_a_session_census_before_the_point_whose_checkpoints_a_merge_replaced_is
     assert held is not None and SESSION_CARRIED_STEPS <= set(held["done"])
     merged = clickhouse_local.LocalCH(*setup, "OPTIMIZE TABLE loom.erasure_requests FINAL")
     assert asyncio.run(trusted_row("o", eid, before=POINT, actor=actor, ch=merged)) is None
-    params = {"ids": [eid], "point": POINT.replace(tzinfo=None), "actor": actor}
+    params = {"ids": [eid], "point": to_naive_utc_second(POINT), "actor": actor}
     assert clickhouse_local.run(merged.setup, restore_carry._LATER_CHECKPOINTS, params) == []
 
     entry = _erasure(POINT) | _SESSION | {"verified_at": _iso(census)}
@@ -3008,7 +3009,7 @@ def test_a_session_census_before_the_point_whose_checkpoints_a_merge_replaced_is
         copy.sessions[_SESSION["scope_value"]] = 1
         assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch) == 3
         out, err = capsys.readouterr()
-        assert "naming every step, which a later row of the saga replaces in a merge," in out
+        assert "naming every step, which a copy from before the census lacks" in out
         assert "and the copy holds 1 rows of the session" in out
         assert "1 erasures are not carried" in err
         assert copy.names() == [] and copy.audits == []
@@ -3126,9 +3127,10 @@ def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(
 ) -> None:
     """Each step of a session saga checkpoints before its census. While the copy's ledger
     can hold the saga's rows, one with no checkpoint from before the point naming every
-    step is from before the census, or the point is later than the backup's start, and
-    every step runs: so does one with a step left. Past that window the point decides.
-    The census is read against the point to the second, as the ledger stores it."""
+    step is from before the census, or the point is later than the backup's start, and in
+    a copy that holds no row of the session every step runs: so does one with a step left.
+    Past that window the point decides. The census is read against the point to the
+    second, as the ledger stores it."""
     from server.erasure.app import saga
     from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
     from server.storage.retention_state import CLOCK_MARGIN_S
@@ -4386,7 +4388,9 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     holds no delete of kA, and the copy keeps alpha. So for kG, a row stored with no hash
     moved to kC, whose value a refusal also holds. kD moved to a row deleted since, and kF
     was a duplicate the writer deleted, whose version below names the same canonical:
-    both are deletes."""
+    both are deletes. kH moved to kI, which its write found a duplicate of kX, and the
+    writer deleted kI: kX serves another value, so kH's move leads to no live head that
+    serves what it moved, and is a delete too."""
     from server.core import ch_stream
     from tests.unit import clickhouse_local
 
@@ -4397,6 +4401,8 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     monkeypatch.setattr(ch_stream, "stream_rows", stream)
     alpha, beta, gamma = "a" * 64, "b" * 64, "c" * 64
     m_a, m_c, m_b, m_d, m_e, m_f, m_g = (str(uuid.UUID(int=i)) for i in range(80, 87))
+    m_h, m_i, m_x = (str(uuid.UUID(int=i)) for i in range(87, 90))
+    duplicate = {"status": "duplicate", "duplicate_of": m_x}
     gone = {"tombstoned_at": "2026-01-01 00:00:02"}
     unhashed = {"value": json.dumps("text g")}
 
@@ -4412,6 +4418,9 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         _version_row("ns1", "kE", m_e, 1, beta, **gone),
         _version_row("ns1", "kF", m_f, 2, beta, **gone, status="duplicate", duplicate_of=m_c),
         moved("kG", m_g, 2, "0", m_c, **unhashed),
+        moved("kH", m_h, 2, beta, m_i),
+        _version_row("ns1", "kI", m_i, 2, beta, **gone, **duplicate),
+        _version_row("ns1", "kX", m_x, 1, gamma),
     ]
     versions = [
         _version_row("ns1", "kA", m_a, 1, alpha),
@@ -4421,6 +4430,8 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         _version_row("ns1", "kD", m_d, 1, beta),
         _version_row("ns1", "kF", m_f, 1, beta, status="duplicate", duplicate_of=m_c),
         _version_row("ns1", "kG", m_g, 1, "0", **unhashed),
+        _version_row("ns1", "kH", m_h, 1, beta),
+        _version_row("ns1", "kI", m_i, 1, beta, **duplicate),
         *heads,
     ]
     refusal = {"org": "o", "namespace": "ns1", "agent": "a", "user_id": "u", "session_id": "-"}
@@ -4440,7 +4451,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
-    assert deleted == ["kB", "kD", "kE", "kF"]
+    assert deleted == ["kB", "kD", "kE", "kF", "kH", "kI"]
 
 
 @pytest.mark.skipif(
@@ -4542,8 +4553,9 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     replaced the value its refusal's hash names and kept the empty hash, and so did one of
     a's deleted duplicate k7. Agent a's k6 was moved to a live row, and k10 to a row moved
     again to a live one: the store still serves what they moved, and neither is read.
-    k9 was moved to a row deleted since, and k11 to an id live only in another namespace:
-    both are read. A move is told by the version below its tombstone, which names no row:
+    k9 was moved to a row deleted since, k11 to an id live only in another namespace, and
+    k15 to a duplicate deleted since, which holds no hash its canonical's value can match:
+    all are read. A move is told by the version below its tombstone, which names no row:
     k12, a duplicate the writer deleted, and k13, a move's redirect a reject kept and the
     writer deleted, keep the live canonical's id below too, are no move, and are read; k14,
     a rejected row that named another moved to a live row, is a move, and is not.
@@ -4564,8 +4576,9 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     scrubbed = {"redacted_at": "2026-01-02 00:00:00"}
     moved_to, deleted_to = str(uuid.uuid4()), str(uuid.uuid4())
     moved_on, moved_again, elsewhere = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    duplicated = str(uuid.uuid4())
 
-    def head(key: str, memory_id: str, namespace: str = "n", **more: str) -> str:
+    def head(key: str, memory_id: str, namespace: str = "n", **more: Any) -> str:
         row = {"org": "o", "namespace": namespace, "agent": "a", "user_id": "u1"}
         row |= {"session_id": "-", "memory_key": key, "memory_type": "semantic"}
         row |= {"memory_id": memory_id}
@@ -4586,13 +4599,16 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         version("a", "k14", marker, "", **scrubbed, duplicate_of=moved_to, status="rejected"),
         version("a", "k7", marker, "", **scrubbed, duplicate_of="d", status="duplicate"),
         version("a", "k8", marker, "", **scrubbed, expire_reason="blacklist.sweep:pid-1"),
+        version("a", "k15", marker, "", **scrubbed, duplicate_of=duplicated),
     ]
 
     def below(key: str, **more: str) -> str:
         row = json.loads(version("a", key, "below", "", **more))
         return json.dumps({k: v for k, v in row.items() if k != "tombstoned_at"} | {"version": 2})
 
-    rows += [below(k) for k in ("k6", "k9", "k10", "k11")]
+    rows += [below(k) for k in ("k6", "k9", "k10", "k11", "k15")]
+    # k10's row moved on: its move's tombstone is a version over the row it wrote.
+    rows.append(head("k10-a", moved_on))
     rows.append(below("k12", duplicate_of=moved_to, status="duplicate"))
     rows.append(below("k13", duplicate_of=moved_to, status="rejected"))
     rows.append(below("k14", duplicate_of=deleted_to, status="rejected"))
@@ -4603,10 +4619,26 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         _insert("memory", head("k9-new", deleted_to, tombstoned_at="2026-01-03 00:00:00")),
         _insert(
             "memory",
-            head("k10-a", moved_on, tombstoned_at="2026-01-03 00:00:00", duplicate_of=moved_again),
+            head(
+                "k10-a",
+                moved_on,
+                version=2,
+                tombstoned_at="2026-01-03 00:00:00",
+                duplicate_of=moved_again,
+            ),
         ),
         _insert("memory", head("k10-b", moved_again)),
         _insert("memory", head("k11-new", elsewhere, namespace="other")),
+        _insert(
+            "memory",
+            head(
+                "k15-dup",
+                duplicated,
+                tombstoned_at="2026-01-03 00:00:00",
+                duplicate_of=moved_to,
+                status="duplicate",
+            ),
+        ),
     ]
     served = clickhouse_local.run(
         setup, f"SELECT {SERVED_VALUE} AS s FROM loom.memory_versions WHERE memory_key = 'k1'"
@@ -4631,6 +4663,7 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         ("a", "k11"),
         ("a", "k12"),
         ("a", "k13"),
+        ("a", "k15"),
         ("a", "k5"),
         ("a", "k7"),
         ("a", "k9"),

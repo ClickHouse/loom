@@ -148,9 +148,11 @@ _BELOW = (
 # The rows of each namespace with each memory id a move named (`duplicate_of`): whether
 # one is a live head, which serves its value, with its hash, the value it serves and the
 # digests of what it holds beside it, or else the row it names in turn, which a later
-# move, or a redirect a move left that was deleted since, still serves from.
+# move, or a redirect a move left that was deleted since, still serves from. With its
+# key and version, which tell a move's own tombstone (`_moves`).
 _MOVED_TO = (
-    "SELECT namespace, toString(memory_id) AS mid, "
+    "SELECT namespace, toString(memory_id) AS mid, agent, user_id, session_id, memory_key, "
+    "version, isNotNull(tombstoned_at) AS gone, "
     "isNull(tombstoned_at) AND isNull(redacted_at) AS live, "
     "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
     "{terms} AS terms, duplicate_of AS moved_to FROM loom.memory FINAL "
@@ -692,7 +694,7 @@ async def _entries(
                 named.append((r, (_key_version(r, r["version"]), str(to))))
             else:
                 yield _delete_entry(org, r)
-        live = await _moved_live(ch, org, [t for _, t in named]) if named else set()
+        live = await _moved_live(ch, org, [t for _, t in named])
         for r, (at, _) in named:
             if at not in live:
                 yield _delete_entry(org, r)
@@ -741,7 +743,7 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
     # records are read under once the stream ended (`_head_records`).
     serving: list[tuple[dict[str, Any], tuple[str, str, str, str]]] = []
     # Those whose key's head is a tombstone that names a row, read once the stream ended:
-    # a move's (`_moves`) leads to the head it moved to (`_moved_heads`).
+    # a move's leads to the head it moved to (`_moved_live`).
     moved: list[tuple[dict[str, Any], tuple[_KeyVersion, str]]] = []
     async for r in stream_rows(ch, sql, params):
         to, at = r.pop("moved_to"), r.pop("moved_at")
@@ -753,11 +755,9 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
             serving.append((entry, key))
         else:
             yield entry
-    moves = await _moves(ch, org, [t for _, t in moved]) if moved else set()
-    starts = {(at[0], to) for _, (at, to) in moved if at in moves}
-    moved_heads = await _moved_heads(ch, org, starts) if starts else {}
-    for r, (at, to) in moved:
-        if at in moves and (head := moved_heads.get((at[0], to))) is not None:
+    moved_heads = await _moved_live(ch, org, [t for _, t in moved])
+    for r, (at, _) in moved:
+        if (head := moved_heads.get(at)) is not None:
             r |= {"head_sha": head["sha"], "head_served": head["served"]}
             r |= {"head_quotes": head["quotes"], "head_terms": head["terms"]}
         entry, key = _redaction_entry(org, r)
@@ -901,58 +901,92 @@ async def _moves(
     }
 
 
-async def _moved_heads(
-    ch: Any, org: str, starts: Collection[tuple[str, str]]
-) -> dict[tuple[str, str], dict[str, Any]]:
+# A `(namespace, memory id)` a move named, and the rows that lead on from one that left:
+# each with the hash the live head it leads to must serve, '' for none.
+_Moved = tuple[str, str]
+_Hop = tuple[_Moved, str]
+
+
+async def _moved_heads(ch: Any, org: str, starts: Collection[_Moved]) -> dict[_Moved, Any]:
     """The live head each `(namespace, memory id)` a move named leads to in the store, by
     the rows of that id in its namespace: one live serves the value there, and a row that
-    left names the one it moved to in turn, if it did. A namespace restored from another
-    keeps its memory ids, so only the move's own namespace is read. One that leads to no
-    live head, deleted or gone, is left out."""
+    left names the one it moved to in turn, if it did (`_hops`). A namespace restored from
+    another keeps its memory ids, so only the move's own namespace is read. One that leads
+    to no live head, deleted or gone, is left out."""
     from server.core.repo_base import query_all_sliced
     from server.memory.store.redaction import QUOTES_DIGEST, TERMS_DIGEST
     from server.memory.store.sql import SERVED_VALUE
 
     sql = _MOVED_TO.format(served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST)
-    live: dict[tuple[str, str], dict[str, Any]] = {}
-    moved: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    live: dict[_Moved, dict[str, Any]] = {}
+    moved: dict[_Moved, set[_Hop]] = {}
     frontier, seen = set(starts), set(starts)
     while frontier:
-        found: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        found: dict[_Moved, list[dict[str, Any]]] = {}
         params = {"org": org, "ids": sorted(frontier)}
         for r in await query_all_sliced(ch, sql, params, "ids"):
             found.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
+        left: list[tuple[_Moved, dict[str, Any]]] = []
         for at in frontier:
             rows = found.get(at, [])
             if head := next((r for r in rows if r["live"]), None):
                 live[at] = head
             else:
-                moved[at] = {(at[0], str(r["moved_to"])) for r in rows if r["moved_to"]}
-        frontier = {to for tos in moved.values() for to in tos} - seen
+                moved[at] = set()
+                left += [(at, r) for r in rows if r["moved_to"]]
+        for at, hop in await _hops(ch, org, left):
+            moved[at].add(hop)
+        frontier = {to for hops in moved.values() for to, _ in hops} - seen
         seen |= frontier
 
-    def lead(at: tuple[str, str], path: set[tuple[str, str]]) -> dict[str, Any] | None:
+    def lead(at: _Moved, path: set[_Moved], need: frozenset[str]) -> dict[str, Any] | None:
+        """The live head `at` leads to that serves every hash in `need`, or None."""
         if at in live:
-            return live[at]
-        tos = (to for to in moved.get(at, ()) if to not in path)
-        return next((h for to in tos if (h := lead(to, path | {to})) is not None), None)
+            return live[at] if need <= {str(live[at]["sha"])} else None
+        hops = ((to, need | ({n} - {""})) for to, n in moved.get(at, ()) if to not in path)
+        return next((h for to, n in hops if (h := lead(to, path | {to}, n)) is not None), None)
 
-    return {at: head for at in starts if (head := lead(at, {at})) is not None}
+    return {at: head for at in starts if (head := lead(at, {at}, frozenset())) is not None}
+
+
+async def _hops(
+    ch: Any, org: str, left: list[tuple[_Moved, dict[str, Any]]]
+) -> list[tuple[_Moved, _Hop]]:
+    """The row each of `left`, rows that left the store's heads, names (`duplicate_of`),
+    with the hash the live head it leads to must serve. A move's own tombstone (`_moves`)
+    needs none: the value moved on, and what the row it went to holds since is a write a
+    restore loses. Any other, a delete of a duplicate or of a redirect a move left, which
+    nothing stored tells apart, its own value's: a duplicate holds a value of its own, which
+    the head it names need not serve. One that holds no hash of its value leads nowhere."""
+    from server.memory.domain.redaction_lineage import is_content_hash
+
+    gone = [(_key_version(r, r["version"]), str(r["moved_to"])) for _, r in left if r["gone"]]
+    moves = await _moves(ch, org, gone) if gone else set()
+    hops = []
+    for at, r in left:
+        move = bool(r["gone"]) and _key_version(r, r["version"]) in moves
+        need = "" if move else str(r["sha"])
+        if move or is_content_hash(need):
+            hops.append((at, ((at[0], str(r["moved_to"])), need)))
+    return hops
 
 
 async def _moved_live(
     ch: Any, org: str, tombstones: Collection[tuple[_KeyVersion, str]]
-) -> set[_KeyVersion]:
-    """Which of `tombstones`, each a key, its version and its `duplicate_of`, a move wrote
+) -> dict[_KeyVersion, dict[str, Any]]:
+    """Of `tombstones`, each a key, its version and its `duplicate_of`, those a move wrote
     of the key it moved (`_moves`) to a row that leads to a live head the store still
-    serves (`_moved_heads`): that move removed nothing, so a copy from before it keeps the
-    key, whatever value it holds there. A delete of a duplicate, a redirect's included,
-    whatever its status since, carries the row's own `duplicate_of`: it is no move."""
-    moves = await _moves(ch, org, tombstones) if tombstones else set()
+    serves (`_moved_heads`), each with that head: that move removed nothing, so a copy
+    from before it keeps the key, whatever value it holds there. A delete of a duplicate,
+    a redirect's included, whatever its status since, carries the row's own
+    `duplicate_of`: it is no move."""
+    if not tombstones:
+        return {}
+    moves = await _moves(ch, org, tombstones)
     named = dict(tombstones)
     starts = {(at[0], named[at]) for at in moves}
     heads = await _moved_heads(ch, org, starts) if starts else {}
-    return {at for at in moves if (at[0], named[at]) in heads}
+    return {at: head for at in moves if (head := heads.get((at[0], named[at]))) is not None}
 
 
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
@@ -986,11 +1020,12 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         keys = {"org": org, "keys": [k for k, _ in page]}
         rows = await query_all_sliced(ch, _UNHASHED_HELD, keys, "keys")
         held = {(*(str(h[c]) for c in _UNHASHED_IDENTITY), str(h["digest"])) for h in rows}
-        named = [(_key_version(r, r["version"]), str(r["moved_to"])) for _, r in page]
+        # Those it reads as deletes, less a move's to a live head.
+        deletes = [r for k, r in page if r.pop("scrubbed") or k in held]
+        named = [(_key_version(r, r["version"]), str(r.pop("moved_to"))) for r in deletes]
         kept = await _moved_live(ch, org, [(at, to) for at, to in named if to])
-        for (k, r), (at, _) in zip(page, named, strict=True):
-            del r["moved_to"]
-            if at not in kept and (r.pop("scrubbed") or k in held):
+        for r, (at, _) in zip(deletes, named, strict=True):
+            if at not in kept:
                 yield {**r, "memory_id": str(r["memory_id"])}
         if len(page) < _UNHASHED_PAGE:
             return
@@ -2371,8 +2406,9 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         else:
             when = (
                 "its last census is before the point, the copy's ledger holds no checkpoint "
-                "of it from before the point naming every step, which a later row of the "
-                "saga replaces in a merge,"
+                "of it from before the point naming every step, which a copy from before the "
+                "census lacks (check --point against the backup's start) and so does one "
+                "whose ledger a merge left with a later row of the saga alone,"
             )
         return (
             f"not carried: {when} and the copy holds {rows} rows of the session, which the "

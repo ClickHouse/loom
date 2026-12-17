@@ -920,13 +920,14 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   value; once a redaction replaced that value, any such tombstone in a scope with a point
   refusal is read as a delete. Neither holds for the tombstone `memory.move` wrote of the
   key it moved, whose row names the row it moved to (`duplicate_of`) where the version
-  below it names none or another, when that row, followed through each later move or
-  deleted redirect in its namespace, leads to a live head the store still serves: the
-  writer deleted no value of that key, and a copy from before the move keeps the key,
-  whatever value it holds there. A delete of a duplicate, or of the redirect a move left,
-  whatever its status since, keeps the row's `duplicate_of` on both versions and reads as
-  a delete. A move whose row leads to no live head, deleted or gone, is read as a
-  delete. A redaction of a version whose key's head moved compares the copy's head with
+  below it names none or another, when that row, followed through each later move in
+  its namespace, leads to a live head the store still serves: the writer deleted no value
+  of that key, and a copy from before the move keeps the key, whatever value it holds
+  there. A delete of a duplicate, or of the redirect a move left, whatever its status
+  since, keeps the row's `duplicate_of` on both versions and reads as a delete; nothing
+  stored tells the two apart, so a move whose row was deleted so is followed on only to
+  a live head that serves the deleted row's own value, by its hash. A move whose row
+  leads to no such head, deleted or gone, is read as a delete. A redaction of a version whose key's head moved compares the copy's head with
   the live head the move leads to.
   It holds each redaction, the live blacklist patterns, the completed erasures
   of the ledger's last 89 days and the grant revocations, each with its time. In a copy
