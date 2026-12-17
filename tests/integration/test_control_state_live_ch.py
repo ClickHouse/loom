@@ -345,6 +345,47 @@ async def test_a_decision_returning_the_same_body_leaves_the_revision(store: Con
     assert got is not None and got.rev == 1
 
 
+async def test_a_decision_returning_the_same_large_number_leaves_the_revision(
+    store: ControlStore,
+) -> None:
+    """Review 4970216705: Postgres jsonb reads `1e20` back as the integer
+    100000000000000000000; the same decision is a no-op on every backend."""
+    key = _key()
+    assert await store.create(key, {"n": 1e20}) == 1
+
+    async def same(cur: Versioned | None) -> Change[str]:
+        assert cur is not None
+        return write({"n": 1e20}, "same")
+
+    done = await mutate(store, key, same)
+    assert (done.result, done.rev) == ("same", 1)
+    got = await store.read(key)
+    assert got is not None and got.rev == 1
+
+
+async def test_a_boolean_stays_distinct_from_a_number_across_the_numeric_round_trip(
+    store: ControlStore,
+) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 1e20}) == 1
+
+    async def to_bool(cur: Versioned | None) -> Change[str]:
+        assert cur is not None
+        return write({"n": True}, "bool")
+
+    done = await mutate(store, key, to_bool)
+    assert (done.result, done.rev) == ("bool", 2)
+    got = await store.read(key)
+    assert got is not None and got.body == {"n": True}
+
+    async def same_bool(cur: Versioned | None) -> Change[str]:
+        assert cur is not None
+        return write({"n": True}, "still")
+
+    done = await mutate(store, key, same_bool)
+    assert (done.result, done.rev) == ("still", 2)
+
+
 async def test_a_tombstone_body_is_refused_as_a_feature_body(store: ControlStore) -> None:
     key = _key()
     with pytest.raises(ValueError):

@@ -61,9 +61,10 @@ import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Literal, Protocol
 
-from server.core import election_fence, pg, write_deadline
+from server.core import background, election_fence, pg, write_deadline
 from server.core.errors import OverloadedError
 
 log = logging.getLogger(__name__)
@@ -485,6 +486,35 @@ def keep[T](result: T) -> Change[T]:
     return Change(None, result)
 
 
+def _number_text(n: int | float) -> str:
+    """A JSON number as Postgres jsonb reads it back: jsonb stores a number as numeric
+    and renders it without an exponent (`1e20` reads back as `100000000000000000000`),
+    keeping a fraction's scale (`1.0` stays `1.0`)."""
+    if isinstance(n, int):
+        return str(n)
+    return format(Decimal(str(n)), "f")
+
+
+def _body_key(value: Any) -> Any:
+    """A decoded JSON body in the shape two readings of one document compare equal in:
+    object key order and a number's exponent spelling do not matter (a jsonb round trip
+    re-renders `1e20` as an integer), while a boolean is never a number and a fraction's
+    scale stays its own (`1.0` is not `1`)."""
+    if isinstance(value, bool):
+        return ("bool", value)
+    if value is None:
+        return ("null",)
+    if isinstance(value, (int, float)):
+        return ("num", _number_text(value))
+    if isinstance(value, str):
+        return ("str", value)
+    if isinstance(value, dict):
+        return ("obj", tuple((k, _body_key(v)) for k, v in sorted(value.items())))
+    if isinstance(value, list):
+        return ("arr", tuple(_body_key(v) for v in value))
+    raise TypeError(f"not a JSON body value: {type(value).__name__}")
+
+
 async def mutate[T](
     state: Keyed,
     key: str,
@@ -501,7 +531,10 @@ async def mutate[T](
     landed (a third writer superseded it before the read-back, or a driver retried a lost
     create answer) is a no-op — `keep`, or the same body and answer — so the change applies
     once. A body equal to the current body is a no-op too: nothing is written and the answer
-    carries the revision read. `decide` runs between the read and the write and may wait on
+    carries the revision read. Bodies compare by value with a number's exponent spelling
+    normalized, so a jsonb round trip (`1e20` read back as `100000000000000000000`) is
+    still the same body, while a boolean is never a number. `decide` runs between the read
+    and the write and may wait on
     anything: what it saw is only used if the key is still at the `rev` and `gen` it was read
     at when the write lands. The body read is snapshotted before `decide`, so a decision may
     edit the object it was handed in place: the comparison is against the body as read.
@@ -509,12 +542,12 @@ async def mutate[T](
     that must know the write may land from there on whatever the answer."""
     for attempt in range(ATTEMPTS):
         cur = await state.read(key)
-        original = None if cur is None else json.dumps(cur.body, sort_keys=True)
+        original = None if cur is None else _body_key(cur.body)
         change = await decide(cur)
         body = change.body
         if body is not None:
             _reject_tombstone_body(body)
-        if body is None or (cur is not None and json.dumps(body, sort_keys=True) == original):
+        if body is None or (cur is not None and _body_key(body) == original):
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
             before_write()
@@ -617,6 +650,7 @@ async def _bounded[T](
     track it: a delete abandoned alive here is still this sweep's delete, not an
     orphan."""
     task = asyncio.ensure_future(awaitable)
+    background.register_deferred_task(task)
     if on_task is not None:
         on_task(task)
     try:
@@ -757,6 +791,7 @@ async def _fetch_page(
         state.read_prefix(prefix, limit=remaining, after_key=page_after),
         name="loom-sweep-page-fetch",
     )
+    background.register_deferred_task(fetch)
     _sweep_fetches[prefix] = fetch
     fetch.add_done_callback(_forget_fetch(prefix))
     try:
