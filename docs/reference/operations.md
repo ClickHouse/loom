@@ -822,8 +822,8 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.retention`](operations/org.md#orgretention) | The org's default retention; 0 when it was never set. | org_admin | idempotent | no |  |
 | [`org.set_model_calls`](operations/org.md#orgset_model_calls) | Switch the org's model calls off or on. | org_admin | idempotent | no | yes |
 | [`org.set_retention`](operations/org.md#orgset_retention) | Set the org's default retention. | org_admin | idempotent | no | yes |
-| [`org.sso.delete`](operations/org.md#orgssodelete) |  | org_admin | idempotent | no | yes |
-| [`org.sso.get`](operations/org.md#orgssoget) |  | org_admin | idempotent | no |  |
+| [`org.sso.delete`](operations/org.md#orgssodelete) | Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin of the org on a token of their own, may call it. | org_admin | idempotent | no | yes |
+| [`org.sso.get`](operations/org.md#orgssoget) | The org's own OIDC sign-in connections, each with whether it signs people in now and never its client secret; for the org's admins. | org_admin | idempotent | no |  |
 | [`org.sso.set`](operations/org.md#orgssoset) | A field left out keeps its stored value on a change, or takes its default on a create. | org_admin | idempotent, no replay | no | yes |
 | [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, make an account of the org an org admin, revoke an org admin, ending its org admin tokens in the org, or suspend or reactivate… | platform_admin | idempotent, no replay | hidden | yes |
 

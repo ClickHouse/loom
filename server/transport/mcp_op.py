@@ -66,10 +66,17 @@ def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
 
 
 def _purpose(op: Any) -> str:
+    """The catalog's line for an op: the first sentence of its MCP description, which is
+    written for an agent, else of its input model's docstring, else of its handler's."""
     from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 
-    text = str(TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or "").strip()
-    text = re.sub(r"^(WHAT:|\*\*[^*]+\*\*\s*[—-]?)\s*", "", text)
+    docs = (op.input_model.__doc__, op.handler.__doc__)
+    # A docstring's line breaks wrap its first paragraph; a description's end a section.
+    text = TOOL_DESCRIPTIONS.get(op.name) or next(
+        (" ".join(re.split(r"\n\s*\n", d.strip())[0].split()) for d in docs if d and d.strip()),
+        "",
+    )
+    text = re.sub(r"^(WHAT:|\*\*[^*]+\*\*\s*[—-]?)\s*", "", text.strip())
     first = re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1)[0]
     # A sentence past 140 characters ends at its last whole word that fits, marked cut.
     return textwrap.shorten(first, 140, placeholder="…", break_on_hyphens=False)

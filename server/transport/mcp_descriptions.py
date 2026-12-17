@@ -2612,6 +2612,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Dry run a hypothetical call against the policy rules: the decision "
         "and what enforce mode would do. Blocks nothing."
     ),
+    "org.sso.get": (
+        "The org's own OIDC sign-in connections, each with whether it signs people in now "
+        "and never its client secret; for the org's admins."
+    ),
+    "org.sso.delete": (
+        "Remove one of the org's OIDC sign-in connections; a platform admin, or an org "
+        "admin of the org on a token of their own, may call it."
+    ),
 }
 
 

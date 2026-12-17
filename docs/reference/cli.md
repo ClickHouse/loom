@@ -189,10 +189,10 @@ Commands fall into three kinds:
     deleted or outranked by a `loom login`. While the default profile holds a session
     for another server, it names no `loom login` of that profile, which would end the
     session: it names the `loom whoami --profile` that asks it and the `loom login` that
-    signs in beside it under another profile, and no other of these commands names a
-    `loom login` of that profile either. `loom login` refuses that profile's placeholder
-    `<name>`. `loom logout` and `loom whoami` take `--profile` alone;
-    `loom instructions sync` and `loom git-hook` work on local files and take neither.
+    signs in beside it under another profile, and no other SDK command names one either.
+    `loom login` refuses that profile's placeholder `<name>`. `loom logout` and
+    `loom whoami` take `--profile` alone; `loom instructions sync` and `loom git-hook`
+    work on local files and take neither.
   - `loom token create|list|revoke` makes, lists and revokes your own tokens for CI and
     agents, and `loom call` reaches any operation or route with the session
     ([Calling an operation](#calling-an-operation)).

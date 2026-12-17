@@ -448,16 +448,18 @@ def test_promotes_summary_is_its_whole_first_sentence() -> None:
     assert summary.endswith(".") and len(summary) < 140
 
 
-def test_a_summary_the_catalog_cuts_ends_at_a_word_and_says_so() -> None:
-    """Fails when the catalog's line for an op passes 140 characters, ends inside a word
-    or a hyphenated compound of the op's first sentence, is cut to the `…` alone, or is
-    cut short with no `…` that says so."""
+def test_every_listed_op_has_a_summary_cut_at_a_word_or_whole() -> None:
+    """Fails when the catalog's line for a listed op is empty or only `…`, passes 140
+    characters, ends inside a word or a hyphenated compound of its source, or, with no `…`
+    to say it was cut, ends before its first sentence does."""
     from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 
     def wrong(op) -> bool:
         summary = mcp_op._purpose(op)
         kept = summary.removesuffix("…")
-        said = " ".join(str(TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or "").split())
-        return len(summary) > 140 or summary == "…" or f"{kept} " not in f"{said} "
+        source = TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or op.handler.__doc__
+        said = " ".join(str(source or "").split())
+        whole = summary.endswith("…") or summary.endswith((".", "!", "?"))
+        return not kept or len(summary) > 140 or f"{kept} " not in f"{said} " or not whole
 
     assert [op.name for op in _listed() if wrong(op)] == []
