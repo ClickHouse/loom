@@ -59,10 +59,19 @@ async def test_the_helpers_of_every_agent_reads_send_every_agent() -> None:
     agent, sent = _agent()
     await agent.memory.search_trace("q")
     await agent.memory.extraction_status()
-    await agent.procedure.locate("deploy")
     await agent.procedure.list()
     await agent.memory.search_trace("q", agent_id="writer-bot")
-    assert [p["agent"] for p in sent.payloads] == ["*", "*", "*", "*", "writer-bot"]
+    await agent.procedure.list(agent_id="writer-bot")
+    # Addressed by key: a named agent reads its own row first, then any agent's.
+    await agent.procedure.locate("procedure_deploy")
+    assert [p["agent"] for p in sent.payloads] == [
+        "*",
+        "*",
+        "*",
+        "writer-bot",
+        "writer-bot",
+        "reader-bot",
+    ]
 
 
 def test_the_sdk_table_marks_the_reads_whose_agent_defaults_to_every_agent() -> None:
@@ -75,6 +84,5 @@ def test_the_sdk_table_marks_the_reads_whose_agent_defaults_to_every_agent() -> 
         "memory.search",
         "memory.search_trace",
         "procedure.list",
-        "procedure.locate",
         "procedure.match",
     }

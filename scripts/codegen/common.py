@@ -53,14 +53,15 @@ class OpFacts:
     # `Operation.client_timeout_s`: the attempt timeout the TypeScript and Python SDKs give
     # the op while its caller set none, 0 for their default.
     client_timeout_s: int
-    # A read whose `agent` names whose rows it reads and defaults to every agent's
-    # ("*"): a client's generic call does not send its own agent name there, which would
-    # narrow the op to that agent's rows.
+    # A read, not addressed by key, whose `agent` names whose rows it reads and defaults to
+    # every agent's ("*"): a client's generic call does not send its own agent name there,
+    # which would narrow the op to that agent's rows.
     every_agent: bool = False
 
     @classmethod
     def of(cls, op: Operation) -> OpFacts:
-        agent = op.input_model.model_fields.get("agent") if op.input_model else None
+        fields = op.input_model.model_fields if op.input_model else {}
+        agent = fields.get("agent")
         return cls(
             name=op.name,
             idempotent=bool(op.idempotent),
@@ -70,8 +71,10 @@ class OpFacts:
             audit=bool(op.audit),
             read_only=op.read_only,
             client_timeout_s=int(op.client_timeout_s),
-            # Reads only: a write addressed by key under "*" would reach another agent's row.
+            # Reads not addressed by key: under "*" a key reads the newest row of any agent,
+            # where a named agent reads its own first, and a write would change that row.
             every_agent=op.read_only
+            and "memory_key" not in fields
             and agent is not None
             and not agent.is_required()
             and agent.default == "*",

@@ -170,10 +170,10 @@ export class Agent {
   /**
    * Call any op with the identity filled in. Fields the op's input does not
    * declare are dropped by the server's model, so stamping all six is safe
-   * for every op; the ones you pass in `body` win. An op whose `agent` defaults to
+   * for every op; the ones you pass in `body` win. A read whose `agent` defaults to
    * every agent's rows (`memory.search`, `memory.ask`, `OpSpec.everyAgent`) is sent
-   * `"*"` there, not this Agent's name, unless `scope.agentId` or the body names one. A `scope.runId` also labels
-   * the call (`X-Loom-Run-Id`), so an op with no `run_id` field is recorded under
+   * `"*"` there, not this Agent's name, unless `scope.agentId` or the body names one.
+   * A `scope.runId` also labels the call (`X-Loom-Run-Id`), so an op with no `run_id` field is recorded under
    * the run; `opts.runId` labels a call without putting the run in its body,
    * where on a read it would filter to the run's own rows.
    */

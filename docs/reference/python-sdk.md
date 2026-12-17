@@ -238,7 +238,8 @@ process.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
   call; a read whose `agent` defaults to every agent's rows, such as
-  `memory.search`, gets `"*"` unless `agent_id=` names one), adds a fresh `Idempotency-Key` unless you pass `idempotency_key=`
+  `memory.search`, gets `"*"` unless `agent_id=` names one), adds a fresh
+  `Idempotency-Key` unless you pass `idempotency_key=`
   (the server honours it only for registry-idempotent ops), and returns the response dict. This is the path for an op or a field the group
   clients do not cover. An op name is two or more parts joined by a dot, each an ASCII
   letter followed by ASCII letters, digits and underscores. Any other value raises

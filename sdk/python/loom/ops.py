@@ -6523,7 +6523,6 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
-        every_agent=True,
     ),
     "procedure.match": OpSpec(
         "procedure.match",
