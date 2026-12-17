@@ -31,8 +31,7 @@ from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
-# The pass deadline: one speaker saga's run (`speaker_saga.SPEAKER_RUN_S`, 600 s) and its
-# terminal rows fit, resumed rows run one after another, so no two copies of one run.
+# not a setting: allow 600 seconds for one speaker run and 300 for its final writes
 MAX_PASS_SECONDS = 900
 
 
