@@ -110,9 +110,14 @@ export function startPackBody(
     org: scope.org,
     namespace: scope.namespace,
     agent: scope.agent,
+    // A search also reads the namespaces the user took up; every startup pack,
+    // searched or not, carries their guides and pinned rows (`other_namespaces`).
     ...(recallAhead
       ? {}
-      : { query: `Resume work on ${scope.project}. Recent decisions, conventions, open issues, recurring errors.` }),
+      : {
+          query: `Resume work on ${scope.project}. Recent decisions, conventions, open issues, recurring errors.`,
+          namespace_scope: "taken_up",
+        }),
     // The session's run: a pack that names the run also
     // carries the run's scratchpad, ahead of the session note.
     run_id: runId || "-",

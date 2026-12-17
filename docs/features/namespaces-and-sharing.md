@@ -754,7 +754,8 @@ member's own namespace starts with the team's standing rules without asking for 
   counters and the read receipts. Take-up is resolved for each request, so the rows of a
   namespace stop once the caller's grant on it is revoked.
 - **What a pack adds when asked.** A `context.pack` with a `query` and
-  `namespace_scope: "taken_up"` prints those hits in a `taken_up_memories` section after
+  `namespace_scope: "taken_up"`, which the coding plugins' prompt recall and their
+  searched session primer send, prints those hits in a `taken_up_memories` section after
   `memories`, one line each: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
   The namespaces are the first three the caller took up, in the search's order, whether
   or not they have a guide or a pinned row, so they can differ from the three

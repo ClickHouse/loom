@@ -1446,7 +1446,8 @@ in.
   field ignores it.
   Default `first`: one bounded `context.pack`
   (memories, decisions, procedures, the prompt as the query) on the first
-  qualifying prompt of a session; `LOOM_PROMPT_RECALL=on` (or the install
+  qualifying prompt of a session, with `namespace_scope: "taken_up"`, so the
+  memories' search also reads the namespaces the user took up; `LOOM_PROMPT_RECALL=on` (or the install
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
   the mode (**What a prompt gets**, above).
@@ -1470,8 +1471,14 @@ in.
   under their own tag (`episodic.conversations`): the section's header line,
   then whole turn lines in the pack's order while the text stays within the
   cap, none the session has seen (its refs join the seen list). With no room
-  for one turn line the header is left out too. The three-plane cap counts
-  the memory planes only.
+  for one turn line the header is left out too. The rows of the taken-up
+  namespaces (`taken_up_memories`, one line each naming its namespace and
+  writer, at most 300 tokens beside the pack's budget) are taken whenever the
+  section has text, whatever the home memories' confidence: the server prints
+  no row of a namespace whose own search abstains. They follow the memories
+  under their own tag (`recall.taken_up_memories`), inside the same cap, and
+  their citations join the seen list. The three-plane cap counts the home
+  namespace's memory planes only.
   The repository's test cost row, command conventions row and command cost
   row are memories
   of the namespace the pack reads and match every prompt about the
@@ -3616,7 +3623,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | Setting                                                                                                                                       | Read by                                                             | Meaning                                                                                                                                              |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_API_KEY`, `LOOM_BASE_URL`                                                                                                               | every hook                                                          | the credential and the server                                                                                                                        |
-| `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_AGENT`                                                                                                    | every hook                                                          | identity; default from the token's claims (`coding` namespace)                                                                                       |
+| `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_AGENT`                                                                                                    | every hook                                                          | identity; default from the token's claims (namespace: `saves_to`, else the first other than `*`, else `coding`)                                      |
 | `LOOM_PROJECT_NAME`, `LOOM_PROJECT_SCOPE` (tag)                                                                                               | every hook                                                          | project name override (file memory is asked by repository); `namespace` makes it the namespace                                                       |
 | `LOOM_REPO_REMOTE`                                                                                                                            | every hook                                                          | the remote the `repo:<id>` tag hashes; file memory is then asked by that id alone                                                                    |
 | `LOOM_MODE` (both)                                                                                                                            | every hook, headers helper                                          | Hook mode for Codex and hand-wired clients. The Claude Code plugin uses its `server_url` query.                                                      |
