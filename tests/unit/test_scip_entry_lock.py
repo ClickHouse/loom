@@ -1068,9 +1068,9 @@ class _Restamping(_Applying):
     batch of the tier takes the rows while the restamp reads them, names itself under the
     `applying_key` before its first row, and is held before its move."""
 
-    def __init__(self, *, upload: bool) -> None:
+    def __init__(self, *, upload: bool, waiting: bool = False) -> None:
         super().__init__("scip_commit_ts_applying", "", "pending", 2, total=2)
-        self.upload = upload
+        self.upload, self.waiting = upload, waiting
 
     async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
         from datetime import datetime
@@ -1089,7 +1089,7 @@ class _Restamping(_Applying):
         return [] if other_than else ["a.ts"]
 
     async def pending_scip_producers(self, org: str, ns: str) -> set[str]:
-        return set()
+        return {"typescript"} if self.waiting else set()
 
 
 @pytest.mark.asyncio
@@ -1122,6 +1122,32 @@ async def test_a_restamp_claims_its_tiers_rows_before_it_writes(upload: bool) ->
             async with el.batch_held("typescript", "o", "n"):
                 pass
     assert repo.writes == ([] if upload else [("scip_commit_ts", target, 5)])
+
+
+@pytest.mark.asyncio
+async def test_a_restamp_that_finds_a_batch_pending_returns_before_it_claims() -> None:
+    """A batch of the tier pending with every part in would hold the claim while it
+    applies, then give the restamp up: the restamp returns at its first read of the
+    pending batches, takes no claim, and a batch applies at once."""
+    from datetime import datetime
+
+    from server.code.app.index import entry_lock as el
+
+    repo = _Restamping(upload=False, waiting=True)
+    cfg = repo_config(org="o", namespace="n")
+    async with el.tier_rows("scip_commit_ts", "o", "n"):
+        await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")  # type: ignore[arg-type]
+        await compiler_tier.restamp_current(
+            repo,  # type: ignore[arg-type]
+            cfg,
+            "typescript",
+            "scip_commit_ts",
+            "b" * 40,
+            datetime(2026, 1, 2),
+        )
+        async with el.batch_held("typescript", "o", "n"):
+            pass
+    assert repo.writes == []
 
 
 @pytest.mark.asyncio

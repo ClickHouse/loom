@@ -887,10 +887,11 @@ async def restamp_current(
     names the batch, which vouches only for the modules it holds), stays as it is, and so
     does one an uploaded batch waits to move (`pending_scip_producers`): it may have
     applied the edges of its commit to files whose rows the restamp would read current.
-    Before it reads the batches it claims the tier's rows, as a build's first apply does
-    (`claim_tier_rows`): no batch applies from there to the write, the claim finds the row
-    read unmoved or gives the restamp up (`BuildSuperseded`), and a batch whose apply
-    began before the claim, whose move waits, holds it (`BatchPending`). The
+    It reads the batches again once it claims the tier's rows, as a build's first apply
+    does (`claim_tier_rows`), which it takes only when the first read finds none: no batch
+    applies from there to the write, the claim finds the row read unmoved or gives the
+    restamp up (`BuildSuperseded`), and a batch whose apply began before the claim, whose
+    move waits, holds it (`BatchPending`). The
     caller took and gave up the file-rows fence after it chose `stamp`
     (`settle_file_rows`), so the rows stamped before it have landed, and the reads see
     them on any replica (`own_write_reads`). The restamp keeps the entry's detail and
@@ -920,12 +921,20 @@ async def restamp_current(
             return
         if await repo.paths_written_after(*key, limit=1, other_than=target):
             return
+        if await _batch_waits(repo, org, ns, watermark):
+            return  # a claim would wait for its apply, then give the restamp up
     await claim_tier_rows(repo, org, ns)
     with own_write_reads():
-        waiting = await repo.pending_scip_producers(org, ns)
-    if any(watermark_key_for(p) == watermark for p in waiting):
-        return
+        if await _batch_waits(repo, org, ns, watermark):
+            return
     await repo.set_state(org, ns, watermark, target, detail, updated_at=stamp, past=past)
+
+
+async def _batch_waits(repo: CodeRepo, org: str, ns: str, watermark: str) -> bool:
+    """Whether an uploaded batch of the tier `watermark` moves is pending with every part
+    in (`pending_scip_producers`)."""
+    waiting = await repo.pending_scip_producers(org, ns)
+    return any(watermark_key_for(p) == watermark for p in waiting)
 
 
 async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:

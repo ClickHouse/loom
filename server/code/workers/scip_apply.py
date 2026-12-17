@@ -158,8 +158,7 @@ async def _run(result: CodeScipApplyResult) -> None:
             pass_context.note_failure(e, ns)
             if await _named(repo, batch):
                 # an attempt began its apply, and its rows stand unmarked: pending, a native
-                # pass's claim waits for it, and the tier's later batches wait behind it, or
-                # one would take its `applying_key` and move past its rows
+                # pass's claim waits for it, and the tier's later batches wait behind it
                 held.add(watermark)
             else:
                 await _record_failed(repo, batch, e)
