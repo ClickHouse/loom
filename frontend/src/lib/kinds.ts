@@ -26,6 +26,7 @@ export function pursuit(state?: KindState | null): Pursuit {
   return state?.set_aside ? "set_aside" : "";
 }
 
+// The next three equal the server's (`tests/unit/test_reason_words_twin.py`).
 // The `kind-status-by:` value of a status its writer stated.
 const WRITER = "writer";
 // The longest key a refuted label prints; a longer one ends in "…".
@@ -35,7 +36,10 @@ const NOTE_WORDS_CHARS = 40;
 // What a label leaves out: parentheses, brackets, double quotes and control characters.
 const LABEL_DROPS = /[()[\]"\p{C}]/gu;
 
-const oneLine = (text: string) => text.split(/\s+/).filter(Boolean).join(" ");
+// The whitespace Python's `str.split()` folds, which is not JS's `\s`: U+001C-U+001F and
+// U+0085 are spaces to Python and U+FEFF is not.
+const SPACE = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/u;
+const oneLine = (text: string) => text.split(SPACE).filter(Boolean).join(" ");
 const joined = (...parts: string[]) => parts.filter(Boolean).join(", ");
 
 /** `raw` on one line without what a label leaves out, cut to `limit` characters. */

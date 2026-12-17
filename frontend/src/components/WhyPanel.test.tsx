@@ -87,7 +87,7 @@ describe("WhyPanel", () => {
     const items = within(screen.getByRole("list")).getAllByRole("listitem");
     expect(items.map((li) => li.firstElementChild?.textContent)).toEqual([REFUTES, RESTS_ON, DEEPER]);
     expect(screen.queryByRole("heading", { name: "Suggested (not accepted)" })).toBeNull();
-    expect(screen.queryByText(/you cannot read/)).toBeNull();
+    expect(screen.queryByText(/do(es)? not exist/)).toBeNull();
     expect(screen.queryByText(/longer chain/)).toBeNull();
   });
 
@@ -117,17 +117,19 @@ describe("WhyPanel", () => {
     expect(screen.getAllByRole("button", { name: /^Open / })).toHaveLength(3);
   });
 
-  it("counts the rows the caller cannot read, singular and plural", async () => {
+  it("counts the linked rows the caller cannot read or that do not exist, singular and plural", async () => {
     readChain.mockResolvedValue(chain({ not_shown: 1 }));
     show();
-    expect(await screen.findByText("1 row you cannot read")).toBeVisible();
+    expect(await screen.findByText("1 linked row you cannot read or that does not exist")).toBeVisible();
     cleanup();
     readChain.mockResolvedValue(chain({ not_shown: 1200 }));
     show();
-    expect(await screen.findByText(`${(1200).toLocaleString()} rows you cannot read`)).toBeVisible();
+    expect(
+      await screen.findByText(`${(1200).toLocaleString()} linked rows you cannot read or that do not exist`),
+    ).toBeVisible();
   });
 
-  it("says when nothing links, in each mode, and when only unreadable rows do", async () => {
+  it("says when nothing links, in each mode, and when only rows it cannot show do", async () => {
     readChain.mockResolvedValue(nothing());
     show();
     expect(await screen.findByText("Nothing this rests on yet.")).toBeVisible();
@@ -136,8 +138,10 @@ describe("WhyPanel", () => {
     cleanup();
     readChain.mockResolvedValue(nothing({ not_shown: 3 }));
     show();
-    expect(await screen.findByText("Only rows you cannot read link here (3).")).toBeVisible();
-    expect(screen.queryByText(/rows you cannot read$/)).toBeNull();
+    expect(
+      await screen.findByText("The only links lead to rows you cannot read or that do not exist (3)."),
+    ).toBeVisible();
+    expect(screen.queryByText(/^3 linked rows/)).toBeNull();
   });
 
   it("says the chain was cut", async () => {
@@ -158,6 +162,22 @@ describe("WhyPanel", () => {
     expect(await screen.findByText(REFUTES)).toBeVisible();
     expect(readChain).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says a memory with no live row has no chain, with no Retry", async () => {
+    readChain.mockRejectedValue(
+      new ApiError({ status: 404, code: "NOT_FOUND", message: `no live row under '${SEED}'` }),
+    );
+    show();
+    expect(await screen.findByText("This memory has no live row, so it has no chain.")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    cleanup();
+    // A route the server does not serve answers 404 with no code: a failure, not an empty chain.
+    readChain.mockRejectedValue(new ApiError({ status: 404, message: "Not Found" }));
+    show();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^The chain could not be read\./);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
   });
 
   it("opens the newest row of the edge's far end, never the seed", async () => {

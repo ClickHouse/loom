@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { readChain, type ChainEdge, type ChainNode, type MemoryChain } from "../api/chain";
 import { errorLine } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
 import { useAbortableEffect } from "../lib/hooks";
 import { OPEN, rowNames } from "../lib/upstream";
 import { SectionEmpty } from "./SectionEmpty";
@@ -10,13 +11,22 @@ import type { OpenRow } from "./UpstreamChangesSection";
 import { LoadingSkeleton, SectionHeading } from "./ui";
 
 type Scope = { org: string; namespace: string };
-type Read = { status: "loading" } | { status: "failed"; line: string } | { status: "done"; chain: MemoryChain };
+type Read =
+  | { status: "loading" }
+  | { status: "none" }
+  | { status: "failed"; line: string }
+  | { status: "done"; chain: MemoryChain };
 
 const LOADING: Read = { status: "loading" };
 // The edges the panel follows from the row; a row further out opens with its own Why.
 const DEPTH = 3;
 
-const unreadable = (n: number) => `${n.toLocaleString()} ${n === 1 ? "row" : "rows"} you cannot read`;
+// `not_shown` counts the keys the caller cannot read and those with no live row (deleted, or
+// linked before anyone wrote them) alike, so the words name both.
+const notShownLine = (n: number) =>
+  n === 1
+    ? `${n.toLocaleString()} linked row you cannot read or that does not exist`
+    : `${n.toLocaleString()} linked rows you cannot read or that do not exist`;
 
 /** The end of an edge further from the row, which Open opens: never the row itself. */
 function farEnd(edge: ChainEdge, nodes: Map<string, ChainNode>): ChainNode | undefined {
@@ -30,8 +40,9 @@ function farEnd(edge: ChainEdge, nodes: Map<string, ChainNode>): ChainNode | und
  * The drawer's Why section: the edges around a memory as the server's sentences, newest
  * first, with what it rests on and the evidence about it (`memory.chain` why), or, with
  * **Show what rests on it** pressed, what rests on it (impact). Suggestions come apart,
- * never as an edge. Rows the caller cannot read are only counted. It reads when its
- * disclosure opens, which mounts it, and again on the toggle or Retry.
+ * never as an edge. Linked rows the caller cannot read, or that do not exist, are only
+ * counted. It reads when its disclosure opens, which mounts it, and again on the toggle or
+ * Retry.
  */
 export function WhyPanel({ scope, memoryKey, onOpen }: { scope: Scope; memoryKey: string; onOpen: OpenRow }) {
   const headingId = useId();
@@ -49,7 +60,12 @@ export function WhyPanel({ scope, memoryKey, onOpen }: { scope: Scope; memoryKey
       try {
         read = { status: "done", chain: await readChain(scope, memoryKey, { direction, depth: DEPTH, signal }) };
       } catch (err) {
-        read = { status: "failed", line: errorLine(err, { read: true }) };
+        // The op's own 404 for a key with no live row carries its code; a route the server
+        // does not serve carries none, so an older server still reads as a failure.
+        read =
+          err instanceof ApiError && err.code === "NOT_FOUND"
+            ? { status: "none" }
+            : { status: "failed", line: errorLine(err, { read: true }) };
       }
       if (live()) setAnswered({ asked, read });
     },
@@ -81,6 +97,7 @@ export function WhyPanel({ scope, memoryKey, onOpen }: { scope: Scope; memoryKey
           <SkeletonText lines={3} />
         </LoadingSkeleton>
       )}
+      {read.status === "none" && <SectionEmpty>This memory has no live row, so it has no chain.</SectionEmpty>}
       {read.status === "failed" && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
           <p role="alert" className="m-0">
@@ -141,7 +158,7 @@ function Chain({ chain, impact, onOpen }: { chain: MemoryChain; impact: boolean;
       ) : (
         <SectionEmpty>
           {notShown > 0
-            ? `Only rows you cannot read link here (${notShown.toLocaleString()}).`
+            ? `The only links lead to rows you cannot read or that do not exist (${notShown.toLocaleString()}).`
             : impact
               ? "Nothing rests on this yet."
               : "Nothing this rests on yet."}
@@ -159,7 +176,7 @@ function Chain({ chain, impact, onOpen }: { chain: MemoryChain; impact: boolean;
           </ul>
         </div>
       )}
-      {edges.length > 0 && notShown > 0 && <p className="m-0 text-text-muted">{unreadable(notShown)}</p>}
+      {edges.length > 0 && notShown > 0 && <p className="m-0 text-text-muted">{notShownLine(notShown)}</p>}
       {cut && <p className="m-0 text-text-muted">Showing part of a longer chain; open a row to follow it further.</p>}
     </div>
   );

@@ -54,6 +54,19 @@ describe("kindLabel", () => {
     expect(kindLabel(state("hypothesis", { ...refuted, status_by: whole }))).toBe(`(refuted by ${whole}, 14 Dec)`);
   });
 
+  it("folds the whitespace Python's str.split() folds", () => {
+    // U+FEFF is no space to Python, so it is dropped as a format character; U+001F is one.
+    expect(kindLabel(state("hypothesis", { ...refuted, status_by: "exp:a\ufeffb" }))).toBe(
+      "(refuted by exp:ab, 14 Dec)",
+    );
+    expect(kindLabel(state("hypothesis", { ...refuted, status_by: "exp:a\u001fb" }))).toBe(
+      "(refuted by exp:a b, 14 Dec)",
+    );
+    expect(kindLabel(state("requirement", aside("other", "infra\u001fbudget\ufeffcut")))).toBe(
+      '(set aside: "infra budgetcut", 15 Dec)',
+    );
+  });
+
   it("prints nothing for a row that is pursued, or of no kind", () => {
     expect(kindLabel(state("hypothesis", { status: "supported", status_by: "exp:a", status_on: "2026-12-14" }))).toBe(
       "",
