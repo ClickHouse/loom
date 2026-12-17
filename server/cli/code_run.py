@@ -129,6 +129,20 @@ def _local_entry(cfg: Any) -> Any:
     return cfg
 
 
+def _entry_identity(args: argparse.Namespace, cfg: Any) -> tuple[str, str]:
+    """`_identity(args)` for a command that reads, locks or writes `cfg`'s rows as one
+    entry. With no --namespace, `_repo_cfg` takes the first entry when the default
+    namespace has none, and the command would split the entry's rows between the two
+    namespaces: it exits instead, before it connects, and names the entry to pass."""
+    org, ns = _identity(args)
+    if (cfg.org, cfg.namespace) != (org, ns):
+        raise SystemExit(
+            f"{org}/{ns} is not a configured code repo entry: pass --namespace "
+            f"{cfg.namespace} for {cfg.org}/{cfg.namespace}, or configure {org}/{ns}"
+        )
+    return org, ns
+
+
 async def _then_disconnect(coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int:
     """Await one subcommand, then disconnect the shared client it connected."""
     from server import boot
