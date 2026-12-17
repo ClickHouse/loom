@@ -446,7 +446,8 @@ async def test_withdraw_deletes_an_unstarted_job_and_cancels_a_running_one(dsn: 
     # them.
     assert (await jobs.sweep(KIND, 0, limit=10, states=("cancelled",)))[0] == 0
     await pg.execute(
-        "UPDATE loom.jobs SET lease_until = now() - interval '1 day' WHERE state = 'cancelled'"
+        "UPDATE loom.jobs SET lease_until = now() - interval '1 day', "
+        "fenced_until = now() - interval '1 day' WHERE state = 'cancelled'"
     )
     assert (await jobs.sweep(KIND, 0, limit=10, states=("cancelled",)))[0] == 2
 
