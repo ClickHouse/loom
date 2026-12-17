@@ -2,11 +2,10 @@
  * The Health tab's compiler-tier cards come from the status row's `compiler_tiers` — one
  * per producer the repository runs — instead of a hard-coded C++ card and a Python card.
  * A TypeScript repository shows its scip-typescript tier (watermark `scip_commit_ts`); a
- * C++ tree with a Python tier shows both; an entry whose first compiler run has not
- * happened shows its configured tier as unset. An entry with no tier gets one "not
- * configured" card, never a wrong one.
+ * C++ tree with a Python tier shows both; a tier with no watermark yet shows it awaits its
+ * first run. An entry with no tier gets one "not configured" card, never a wrong one.
  */
-import type { CodeIndexStatus } from "../api";
+import type { CodeCompilerTier, CodeIndexStatus } from "../api";
 
 export type TierIcon = "cpp" | "typescript" | "go" | "python" | "jvm" | "none";
 
@@ -22,6 +21,8 @@ export interface TierCard {
   updatedLabel: "advanced" | "as of";
   workers: string[];
   note: string;
+  // The tier runs on this tree and has no watermark yet: it awaits its first run.
+  firstRunPending: boolean;
 }
 
 const ICONS: Record<string, TierIcon> = {
@@ -31,6 +32,11 @@ const ICONS: Record<string, TierIcon> = {
   python: "python",
   jvm: "jvm",
 };
+
+function role(t: CodeCompilerTier): string {
+  if (t.primary) return "";
+  return t.commit ? " · also indexed" : " · awaiting its first run";
+}
 
 export function tierCards(st: Pick<CodeIndexStatus, "compiler_tiers">): TierCard[] {
   const tiers = st.compiler_tiers;
@@ -44,13 +50,14 @@ export function tierCards(st: Pick<CodeIndexStatus, "compiler_tiers">): TierCard
         lag: -1,
         updatedLabel: "advanced",
         workers: [],
+        firstRunPending: false,
         note: "No scip_producer on this entry and no compiler watermark yet. The tree's manifests (go.mod, tsconfig.json, CMakeLists.txt, pyproject.toml, pom.xml, settings.gradle(.kts), build.gradle(.kts), build.sbt) decide which compiler worker owns it.",
       },
     ];
   }
   return tiers.map((t) => ({
     key: t.watermark_key,
-    title: `Compiler tier · ${t.label} (${t.tool})${t.primary ? "" : " · also indexed"}`,
+    title: `Compiler tier · ${t.label} (${t.tool})${role(t)}`,
     icon: ICONS[t.producer] ?? "none",
     watermark: t.commit,
     lag: t.lag,
@@ -58,5 +65,6 @@ export function tierCards(st: Pick<CodeIndexStatus, "compiler_tiers">): TierCard
     updatedLabel: t.producer === "jvm" ? "as of" : "advanced",
     workers: t.workers,
     note: t.note,
+    firstRunPending: !t.commit,
   }));
 }
