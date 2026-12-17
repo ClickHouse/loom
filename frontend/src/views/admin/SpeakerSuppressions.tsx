@@ -35,7 +35,8 @@ export const WORDS_KEPT_OUT_ID = "words-kept-out";
 export function SpeakerSuppressions({ onErasure }: { onErasure: (erasureId: string) => void }) {
   const identity = useIdentity();
   const reason = useOpReason("erasure.suppressions_list", identity.namespace);
-  if (reason !== null) return null;
+  // The entries are a namespace's: with none picked there is nothing to list.
+  if (reason !== null || !identity.namespace) return null;
   return <SuppressionsPanel org={identity.org} namespace={identity.namespace} onErasure={onErasure} />;
 }
 

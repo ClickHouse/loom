@@ -27,12 +27,13 @@ const row = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
 });
 
 beforeEach(() => {
-  useStore.setState({ view: "memories", whoami: null, identity, myNamespaces: null });
+  useStore.setState({ view: "memories", whoami: null, identity, myNamespaces: null, policiesOn: false });
 });
 
 describe("mobileMoreItems", () => {
   it("lists every sidebar route: MAIN, the admin drawer and Setup", () => {
-    const ids = mobileMoreItems(admin, null, NS, null, "counted").flatMap((g) => g.items.map((i) => i.id));
+    // Policies is listed while the deployment checks them.
+    const ids = mobileMoreItems(admin, null, NS, null, "counted", true).flatMap((g) => g.items.map((i) => i.id));
     const expected: View[] = [
       ...MAIN.map((m) => m.id),
       ...ADMIN_BASE.map((m) => m.id),
@@ -47,7 +48,9 @@ describe("mobileMoreItems", () => {
 
   it("uses the sidebar's labels verbatim", () => {
     const labels = new Map(
-      mobileMoreItems(admin, null, NS, null, "counted").flatMap((g) => g.items.map((i) => [i.id, i.label] as const)),
+      mobileMoreItems(admin, null, NS, null, "counted", true).flatMap((g) =>
+        g.items.map((i) => [i.id, i.label] as const),
+      ),
     );
     for (const m of [...MAIN, ...ADMIN_BASE]) {
       if (PRIMARY_IDS.includes(m.id)) continue;
@@ -80,7 +83,7 @@ describe("mobileMoreItems", () => {
   it("follows the sidebar's 8540 gate: no Admin group for a writer or viewer of the namespace", () => {
     const groups = (role: MyNamespaceEntry["role"]) =>
       mobileMoreItems(writer, [row(role)], NS, null, "counted").map((g) => g.group);
-    expect(groups("admin")).toEqual(["Context", "Agent activity", "Sources", "Review", "Observe", "Workspace"]);
+    expect(groups("admin")).toEqual(["Context", "Agent activity", "Sources", "Rules", "Observe", "Workspace"]);
     for (const role of ["writer", "viewer"] as const)
       expect(groups(role), role).toEqual(["Context", "Agent activity", "Sources", "Workspace"]);
   });
@@ -94,9 +97,9 @@ describe("mobileMoreItems", () => {
         .filter((g) => g.items.some((i) => i.id === "admin:review_queue"))
         .map((g) => g.group);
     for (const role of ["admin", "writer", "viewer"] as const) expect(where(role), role).toEqual(["Context"]);
-    const forAdmin = mobileMoreItems(writer, [row("admin")], NS, badges, "counted");
-    expect(forAdmin.find((g) => g.group === "Review")?.items.map((i) => i.id)).toEqual([
-      "admin:guardrails",
+    // Guardrails is for an org admin; Policies is listed while the deployment checks them.
+    const forAdmin = mobileMoreItems(writer, [row("admin")], NS, badges, "counted", true);
+    expect(forAdmin.find((g) => g.group === "Rules")?.items.map((i) => i.id)).toEqual([
       "admin:policies",
       "admin:legal_holds",
       "admin:suites",
@@ -109,7 +112,7 @@ describe("mobileMoreItems", () => {
 
 describe("MobileNav", () => {
   it("opens a More sheet with a link for every sidebar route", async () => {
-    useStore.setState({ whoami: admin });
+    useStore.setState({ whoami: admin, policiesOn: true });
     render(<MobileNav />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More" }));

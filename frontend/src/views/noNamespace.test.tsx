@@ -23,10 +23,10 @@ import { useNewDialogs } from "../lib/newDialogs";
 import { invalidateShared } from "../lib/sharedReads";
 import { generatedOpsText } from "../test/opNames";
 import { type View, useStore } from "../lib/state";
-import { Agents } from "./admin/Agents";
 import { Audit } from "./admin/Audit";
 import { Documents } from "./Documents";
 import { Health } from "./admin/Health";
+import { ClientsPanel } from "./admin/Clients";
 import { Spending } from "./admin/Spending";
 import { Setup } from "./Setup";
 
@@ -196,7 +196,6 @@ describe("with no namespace picked", () => {
     // The org's rules stay; the namespace's need a namespace.
     expect(await screen.findAllByLabelText(/^Rules for/)).toHaveLength(1);
     expect(screen.getByLabelText("Rules for the org")).toBeInTheDocument();
-    expect(screen.getByText(NO_NAMESPACE_PICKED)).toBeInTheDocument();
     await settle();
     // The org's rules name no namespace by design: `namespace` is ignored for scope `org`.
     expect(blank().filter((p) => !(p.op === "extraction_policy.get" && p.body.scope === "org"))).toEqual([]);
@@ -333,15 +332,25 @@ describe("with no namespace picked", () => {
     expect(blank()).toEqual([]);
   });
 
-  it("the Audit log's Erasures offer no namespace to erase or export, and say why", async () => {
+  // Erasures are the org's: the page opens with no namespace, its Legal holds tab says why
+  // it reads nothing, and its Erasures tab offers no namespace to erase or export.
+  it("Holds and erasures reads no hold, and its Erasures offer no namespace to erase or export, and say why", async () => {
     const user = userEvent.setup();
-    render(<Audit />);
-    await user.click(await screen.findByRole("tab", { name: /Erasures/ }));
+    useStore.setState({ view: "admin:legal_holds" });
+    render(
+      <Suspense fallback={null}>
+        <ViewSwitch view="admin:legal_holds" />
+      </Suspense>,
+    );
+    expect(await screen.findByText(NO_NAMESPACE_PICKED)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: /Erasures/ }));
     for (const name of ["Export data", "Erase data"]) {
       const button = await screen.findByRole("button", { name });
       expect(button).toHaveAttribute("aria-disabled", "true");
       expect(button).toHaveAccessibleDescription(NO_NAMESPACE_PICKED);
     }
+    await settle();
+    expect(blank()).toEqual([]);
   });
 
   it("the Audit log's Exposure tab reads nothing and says why", async () => {
@@ -434,7 +443,7 @@ describe("with no namespace picked", () => {
     expect(useNewDialogs.getState()).toMatchObject({ memory: false, document: false });
   });
 
-  it("Agents' Forget is unavailable and says why, and clears nothing", async () => {
+  it("Usage's Clients: Forget is unavailable and says why, and clears nothing", async () => {
     answers = {
       "agents.connected": {
         window_hours: 24,
@@ -451,7 +460,7 @@ describe("with no namespace picked", () => {
       },
     };
     const user = userEvent.setup();
-    render(<Agents />);
+    render(<ClientsPanel />);
     await user.click(await screen.findByRole("button", { name: "Actions for claude-code" }));
     const forget = await screen.findByRole("menuitem", { name: /Forget its memories/ });
     await user.click(forget);

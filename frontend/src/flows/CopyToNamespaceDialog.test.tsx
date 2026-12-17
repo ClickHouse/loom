@@ -1,10 +1,12 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry } from "../api";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
+import { useStore } from "../lib/state";
 import { CopyToNamespaceDialog } from "./CopyToNamespaceDialog";
 
-// A copy goes to another namespace you write: never a repository, never a collection.
+// A copy goes to another memory namespace you write: never a repository, a tracker or a
+// collection.
 
 const entry = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
   namespace,
@@ -18,24 +20,33 @@ const entry = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNames
   ...over,
 });
 
-vi.mock("../api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../api")>();
-  return {
-    ...actual,
-    listMine: vi.fn(async () => [
-      entry("team"),
-      entry("ops"),
-      entry("col-r", { kind: "collection", title: "Research" }),
-      entry("code-x", { kind: "code" }),
-    ]),
-  };
-});
-import { listMine } from "../api";
+// The destinations come from the stored list_mine rows, as Propose to namespace's do.
+const MINE = [
+  entry("team"),
+  entry("ops"),
+  entry("docs", { role: "viewer" }),
+  entry("col-r", { kind: "collection", title: "Research" }),
+  entry("code-x", { kind: "code" }),
+  entry("issues", { kind: "tracker" }),
+];
+const person: WhoAmI = { authenticated: true, subject: "o@example.com", org: "dev", roles: ["USER"], namespaces: [] };
 
-afterEach(() => cleanup());
+beforeEach(() => {
+  useStore.setState({
+    whoami: person,
+    myNamespaces: MINE,
+    identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+  });
+});
+afterEach(() => {
+  cleanup();
+  useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+});
 
 describe("CopyToNamespaceDialog", () => {
-  it("offers writable namespaces only: no collection, no repository", async () => {
+  // Fails when Copy offers what Propose to namespace does not: a namespace the person cannot
+  // write, a collection, a repository, a tracker or the memory's own namespace.
+  it("offers the namespaces Propose to namespace offers", async () => {
     render(
       <CopyToNamespaceDialog
         open
@@ -44,14 +55,12 @@ describe("CopyToNamespaceDialog", () => {
         memoryKey="k"
       />,
     );
-    await waitFor(() => expect(listMine).toHaveBeenCalled());
     const select = await screen.findByLabelText(/Destination namespace/);
     await waitFor(() => expect(select).not.toHaveAttribute("data-disabled"));
     await userEvent.click(select);
     const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
-    expect(await within(options).findByText("ops · writer")).toBeInTheDocument();
-    expect(within(options).queryByText(/col-r|Research/)).toBeNull();
-    expect(within(options).queryByText(/code-x/)).toBeNull();
+    await within(options).findByText("ops · writer");
+    expect([...options.querySelectorAll("[cui-select-item]")].map((o) => o.textContent)).toEqual(["ops · writer"]);
   });
 
   // Fails when the dialog does not say the copy skips review, or names no reviewed way.

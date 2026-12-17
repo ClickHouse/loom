@@ -32,7 +32,7 @@ export function forgetPlacements(): void {
 
 /**
  * Whether a namespace admin can place a hold here, and `ask`, which reads it: the
- * session's first `listLegalHolds` answer for the namespace (the Legal holds page's, the
+ * session's first `listLegalHolds` answer for the namespace (Holds and erasures', the
  * Library's read of its held rows' holds, or one read the first time an admin opens a
  * document or source menu). Read again by the next `ask` while "rolling_out". Null until
  * known, for anyone else, and when the read fails, so a menu never offers what it cannot

@@ -155,12 +155,20 @@ async def count_review(
     scope: ReadFilters,
     visible_to: str | None = None,
     ch: _CHClient | None = None,
-) -> tuple[int, int]:
-    """The Review queue badge's numbers, live conflicted rows and pending proposals in
-    the namespace, from one read under FINAL like the listings so a resolved pair or a
-    decided proposal is not counted from a stale version — but without the value column,
-    which reads 33 MB per tick on a namespace of large values. `visible_to` leaves out
-    the captures another actor wrote, as `proposals._pending` does; None counts them."""
+) -> tuple[int, int, int]:
+    """The Review queue badge's numbers: live conflicted rows, pending proposals and open
+    conflicts in the namespace, from one read under FINAL like the listings so a resolved
+    pair or a decided proposal is not counted from a stale version — but without the value
+    column, which reads 33 MB per tick on a namespace of large values. `visible_to` leaves
+    out the captures another actor wrote, as `proposals._pending` does; None counts them.
+
+    An open conflict is what a person decides: two conflicted rows that name each other in
+    `conflict_with` are one, and a conflicted row that no conflicted row in the scope names
+    back is one on its own (its peer settled, retired or outside the scope). Each link
+    (row, peer) of a conflicted row is grouped under its unordered pair, and a conflicted
+    row with no link keeps a group of its own (`LEFT ARRAY JOIN`): a group of two rows is
+    a pair both name, and each conflicted row in no such pair is one conflict more. The
+    proposals, which have no links, share one group that counts them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     proposed = "status = 'proposed'"
@@ -169,17 +177,36 @@ async def count_review(
         params["viewer"] = visible_to
     rows = await ch.query_all(
         f"""
-        SELECT countIf(status = 'conflicted') AS conflicted,
-               countIf({proposed}) AS proposed
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND status IN ('conflicted', 'proposed')
-          AND tombstoned_at IS NULL{scope_and(scope, params)}
+        SELECT uniqExactArrayIf(sources, is_conflicted) AS conflicted,
+               sumIf(n, NOT is_conflicted) AS proposed,
+               countIf(is_conflicted AND length(sources) = 2) AS pairs,
+               uniqExactArrayIf(sources, is_conflicted AND length(sources) = 2) AS paired
+        FROM (
+            SELECT is_conflicted, count() AS n,
+                   groupUniqArrayIf(memory_id, is_conflicted) AS sources
+            FROM (
+                SELECT memory_id, status = 'conflicted' AS is_conflicted,
+                       if(is_conflicted, conflict_with, []) AS links
+                FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND status IN ('conflicted', 'proposed')
+                  AND (status = 'conflicted' OR ({proposed}))
+                  AND tombstoned_at IS NULL{scope_and(scope, params)}
+            )
+            LEFT ARRAY JOIN links AS peer
+            GROUP BY is_conflicted, if(memory_id < peer, memory_id, peer),
+                     if(is_conflicted, if(memory_id < peer, peer, memory_id), peer)
+        )
         """,
         params=params,
     )
     row = rows[0] if rows else {}
-    return int(row.get("conflicted") or 0), int(row.get("proposed") or 0)
+    conflicted, paired = int(row.get("conflicted") or 0), int(row.get("paired") or 0)
+    return (
+        conflicted,
+        int(row.get("proposed") or 0),
+        int(row.get("pairs") or 0) + conflicted - paired,
+    )
 
 
 async def count_conflict_backlog(
