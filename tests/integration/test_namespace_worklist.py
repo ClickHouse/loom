@@ -42,7 +42,7 @@ import pytest
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import suites as suite_rules
 from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
-from server.memory.app.worklist import DRAFT_COUNT_CAP
+from server.memory.app.worklist import CANDIDATE_COUNT_CAP
 from server.memory.domain import trust
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.stewardship import MAX_ITEMS
@@ -1370,7 +1370,7 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
     # stops its count of the second, and both kinds answer a floor.
     tenant.call("knowledge.add", {"source_uri": CITED_DOC, "content": CITED_TEXT})
     changed = set(tenant.citing(SCAN_CAP + 100, CITED_DOC))
-    tenant.answer_drafts(DRAFT_COUNT_CAP + 1)
+    tenant.answer_drafts(CANDIDATE_COUNT_CAP + 1)
     # The corrections that stopped: every read counts them and lists the oldest.
     tenant.corrections(stopped)
     # Every listed key was served to more runs than one read examines, each with a run
@@ -1428,7 +1428,7 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         CHANGED: SCAN_CAP,
         UPSTREAM: 0,
         SECTION: 0,
-        ANSWER: DRAFT_COUNT_CAP,
+        ANSWER: CANDIDATE_COUNT_CAP,
         DISCUSSION_DECISION: 0,
         DUPLICATE: 0,
         LEARNING: 0,

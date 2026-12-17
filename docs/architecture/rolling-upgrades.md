@@ -8875,7 +8875,8 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
        `unknown_kinds` when asked for one: `loom worklist --kind duplicate` says the
        server does not know the kind.
      - N-1 counts another writer's captured session memory outside the caller's own
-       namespace as a proposal, so a count it answers can hold more than the list.
+       namespace as a proposal, so a count it answers can hold more than
+       `memory.proposals` lists.
      - N-1 answers `conflict` with no `open_conflicts`, and `loom worklist` of either
        build prints its line with no count of conflicts. An N-1 `loom worklist` against
        N prints the conflict line as before: it reads `groups_total`, which N sets only

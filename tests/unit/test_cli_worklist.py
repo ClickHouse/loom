@@ -72,6 +72,11 @@ READS = {
         " the agent in its brackets",
     ),
     "discussion_decision": ("review show REF --namespace team", ""),
+    "duplicate": (
+        "call memory.dedup_list --namespace team",
+        "it lists each duplicate under its canonical, with the ids and the canonical key"
+        " `memory.dedup_resolve` takes",
+    ),
     "proposal": ("proposals show REF --namespace team", ""),
     "learning": (
         "learnings show REF --source-kind SEEDER --namespace team",
@@ -232,11 +237,10 @@ def _settle(op: str) -> str:
 
 
 def _read(words: str, kind: str, more: str = "") -> str:
-    """The header line of a kind a command reads one row of."""
-    return (
-        f"  read one with `python -m loom {words} --org acme`"
-        f" (REF: a row's first cell, listed with `--kind {kind}`{more})"
-    )
+    """The header line of a kind a command reads one row of; a command that takes no REF
+    says only what it lists."""
+    said = f"REF: a row's first cell, listed with `--kind {kind}`{more}" if "REF" in words else more
+    return f"  read one with `python -m loom {words} --org acme` ({said})"
 
 
 def _headers(out: str) -> dict[str, list[str]]:
@@ -294,7 +298,7 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
         _read("proposals show REF --namespace team", "proposal"),
         "duplicate: 0 waiting, settled by admin (memory.dedup_resolve)",
         f"  {by_name['duplicate'].reason}",
-        _settle("memory.dedup_resolve"),
+        _read("call memory.dedup_list --namespace team", "duplicate", READS["duplicate"][1]),
         "",
     ]
     assert "deploy/window" not in out
@@ -529,12 +533,18 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " target's kind, memory or document; a memory also takes `--agent AGENT`, the agent"
         " in its brackets)"
     )
+    # The duplicates are read in the pairs list, which holds what their settle takes.
+    assert headers["duplicate"][2] == (
+        "  read one with `python -m loom call memory.dedup_list --namespace team --org acme`"
+        " (it lists each duplicate under its canonical, with the ids and the canonical key"
+        " `memory.dedup_resolve` takes)"
+    )
     assert headers["suite_draft"][2] == (
         "  read one with `python -m loom suites show REF --namespace team --org acme`"
         " (REF: a row's first cell, listed with `--kind suite_draft`)"
     )
-    # Ten kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 10
+    # Eleven kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 11
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # The drafts are read among the curator's, not among every producer's candidates.
     drafts = cli_worklist.READ_COMMANDS[CURATOR_DRAFT_KIND][0].split()

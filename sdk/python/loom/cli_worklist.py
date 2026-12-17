@@ -15,9 +15,10 @@ something waiting, in the server's fixed order, on three lines: its name, how ma
 of it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,
 on how many changed upstream keys or, for `conflict`, in how many open conflicts, and the
 role and the operation that settle it; why its rows wait; and the command to run next.
-That is the command that reads one row of the kind, or `loom call <operation>` on its
-settling operation where no command reads one, to which `--help` adds the operation's
-fields. Nothing is listed. The kinds with nothing waiting follow on one line,
+That is the command that reads one row of the kind (for `duplicate`, the listing that
+holds the ids its settling operation takes), or `loom call <operation>` on its settling
+operation where no command reads one, to which `--help` adds the operation's fields.
+Nothing is listed. The kinds with nothing waiting follow on one line,
 `nothing waiting:` and their names; `-v` prints them as the others, and `--kind` prints
 the kind it names either way.
 
@@ -92,8 +93,9 @@ UPSTREAM = "upstream_changed"
 _REMOVABLE = ("retired", "expired")
 
 # The command that reads one row of a kind: its words after the program, with `{ns}` for
-# the namespace, and what its header says about the placeholders besides REF. A kind
-# with no entry here names `loom call` on its settling op.
+# the namespace, and what its header says about the placeholders besides REF, or, for a
+# command that takes no REF, about what it lists. A kind with no entry here names
+# `loom call` on its settling op.
 READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "report": ("reports show REF --namespace {ns}", ""),
     "definition_dispute": ("definitions disputes --term REF --namespace {ns}", ""),
@@ -105,6 +107,13 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         " the agent in its brackets",
     ),
     "discussion_decision": ("review show REF --namespace {ns}", ""),
+    # No command reads one duplicate: the pairs list holds the ids and the canonical key
+    # memory.dedup_resolve takes, which a worklist row does not carry.
+    "duplicate": (
+        "call memory.dedup_list --namespace {ns}",
+        "it lists each duplicate under its canonical, with the ids and the canonical key"
+        " `memory.dedup_resolve` takes",
+    ),
     "proposal": ("proposals show REF --namespace {ns}", ""),
     # Among the seeder's newest candidates, which the kind lists.
     "learning": (
@@ -214,9 +223,10 @@ def _kind_lines(
     ]
     if read := READ_COMMANDS.get(str(kind.get("kind"))):
         words, more = read[0].split(), read[1]
+        said = f"REF: a row's first cell, listed with `--kind {name}`{more}"
         lines.append(
             f"  read one with `{_command_line(program, namespace, session, words)}`"
-            f" (REF: a row's first cell, listed with `--kind {name}`{more})"
+            f" ({said if 'REF' in read[0] else more})"
         )
     elif settle_op:
         words = ["call", settle_op, "--namespace", "{ns}"]

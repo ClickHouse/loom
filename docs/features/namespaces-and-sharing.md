@@ -1165,7 +1165,7 @@ conversation in the last 30 days that no person confirmed yet, as
 them by default, newest meeting or conversation first. Readers are served such a decision
 as unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
 the decision's key, `ref` its memory id, which `decision.review` takes, `agent`
-`loom-decisions`, the agent every decision row is written under, `state` `meeting` or
+`loom-decisions`, as the queue lists only the extractor's rows, `state` `meeting` or
 `chat` and `revision` null. `waiting_since` is the time of the meeting or conversation.
 An entry carries no quote and no outcome.
 
@@ -1399,6 +1399,11 @@ listed to an admin (`listing_role: admin`), who keeps one of the two, which dele
 other (restorable for 14 days), or keeps both (`settle_op: memory.dedup_resolve`,
 `settle_role: admin`). A writer or a viewer gets the kind in `not_listed` with
 `cause: role`.
+
+A duplicate whose other row was deleted is counted too, as `memory.dedup_list` lists it
+under a canonical with no key. No pair holds it, so `memory.dedup_resolve` refuses it;
+`memory.resolve_orphan_duplicates` (the Duplicates tab's Repair orphaned duplicates)
+makes it an active row again, which takes it out of the kind.
 
 The kind counts memory rows alone. The documents of the namespace that hold the same
 content at two addresses, which `knowledge.dedup_list` lists, are found by grouping every

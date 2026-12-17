@@ -1,7 +1,8 @@
 """A namespace's worklist: what waits for a person's decision, by kind.
 
 A kind of live memory rows is read by the ranking statement, the most served key first,
-with the proposals `memory.proposals` lists the caller. Three statements make that part
+with the proposals `memory.proposals` lists the caller: the captures of others are left
+out as `capture_review.visible_to` reads them, once a call. Three statements make that part
 of the answer: the ranking read, the listed rows' own usage totals, and the sum of the
 served reads the namespace recorded in the window; while a conflicted row waits, a fourth
 counts the open conflicts as `conflicts.list` counts them. A
@@ -223,21 +224,22 @@ async def _definition_disputes(
     return len(waits), read.capped or bool(read.unread_names), entries
 
 
-# The most open drafted answers one read counts: past it the kind's total is a floor.
+# The most waiting candidates one read counts, of the drafted answers or of the other
+# learnings: past it the kind's total is a floor.
 # not a setting: a bound on one count
-DRAFT_COUNT_CAP = 1000
+CANDIDATE_COUNT_CAP = 1000
 
 
 async def _curator_drafts(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The curator's drafted answers that wait for review, the oldest proposed first:
-    the count up to `DRAFT_COUNT_CAP`, and at most `limit` of them. The kind's listing
+    the count up to `CANDIDATE_COUNT_CAP`, and at most `limit` of them. The kind's listing
     role already asked the caller for admin, the role that reads and decides a draft. An
     entry names the candidate, and the key and agent an accepted draft is written under;
     it holds no text of the draft, its question or its evidence."""
-    counted = await learnings.open_curator_drafts(org, namespace, limit=DRAFT_COUNT_CAP + 1)
-    total, capped = min(counted, DRAFT_COUNT_CAP), counted > DRAFT_COUNT_CAP
+    counted = await learnings.open_curator_drafts(org, namespace, limit=CANDIDATE_COUNT_CAP + 1)
+    total, capped = min(counted, CANDIDATE_COUNT_CAP), counted > CANDIDATE_COUNT_CAP
     if limit == 0:
         return total, capped, []
     rows = await learnings.open_curator_draft_rows(org, namespace, limit=limit)
@@ -265,15 +267,15 @@ async def _learnings(
     """The candidates the seeders proposed that wait for review, as `learnings.list` shows
     them to the caller, the curator's drafted answers left out (a kind of their own): to
     an admin every seeder's, below admin none of the drafted definitions, which only an
-    admin reads. The count up to `DRAFT_COUNT_CAP`, and at most `limit` of them, the
+    admin reads. The count up to `CANDIDATE_COUNT_CAP`, and at most `limit` of them, the
     newest proposed first, as the op lists them: a listed one is among the newest of its
     seeder, which `loom learnings show --source-kind` reads. An entry names the
     candidate, its key and its seeder; it holds no proposed value or rationale."""
     excluded = (CURATOR_DRAFT_KIND,) if caller.role == "admin" else PRIVATE_CANDIDATE_KINDS
     counted = await learnings.open_learnings(
-        org, namespace, excluded=excluded, limit=DRAFT_COUNT_CAP + 1
+        org, namespace, excluded=excluded, limit=CANDIDATE_COUNT_CAP + 1
     )
-    total, capped = min(counted, DRAFT_COUNT_CAP), counted > DRAFT_COUNT_CAP
+    total, capped = min(counted, CANDIDATE_COUNT_CAP), counted > CANDIDATE_COUNT_CAP
     if limit == 0:
         return total, capped, []
     rows = await learnings.open_learning_rows(org, namespace, excluded=excluded, limit=limit)
@@ -327,7 +329,7 @@ async def _discussion_decisions(
             kind=DISCUSSION_DECISION,
             target_kind="memory",
             target_key=k.memory_key,
-            # The extractor writes every decision row, under no user or session.
+            # The queue lists only the extractor's rows, written under no user or session.
             agent=EXTRACTOR_AGENT,
             # The row decision.review takes.
             ref=k.memory_id,
@@ -413,10 +415,10 @@ async def _rows(
     scope: ReadFilters,
     listed: frozenset[str],
     evidence: dict[str, str],
-    conflicts: bool,
+    count_conflicts: bool,
 ) -> tuple[dict[str, int], list[Listed], int]:
     """The memory-row kinds: each kind's whole count, the rows of the kinds in `listed`
-    under the limit and, when `conflicts` asks while a conflicted row waits, the open
+    under the limit and, when `count_conflicts` asks while a conflicted row waits, the open
     conflicts as `conflicts.list` counts them (else 0). `evidence` holds the rows of the
     changed-evidence kind by id, each with the state its item carries. The proposals are
     those `memory.proposals` lists the caller (`capture_review.visible_to`)."""
@@ -436,7 +438,7 @@ async def _rows(
     )
     totals = {str(r["kind"]): int(r["total"]) for r in ranked}
     open_conflicts = 0
-    if conflicts and totals.get("conflict"):
+    if count_conflicts and totals.get("conflict"):
         # The Review queue's count statement: its other two counts are not used.
         _, _, open_conflicts = await conflicts_store.count_review(
             org, namespace, scope=scope, visible_to=visible_to
@@ -654,9 +656,9 @@ async def waiting(
             read[citing.kind] = found
         else:
             evidence, cut = found
-    conflicts = any(k.kind == "conflict" for k in readable)
+    count_conflicts = any(k.kind == "conflict" for k in readable)
     totals, items, open_conflicts = (
-        await _rows(org, namespace, since, limit, scope, rows, evidence, conflicts)
+        await _rows(org, namespace, since, limit, scope, rows, evidence, count_conflicts)
         if any(k.row for k in readable)
         else ({}, [], 0)
     )

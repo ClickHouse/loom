@@ -87,6 +87,7 @@ import { useRestingOn } from "../../lib/useRestingOn";
 import { useMemoryById } from "../../lib/useMemoryById";
 import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
+import { learningSource } from "../../lib/learningWords";
 
 // The Meetings and chat tab's code loads when the tab first opens, with its rows' quotes and
 // review actions; its count is read here.
@@ -1865,16 +1866,8 @@ const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 // A rule a bot stated about itself in conversations (`assistant_turn`).
 const isAgentRule = (r: LearningEntry) => r.source_kind === "assistant_turn";
 
-// What filed a candidate, in words; an unknown producer shows its own name.
-const SOURCE_LABEL: Record<string, string> = {
-  assistant_turn: "A bot's rule about itself",
-  conversation_seeder: "Seen in conversations",
-  curator_draft: "Drafted by the curator from a shared document",
-  knowledge_gap: "Drafted from a knowledge gap",
-  memory_supporters: "Backed by several writers",
-  query_history: "Drafted from query history",
-};
-const sourceLabel = (r: LearningEntry) => SOURCE_LABEL[r.source_kind || "memory_supporters"] ?? r.source_kind;
+// What filed a candidate, in words.
+const sourceLabel = (r: LearningEntry) => learningSource(r.source_kind);
 
 // Who a promoted rule applies to: its agent, or the namespace when it names none.
 const agentLabel = (r: LearningEntry) =>

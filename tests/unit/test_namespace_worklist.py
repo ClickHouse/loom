@@ -3571,7 +3571,7 @@ def test_the_draft_count_past_its_cap_marks_the_kind_capped(
 ) -> None:
     """Fails when 1,001 counted drafts answer a total that reads as whole."""
     _as(monkeypatch, "admin")
-    assert worklist_app.DRAFT_COUNT_CAP == 1000
+    assert worklist_app.CANDIDATE_COUNT_CAP == 1000
     drafts.rows = [_draft(n) for n in range(1001)]
     _ch([]).install(monkeypatch)
     out = _run(limit=5)
@@ -4064,10 +4064,10 @@ def test_a_learning_entry_names_the_candidate_and_its_seeder_and_no_text(
     dumped = out.model_dump_json()
     assert "Proposed fact text" not in dumped and "Proposed rationale" not in dumped
     # The count stops one past the cap.
-    pending_learnings.rows = [_learning(n) for n in range(worklist_app.DRAFT_COUNT_CAP + 1)]
+    pending_learnings.rows = [_learning(n) for n in range(worklist_app.CANDIDATE_COUNT_CAP + 1)]
     pending_learnings.lists.clear()
     kind = _kind_named(_run(kinds=[]), "learning")
-    assert (kind.total, kind.capped) == (worklist_app.DRAFT_COUNT_CAP, True)
+    assert (kind.total, kind.capped) == (worklist_app.CANDIDATE_COUNT_CAP, True)
     # Counted only: no row is read.
     assert pending_learnings.lists == []
 

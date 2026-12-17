@@ -215,7 +215,8 @@ KINDS: tuple[Kind, ...] = (
             "The row was stored as a duplicate of another live row of the namespace, the "
             "same fact in other words, and readers are served the other row in its place. "
             "An admin keeps one of the two, which deletes the other (it can be restored for "
-            "14 days), or keeps both."
+            "14 days), or keeps both. A duplicate whose other row was deleted is made active "
+            "again by memory.resolve_orphan_duplicates."
         ),
         settle_op="memory.dedup_resolve",
         settle_role="admin",
