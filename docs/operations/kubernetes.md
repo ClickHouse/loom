@@ -799,11 +799,12 @@ apart. Spans, logs and metric rows carry the same `ServiceName`.
 The thresholds are starting values. The ones taken from `alerts.prometheusRule` state their
 formula beside them in `values.yaml`: `deliveryOldestPendingSeconds` (2 s, held for a
 minute: a write's flush lands within `LOOM_PG_PUBLISH_INTERVAL_MS` and its insert),
-`backlogNotReadSeconds` (three `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` periods),
-`sweepRescanAlertSeconds` (twice `LOOM_PG_SWEEP_RESCAN_SECONDS`) and `sweepBehindSeconds`;
-change them with those settings. The code-index rules' ratios and floors are the
-`codeTier*` and `codeLinksBehindRiseRatio` values; when an entry counts as failing is the
-`LOOM_CODE_TIER_FAILING_*` settings
+`taskEventsOldestPendingSeconds` (twice the sum of `LOOM_TASK_EVENT_SEND_LEASE_SECONDS` and
+the insert bound, 15 + `LOOM_CH_TIMEOUT_WRITE_S` + 5), `backlogNotReadSeconds` (three
+`LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` periods), `sweepRescanAlertSeconds` (twice
+`LOOM_PG_SWEEP_RESCAN_SECONDS`) and `sweepBehindSeconds`; change them with those settings.
+The code-index rules' ratios and floors are the `codeTier*` and `codeLinksBehindRiseRatio`
+values; when an entry counts as failing is the `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
 `documentIndexCacheMissesPerRead` is the vector index cache misses a replica's document
 searches may average, one for each part whose graph a search loads, `signupOrgsPerHour`
