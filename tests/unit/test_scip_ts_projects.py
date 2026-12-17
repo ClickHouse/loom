@@ -1014,6 +1014,104 @@ def test_an_inherited_include_selects_only_the_inherited_tree(tmp_path: Path) ->
     assert discover_umbrella_projects(tmp_path) == []  # a single project
 
 
+def test_files_and_include_chain_independently(tmp_path: Path) -> None:
+    """TypeScript resolves `files` and `include` as two chains over
+    `extends`: a root naming `files: ["main.ts"]` over a base including
+    `["../keep/**/*.ts"]` still lists `keep/b.ts` (tsc 5.9.3), so `keep`
+    is a member and the generated root carries the inherited include
+    while `extends` inherits its own `files`. The reverse (root include,
+    base `files: ["../extra.ts"]`) and a base naming both lists resolve
+    the same way; the generated root carries each list only when the
+    root itself names neither of its own."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"extends": "./configs/base.json", "files": ["main.ts"]}),
+    )
+    _write(tmp_path, "configs/base.json", json.dumps({"include": ["../keep/**/*.ts"]}))
+    _write(tmp_path, "keep/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "keep/b.ts", "export const b = 1;\n")
+    _write(tmp_path, "main.ts", "export const m = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["keep", "."]
+    records = write_plan(tmp_path, ["keep", "."], ["keep", "."])
+    generated = json.loads(Path(next(r[1] for r in records if r[0] == "config")).read_text())
+    assert generated["include"] == ["keep/**/*.ts"] and "files" not in generated
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"extends": "./configs/base.json", "include": ["keep/**/*.ts"]}),
+    )
+    _write(tmp_path, "configs/base.json", json.dumps({"files": ["../extra.ts"]}))
+    _write(tmp_path, "extra.ts", "export const e = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["keep", "."]
+    records = write_plan(tmp_path, ["keep", "."], ["keep", "."])
+    generated = json.loads(Path(next(r[1] for r in records if r[0] == "config")).read_text())
+    assert generated["files"] == ["extra.ts"] and "include" not in generated
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "./configs/base.json"}))
+    _write(
+        tmp_path,
+        "configs/base.json",
+        json.dumps({"files": ["../extra.ts"], "include": ["../keep/**/*.ts"]}),
+    )
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["keep", "."]
+    records = write_plan(tmp_path, ["keep", "."], ["keep", "."])
+    generated = json.loads(Path(next(r[1] for r in records if r[0] == "config")).read_text())
+    assert generated["files"] == ["extra.ts"] and generated["include"] == ["keep/**/*.ts"]
+
+
+def test_a_bare_config_dir_output_directory_resolves_at_the_root(
+    tmp_path: Path,
+) -> None:
+    """The `${configDir}` template substitutes the COMPILING config's
+    directory, not the file declaring it: a base naming
+    `outDir: "${configDir}/pkg"` excludes `pkg` from the root's default
+    (tsc 5.9.3 lists `main.ts` alone and keeps `configs/pkg/a.ts` in),
+    so `pkg` is no member and the generated root excludes it — as the
+    plain base-relative `../pkg` already does."""
+    for out_dir in ("${configDir}/pkg", "../configs/../pkg"):
+        _write(
+            tmp_path,
+            "tsconfig.json",
+            json.dumps({"extends": "./configs/base.json", "include": ["**/*"]}),
+        )
+        _write(
+            tmp_path,
+            "configs/base.json",
+            json.dumps({"compilerOptions": {"outDir": out_dir}}),
+        )
+        _write(tmp_path, "pkg/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+        _write(tmp_path, "pkg/a.ts", "export const a = 1;\n")
+        _write(tmp_path, "main.ts", "export const m = 1;\n")
+        _commit(tmp_path)
+        assert discover_umbrella_projects(tmp_path) == [], out_dir  # a single project
+        records = write_plan(tmp_path, ["."], ["."])
+        generated = json.loads(Path(next(r[1] for r in records if r[0] == "config")).read_text())
+        assert "pkg" in generated["exclude"], out_dir
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"extends": "./configs/base.json", "include": ["**/*"]}),
+    )
+    _write(
+        tmp_path,
+        "configs/base.json",
+        json.dumps({"compilerOptions": {"declarationDir": "${configDir}/types"}}),
+    )
+    os.remove(tmp_path / "pkg/tsconfig.json")
+    os.remove(tmp_path / "pkg/a.ts")  # the loop's outDir member is gone
+    _write(tmp_path, "types/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "types/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "main.ts", "export const m = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == []
+    records = write_plan(tmp_path, ["."], ["."])
+    generated = json.loads(Path(next(r[1] for r in records if r[0] == "config")).read_text())
+    assert "types" in generated["exclude"]
+
+
 def test_a_root_include_over_an_inherited_one_unchanged(tmp_path: Path) -> None:
     """The root's own `include` replaces the chain's: a root naming
     `include: ["keep/**/*.ts"]` over a base including `pkg` still selects
