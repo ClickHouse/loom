@@ -395,8 +395,12 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert "would issue" in dry and ": issued" not in dry
     # The dry run says what the apply does: k9's copy keeps the text the store serves.
     by_id = {line.split(" at ")[0].split()[-2]: line for line in dry.splitlines() if " v" in line}
-    assert by_id[pinned["memory_id"]].endswith("whose text the store's head still serves"), dry
-    assert by_id[shared["memory_id"]].endswith("whose text the store's head still serves"), dry
+    assert by_id[pinned["memory_id"]].endswith(
+        "its value kept, which the store's head still serves"
+    ), dry
+    assert by_id[shared["memory_id"]].endswith(
+        "its value kept, which the store's head still serves"
+    ), dry
     assert await o.served("u2", "k1") and await o.served("u2", "k3", agent="b")
 
     applied = datetime.now(UTC).replace(microsecond=0)
@@ -457,10 +461,14 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert _count(ch_client, head_sql, o.org)
     # k9's copy keeps the text the store's head serves.
     assert "the unpin keeps" in json.dumps(await o.call("memory.get", k9))
-    assert lines[pinned["memory_id"]].endswith("whose text the store's head still serves"), out
+    assert lines[pinned["memory_id"]].endswith(
+        "its value kept, which the store's head still serves"
+    ), out
     # And so does k11's, though the namespace restored from its own rewrote the memory.
     assert "two namespaces hold" in json.dumps(await o.call("memory.get", k11))
-    assert lines[shared["memory_id"]].endswith("whose text the store's head still serves"), out
+    assert lines[shared["memory_id"]].endswith(
+        "its value kept, which the store's head still serves"
+    ), out
     # k10's redaction scrubs its copy in the same call: the copy's own row ends it.
     first, then = (f"{copied['memory_id']} v{v} at" for v in ten)
     assert any(first in line and line.endswith(": issued") for line in out.splitlines()), out

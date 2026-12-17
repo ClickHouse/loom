@@ -1657,7 +1657,9 @@ def test_the_copy_s_head_loses_the_typed_records_the_store_s_redaction_deleted(
     text the store's head serves, with nothing beside its value to clear: its records
     written with it, or stating its text, that the store holds none of (`head_records`)
     are deleted and its value stays; a record of an older version stays, and so does one
-    the store's head keeps. A second run finds none, and deletes the key's caches again."""
+    the store's head keeps. The key's caches go either way. A second run finds the first
+    run's row, written once those were deleted, and nothing else to clear: it issues
+    nothing."""
     import server.memory.store as memory_repo
     from server.core import namespace_write_marks
     from server.memory.domain.redaction_lineage import RecordStamp, Version
@@ -1669,7 +1671,9 @@ def test_the_copy_s_head_loses_the_typed_records_the_store_s_redaction_deleted(
         row = {"served": '"approved"', **_NOTHING_BESIDE}
         return [{"mid": m, "version": v, **row} for m, v in params["pairs"]]
 
+    applied: list[dict[str, Any]] = []  # the apply's rows since the export
     ch = RecordingCH().on("FROM loom.memory FINAL", heads)
+    ch.on("AS version, max(ts) AS last FROM loom.audit_log", lambda sql, params: applied)
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
     entry = _redaction(AFTER) | {"head_keeps": 1, "head_records": store_holds}
     target = SimpleNamespace(
@@ -1742,9 +1746,11 @@ def test_the_copy_s_head_loses_the_typed_records_the_store_s_redaction_deleted(
         assert purged == [] and writes == []
     ((op, _),) = copy.audits
     assert op == "memory.redact"
+    applied.append({"mid": entry["memory_id"], "version": 4, "last": NOW})
     assert _run(path, apply=True, ch=copy.ch) == 0
-    assert f"{line}issued, {kept}\n" in capsys.readouterr().out
-    assert len(purged) == (1 if dropped else 0) and len(copy.audits) == 2
+    skipped = "skipped: the copy's head, whose text the store's head still serves"
+    assert f"{line}{skipped}\n" in capsys.readouterr().out
+    assert len(purged) == (1 if dropped else 0) and len(copy.audits) == 1
 
 
 @pytest.mark.skipif(

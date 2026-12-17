@@ -1897,7 +1897,8 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     """Whether the copy holds each entry's version, its `redacted_at` when it does,
     whether it is a key's live head in the copy, with the hash of the value it serves and,
     of what a redaction clears beside the value, whether it holds quotes and terms and
-    the digest of each, and whether an apply's redaction of it ended since the export."""
+    the digest of each, and whether an apply's redaction of it ended since the export, or
+    an apply wrote its row since (`applied`)."""
     from server.core.ch_params import chunks
     from server.memory.store import redaction
     from server.memory.store.sql import SERVED_VALUE
@@ -1934,6 +1935,7 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     for at, row in held.items():
         last, marked = ended.get(at), as_aware_utc(row["redacted_at"])
         row["done"] = last is not None and marked is not None and last >= marked
+        row["applied"] = last is not None
     return [held.get((str(e["org"]), str(e["memory_id"]), int(e["version"]))) for e in entries]
 
 
@@ -1952,7 +1954,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     redaction leaves: then only what the redaction cleared beside the value that the
     store's head does not hold the same of, the version's typed records it deleted, and
     the key's cached answers and precedents, which it deleted whatever it cleared
-    (`_scrub_beside`)."""
+    (`_scrub_beside`), unless an apply of the record did since the export."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import redact_version_with_copies
 
@@ -1979,6 +1981,10 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         if head is None:
             return "skipped: the copy does not hold the version"
         records = await _records_dropped(run, e, head)
+        if not (quotes or terms or records) and held["applied"]:
+            # An apply of the record deleted its caches before its row: none is written
+            # while every process is stopped.
+            return "skipped: the copy's head, whose text the store's head still serves"
         return await _scrub_beside(run, e, head, quotes=quotes, terms=terms, records=records)
     if not run.apply:
         run.redactions.add(_call(e))
