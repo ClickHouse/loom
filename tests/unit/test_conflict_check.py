@@ -333,8 +333,7 @@ async def test_a_restatement_in_another_number_above_the_duplicate_gate_is_a_dup
     assert (res.verdict, res.duplicate_of_id) == ("duplicate", _P1)
 
 
-# A statement and its negation: the negated side holds every word of the other, which
-# reads as a restatement that adds words.
+# A statement and its negation: the negated side holds every content word of the other.
 _NEGATED = [
     (
         "The ingest worker supports resumable uploads",
@@ -348,6 +347,12 @@ _NEGATED = [
     ("The bot merged its own pull requests", "The bot hasn't merged its own pull requests"),
     ("Deploys wait for a review", "Deploys don\u2019t wait for a review"),
     ("Deploys need a review", "Deploys need no review"),
+    ("The workers retry uploads", "None of the workers retry uploads"),
+    (
+        "The importer retries uploads and downloads",
+        "The importer retries neither uploads nor downloads",
+    ),
+    ("The importer skips failed uploads", "The importer doesnt skip failed uploads"),
 ]
 
 
