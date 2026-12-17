@@ -1342,7 +1342,7 @@ async def test_the_directory_orgs_are_the_heads_under_postgres(
     from server.insights.store import admin as admin_store
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        assert "FROM loom.namespaces" in sql and not args
+        assert 'FROM "loom"."namespaces"' in sql and not args
         return [{"org": "acme"}, {"org": "fresh"}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
