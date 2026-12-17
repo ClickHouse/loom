@@ -174,7 +174,7 @@ _SENDERS: dict[str, tuple[str, Callable[[str], Any], Callable[[int], Any]]] = {
         lambda base: _ingest_http.post_turn(
             base, _headers(), {}, use_import=False, thread_id="t", index=0, written=0
         ),
-        lambda status: (6, {}),
+        lambda status: (6, {}, True),
     ),
 }
 

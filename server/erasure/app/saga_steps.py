@@ -963,6 +963,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_tasks.delete",
         "pg_vector_state.delete",
         "pg_task_outbox.delete",
+        "pg_working_memory.delete",
     }
 )
 
@@ -1006,6 +1007,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The reminder and question tasks that name the user, before `tasks.person_delete`
     # deletes ClickHouse's.
     ("pg_tasks.delete", _step_delete_pg_tasks_by_user),
+    ("pg_working_memory.delete", pg_steps.delete_pg_working_memory_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
@@ -1132,6 +1134,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # After the tasks, so no transition commits another event: the events not yet sent,
     # once no send of them can land, before `tasks.delete` deletes those that landed.
     ("pg_task_outbox.delete", pg_steps.delete_pg_task_outbox_by_namespace),
+    ("pg_working_memory.delete", pg_steps.delete_pg_working_memory_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
     ("memory.tombstone", memory_steps.delete_memory_by_namespace),
     ("memory_embeddings.tombstone", memory_steps.delete_embeddings_by_namespace),
