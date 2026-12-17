@@ -781,6 +781,40 @@ def test_an_assessment_outside_the_scope_or_stamped_by_an_erasure_is_missing(
     assert read(WHOLE_NAMESPACE) == {"u-1", "v-1"}
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_assessment_reads_its_records_latest_rows(tmp_path: Path) -> None:
+    # Record 1's result row was written ten times more (an insert retried), and a newer
+    # version stamped record 3's rows, in parts the table never merges. Record 4's writer
+    # left evidence_refs out. Each id reads its record's latest live rows, every one of
+    # them, and record 4 reads without the field it never held.
+    from server.memory.store import records
+
+    unmerged = ddl("memory_record_fields").replace(
+        "SETTINGS ", "SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1, "
+    )
+    ch = KeptCH(tmp_path, unmerged)
+    schema = rk.KINDS["experiment"].schema
+
+    def values(assessed: str) -> dict[str, str]:
+        return {"assessment_id": assessed, "result": "p99 80 ms", "evidence_refs": "run-8"}
+
+    for rec in (1, 2, 3):
+        fields = [f | {"version": 1} for f in _field_rows(rec, "n", values(f"{rec}"))]
+        asyncio.run(ch.insert("loom.memory_record_fields", fields))
+    retried = [f | {"version": 1} for f in _field_rows(1, "n", {"result": "p99 80 ms"})] * 10
+    asyncio.run(ch.insert("loom.memory_record_fields", retried))
+    stamped = [
+        f | {"version": 2, "tombstoned_at": "2026-01-01 00:00:00"}
+        for f in _field_rows(3, "n", values("3"))
+    ]
+    asyncio.run(ch.insert("loom.memory_record_fields", stamped))
+    partial_values = {"assessment_id": "4", "result": "p99 80 ms"}
+    asyncio.run(ch.insert("loom.memory_record_fields", _field_rows(4, "n", partial_values)))
+    ids = {"1", "2", "3", "4"}
+    got = asyncio.run(records.assessed_fields("o", "n", schema, ids, scope=WHOLE_NAMESPACE, ch=ch))
+    assert got == {"1": values("1"), "2": values("2"), "4": partial_values}
+
+
 def test_an_edge_memory_link_wrote_is_restated_on_a_changed_record(world: _World) -> None:
     # Such an edge asserts no result: the record this call superseded tells a rerun.
     world.held = [_held("hyp:a", "refutes", linked=True)]

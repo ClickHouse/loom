@@ -239,10 +239,12 @@ LIMIT {lim:UInt32}"""
 # or redaction purges them, and every record holding an id holds the fields it was minted
 # for (`records._with_assessment`), so one record an id tells them. A row an older
 # build's erasure stamped keeps its value (`erasure/store/stamped.py`) and holds nothing.
-# No FINAL: a field row is written once, with its record.
+# FINAL on both reads: a row written again (an insert retried) or one a newer version
+# stamps is not yet merged away, and each record reads one row a field, so `lim`, the
+# rows of one record an id, never cuts.
 _ASSESSMENT_ROWS = f"""
 SELECT toString(record_id) AS rec, field_name, value_string
-FROM loom.memory_record_fields
+FROM loom.memory_record_fields FINAL
 WHERE org = {{org:String}}
   AND namespace = {{ns:String}}
   AND schema_name = {{schema:String}}
@@ -250,7 +252,7 @@ WHERE org = {{org:String}}
   AND tombstoned_at IS NULL
   AND record_id IN (
     SELECT record_id
-    FROM loom.memory_record_fields
+    FROM loom.memory_record_fields FINAL
     WHERE org = {{org:String}}
       AND namespace = {{ns:String}}
       AND schema_name = {{schema:String}}
@@ -547,7 +549,10 @@ async def assessed_fields(
 ) -> dict[str, dict[str, str]]:
     """The assessed fields (`ASSESSED_FIELDS`) of a record of `schema_name` holding each
     assessment id of `ids`, by id, whichever writer or key wrote it; an id no record holds
-    any more, or whose record lies outside `scope`, is missing."""
+    any more, or whose record lies outside `scope`, is missing. A record's field rows land
+    in one insert and leave by record id, so a field it holds no row of is one its writer
+    left out (memory.record.write), which the id stands for as empty
+    (`records._with_assessment`)."""
     ch = ch or _default_client()
     names = [ASSESSMENT, *ASSESSED_FIELDS]
     params: dict[str, Any] = {"org": org, "ns": namespace, "schema": schema_name}

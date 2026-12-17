@@ -705,7 +705,8 @@ def _assessment(evidence: Sequence[str]) -> str | None:
 
 
 def _assessed(fields: Mapping[str, Any]) -> tuple[str, ...]:
-    """What an assessment id stands for in an experiment record's `fields`."""
+    """What an assessment id stands for in an experiment record's `fields`: a field left
+    out is empty, as `records._with_assessment` reads it when it keeps or mints the id."""
     return tuple(fields.get(name) or "" for name in ASSESSED_FIELDS)
 
 
