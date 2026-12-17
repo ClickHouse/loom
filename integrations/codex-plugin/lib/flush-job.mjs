@@ -37,7 +37,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { releaseLease } from "./cursor-lease.mjs";
-import { redactSecrets } from "./loom-client.mjs";
+import { DETACHED_WRITE_MS, redactSecrets } from "./loom-client.mjs";
 import {
   LIST_POLL_MS,
   ORDER_WINDOW_MS,
@@ -105,7 +105,7 @@ export function spawnDetached(argv, text, { kind = "flush", env = process.env, s
 
 /** Hand `job` to the flusher, whose requests are bounded by `timeoutMs`
  *  (spawnDetached's result). */
-export function dispatchFlush(job, { timeoutMs = 15000, spawnImpl = spawn, tmp } = {}) {
+export function dispatchFlush(job, { timeoutMs = DETACHED_WRITE_MS, spawnImpl = spawn, tmp } = {}) {
   const env = { ...process.env, LOOM_HOOK_TIMEOUT_MS: String(timeoutMs) };
   return spawnDetached([FLUSHER], JSON.stringify(job), { env, spawnImpl, tmp });
 }

@@ -48,10 +48,11 @@ import { typedText } from "./session-switches.mjs";
 import { noteHookRan, notePromptUnrecorded, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
-// A detached recorder outlives its hook, so waiting for a slow write costs the
-// session nothing; 15 s is the bound the detached flusher gives its requests.
+// A detached recorder (the background copy that records a tool call, a turn or
+// a note) outlives its hook, so waiting for a slow write costs the session
+// nothing. The flusher's requests get the same bound (lib/flush-job.mjs).
+export const DETACHED_WRITE_MS = 15000;
 let detachedWrites = false;
-const DETACHED_WRITE_MS = 15000;
 /** The cached round trip to the hooks' server; null without one, also for an
  *  invalid endpoint, whose hooks still need a bound to exit by (a request
  *  there throws in `opUrl`). */
@@ -69,6 +70,11 @@ function readRttCache() {
 /** The request abort bound for this process (ms). */
 export function requestTimeoutMs() {
   return boundMs({ envValue: process.env.LOOM_HOOK_TIMEOUT_MS, cache: readRttCache() }).ms;
+}
+
+/** The bound a detached recorder's write gets (ms): never below the request bound. */
+function detachedWriteMs() {
+  return Math.max(DETACHED_WRITE_MS, requestTimeoutMs());
 }
 
 /** The hard exit grace for this process (ms): the request bound, unless
@@ -1330,15 +1336,15 @@ function opUrl(opName, serverUrl) {
 
 /**
  * POST a wire op and RETURN IMMEDIATELY: the request is detached, bounded by
- * requestTimeoutMs() or, in a detached recorder, at least 15 seconds (or a
- * tighter `timeoutMs`); its outcome is ignored. A
- * capture hook never awaits it; its unref'd exit timer (scheduleExit) keeps
- * a slow socket from holding the host.
+ * requestTimeoutMs(), or by detachedWriteMs() in a detached recorder, and by
+ * a tighter `timeoutMs` where one is given; its outcome is ignored. A capture
+ * hook never awaits it; its unref'd exit timer (scheduleExit) keeps a slow
+ * socket from holding the host.
  */
 export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } = {}) {
   const bearer = token || resolveToken();
   if (!bearer) return; // no credential: do nothing
-  const limit = detachedWrites ? Math.max(DETACHED_WRITE_MS, requestTimeoutMs()) : requestTimeoutMs();
+  const limit = detachedWrites ? detachedWriteMs() : requestTimeoutMs();
   const bound = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : limit, limit);
   void requestJson(opUrl(opName, serverUrl), {
     body,
@@ -1627,8 +1633,9 @@ export async function runHooksTogether(
 ) {
   detachedWrites = detached;
   // Leave a detached write its full bound even when a main starts it late.
-  const writeMs = detached ? Math.max(DETACHED_WRITE_MS, requestTimeoutMs()) : 0;
-  // Past any one hook's own bound: a settle of at most five seconds, then two requests.
+  const writeMs = detached ? detachedWriteMs() : 0;
+  // Past any one hook's own bound: a settle of at most five seconds, then two requests,
+  // then a detached recorder's last write.
   const exitMs = 2 * requestTimeoutMs() + 10000 + writeMs;
   scheduleExit(0, exitMs);
   _hookCall = NO_CALL;
@@ -1668,7 +1675,9 @@ export async function runHooksTogether(
   const answers = await Promise.all(shared.mains.map(run));
   shared = null;
   await alongside;
-  const grace = detached && !process.env.LOOM_HOOK_EXIT_MS ? Math.max(exitGraceMs(), writeMs) : exitGraceMs();
+  // An exit value boundMs ignores (0, or not a number) is no override.
+  const exitOverridden = boundMs({ envValue: process.env.LOOM_HOOK_EXIT_MS }).source === "env";
+  const grace = detached && !exitOverridden ? Math.max(exitGraceMs(), writeMs) : exitGraceMs();
   scheduleExit(0, grace); // the grace each hook gives its last fire-and-forget post
   return answers;
 }

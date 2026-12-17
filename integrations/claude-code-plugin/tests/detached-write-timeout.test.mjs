@@ -97,11 +97,32 @@ test("detached writes outlive the read timeout without extending reads", async (
 });
 
 test("foreground writes and explicit per-call bounds stay short", async () => {
-  for (const options of [{ detached: false }, { detached: true, explicit: 250 }, { detached: true, exitMs: 250 }]) {
+  for (const options of [
+    { detached: false },
+    { detached: false, explicit: 2000 },
+    { detached: true, explicit: 250 },
+    { detached: true, exitMs: 250 },
+  ]) {
     const result = await exercise(options);
     assert.equal(result.code, 0);
     assert.ok(result.elapsed < 2000, JSON.stringify(result));
-    assert.ok(result.writeClosed >= 100, JSON.stringify(result));
+    // The write cannot end before the 250 ms bound or exit grace that cuts it.
+    assert.ok(result.writeClosed >= 250, JSON.stringify(result));
+  }
+});
+
+test("an explicit write bound above the read timeout holds in a detached recorder", async () => {
+  const result = await exercise({ detached: true, explicit: 2000, replyAfter: 1500 });
+  assert.equal(result.code, 0);
+  assert.ok(result.writeClosed >= 1400, JSON.stringify(result));
+});
+
+test("a LOOM_HOOK_EXIT_MS that is not a positive number leaves detached writes their allowance", async () => {
+  // The default exit grace is 3 s; a write answered at 3.5 s survives only if it is not applied.
+  for (const exitMs of ["abc", "0"]) {
+    const result = await exercise({ detached: true, exitMs, replyAfter: 3500 });
+    assert.equal(result.code, 0);
+    assert.ok(result.writeClosed >= 3400, `${exitMs}: ${JSON.stringify(result)}`);
   }
 });
 
