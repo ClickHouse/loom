@@ -26,6 +26,21 @@ the `memory_code_links` worker that keeps the links is on by default.
 To see the change in a read response, [save a lesson, edit its source and check the
 reported commit](#check-a-lesson-after-a-code-edit).
 
+### Find stale memories after the code changes
+
+1. Index the repository, and save lessons with its `repo:<id>` tag or in its code
+   namespace, so a lesson that names a function, class or file is linked to that
+   definition. The Claude Code and Codex plugins tag the lessons they extract.
+2. Commit and push the change to the indexed trunk. After the index and link worker
+   process the commit, a read that serves the lesson carries `code_state: "changed"`,
+   and `changed_since` names the commit. A pure move reads `moved`; removed code reads
+   `missing`.
+3. To list every stale lesson in a namespace at once, call the read-only
+   [`namespace.validate`](../reference/operations/namespace.md#namespacevalidate) report and review its
+   `code_links_stale` findings.
+4. Choose what happens next with `code_change_policy`: `retire_removed` (the default),
+   `flag` or `revise`. No policy rewrites the memory.
+
 ## When not to pick ClickHouse Loom
 
 Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs [Loom Lite](loom-lite.md). The package is not on PyPI yet.
@@ -35,6 +50,14 @@ Do not pick ClickHouse Loom when the lesson names no code. No code change can fl
   "@context": "https://schema.org",
   "@type": "FAQPage",
   "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do I detect stale memories in my coding agent after the code changes?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Link each memory to the code it names. In ClickHouse Loom, index the repository and save lessons with its repo tag or in its code namespace; the Claude Code and Codex plugins tag the lessons they extract. After a commit to the indexed trunk is processed, a read that serves the lesson carries code_state changed and changed_since names the commit; a pure move reads moved and removed code reads missing. To list every stale lesson in a namespace at once, call the read-only namespace.validate report and review its code_links_stale findings. The namespace policy code_change_policy (retire_removed by default, flag or revise) decides what happens next, and no policy rewrites the memory. Uncommitted editor changes do not trigger the check, and a lesson that names no code cannot be flagged."
+      }
+    },
     {
       "@type": "Question",
       "name": "How do I detect stale memories in a coding agent after a refactor?",

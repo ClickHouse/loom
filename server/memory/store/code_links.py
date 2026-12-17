@@ -616,17 +616,23 @@ def _pg_head(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def served_heads(
-    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+    org: str,
+    keys: Sequence[tuple[str, str]],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The served memories stored under these (namespace, memory_key) pairs, every
-    identity holding one."""
+    """The served memories stored under these (namespace, memory_key) pairs that lie
+    inside the read scope `scope`, every identity inside it holding one."""
     if not keys:
         return []
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     return await (ch or _default_client()).query_all(
         _HEADS + "WHERE org = {org:String} AND (namespace, memory_key) "
         "IN {keys:Array(Tuple(String, String))} "
-        "AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')",
-        params={"org": org, "keys": sorted(set(keys))},
+        "AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')"
+        + scope_and(scope, params),
+        params=params,
     )
 
 

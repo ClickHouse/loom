@@ -81,6 +81,7 @@ _hidden_recheck: Any = None
 _document_purge: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
+_store_check_checked: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
@@ -394,7 +395,7 @@ def _init_anchor_instruments(meter: Any) -> None:
 
 def _init_governance_instruments(meter: Any) -> None:
     """The instruments of the documents source governance deletes or defers."""
-    global _governance_removed, _governance_deferred
+    global _governance_removed, _governance_deferred, _store_check_checked
     _governance_removed = meter.create_counter(
         name="loom.knowledge.governance.removed",
         description="Documents source governance deleted for good, by source kind and cause",
@@ -404,6 +405,11 @@ def _init_governance_instruments(meter: Any) -> None:
         name="loom.knowledge.governance.deferred",
         description="Documents source governance recorded as deferred by a legal hold, by "
         "source kind and cause",
+        unit="1",
+    )
+    _store_check_checked = meter.create_counter(
+        name="loom.knowledge.store_check.checked",
+        description="Stored transcripts the store check asked the store about, by mode and verdict",
         unit="1",
     )
 
@@ -1319,6 +1325,18 @@ def record_governance_removals(*, kind: str, cause: str, removed: int, deferred:
             _governance_removed.add(removed, attributes=attributes)
         if _governance_deferred is not None and deferred > 0:
             _governance_deferred.add(deferred, attributes=attributes)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_store_check(*, mode: str, verdict: str) -> None:
+    """Add one stored transcript whose store answer the store check turned into a verdict.
+    `mode`: check or follow; `verdict`: present, missing or unknown. No org, source or
+    address. Never raises."""
+    try:
+        if _store_check_checked is not None:
+            _store_check_checked.add(1, attributes={"mode": mode, "verdict": verdict})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -359,6 +359,7 @@ async def stored_matches(
     samples and what it cannot decide. `stop()` is asked between pages, and the scan
     ends after the page that brings the items removed whole to `limit`; a cut scan
     answers `next_after`. One page statement, and one map or header read, a page."""
+    # person-only: an admin's rule preview shows a sample's first line; a sweep serves none
     out = StoredMatches()
     if not rules:
         return out
@@ -389,6 +390,7 @@ async def copies_matched(
     """Those of `uris` whose live copy of the source one of `rules` removes whole, judged
     on the copy now as a sweep judges it. One copies read, and one map or header read,
     for each HOOK_PAGE of addresses."""
+    # not served: only the addresses a rule removes whole leave it
     if not rules:
         return set()
     ruleset = RuleSet(tuple(rules), kind=src.kind)

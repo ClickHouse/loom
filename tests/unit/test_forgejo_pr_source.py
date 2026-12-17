@@ -312,6 +312,20 @@ async def test_errors_are_the_github_client_errors(status: int, limited: bool) -
 
 
 @pytest.mark.asyncio
+async def test_a_redirect_is_a_github_error_and_its_body_is_no_answer() -> None:
+    """Fails when a list read answered a redirect takes the redirect's body, a JSON
+    array here, as the list."""
+    moved = (302, [{"filename": "a.py"}], {"Location": "https://elsewhere.example/files"})
+    calls: list[httpx.Request] = []
+    with (
+        patch.object(forgejo, "get_client", return_value=_replay({"/pulls/1/files": moved}, calls)),
+        pytest.raises(GitHubError, match="-> 302: "),
+    ):
+        await forgejo.pr_files(API, "tok", 1)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_connection_failure_is_a_github_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)

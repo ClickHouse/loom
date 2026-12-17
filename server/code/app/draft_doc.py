@@ -74,18 +74,18 @@ from server.settings import settings
 CODE_DRAFT_GATE_MIGRATION: Final = max(
     DECISION_LINKS_MIGRATION, code_drafts.CODE_DRAFT_READER_MIGRATION
 )
-# Not a setting: the longest a tree call is expected to run (START_CUTOFF_S plus one
-# document); the SDK timeout is set from it.
-CALL_BUDGET_S: Final = 120
+# The longest a tree call is expected to run (START_CUTOFF_S plus one document).
+CALL_BUDGET_S: Final = 120  # not a setting: the SDK timeout is set from it
 START_CUTOFF_S: Final = 90  # not a setting: no document starts after it; one takes <= 30 s
 PURPOSE_TIMEOUT_S: Final = 30  # not a setting: the bound START_CUTOFF_S assumes
 DECISIONS_READ_MAX: Final = 200  # not a setting: the decided decisions one document reads
-VERIFY_PATHS_MAX: Final = 50  # the verifier reads 2,000 functions a call: 50 paths a group
-VERIFY_GROUPS_AT_ONCE: Final = 2
+# not a setting: the verifier reads 2,000 functions a call: 50 paths a group
+VERIFY_PATHS_MAX: Final = 50
+VERIFY_GROUPS_AT_ONCE: Final = 2  # not a setting: one draft's verifier calls in flight
 PROMPT_FACTS_MAX: Final = 150  # not a setting: the facts a purpose prompt sends
 PROMPT_CHARS_MAX: Final = 6_000  # not a setting: their text, in characters
-SCENARIO_CHARS_MAX: Final = 120
-OUTCOME_CHARS_MAX: Final = 200
+SCENARIO_CHARS_MAX: Final = 120  # not a setting: a listed decision's scenario, in characters
+OUTCOME_CHARS_MAX: Final = 200  # not a setting: and its outcome
 # A tree's modules read a call: one more than 2,000 says there are more.
 TREE_GROUPS_READ: Final = 2_001
 

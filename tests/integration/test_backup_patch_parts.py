@@ -83,7 +83,7 @@ async def _patched_tables(ch: Any) -> set[str]:
 
 
 async def _patched_since(ch: Any, since: datetime) -> set[str]:
-    await ch.execute("SYSTEM FLUSH LOGS")
+    await ch.execute("SYSTEM FLUSH LOGS part_log")
     sql = _WRITTEN.replace("'<the time from step 1>'", "{since:DateTime}")
     return {r["table"] for r in await ch.query_all(sql, params={"since": since})}
 

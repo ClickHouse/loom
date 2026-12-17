@@ -3390,6 +3390,7 @@ class _Governed:
         self.fleet = True
         self.admin = True
         self.fail_reads = False
+        self.checks: dict[str, Any] = {}  # a recording source's store check row
 
     def log(self, statement: str) -> None:
         self.sent.append((statement, self.held))
@@ -3456,6 +3457,7 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
     from server.knowledge.store import source_controls as controls_store
     from server.knowledge.store import source_governance as gov_store
     from server.knowledge.store import source_rules as rules_store
+    from server.knowledge.store import store_check as check_store
 
     g = _Governed()
 
@@ -3532,6 +3534,14 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
         g.cancelled.append((change_id, g.held))
         return 0
 
+    async def read_checks(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
+        g.log("read checks")
+        return {n: g.checks[n] for n in names if n in g.checks}
+
+    async def write_checks(org: str, ns: str, rows: Any, **_: Any) -> None:
+        g.log("insert checks")
+        g.checks.update(rows)
+
     real_insert = fake.insert_source
 
     async def insert_source(src: KnowledgeSource) -> None:
@@ -3554,6 +3564,8 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
         (machines, "fleet_at", fleet_at),
         (source_controls, "is_admin", is_admin),
         (document_removals, "cancel_candidates", cancel_candidates),
+        (check_store, "read_checks", read_checks),
+        (check_store, "write_checks", write_checks),
         (fake, "insert_source", insert_source),
     ]:
         monkeypatch.setattr(target, name, fn)
@@ -3733,6 +3745,45 @@ def test_removing_a_source_cancels_its_changes_and_resets_its_rows(
     # The candidates are cancelled after the lease, the sources' rows under it.
     assert governed.cancelled == [("pc_1", False)]
     assert {"insert changes", "insert controls", "insert states"} <= set(governed.under_lease())
+    assert governed.count_of("read checks") == 0  # a gdrive source has no store check
+
+
+def test_removing_a_following_recording_source_leaves_its_store_ids_to_settle(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    src = fake.rows[key] = dataclasses.replace(fake.rows[key], kind="recording")
+    governed.controls_row(src, 0, follow_store=1)
+    governed.checks["design-decks"] = _done_check(src, "sc_9")
+    governed.states["design-decks"] = (src.source_id, {"unsettled": []})
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    asyncio.run(app.handle_knowledge_source_remove(body))
+    follow = f"follow_store:{src.source_id}"
+    assert governed.states["design-decks"][1]["unsettled"] == [follow, "sc_9"]
+    assert tuple(governed.checks["design-decks"]) == ("", "")  # written empty
+    assert "insert checks" in governed.under_lease()
+    assert governed.cancelled == [(follow, False), ("sc_9", False)]
+
+
+def test_removing_a_source_before_its_new_check_ran_cancels_the_check_it_replaced(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    src = fake.rows[key] = dataclasses.replace(fake.rows[key], kind="recording")
+    governed.checks["design-decks"] = _done_check(
+        src, "sc_9", state="running", finished_at=None, replaces="sc_8"
+    )
+    governed.states["design-decks"] = (src.source_id, {"unsettled": []})
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    asyncio.run(app.handle_knowledge_source_remove(body))
+    assert governed.states["design-decks"][1]["unsettled"] == ["sc_9", "sc_8"]
+    assert governed.cancelled == [("sc_9", False), ("sc_8", False)]
 
 
 def test_retiring_a_namespace_s_sources_leaves_their_ids_to_governance(
@@ -3756,7 +3807,16 @@ DROP_GOVERNANCE_STATEMENTS = (
     + 2  # the controls back to the defaults: their version and one insert
     + 2  # the governance rows: one re-read and one insert
     + 3  # the exclusion rules: one read, their version and one insert
+    + 2  # the store check rows of recording sources: one read and one insert
 )
+
+
+def _done_check(src: KnowledgeSource, check_id: str = "sc_1", **more: Any) -> Any:
+    from server.knowledge.domain import store_check as check
+    from server.knowledge.store.store_check import StoredCheck
+
+    fields = {"state": "done", "finished_at": datetime.now(UTC), **more}
+    return StoredCheck(src.source_id, check.encode(check.CheckState(check_id=check_id, **fields)))
 
 
 def _sources(count: int, prefix: str, **kw: Any) -> list[KnowledgeSource]:
@@ -3780,15 +3840,21 @@ def test_dropping_governance_sends_the_same_statements_for_any_count(
     unserved = _sources(20, "mirror", access=domain.MIRRORED_ACCESS)
     unserved += _sources(20, "connected", credential_mode="connected")
     served = _sources(served_count, "served")
+    # Every other one a recording source with a done store check.
+    served = [
+        dataclasses.replace(s, kind="recording") if i % 2 else s for i, s in enumerate(served)
+    ]
     for src in served:
         governed.controls_row(src, 30)
         governed.rule(src, "r_1", "salary")
         governed.pending(src, f"pc_{src.name}")
         governed.states[src.name] = (src.source_id, {"unsettled": []})
+        if src.kind == "recording":
+            governed.checks[src.name] = _done_check(src)
     governed.held = True
     asyncio.run(app._drop_governance(ORG, NS, unserved + served))
     assert len(governed.sent) == DROP_GOVERNANCE_STATEMENTS
-    for table in ("controls", "changes", "states", "rules"):
+    for table in ("controls", "changes", "states", "rules", "checks"):
         assert governed.count_of(f"insert {table}") == 1
     # Each served source's rule is written removed and blanked.
     assert all(

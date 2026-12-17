@@ -345,6 +345,7 @@ _NO_NOTES = {
     ),
     "cli_questions._list": "prints the answer `QuestionsClient.list` composes, which holds no notes",
     "cli_questions._show": "prints the task `TasksClient.get` returns, which holds no notes",
+    "cli_review._would_send": "prints the body a review would send, before any request",
     "cli_runs_active._failed_frame": "prints a poll that failed, which has no answer",
     "cli_stewardship._usage_error": "a refusal made before any request",
 }
@@ -483,6 +484,8 @@ _NO_JSON = {
     "curator mode": "prints the row it sends, then the notes of the write",
     "curator reminders": "prints the row it sends, then the notes of the write",
     "copy-rule schedule": "prints the notes through cli_copy_rule._show",
+    "erasure speaker erase": "prints the erasure it started, then the notes of the answer",
+    "erasure suppressions remove": "prints what comes back, then the notes of the answer",
 }
 
 

@@ -121,7 +121,7 @@ server/code/app/repo_admin.py::_erase_retired::1                                
 server/code/app/repo_admin.py::_inherit_tracker_links::1                               write
 server/code/app/repo_admin.py::handle_code_repo_remove_all::1                          answer  # a branch that could not be retired is answered in `refused` with its code and why, beside the others
 server/code/app/repo_admin.py::handle_code_repo_remove_all::2                          answer  # a retired branch whose directory delete failed is answered in `refused`, as retired and not erased
-server/code/app/repos.py::_code_repo_rows::1                                           full_answer_fallback
+server/code/app/repos.py::_warm_statuses::1                                            full_answer_fallback
 server/code/app/review_brief.py::_mark_found_nothing::1                                write  # the marker of a rebuild that found nothing; _stale_served notes stale_brief_served after it, marked or not
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
@@ -167,6 +167,7 @@ server/knowledge/app/document_effects.py::_wave::1                              
 server/knowledge/app/document_effects.py::_with_sources::1                             write  # naming a stored write's sources: its marks name them source:unavailable and the write stands
 server/knowledge/app/document_effects.py::_write_effects::1                            write  # other documents' marks after a stored write (pages built from it, marks its replaces edges close): the write stands and the links leg repairs them
 server/knowledge/app/document_effects.py::guarded::1                                   write  # a move's or restore's carried code state: the write stands, the failure is counted deferred and its effects anchor afresh
+server/knowledge/app/document_removals.py::_after_removals::1                          write  # the removal requests waiting on the records settle later; the removal stands
 server/knowledge/app/drafts.py::_dry_run::1                                            write  # the draft is stored without its publish dry run; its publish closes no part and anchors at the tip
 server/knowledge/app/drafts.py::_token_creator::1                                      telemetry  # the decision's audit row names no token creator when the service-account registry is unread
 server/knowledge/app/extractors.py::capabilities_refresh_loop::1                       logged_only_nonanswer  # the hidden-text snapshot's refresh loop: a failed refresh is logged, and health and ops.capabilities keep the last snapshot
@@ -192,6 +193,9 @@ server/knowledge/app/move.py::_forget_tables::1                                 
 server/knowledge/app/move.py::handle_knowledge_move.one::1                             write  # knowledge.move raises the first failure once every source has answered
 server/knowledge/app/pg_delivery.py::_focus_anchors::1                                 write  # the anchor focus after a delivery; the reconcile's own paging reaches the documents later
 server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
+server/knowledge/app/removal_requests.py::_each_taken_by::1                            write  # an erasure hook's write of one removal request; the others are still written
+server/knowledge/app/removal_requests.py::release_for_erasure::1                       write  # hands back a request taken for a failed registration; the registration's error is what the caller reads
+server/knowledge/app/reports.py::_settled::1                                           write  # the taken version is written and answered; a finishing hook or the next resolve settles the request
 server/knowledge/app/restore.py::_erasure_found::1                                     write  # the undo after a failed restore; the row goes back retired and the failure answers
 server/knowledge/app/slack_release.py::_heads_checked::1                               logged_only_nonanswer  # the release leg's Slack evaluator: unread heads keep the would-be cancels deferred, asked again next pass
 server/knowledge/app/slack_release.py::channel_change::1                               logged_only_nonanswer  # the release leg's Slack evaluator: an unread sync state keeps the records deferred, asked again next pass
@@ -209,9 +213,12 @@ server/knowledge/app/source_documents.py::refresh::1                            
 server/knowledge/app/source_gate.py::_known_items::1                                   cache_fallback  # the sync turn's kept-items list: unread, each item is fetched and judged again
 server/knowledge/app/source_gate.py::flush::1                                          write  # the sync turn's new kept-items rows: a lost row costs one more fetch
 server/knowledge/app/source_governance.py::_govern_namespace::1                        logged_only_nonanswer  # the governance worker's pass; one source's failure is noted on the pass
+server/knowledge/app/source_governance.py::_rules_or_none::1                           logged_only_nonanswer  # the governance pass: unread exclusion rules delete nothing until a later pass reads them
 server/knowledge/app/source_governance.py::retention_verdicts::1                       logged_only_nonanswer  # the release leg's retention evaluator: unread heads keep the records deferred for the next pass
+server/knowledge/app/source_governance.py::rule_verdicts::1                            logged_only_nonanswer  # the release leg's rule evaluator: unread heads, changes or copies keep the records deferred for the next pass
 server/knowledge/app/source_governance.py::run_once::1                                 logged_only_nonanswer  # the governance worker's pass; one namespace's failure is noted on the pass
 server/knowledge/app/source_governance.py::run_once::2                                 logged_only_nonanswer  # the governance worker's pass; one orphan row's failure is noted on the pass and the row settled at a later one
+server/knowledge/app/source_governance.py::store_deleted_verdicts::1                   logged_only_nonanswer  # the release leg's store-deleted evaluator: unread controls, changes or heads keep the records deferred for the next pass
 server/knowledge/app/source_listing.py::_Selection.flush::1                            fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_listing.py::_Selection.stage::1                            fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_listing.py::_Selection.take::1                             fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
@@ -228,6 +235,7 @@ server/knowledge/app/source_retirements.py::retire_removed::1                   
 server/knowledge/app/source_search.py::hydrate::1                                      fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.collect::1                  fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.finish::1                   fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_set_rules.py::note_removed::1                              write  # a rule's removed count and swept mark; the next pass sweeps the rule again
 server/knowledge/app/source_sync.py::_extract_one::1                                   logged_only_nonanswer  # the sync worker's mining of one document; recorded as its failed try
 server/knowledge/app/source_sync.py::_extract_pending::1                               logged_only_nonanswer  # the sync worker's extraction leg; one source's failed read is counted
 server/knowledge/app/source_sync.py::_extract_pending::2                               logged_only_nonanswer  # the sync worker's extraction leg; one source's failed write is counted
@@ -255,6 +263,7 @@ server/knowledge/app/source_sync_slack.py::_owed_stopped::1                     
 server/knowledge/app/source_sync_slack.py::_purge_below::1                             logged_only_nonanswer  # the sync worker's purge of older versions; the queue stays for a later turn
 server/knowledge/app/source_sync_slack.py::_purge_whole::1                             logged_only_nonanswer  # the sync worker's purge of moved days; the queue stays for a later turn
 server/knowledge/app/source_sync_slack.py::_queue_purge::1                             logged_only_nonanswer  # the sync worker's Slack rewrite: the write stands, its older versions are not queued for purge
+server/knowledge/app/source_sync_slack.py::_retention_returns::1                       logged_only_nonanswer  # the sync worker's Slack turn; an unread record list decides nothing, the round goes on next turn
 server/knowledge/app/source_sync_slack.py::_stored_ts::1                               logged_only_nonanswer  # the sync worker's Slack turn; an unread turn map decides nothing, the day is asked again at its next listing
 server/knowledge/app/source_sync_slack.py::_write::1                                   logged_only_nonanswer  # the sync worker's thread or channel-day write; it waits for a later pass
 server/knowledge/app/source_titles.py::collect::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
@@ -269,6 +278,10 @@ server/knowledge/app/sources.py::_source_access::2                              
 server/knowledge/app/sources.py::_title_maps::1                                        fail_closed  # a mirrored source's turn-map read: its failure leaves the titles' times empty and unmarked, since a mirror's read says nothing of itself (document-sources.md)
 server/knowledge/app/sources.py::handle_knowledge_source_remove::1                     write  # cancelling a removed source's retention candidates after the removal is committed; governance's orphan settle cancels what is left
 server/knowledge/app/sources_queue.py::queued::timeout::1                              write  # the wait for a namespace's sources lease ran out: sources_lease refuses the write as OVERLOADED, nothing smaller is served
+server/knowledge/app/speaker_documents.py::_look_up::1                                 noted_by_caller  # marks the workspace unreachable: resolve_slack_org answers it as slack_unreachable, a reason the speaker preview could not check
+server/knowledge/app/speaker_documents.py::_workspace::1                               noted_by_caller  # None: resolve_slack_org answers it as slack_unreachable, a reason the speaker preview could not check
+server/knowledge/app/store_check.py::_slice::1                                         logged_only_nonanswer  # the store check worker's pass; one source's failure is noted on the pass and its slice runs again after the retry wait
+server/knowledge/app/store_check.py::settle_orphans::1                                 logged_only_nonanswer  # the store check worker's pass; one orphan row's failure is noted on the pass and the row settled at a later one
 server/knowledge/app/turn_backfill.py::_mirrored_source::1                             logged_only_nonanswer  # the turn backfill worker's pass; a mirror's failure is only SYNC_FAILED on the pass, and the source is mapped again next pass
 server/knowledge/app/turn_backfill.py::_served_source::1                               logged_only_nonanswer  # the turn backfill worker's pass; one source's failure is counted on the pass, and the source is mapped again next pass
 server/knowledge/app/turn_backfill.py::_zoom_one::1                                    logged_only_nonanswer  # the turn backfill worker's transcript read; a failure counts one try, and the transcript is read again next pass
@@ -400,15 +413,20 @@ server/memory/app/decision_cascade.py::sweep_namespace::1                       
 server/memory/app/decision_cascade_acts.py::act::1                                     logged_only_nonanswer  # the lineage worker's cascade: one key's failure is noted on the pass and the key left for the next
 server/memory/app/decision_cascade_acts.py::act_deletes::1                             logged_only_nonanswer  # the lineage worker's purge: the keys keep their mark, the failure is noted on the pass and they are purged later
 server/memory/app/decision_cascade_acts.py::retire_for_privacy::1                      logged_only_nonanswer  # the lineage worker's privacy retire: one key's failure is noted on the pass and the key left for the next
+server/memory/app/decision_extract.py::_backfill_pr::1                                 write  # the extract run's edge backfill: the run stops with the failure as its error, before any model call
 server/memory/app/decision_extract.py::_call::timeout::1                               logged_only_nonanswer  # the extract run (CLI, source sync): a lost window is a dropped line in its report
-server/memory/app/decision_extract.py::_drop_edge::1                                   write
+server/memory/app/decision_extract.py::_delete_row::1                                  write  # the extract run's edge drop: the row stays with its edge, reported as refused
 server/memory/app/decision_extract.py::_may::1                                         logged_only_nonanswer
+server/memory/app/decision_extract.py::_put_back::1                                    write  # the extract run's edge put-back: the race is reported as refused and the run goes on
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
 server/memory/app/decision_extract.py::_record_edges::1                                write
 server/memory/app/decision_extract.py::symbol_definitions::1                           logged_only_nonanswer
 server/memory/app/decision_purge.py::_purge_group::1                                   write  # a purged key's summaries' downgrade, best effort: the purge goes on to its residue check
 server/memory/app/decision_review.py::_erasure_reaching::1                             fail_closed  # an unread erasure ledger stores no upgrade record, as a running namespace erasure: persist_adopted refuses 503 or stores nothing
 server/memory/app/decision_review.py::_repair_pairs::1                                 logged_only_nonanswer  # the lineage worker's review leg: one decision's failed repair stays pending for the next run
+server/memory/app/decision_trust.py::_guidance_reads::gather::2                        noted_by_caller  # unknown for a failed code read: the loop above it notes guidance_unread under the op with degradations.partial
+server/memory/app/decision_trust.py::_guidance_reads::gather::3                        noted_by_caller  # unknown for a failed source read: the loop above it notes guidance_unread under the op with degradations.partial
+server/memory/app/decision_trust.py::_guidance_reads::gather::4                        noted_by_caller  # no event for a failed event read: the loop above it notes guidance_unread under the op with degradations.partial
 server/memory/app/digest_chain.py::link_digest::1                                      write
 server/memory/app/drops.py::_count::1                                                  telemetry
 server/memory/app/drops.py::_flush_and_rearm::1                                        telemetry
@@ -475,6 +493,7 @@ server/memory/app/inspect.py::_record_exposure::1                               
 server/memory/app/intent_marks.py::flush::1                                            write
 server/memory/app/key_supersession.py::supersede_same_key_rows::1                      write
 server/memory/app/kind_edges.py::link_structural::1                                    noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
+server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/fanout.py::_prepare_knowledge::1                         noted_by_caller  # _leg_error notes the knowledge leg
 server/memory/app/move.py::_redirect_source::1                                         write
@@ -521,6 +540,7 @@ server/memory/app/pipeline.py::_review_rule_holds::1                            
 server/memory/app/pipeline.py::_step_fetch_namespace_categories::1                     write
 server/memory/app/pr_block.py::_each_namespace::gather::1                              noted_by_caller  # None for a failed read: handle_decision_pr_block counts it in the op's own degraded as decisions_unread:<n>
 server/memory/app/pr_block.py::_pr_paths::1                                            noted_by_caller  # appends files_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
+server/memory/app/pr_block.py::_repository::1                                          noted_by_caller  # appends switch_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_run_prs::1                                             noted_by_caller  # appends links_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_runs::1                                                noted_by_caller  # sets unread: _runs appends runs_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/pr_block.py::_runs::2                                                noted_by_caller  # sets unread: _runs appends runs_unread to the op's own degraded (DecisionPrBlockOutput.degraded)

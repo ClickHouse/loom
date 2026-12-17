@@ -200,6 +200,15 @@ async def test_reader_gets_unknown_states(world: World) -> None:
     assert world.states_read == []  # a reader's answer never says whether a draft waits
 
 
+async def test_a_narrowed_maintainer_may_not_draft(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(handler, "request_narrowed", lambda: True)
+    answer = await _call()
+    assert answer.may_draft is False
+    assert [t.state for t in answer.targets] == ["none", "none"]
+
+
 async def test_drafts_read_failure_degrades(world: World) -> None:
     world.drafts_fail = True
     answer = await _call()

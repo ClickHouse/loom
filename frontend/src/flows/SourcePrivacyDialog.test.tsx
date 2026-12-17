@@ -312,14 +312,20 @@ describe("SourcePrivacyDialog: retention", () => {
   });
 
   // Fails when turning off previews, asks for the name, or words what is kept in another
-  // kind's words.
+  // kind's words, or says a recording source that follows Zoom's deletions keeps them all.
   it.each([
-    ["recording", "Transcripts are kept until someone deletes them in Loom."],
-    ["gdrive", "Documents are kept while Drive has them."],
-    ["notion", "Documents are kept while Notion has them."],
-  ])("turns retention off on a %s source without a preview", async (kind, kept) => {
+    ["recording", false, "Transcripts are kept until someone deletes them in Loom."],
+    ["recording", true, "Transcripts are kept while Zoom has them."],
+    ["gdrive", false, "Documents are kept while Drive has them."],
+    ["notion", false, "Documents are kept while Notion has them."],
+  ])("turns retention off on a %s source (following Zoom: %s) without a preview", async (kind, following, kept) => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(
-      detail({ kind, retention_days: 30, retention_scope: kind === "gdrive" ? "discussions" : "all" }),
+      detail({
+        kind,
+        retention_days: 30,
+        retention_scope: kind === "gdrive" ? "discussions" : "all",
+        follow_store: following,
+      }),
     );
     vi.mocked(setSourceRetention).mockResolvedValueOnce(answer({ changed: true }));
     const { user, onClose } = open(kind);

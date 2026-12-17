@@ -12,7 +12,7 @@ import logging
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from server.core import jobs, pg, pg_lease
 from server.core.ch import sequential_reads, set_query_tag
@@ -68,6 +68,11 @@ def is_live(status: str, tombstoned_at: datetime | None) -> bool:
     later write retired (`superseded`, `duplicate`) or one waiting for review (`proposed`)
     is not."""
     return tombstoned_at is None and status in SERVED_STATUSES
+
+
+# not a setting: tries of an `exact` write by its caller, each over the heads it read
+# again, before the caller answers 503 ADMISSION_CONTENDED because they keep moving
+CONTENDED_TRIES: Final = 3
 
 
 async def write_versions_by_ids(
