@@ -766,6 +766,50 @@ def test_namespace_list_names_the_restricted_namespace_only_to_a_caller_the_gate
     assert listed[seed.ns_code]["description"] == "restricted canary", r.text[:300]
 
 
+def test_org_wide_listings_answer_for_more_restricted_namespaces_than_one_parameter_carries(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """An org holds 2,200 restricted namespaces of 64 characters each, more names than
+    one statement parameter carries, and two standard ones, written before any request
+    names the org so the server's first snapshot for it holds them. An org admin on a
+    `*` claim with no grant is answered 200 by `namespace.list` and by `audit.list`
+    naming no namespace, and `namespace.list` holds both standard namespaces and no
+    restricted one."""
+    org = unique_org("many-restricted")
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    restricted = [f"r{i:063d}" for i in range(2200)]
+    standard = ["alpha", "omega"]
+    ch_client.insert(
+        "loom.namespaces",
+        [
+            [org, name, "ops@canary.invalid", True, classification, now, now]
+            for names, classification in ((restricted, "restricted"), (standard, "standard"))
+            for name in names
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "owner_email",
+            "active",
+            "classification",
+            "created_at",
+            "updated_at",
+        ],
+    )
+    token = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="nogrant@canary.invalid"
+    )
+
+    r = _post(control_plane_url, token, "namespace.list", {"org": org})
+    assert r.status_code == 200, r.text[:300]
+    listed = {row["namespace"] for row in r.json()["rows"]}
+    assert set(standard) <= listed, sorted(listed)[:5]
+    assert not listed & set(restricted), sorted(listed & set(restricted))[:3]
+
+    r = _post(control_plane_url, token, "audit.list", {"org": org})
+    assert r.status_code == 200, r.text[:300]
+
+
 @pytest.mark.parametrize("who", ["claim_only", "grant_only", "wild"])
 def test_memory_ask_cannot_reach_the_restricted_code_index(
     control_plane_url, seed, tokens, who
