@@ -2511,9 +2511,9 @@ class ContextSettings(BaseModel):
     session_brief_window_chars: Annotated[int, LIVE] = Field(default=24_000, ge=2000)
     # Most windows (and model revision calls) per brief save; the last window takes the rest.
     session_brief_max_windows: Annotated[int, LIVE] = 4
-    # Seconds a per-process (org, namespace, agent) mentor profile is cached
-    # (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
-    # section, no call hints, empty mentor.brief).
+    # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
+    # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
+    # the mentor everywhere (no pack section, no call hints, empty mentor.brief).
     mentor_ttl_seconds: Annotated[int, LIVE] = 3600
     # At most this many hints per session, each code once, counted in each namespace
     # the session calls and for each user it names there.
@@ -6622,7 +6622,9 @@ class StorageSettings(BaseModel):
     # Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are
     # kept; 0 = forever. The Postgres authority refuses it.
     retention_memory_embeddings_days: int = 0
-    # Days `loom.conversations` rows are kept; 0 = forever.
+    # Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a
+    # thread's title, metadata and run_id are deleted too, once unchanged for this long
+    # with no turn of the thread left; ClickHouse-only keeps them.
     retention_conversations_days: int = 0
     # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are in
     # use: a table TTL deletes rows a hold keeps.
@@ -6769,7 +6771,8 @@ class StorageSettings(BaseModel):
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
     # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
-    # from Postgres beside its legs; a search of a namespace with more waits for them.
+    # from Postgres beside its legs; a search of a namespace with more waits for the
+    # publication of those not parked.
     pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.
@@ -7731,6 +7734,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "erasure.suppressions_list": 1000,
     # A point read of the entry and a synchronous insert of its next version.
     "erasure.suppressions_remove": 1000,
+    # As decision.record, plus the kinds gate's fleet read, the reads of the edges the
+    # experiment holds and of the tested keys' heads, and the tests' edge insert; a call
+    # whose outcome or result changed adds one writing recompute of the tested keys (26
+    # statements on ClickHouse, 74 in all for one tested key). Against a local server,
+    # timed over HTTP after 20 warm-up calls, 200 reruns alternating the outcome measured
+    # p50 1,038 ms and p99 1,850 ms, at a statement p99 of 40 ms. Priced as statements
+    # times the statement p99: 74 at 40 ms, about 3,000 ms.
+    "experiment.record": 3000,
     # A point read, a sync insert when the scope holds a policy, the audit row, then two
     # point reads, or for scope org one point read and the org's namespace policies.
     "extraction_policy.clear": 100,
@@ -8703,9 +8714,35 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.for_file": {"own_namespaces": 550, "documents": 200},
     "memory.append_batch": {"webhook": 350},
     "memory.apply_everywhere": {"webhook": 300},
-    "memory.bulk_set": {"webhook": 350},
-    "memory.delete": {"webhook": 80},
-    "memory.delete_version": {"webhook": 130},
+    # "kinds": the write changed a hypothesis's evidence (an experiment row that starts or
+    # stops counting, a hypothesis row live over no live row or brought back), so the
+    # liveness hook reads the kinds gate and the experiments' evidence edges and
+    # recomputes the hypotheses, which `lifecycle.hear_kind_changes` notes. Priced as the
+    # op's base budget plus memory.delete's measured "kinds" price; not measured.
+    "memory.bulk_set": {"webhook": 350, "kinds": 3000},
+    # "kinds": the deleted row is an experiment, so the liveness hook reads the kinds gate
+    # and the experiment's evidence edges and recomputes the hypotheses they point at: one
+    # writing recompute, 27 statements on ClickHouse in a namespace that holds earlier
+    # deletes' refusal rows (the status mirror's refusal check reads their anchors), 67 in
+    # all. "webhook_kinds": the same delete announced to a webhook, noted after the hook.
+    # Against a local server, timed over HTTP after 20 warm-up calls, 200 deletes of
+    # experiments that each refuted a hypothesis measured p50 978 ms and p99 1,584 ms (67
+    # statements, statement p99 40 ms), and with a webhook p50 961 ms and p99 1,485 ms
+    # (68 statements, statement p99 39 ms). Priced as statements times the statement p99:
+    # 67 at 40 ms, about 2,700 ms, and 68 at 40 ms, about 2,750 ms.
+    "memory.delete": {"webhook": 80, "kinds": 2700, "webhook_kinds": 2750},
+    # "kinds" and "webhook_kinds": as memory.delete's, over this op's base budgets; not
+    # measured.
+    "memory.delete_version": {"webhook": 130, "kinds": 2800, "webhook_kinds": 2850},
+    # "evidence": a supports, validates, refutes or tests edge from any key, which adds the
+    # kinds gate's fleet read, for an outcome relation the planned check's read of the
+    # source's rows, the read of the stored edge whose declaration a re-link keeps, and one
+    # recompute of the target (26 statements on ClickHouse when it writes, 31 in all).
+    # Against a local server, timed over HTTP after 20 warm-up calls, 200 links of one
+    # experiment to another hypothesis each measured p50 445 ms and p99 481 ms, at a
+    # statement p99 of 37 ms; a run before the stored edge's read measured 40 ms. Priced as
+    # statements times the higher statement p99: 31 at 40 ms, 1,240 ms.
+    "memory.link": {"evidence": 1240},
     # "definition": the namespace's claim around a definition's strong read and writes.
     "memory.demote": {"definition": 150},
     "memory.evidence": {"audited": 200},
@@ -8766,7 +8803,33 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
-    "memory.restore": {"undo": 130, "webhook": 130},
+    # "kinds" of these five: as memory.bulk_set's. memory.move's "webhook_kinds": its
+    # source's tombstone announced to a webhook after the hook, as memory.delete's.
+    "memory.restore": {"undo": 130, "webhook": 130, "kinds": 2800},
+    "memory.move": {"kinds": 3100, "webhook_kinds": 3150},
+    "memory.set": {"kinds": 2950},
+    "memory.clear": {"kinds": 3300},
+    "namespace.rollback": {"kinds": 12700},
+    # "kinds" of these too, each over its base budget: a supersede, rejection, duplicate
+    # mark or its reversal, blacklist sweep, expiry, proposal accept or delete through
+    # memory.apply of an experiment row, the delete of an experiment key a conversation
+    # asks memory.set_from_messages to forget, and a copy or snapshot restore of an
+    # experiment or hypothesis row, reach the liveness hook. "webhook_kinds" of the two
+    # that delete: such a delete announced to a webhook, as memory.delete's.
+    "conflicts.resolve": {"kinds": 3200},
+    "conflicts.bulk_accept": {"kinds": 7700},
+    "memory.reject": {"kinds": 2850},
+    "memory.apply": {"kinds": 5700, "webhook_kinds": 5750},
+    "memory.set_from_messages": {"kinds": 5400, "webhook_kinds": 5450},
+    "memory.outcome": {"kinds": 2900},
+    "memory.dedup_resolve": {"kinds": 3100},
+    "memory.proposal_decide": {"kinds": 3500},
+    "memory.copy_to": {"kinds": 3100},
+    "memory.cross_promote": {"kinds": 3100},
+    "memory.sweep_expired": {"kinds": 4700},
+    "blacklist.add": {"kinds": 2750},
+    "blacklist.sweep": {"kinds": 7700},
+    "namespace.restore": {"kinds": 5700},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},
     # "decision": a decision's verify, under its review lease (take and release): the fleet

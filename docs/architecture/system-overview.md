@@ -136,7 +136,7 @@ from the injected success response do not transfer to an error response.
 | Rate limit           | `_rate_limit` → `gates.rate_limit`                | 429 `RATE_LIMITED` with `Retry-After` when the namespace's bucket or the actor's is empty. The `X-RateLimit-*` headers show whichever of this tier and the early charge has less room left.                                                                 |
 | Admitted             | `gates.admitted`                                  | None. Writes the `namespace.restricted_access` audit row of a restricted namespace and registers a namespace on its first write.                                                                                                                            |
 | Bind context, policy | `_bind_context_and_policy`                        | Sets the auth context and the ledger run (`X-Loom-Run-Id`); 403 `POLICY_FORBIDDEN` when a history policy denies in `enforce` mode.                                                                                                                          |
-| Idempotency          | `_idempotency_gate`                               | Replays a stored answer (`X-Idempotent-Replay: true`), or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body.                                                                                                                           |
+| Idempotency          | `_idempotency_gate`                               | Replays a stored answer (`X-Idempotent-Replay: true`), for a call by a row's id once the caller holds the op's role on the namespace the answer records, or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body.                         |
 | Handler              | `_run_handler` → `gates.handled`                  | The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`. Then the `namespace.restricted_access` audit row of a restricted namespace the handler's check named, where the gate wrote none (**After the handler**).     |
 | After success        | `_finish_success`, `post_handler_rows`            | None. Ledger row, metrics, the body with `ignored_args`, then budget-violation, audit and idempotency rows.                                                                                                                                                 |
 
@@ -160,7 +160,9 @@ Why this order:
   subject, the end user its token is pinned to and the op (`server/core/idempotency.py`,
   `scoped_key`; `gates.idempotency_check` is the one place the key is built). A replay
   never reaches an anonymous caller, another tenant, another end user of the same subject
-  or another op.
+  or another op. The stored answer of a call addressed by a row's id records the namespace
+  that held the row and is served once the caller holds the op's role there; otherwise the
+  call runs as one sent with no key.
 
 **Fail-open gates.** Traffic classification and the rate limiter are availability
 controls. When either raises, the call is admitted and the failure is counted and logged
@@ -189,7 +191,8 @@ not read for them. A call addressed by a row's id is filed in the namespace that
 row once the handler has admitted the caller on it: `memory.get_by_id`,
 `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
 `decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
-erasure of a namespace or of a session, read with a token. `memory.copy_to` and
+erasure of a namespace or of a session, sent with a token or, on a single-user server, with
+none. `memory.copy_to` and
 `memory.cross_promote` are filed in the namespace they write to. `memory.apply_everywhere`
 by key is filed in the namespace it names, which the gate checks, and keeps its key once
 its handler's check has admitted the caller on that namespace. An op that names a
@@ -227,7 +230,13 @@ keys, so no id, key, path, hash or version the answer states; the counts, flags 
 measurements derived from the answer stay. When the gate admitted the call and it then failed,
 the row keeps the error's code and class and not its message, which can name a namespace, a
 rule or a value the call sent. Which namespace the call acts in, and whether a reader of
-the row may read it, is not known there. Before admission the row takes an `org` or a
+the row may read it, is not known there. The row of a call that fails after its handler's
+check noted another namespace than the one the row is filed in keeps the error's code and
+class and not its message, which can name the noted namespace and its rules. A
+`blacklist.sweep` with a namespace's pattern that names another namespace than the
+pattern's is such a call: its row is filed in the namespace it names, which the gate
+checked, and its handler admits the caller on the pattern's namespace.
+Before admission the row takes an `org` or a
 `namespace` only where the
 op's input has the field, and no `namespace` of an op that names one the gate does not
 check; it takes no org the token may not act in, and a namespace sent with
@@ -381,7 +390,8 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 7. **Admission** (`_admission_refusal`): traffic class, the namespace rate tier, what an
    admitted call leaves, read scope, history policy. On a 429 with a short hint the
    transport waits once and re-checks (at most `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`).
-8. **Idempotency replay**, for an admitted caller only.
+8. **Idempotency replay**, for an admitted caller only; the stored answer of a call by a
+   row's id, once the caller holds the op's role on the namespace it records.
 9. **Handler.**
 10. **Response.** `structuredContent` drops ranking and accounting detail
     (`lean_results.py`; `explain=true` keeps it) and carries `ignored_args`.
@@ -635,7 +645,8 @@ combinations of these. See [memory](../concepts/memory.md).
 - No gate runs after a refusal. An anonymous request never reaches the body parser, the
   ledger, the limiter or the replay cache when auth is on.
 - The rate limiter keys on the verified token's org. A replay is served only to the
-  caller, org and op that produced it.
+  caller, org and op that produced it, and for a call by a row's id only while that
+  caller holds the op's role on the namespace that held the row.
 - Authentication and authorization fail closed; traffic classification and rate limiting
   fail open, counted.
 - Over MCP, a refusal is a result with `isError: true`; only 401 and 5xx are JSON-RPC

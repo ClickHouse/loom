@@ -4,7 +4,9 @@
 The leg runs against a real git repository in a temporary directory and an in-memory
 document store that stands in for the knowledge plane's reads and writes: each write
 goes through the real `authorship` and `folded_metadata`, so a document here holds the
-actor, class, link and date the stored row would, and the revision its write numbered.
+actor, class, link and date the stored row would, the revision its write numbered and
+the settings a text write keeps (`STICKY_COLUMNS`: from the live document at its
+address, else from the document the write names as `moved_from`).
 With a counter (`counted`), the stand-in writes count as the stores do under the
 Postgres authority: the real early refusal before a write, and the real counter
 statement's arguments against the statement's own predicate.
@@ -13,12 +15,13 @@ statement's arguments against the statement's own predicate.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 import os
 import shutil
 import subprocess
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,10 +37,16 @@ from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos
 from server.core import org_quota, usage_counts
-from server.core.errors import LegalHoldError, QuotaExceededError, ValidationError
+from server.core.errors import (
+    HoldsUnreadableError,
+    LegalHoldError,
+    QuotaExceededError,
+    ValidationError,
+)
 from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
 from server.knowledge.app import address_copies, writes
-from server.knowledge.store.documents import StoredCopy
+from server.knowledge.store import legal_holds as holds_store
+from server.knowledge.store.documents import STICKY_COLUMNS, StoredCopy
 from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
@@ -60,6 +69,42 @@ FORMER_RID = docs.repo_id("https://git.example/acme/handbook.git", "acme/handboo
 OTHER_RID = docs.repo_id("https://git.example/acme/notes.git", "acme/notes")
 # The committer time of the n-th commit a test makes, one day apart.
 _FIRST_DAY = 1_709_294_400  # 2024-03-01T12:00:00Z
+# A document nobody set anything on.
+_UNSET: dict[str, Any] = {
+    "auto_anchors_off": 0,
+    "hidden_visible": [],
+    "hidden_visible_by": "",
+    "hidden_visible_at": None,
+    "hidden_reviewed": [],
+    "check_off": 0,
+    "protected_by": "",
+    "protected_at": None,
+    "protected_channel": "",
+}
+assert tuple(_UNSET) == STICKY_COLUMNS
+_SET_AT = datetime(2026, 1, 2, 3, 4, 5)
+_PASSAGE = "ab" * 32
+# What a person or an agent sets on a document, by setting.
+_SETTINGS: dict[str, dict[str, Any]] = {
+    "check": {"check_off": 1},
+    "auto_anchors": {"auto_anchors_off": 1},
+    "protection": {
+        "protected_by": "human:alice@example.com",
+        "protected_at": _SET_AT,
+        "protected_channel": "http",
+    },
+    "hidden_text": {
+        "hidden_visible": [_PASSAGE],
+        "hidden_visible_by": "human:alice@example.com",
+        "hidden_visible_at": _SET_AT,
+        "hidden_reviewed": [_PASSAGE],
+    },
+}
+
+
+# The leg's reader of the former documents that give their settings: a `World` stands in
+# for it, and a case that runs the reader itself puts it back.
+_UNHELD = address_copies.unheld
 
 
 def _uri(path: str) -> str:
@@ -132,11 +177,15 @@ class World:
         self.docs: dict[str, SimpleNamespace] = {}
         self.calls: Counter[str] = Counter()
         self.pages: list[tuple[str, int]] = []
+        self.reads: list[list[str]] = []  # the addresses each read before a write names
+        self.moved_from: dict[str, str] = {}  # address written -> the one it replaces
+        self.versions = itertools.count(1)
         self.written: list[str] = []
         self.retired: list[str] = []
         self.audits: list[tuple[str, str, Any]] = []
         self.owed = False
         self.holds: set[str] = set()  # the addresses a legal hold covers
+        self.holds_unread = False  # the namespace's holds cannot be read
         self.counter: _Counter | None = None  # set by `counted`
         monkeypatch.setattr(leg, "repo_members", lambda org, repo: self.members)
         for name in ("ls_tree_blobs", "show_file", "last_commit"):
@@ -144,6 +193,7 @@ class World:
         monkeypatch.setattr(address_copies, "page", self._page)
         monkeypatch.setattr(address_copies, "outside", self._former)
         monkeypatch.setattr(address_copies, "held", self._held)
+        monkeypatch.setattr(address_copies, "held_at", self._held_at)
         monkeypatch.setattr(address_copies, "unheld", self._unheld)
         monkeypatch.setattr(address_copies, "owed", self._owed)
         monkeypatch.setattr(writes, "handle_knowledge_upsert", self._upsert)
@@ -260,9 +310,17 @@ class World:
         self.calls["held"] += 1
         return self.docs.get(uri)
 
+    async def _held_at(self, org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        assert (org, ns) == (ORG, self.cfg.namespace)
+        self.calls["held"] += 1
+        self.reads.append(list(uris))
+        return {uri: self.docs[uri] for uri in uris if uri in self.docs}
+
     async def _unheld(self, org: str, ns: str, uris: list[str]) -> list[str]:
         assert (org, ns) == (ORG, self.cfg.namespace)
         self.calls["unheld"] += 1
+        if self.holds_unread:
+            return []
         return [uri for uri in uris if uri not in self.holds]
 
     async def _count(self, delta: int, uri: str) -> None:
@@ -277,13 +335,22 @@ class World:
         return self.owed
 
     async def _upsert(
-        self, request: Any, *, duplicate_hints: bool = True, review_route: str = "", **kw: Any
+        self,
+        request: Any,
+        *,
+        duplicate_hints: bool = True,
+        review_route: str = "",
+        moved_from: Any = None,
+        **kw: Any,
     ) -> Any:
         # the mirror writes through its own route, which no text-owner verdict refuses
         assert duplicate_hints is False and review_route == "internal:repo-documents" and not kw
         assert (request.org, request.namespace) == (ORG, self.cfg.namespace)
         stamp = writes.authorship(request)
         prior = self.docs.get(request.source_uri)
+        if moved_from is not None:
+            self.moved_from[request.source_uri] = moved_from.source_uri
+        kept = prior if prior is not None else moved_from  # as `commit_text` keeps them
         if self.counter is not None:  # the early refusal, then the commit's check
             await org_quota.refuse(ORG, org_quota.DOCUMENTS, 0 if prior else 1)
             await self._count(0 if prior else 1, request.source_uri)
@@ -294,6 +361,8 @@ class World:
             tags=list(request.tags),
             metadata=json.dumps(writes.folded_metadata(request)),
             revision=(prior.revision if prior else 0) + 1,
+            version=next(self.versions),
+            **(_settings_of(kept) if kept is not None else _UNSET),
             **stamp,
         )
         self.written.append(request.source_uri)
@@ -303,6 +372,8 @@ class World:
         """As `knowledge.delete`: a held document is refused, and one at another live
         revision than the request names is kept and answered as a conflict."""
         uri = request.source_uri
+        if self.holds_unread:
+            raise HoldsUnreadableError("the holds cannot be read")
         if uri in self.holds:
             raise LegalHoldError("held", held=[uri], held_count=1)
         doc = self.docs.get(uri)
@@ -336,6 +407,8 @@ class World:
             source_class="asserted",
             user_id="-",
             revision=1,
+            version=next(self.versions),
+            **_UNSET,
         )
         return uri
 
@@ -353,8 +426,17 @@ class World:
             source_class="imported",
             user_id="-",
             revision=1,
+            version=next(self.versions),
+            **_UNSET,
         )
         return uri
+
+    def set_on(self, uri: str, *settings: str) -> dict[str, Any]:
+        """Store the columns of each of `settings` (keys of `_SETTINGS`) on the document
+        at `uri`, as an edit of it does; the nine columns it then holds."""
+        for name in settings:
+            vars(self.docs[uri]).update(_SETTINGS[name])
+        return _settings_of(self.docs[uri])
 
     def move(self, remote: str) -> str:
         """Replace the entry's remote, as an operator edits it; the id it now holds."""
@@ -370,8 +452,15 @@ class World:
         self.written.clear()
         self.retired.clear()
         self.pages.clear()
+        self.reads.clear()
+        self.moved_from.clear()
         await leg.run(self.cfg, self, self.head, budget or _Budget(), result)  # type: ignore[arg-type]
         return result
+
+
+def _settings_of(doc: Any) -> dict[str, Any]:
+    """The nine columns a text write keeps, as `doc` holds them."""
+    return {c: getattr(doc, c) for c in STICKY_COLUMNS}
 
 
 @pytest.fixture
@@ -752,6 +841,285 @@ async def test_a_changed_remote_moves_the_documents_to_the_new_id(
         "# Runbook\n\nDrain the queue first.\n"
     ]
     assert sorted(world.docs) == current
+
+
+@pytest.mark.parametrize("setting", list(_SETTINGS))
+async def test_a_changed_remote_carries_what_was_set_on_the_former_document(
+    world: World, setting: str
+) -> None:
+    """Fails when the document a file gets under the entry's new id starts without what
+    was set on its former document, so the setting goes with the retired one; when a
+    value is not the stored one (another name or time than its setter's); or when a
+    file nobody set anything on gets a setting."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    former = _uri("docs/runbook.md")
+    held = world.set_on(former, setting)
+    assert held == {**_UNSET, **_SETTINGS[setting]}
+
+    rid = world.move(MOVED)
+    await world.run()
+    moved = docs.address(rid, "docs/runbook.md")
+    others = [docs.address(rid, p) for p in _FILES if p != "docs/runbook.md"]
+    assert _settings_of(world.docs[moved]) == held
+    assert all(_settings_of(world.docs[uri]) == _UNSET for uri in others)
+    assert world.retired == [_uri(p) for p in _FILES]
+    assert sorted(world.docs) == sorted([moved, *others])
+
+
+async def test_a_move_cut_in_its_writes_carries_for_the_files_the_next_pass_writes(
+    world: World,
+) -> None:
+    """Fails when the pass that resumes a move its budget cut writes the remaining
+    files without what was set on their former documents, which are live until the
+    retirement that follows each write."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    held = world.set_on(_uri(_FILES[-1]), "check", "protection")
+    rid = world.move(MOVED)
+    current = [docs.address(rid, p) for p in _FILES]
+
+    # One check before the page read, one before the read of the former addresses, one
+    # before the first write.
+    result = await world.run(_Budget(units=3))
+    assert result.partial and world.written == current[:1]
+
+    result = await world.run()
+    assert not result.partial and world.written == current[1:]
+    assert _settings_of(world.docs[current[-1]]) == held
+    assert _settings_of(world.docs[current[1]]) == _UNSET
+
+
+async def test_of_two_former_documents_the_protected_one_gives_its_settings_else_the_newest(
+    world: World,
+) -> None:
+    """Fails when a file with a document under two former ids takes its settings from
+    the older one while neither is protected, from the unprotected one while the other
+    holds a protection, from the older of two protected ones, or column by column from
+    both."""
+    world.commit({"README.md": "# Handbook\n\nText.\n"})
+    world.option()
+    uri = _uri("README.md")
+
+    async def moved_from(older: tuple[str, ...], newer: tuple[str, ...]) -> tuple[Any, ...]:
+        """One pass over two former documents of the file, the second written last:
+        (what the new document holds, what each of the two held)."""
+        world.docs.clear()
+        world.state.pop(docs.HEAD_KEY, None)
+        first = world.leg_document(FORMER_RID, "README.md")
+        second = world.leg_document(OTHER_RID, "README.md")
+        held = world.set_on(first, *older), world.set_on(second, *newer)
+        await world.run()
+        assert world.reads == [[uri, *sorted([first, second])]]
+        assert world.moved_from[uri] in (first, second) and sorted(world.docs) == [uri]
+        return _settings_of(world.docs[uri]), *held
+
+    now, _, newest = await moved_from(("auto_anchors",), ("check",))
+    assert now == newest
+    now, protected, _ = await moved_from(("protection",), ("check",))
+    assert now == protected
+    now, _, newest = await moved_from(("protection",), ("protection", "check"))
+    assert now == newest
+
+
+async def test_a_move_reads_each_files_former_document_with_its_own_address(
+    world: World,
+) -> None:
+    """Fails when a moving pass sends a statement more a file to read the document the
+    file replaces: for three files the former addresses are read once before the
+    writes and once by the sweep, the holds once, and a document three times before
+    the writes and three before the retirements, each write's read naming the file's
+    address and its former one."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    former = [_uri(p) for p in _FILES]
+    rid = world.move(MOVED)
+    current = [docs.address(rid, p) for p in _FILES]
+
+    await world.run()
+    assert (world.calls["former"], world.calls["held"], world.calls["unheld"]) == (2, 6, 1)
+    assert world.reads == [[new, old] for new, old in zip(current, former, strict=True)]
+    assert world.moved_from == dict(zip(current, former, strict=True))
+
+
+async def test_a_pass_under_the_id_its_row_names_reads_one_document_a_changed_file(
+    world: World,
+) -> None:
+    """Fails when a pass under the id its head row names reads the former addresses
+    before its writes, the holds, or a second address for the file it writes: a new
+    commit costs one document read for each file it writes and no hold read. Fails
+    too when that write loses what was set on the document."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    uri = _uri("docs/runbook.md")
+    held = world.set_on(uri, "check", "protection")
+
+    world.commit({"docs/runbook.md": "# Runbook\n\nDrain the queue first.\n"})
+    await world.run()
+    assert world.calls == {
+        "ls_tree_blobs": 1,
+        "page": 1,
+        "held": 1,
+        "show_file": 1,
+        "last_commit": 1,
+        "former": 1,
+    }
+    assert world.reads == [[uri]] and not world.moved_from
+    assert world.docs[uri].revision == 2 and _settings_of(world.docs[uri]) == held
+
+
+async def test_another_writers_document_under_a_former_id_gives_no_setting(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a file's document under the entry's id takes a setting from a
+    document another writer holds at the file's address under another id: when the
+    read before the write names it, or when the row of one that writer took since the
+    addresses were listed is used. Fails too when their document is retired."""
+    world.commit({"README.md": "# Handbook\n\nText.\n"})
+    world.option()
+    uri = _uri("README.md")
+    theirs = world.caller_document("README.md", rid=FORMER_RID)
+    kept = world.set_on(theirs, "protection", "check")
+    await world.run()
+    assert world.reads == [[uri]] and not world.moved_from
+    assert _settings_of(world.docs[uri]) == _UNSET
+    assert _settings_of(world.docs[theirs]) == kept and theirs not in world.retired
+
+    # Taken between the read of the former addresses and the file's read: the row
+    # comes back and is not used.
+    del world.docs[uri]
+    del world.state[docs.HEAD_KEY]
+    late = world.leg_document(OTHER_RID, "README.md")
+    listed = address_copies.outside
+
+    async def list_then_take(*args: Any) -> list[str]:
+        uris = await listed(*args)
+        if late in uris:
+            world.caller_document("README.md", rid=OTHER_RID)
+            world.set_on(late, "protection")
+        return uris
+
+    monkeypatch.setattr(address_copies, "outside", list_then_take)
+    await world.run()
+    assert world.reads == [[uri, late]] and not world.moved_from
+    assert _settings_of(world.docs[uri]) == _UNSET
+    assert world.docs[late].actor == "human:alice@example.com" and late not in world.retired
+
+
+@pytest.mark.parametrize("unread", [False, True], ids=["held", "holds_unread"])
+async def test_a_former_document_under_legal_hold_gives_no_setting(
+    world: World, unread: bool
+) -> None:
+    """Fails when a file's document under the entry's id takes a setting from its
+    former document while a legal hold covers that one, or while the namespace's holds
+    cannot be read: an erasure leaves a person's name on a held document until the
+    hold's release, which rewrites the held address alone. Fails too when the held
+    document is read before the write, loses a setting or is retired."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    held = _uri("docs/runbook.md")
+    kept = world.set_on(held, "protection", "hidden_text", "check")
+    free = world.set_on(_uri("README.md"), "auto_anchors")
+    if unread:
+        world.holds_unread = True
+    else:
+        world.holds.add(held)
+
+    rid = world.move(MOVED)
+    await world.run()
+    new = docs.address(rid, "docs/runbook.md")
+    assert _settings_of(world.docs[new]) == _UNSET and new not in world.moved_from
+    assert [new] in world.reads  # its own address alone
+    assert _settings_of(world.docs[held]) == kept and held not in world.retired
+    # A file whose former document no hold covers carries, unless no hold can be read.
+    carried = _settings_of(world.docs[docs.address(rid, "README.md")])
+    assert carried == (_UNSET if unread else free)
+    assert not unread or (not world.moved_from and all(len(r) == 1 for r in world.reads))
+
+
+@pytest.mark.parametrize("unread", [False, True], ids=["owed", "waits_unread"])
+async def test_a_former_document_a_released_hold_still_owes_an_erasure_gives_no_setting(
+    world: World, monkeypatch: pytest.MonkeyPatch, unread: bool
+) -> None:
+    """Fails when a file's document under the entry's id takes a setting from its
+    former document while an erasure waits on that one and no legal hold covers it, or
+    while the waiting erasures cannot be read: the erasure replaces a person's name at
+    the address it waits on alone. Fails too when that document is read before the
+    write, when it stays once every file is written, or when the waiting erasures are
+    read more than once for the page. The leg's own reader runs here, over the hold
+    store's two reads."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    former = [_uri(p) for p in _FILES]
+    owed = _uri("docs/runbook.md")
+    world.set_on(owed, "protection", "hidden_text", "check")
+    free = world.set_on(_uri("README.md"), "auto_anchors")
+    asked: list[list[str]] = []
+
+    async def waiting(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
+        assert (org, ns) == (ORG, NS)
+        asked.append(list(uris))
+        if unread:
+            raise ConnectionError("the read was cut off")
+        return {uri: "erasure-1" for uri in uris if uri == owed}
+
+    monkeypatch.setattr(holds_store, "waiting_erasure_of", waiting)
+    monkeypatch.setattr(address_copies, "unheld", _UNHELD)
+
+    rid = world.move(MOVED)
+    await world.run()
+    new = docs.address(rid, "docs/runbook.md")
+    assert _settings_of(world.docs[new]) == _UNSET and new not in world.moved_from
+    assert [new] in world.reads  # its own address alone
+    # Retired after the writes, with the documents the pass replaces no longer.
+    assert world.retired[-1] == owed and sorted(world.retired) == former
+    assert sorted(world.docs) == [docs.address(rid, p) for p in _FILES]
+    # A file whose former document no erasure waits on carries, unless none can be read.
+    carried = _settings_of(world.docs[docs.address(rid, "README.md")])
+    assert carried == (_UNSET if unread else free)
+    assert not unread or (not world.moved_from and all(len(r) == 1 for r in world.reads))
+    assert asked == [former]
+
+
+async def test_a_setting_changed_on_the_new_document_is_kept(world: World) -> None:
+    """Fails when a later pass copies the former document's settings onto a document
+    that is already live under the entry's id, so a setting removed there since the
+    move comes back: at a new commit under a head row that names the id, or under one
+    that names none, whose read before the write names the former address too."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    world.set_on(_uri("docs/runbook.md"), "check", "auto_anchors")
+    rid = world.move(MOVED)
+    await world.run()
+    new = docs.address(rid, "docs/runbook.md")
+    assert (world.docs[new].check_off, world.docs[new].auto_anchors_off) == (1, 1)
+    world.docs[new].check_off = 0  # the check is turned on again on the new document
+    own = _settings_of(world.docs[new])
+
+    for step, named in enumerate((True, False)):
+        # As a pass that retires nothing under another id leaves it.
+        old = world.leg_document(RID, "docs/runbook.md")
+        world.set_on(old, "check", "protection")
+        if not named:
+            was = world.brought
+            world.state[docs.HEAD_KEY]["detail"] = json.dumps(
+                {"count": was.count, "left_out": was.left_out, "options": was.digest},
+                sort_keys=True,
+            )
+            assert world.brought.repo_id is None
+        world.commit({"docs/runbook.md": f"# Runbook\n\nStep {step}.\n"})
+        await world.run()
+        assert world.written == [new] and not world.moved_from
+        assert world.reads == ([[new]] if named else [[new, old]])
+        assert _settings_of(world.docs[new]) == own
+        assert old in world.retired and world.brought.repo_id == rid
 
 
 async def test_turning_it_off_after_a_changed_remote_retires_the_documents_under_every_id(
@@ -1189,7 +1557,9 @@ async def test_the_holds_are_read_again_once_a_retirement_kept_its_document(
     """Fails when a file is still written as replacing its former document after a
     retirement of the pass kept one: a legal hold that covers the former documents
     since the read before the writes keeps each of them, so each later write would
-    add a document the limit never saw."""
+    add a document the limit never saw. Pins the limit the feature page states, too:
+    a former document under no hold when the pass read the holds is the one its
+    file's write names as replaced."""
     world.commit(_TREE)
     world.option()
     await world.run()
@@ -1217,6 +1587,9 @@ async def test_the_holds_are_read_again_once_a_retirement_kept_its_document(
     # retirement
     assert (counted.n, counted.peak) == (4, 4) and world.brought.repo_id is None
     assert world.calls["unheld"] == 2  # before the writes, and for the third file
+    # The second file's former document was under no hold when the pass read the holds,
+    # so its write names it as replaced; the third file's holds were read again.
+    assert world.moved_from == dict(zip(current[:2], former[:2], strict=True))
 
 
 async def test_a_former_document_kept_at_another_revision_stops_no_later_file(

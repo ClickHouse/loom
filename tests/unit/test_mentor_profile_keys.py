@@ -117,7 +117,7 @@ def _pack(agent: str = "a") -> str:
 
 
 def _handshake(agent: str = "a") -> str:
-    return m.top_hint_line("o", "ns", agent)
+    return m.top_hint_line("o", "ns", agent, auth=None)
 
 
 _OUTLETS: dict[str, Callable[..., str]] = {
@@ -392,6 +392,7 @@ def test_no_outlet_names_a_key_once_its_ledger_rows_are_scrubbed(
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(handler, "get_client", lambda: ch)
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", list)
+    tm.gate_lists(monkeypatch)
     monkeypatch.setattr("server.tracker.domain.sources.endpoints", dict)
 
     async def _no_backlog(*_a: Any, **_k: Any) -> dict[str, dict[str, int]]:
@@ -404,7 +405,7 @@ def test_no_outlet_names_a_key_once_its_ledger_rows_are_scrubbed(
     monkeypatch.setattr(ttl_cache, "time", frozen)
     monkeypatch.setattr(m, "time", frozen)
 
-    profile = asyncio.run(m.mentor_profile("o", "ns", "bot"))
+    profile = asyncio.run(m.mentor_profile("o", "ns", "bot", auth=None))
     assert tm._codes(profile) >= _KEYED
     # While the ledger holds them, the brief names the key and the prefix.
     before = _brief("bot")
@@ -413,7 +414,7 @@ def test_no_outlet_names_a_key_once_its_ledger_rows_are_scrubbed(
 
     _scrub_user(ch, "user-b")
     clock[0] += settings.mentor_ttl_seconds - 1
-    assert m.cached_profile("o", "ns", "bot") is profile
+    assert m.cached_profile("o", "ns", "bot", auth=None) is profile
     told = {name: outlet("bot") for name, outlet in _OUTLETS.items()}
     told["brief"] = _brief("bot").model_dump_json()
     # The key the ledger now holds most was written once, under the rule's count: the
@@ -423,6 +424,6 @@ def test_no_outlet_names_a_key_once_its_ledger_rows_are_scrubbed(
         assert _named(text, (lease, prefix, ERASED, "user-a/note")) == [], (outlet, text)
 
     clock[0] += 2
-    again = asyncio.run(m.mentor_profile("o", "ns", "bot"))
+    again = asyncio.run(m.mentor_profile("o", "ns", "bot", auth=None))
     assert again is not None and again is not profile
     assert again.facts["max_sets_one_key"] == 1 and not (_KEYED & tm._codes(again))

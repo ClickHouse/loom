@@ -39,6 +39,8 @@ from server.memory.api.models_records import (
 from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
 from server.memory.domain.record_kinds import (
+    ASSESSED_FIELDS,
+    ASSESSMENT,
     KINDS,
     NON_DECISION_KINDS,
     STATED_FIELDS,
@@ -337,6 +339,8 @@ class _RecordFold:
     superseded_id: str
     conflict_rows: list[dict[str, Any]]
     filled_fields: list[str]
+    # The superseded record's fields; None when there was none.
+    prior_json: dict[str, Any] | None = None
 
 
 def _record_key(
@@ -398,6 +402,26 @@ def _keeping_stated(
     return input.model_copy(update={"fields": {**input.fields, **fields}})
 
 
+def _with_assessment(
+    input: MemoryRecordWriteInput, prior: ActiveRecord | None
+) -> MemoryRecordWriteInput:
+    """`input`, an experiment record, with its assessment id: the one its writer's active
+    record (`prior`) holds while the result and evidence references are unchanged, else a
+    new one. The evidence edges `experiment.record` writes name it, so they tell which
+    result they assert without holding it."""
+    try:
+        before = json.loads(prior.record_json or "{}") if prior else {}
+    except json.JSONDecodeError:
+        before = {}
+    given = {name: input.fields.get(name) for name in ASSESSED_FIELDS}
+    unchanged = all(
+        ((f.value if f else None) or "") == (before.get(name) or "") for name, f in given.items()
+    )
+    kept = before.get(ASSESSMENT) if unchanged else None
+    assessed = RecordFieldInput(value=kept or uuid.uuid4().hex)
+    return input.model_copy(update={"fields": {**input.fields, ASSESSMENT: assessed}})
+
+
 def _fold_onto_active_record(
     input: MemoryRecordWriteInput,
     memory_key: str,
@@ -453,6 +477,7 @@ def _fold_onto_active_record(
         prior_row.record_id,
         conflict_rows,
         list(result.filled_from_prior),
+        prior_json,
     )
 
 
@@ -566,6 +591,10 @@ async def handle_memory_record_write(
             reason="field_not_allowed",
             field=named[0],
         )
+    if input.schema_name == KINDS["experiment"].schema and ASSESSMENT in input.fields:
+        raise ValidationError(
+            f"{ASSESSMENT} is set by the server", reason="field_not_allowed", field=ASSESSMENT
+        )
     return await write_record(input)
 
 
@@ -605,6 +634,10 @@ async def write_record(input: MemoryRecordWriteInput) -> MemoryRecordWriteOutput
     )
     if prior is not None and input.schema_name == KINDS["hypothesis"].schema:
         input = _keeping_stated(input, prior, field_map)
+    # A schema registered by hand under the name may lack the field, which a record op
+    # adds first (`kind_records.ensure_kind_schema`) but memory.record.write does not.
+    if input.schema_name == KINDS["experiment"].schema and ASSESSMENT in field_map:
+        input = _with_assessment(input, prior)
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
     version = next_version()
@@ -667,7 +700,7 @@ async def write_record(input: MemoryRecordWriteInput) -> MemoryRecordWriteOutput
     await get_client().insert("loom.memory_record_fields", rows)
     if fold.conflict_rows:
         await get_client().insert("loom.memory_record_conflicts", fold.conflict_rows)
-    return MemoryRecordWriteOutput(
+    out = MemoryRecordWriteOutput(
         record_id=record_id,
         field_count=len(rows),
         memory_key=memory_key,
@@ -676,6 +709,8 @@ async def write_record(input: MemoryRecordWriteInput) -> MemoryRecordWriteOutput
         superseded_record_id=fold.superseded_id,
         conflicts=len(fold.conflict_rows),
     )
+    out._fields, out._prior_fields = record_json, fold.prior_json
+    return out
 
 
 async def _records_by_ids(

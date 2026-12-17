@@ -248,7 +248,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     ),
     # ---- development knowledge an agent records
     dict.fromkeys(
-        ("hypothesis.record", "requirement.record"), "recorded by agents through loom_op"
+        ("hypothesis.record", "requirement.record", "experiment.record"),
+        "recorded by agents through loom_op",
     ),
     {
         "memory.set_aside": (

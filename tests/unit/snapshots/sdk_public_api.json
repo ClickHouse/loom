@@ -885,6 +885,15 @@
             ]
           }
         },
+        "experiment": {
+          "class": "ExperimentOps",
+          "methods": {
+            "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "extraction_policy": {
           "class": "ExtractionPolicyOps",
           "methods": {

@@ -116,6 +116,34 @@ def test_other_pins_use_the_ledger_identity_columns():
         assert c is not None and col in c.sql and "actor =" not in c.sql
 
 
+def test_a_pin_by_agent_user_or_session_takes_the_labels_the_exposure_rows_carry():
+    """Fails when a breadth leaf keyed by agent, user or session is bound to another label
+    than the context's `exposed_as` where that is set (a read's exposure row is filed
+    under its validated input's labels, its ledger row under the ones the call sent), or
+    to another than the context's own three where it is not; or when a leaf keyed by
+    actor is bound to another than the token's subject either way."""
+    exposed = ("*", "u-read", "s-read")
+    contexts = {
+        "exposed_as": _ctx(agent="-", user_id="u1", session_id="s1", exposed_as=exposed),
+        "its own": _ctx(agent="webshop", user_id="u1", session_id="s1"),
+    }
+    bound = {"exposed_as": exposed, "its own": ("webshop", "u1", "s1")}
+    for name, ctx in contexts.items():
+        pins = zip(("agent", "user", "session"), ("p_agent", "p_user", "p_session"), strict=True)
+        for (key, param), label in zip(pins, bound[name], strict=True):
+            leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1, key=key)
+            c = rules.compile_breadth(leaf, ctx)
+            assert c is not None and c.params[param] == label, (name, key)
+            assert {"p_agent", "p_user", "p_session", "p_actor"} & set(c.params) == {param}
+        by_actor = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1)
+        c = rules.compile_breadth(by_actor, ctx)
+        assert c is not None and c.params["p_actor"] == "sa:shop-bot", name
+        assert {"p_agent", "p_user", "p_session"} & set(c.params) == set(), name
+        # A leaf over the event trace reads the context's own three, whatever is exposed.
+        _, pin = ctx.key_clause("user")
+        assert (pin["p_agent"], pin["p_user"]) == (ctx.agent, ctx.user_id), name
+
+
 def test_actor_pin_without_a_token_cannot_hold():
     leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1)
     assert rules.compile_breadth(leaf, _ctx(actor="")) is None

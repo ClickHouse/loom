@@ -310,7 +310,8 @@ ledger row carries the wait as `out_provider_wait_ms`, absent when the request w
 provider. A gate's wait that depends on the caller or the namespace rather than on the op is
 added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
 the restricted-access audit row, the first-write namespace registration, the history
-policy's reads and, for a call that sends an idempotency key, the claim and the replay read.
+policy's reads and, for a call that sends an idempotency key, the claim, the replay read
+and the check of the namespace a stored answer of a call by a row's id records.
 A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
 `loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and
 `overage_ratio`, `loom_ms / budget_ms`. In an MCP batch the first `tools/call` or
@@ -330,14 +331,15 @@ that is registered, `code.why`, `code.catch_up` and `code.draft_targets`, and
 `memory.copy_to`, `memory.cross_promote` and `code.draft_doc` on the namespace they write
 to); so is a code
 op of that kind that names none (`code.repos`, `code.repo.add`, the repository-group ops), a
-call of such an op answered from a stored result, and a call of such an op refused before
-the gate admitted it (its body fails validation, or the role gate refuses it), whatever
-namespace its body names. A namespace's counts and cost cap include only the rows recorded under it: the
+call of such an op answered from a stored result that records no namespace, and a call of
+such an op refused before the gate admitted it (its body fails validation, or the role gate
+refuses it), whatever namespace its body names. A namespace's counts and cost cap include only the rows recorded under it: the
 history policy and a namespace's cost cap read no row filed under namespace `-`. A call
 addressed by a row's id
 (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by
 id, `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern,
-`erasure.status` of the erasure of a namespace or of a session, read with a token) is
+`erasure.status` of the erasure of a namespace or of a session, sent with a token or, on
+a single-user server, with none) is
 recorded under the namespace that holds the row once the handler has admitted the caller on
 it, and `memory.copy_to` and `memory.cross_promote` under the namespace they write to, so
 that namespace's counts and cost cap include them, and its history rules judge them. The
@@ -348,10 +350,14 @@ history rules of the namespace a handler admitted the caller on judge `audit.lis
 repository, its trunk, or for `code.why` and `code.catch_up` the branch namespace of that
 repository the call names. A call the handler admitted on no
 namespace, one answered as for an id no namespace holds (a row outside the caller's read
-scope, past its retention or gone), one answered from a stored result, and the row of a call
-that ended with no answer (`REQUEST_INTERRUPTED`) are recorded where the gate admitted them:
-under `-` for an op whose input has no `namespace` field or that skips the gate's namespace
-check. Until a handler's check has placed it, the row of a call addressed by a row's id, or
+scope, past its retention or gone), one answered from a stored result that records no
+namespace, and the row of a call that ended with no answer (`REQUEST_INTERRUPTED`) are
+recorded where the gate admitted them: under `-` for an op whose input has no `namespace`
+field or that skips the gate's namespace check. A call by a row's id, and `memory.verify` by
+key, answered from a stored result is recorded under the namespace that result records, once
+the caller holds the op's role there, and its row keeps its `memory_key` and its arguments,
+as its first call's row does. Until a handler's check, or the check of the namespace a
+stored result records, has placed it, the row of a call addressed by a row's id, or
 to an op that names a namespace the gate does not check, keeps of the call's arguments only
 its measurements, counts, flags and modes, and of its answer's identifier entries the same
 kinds of key: it holds no `memory_key`, no id, key, path, hash or version its answer states,
@@ -806,7 +812,7 @@ what ClickHouse is still owed (`loom.ch.inserts` counts under either authority) 
 | Metric                                                                             | Type      | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ---------------------------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.pg.search_wait_ms`                                                           | histogram | time a read waited at the barrier for ClickHouse to hold the namespace's writes, by `loom.operation` (the op the request invoked), `outcome` (`passed`, or `deadline` when it reached its deadline, `LOOM_PG_PROJECTION_WAIT_MS` or what a re-entrant pass had left: the op answers 503 `PROJECTION_BEHIND`, a report that may skip the projection reads on) and `loom.traffic_class`; only reads that found it behind |
-| `loom.pg.projection_lag_ms`                                                        | histogram | from a revision's commit transaction's start to its delivery clearing its last search target, on Postgres's clock, by `path` (flush, redelivered): the document landed, or a redelivery found the revision no longer served (redacted, or its key moved on) and settled it unsent                                                                                                                                      |
+| `loom.pg.projection_lag_ms`                                                        | histogram | from a revision's commit transaction's start to its delivery clearing its last search target (landed, or settled unsent when no longer served), on Postgres's clock, by `path`: `flush` when it was cleared under the delivery's first token, `redelivered` under a later one (a takeover, a writer's hand-over or a redaction's fence), whose lag can include a writer's own ClickHouse writes                        |
 | `loom.pg.backlog`                                                                  | gauge     | deliveries owed by `source` (memory, audit_outbox, knowledge, task_outbox, conversation_threads) and `state` (pending, parked), each counted up to `LOOM_PG_BACKLOG_COUNT_CAP`; memory's pending ones are those owing a searched target, task_outbox's are the task events not yet sent, and a publish kind's (conversation_threads) are its publish jobs, none parked                                                 |
 | `loom.pg.oldest_pending_age_s`                                                     | gauge     | age of the oldest pending delivery by `source`: memory's from its commit transaction's start and knowledge's from its source's latest commit, each among the first `LOOM_PG_BACKLOG_COUNT_CAP` by lease; the audit outbox's in seconds past due, over every row past due; the task outbox's from its `seq`, over unparked events of orgs taking work; a publish kind's from its job's enqueue, among those it counts   |
 | `loom.pg.backlog_reading_age_s`                                                    | gauge     | seconds since each source's backlog was read, while the reading is fresh; the backlog gauges stop after two export periods without one                                                                                                                                                                                                                                                                                 |

@@ -243,6 +243,14 @@ describe("the pure part", () => {
     });
   });
 
+  it("takes a repository whose parts are at most 100 characters each, and says the bound for a longer one", () => {
+    expect(sourceFormProblems({ ...FORM, repos: [`${"a".repeat(100)}/${"b".repeat(100)}`] })).toEqual([]);
+    for (const over of [`${"a".repeat(101)}/kj`, `Acme/${"a".repeat(101)}`])
+      expect(sourceFormProblems({ ...FORM, repos: ["Acme/kj", over] })).toEqual([
+        `Repositories are Org/repo, each part at most 100 characters, not “${over}”.`,
+      ]);
+  });
+
   it("reads the check table by table, and writes one .sql with what to do on top", () => {
     expect(contractRows(FAILING.contract).map((r) => [r.table, r.state])).toEqual([
       ["github_issues", "aliased"],
@@ -766,6 +774,18 @@ describe("the Trackers list", () => {
     expect(screen.getByText(/0 issues · 0 PRs/)).toBeInTheDocument();
     expect(screen.queryByText("Nothing fills it yet")).toBeNull();
     expect(screen.queryByText(UNFILLED_NOTE)).toBeNull();
+  });
+
+  it("the mapping editor sends inspect only the stored entries the server's rule accepts, and opens", async () => {
+    vi.mocked(inspectTrackerSource).mockReset().mockResolvedValue(INSPECTED);
+    const over = `Acme/${"a".repeat(101)}`;
+    panel(src({ namespaces: [{ ...src().namespaces[0], repos: [over, "Acme/kj"] }] }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit mapping" }));
+    expect(await screen.findByRole("button", { name: "Items: your table" })).toHaveTextContent("tickets · 42 rows");
+    expect(vi.mocked(inspectTrackerSource).mock.calls.map(([sent]) => sent)).toEqual([
+      { org: "dev", name: "kj", repos: ["Acme/kj"] },
+    ]);
+    expect(screen.getByRole("button", { name: "Check" })).toBeEnabled();
   });
 
   it("with none connected, says how and offers the one button", () => {

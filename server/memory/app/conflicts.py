@@ -587,11 +587,16 @@ async def _read_peers(
 ) -> list[dict[str, Any]]:
     """The peers `check_on_commit` reads for a write when its caller passed none: its
     nearest rows inside the writer's `scope`, and for a type not identified by its key
-    the pinned rows outside it too."""
+    the pinned rows outside it too. Under the Postgres authority the scoped rows are
+    their heads, as `peer_rows` reads them for memory.set: ClickHouse's copy of a key
+    revised since can still hold the bytes the key no longer does."""
+    from server.core import pg
+
     # Excludes our own memory_key (`_own_keys`) and filters peers by embedding_dim so
     # cosineDistance gets equal-length arrays — mixed-embedder rows in a namespace else
     # raise SIZES_OF_ARRAYS.
     ch = get_client()
+    from_heads = pg.enabled()
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -602,10 +607,14 @@ async def _read_peers(
         "dim": len(embedding),
     }
     if memory_type not in KEY_IDENTIFIED_TYPES:
-        return await _scoped_and_pinned_peers(ch, params, scope, write_scope=write_scope)
+        return await _scoped_and_pinned_peers(
+            ch, params, scope, write_scope=write_scope, from_heads=from_heads
+        )
     if scope is None:
         return []
-    return await nearest_peer_rows(ch, params, scope, write_scope=write_scope)
+    return await nearest_peer_rows(
+        ch, params, scope, write_scope=write_scope, from_heads=from_heads
+    )
 
 
 async def check_on_commit(

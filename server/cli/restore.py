@@ -42,6 +42,12 @@ from server.cli._ch import OrgFree, reads, run_connected, writes
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
 
+# Under the Postgres authority, the one step `--allow-live` leaves out, and so fails.
+THREADS_NOT_REBUILT_LIVE = (
+    "loom reconcile: the conversation thread projection was not rebuilt under "
+    "--allow-live; run again with every server and worker stopped"
+)
+
 
 def _add_reconcile_parser(sub: Any) -> None:
     p = sub.add_parser(
@@ -322,14 +328,46 @@ async def reconcile(
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
     try:
+        if restored == "postgres" and not await _originals(ch, apply=apply, steps=steps):
+            return 2
         if apply and restored == "postgres":
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
             await _reassert_latch(ch, steps)
             await _rewind_link_cursors(steps)
-        return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
+        return await _reconcile(restored, point, apply=apply, live=live, ch=ch, steps=steps)
     finally:
         _print_times(steps)
+
+
+async def _originals(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
+    """The document originals the restore would lose to the bucket walk: a refusal while
+    the catalog's first-boot copy has not passed and the bucket holds an original no
+    ClickHouse row holds, else the catalog rows relinked to their moved objects; a dry
+    run counts both. False when the reconcile refuses. With no bucket, nothing."""
+    from server.knowledge.app import originals_restore
+    from server.settings import settings
+
+    if not settings.document_s3_bucket:
+        return True
+    with _timed(steps, "originals") as step:
+        unnamed = await originals_restore.unnamed_in_bucket(ch)
+        if unnamed and apply:
+            print(
+                f"loom reconcile: refused: the bucket holds {unnamed} object(s) of originals "
+                "no ClickHouse loom.document_blobs row holds, and this Postgres has not passed "
+                f"the first boot's {originals_restore.CATALOG_STEP} step: a boot would copy "
+                "no catalog row for them and the sweep would delete them. Restore Postgres "
+                "from a backup taken after the first boot under this release",
+                file=sys.stderr,
+            )
+            return False
+        step.rows = await originals_restore.relink(apply=apply, ch=ch)
+    if not apply:
+        print(f"  objects in the bucket of originals no ClickHouse row holds: {unnamed}")
+    verb = "relinked" if apply else "to relink"
+    print(f"  catalog rows {verb} to their moved originals: {step.rows}")
+    return True
 
 
 async def _forget_leases(steps: list[StepTime]) -> None:
@@ -385,7 +423,7 @@ async def _rewind_link_cursors(steps: list[StepTime]) -> None:
 
 
 async def _reconcile(
-    restored: str, point: datetime, *, apply: bool, ch: Any, steps: list[StepTime]
+    restored: str, point: datetime, *, apply: bool, live: bool, ch: Any, steps: list[StepTime]
 ) -> int:
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
@@ -477,7 +515,8 @@ async def _reconcile(
             file=sys.stderr,
         )
         return 1
-    return 0
+    # Once every erasure ran again: the rebuild would copy a head a failed one left.
+    return await _thread_projection(ch, live=live, steps=steps)
 
 
 async def _erasures(
@@ -491,9 +530,11 @@ async def _erasures(
     how many did not complete. An entry whose run raises is counted and the rest run:
     the republication runs whatever an erasure did."""
     from server.erasure.app import replay as erasure_replay
+    from server.erasure.store.steps_pg import threads_copy_unchecked
 
     failed = 0
-    with _timed(steps, "erasures") as step:
+    # Every process is stopped, so no copy of the thread rows runs beside a replay.
+    with _timed(steps, "erasures") as step, threads_copy_unchecked():
         step.rows = len(erasures)
         for entry in erasures:
             status = await _run_entry(erasure_replay.replay(entry, store, point))
@@ -516,6 +557,30 @@ async def _index_reset(steps: list[StepTime]) -> int:
             print("  document vector indexes: failed")
             return 1
         print("  document vector indexes: reset")
+    return 0
+
+
+async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> int:
+    """Under the Postgres authority, ClickHouse's conversation thread projection rebuilt
+    from the heads once the erasures ran again (`thread_rebuild`): 0, or 1 with its failure
+    on one line."""
+    from server.core import pg
+    from server.knowledge.app import thread_rebuild
+
+    if not pg.enabled():
+        return 0
+    if live:
+        # An erasure while the twin fills could bring an erased thread back into it.
+        print(THREADS_NOT_REBUILT_LIVE, file=sys.stderr)
+        return 1
+    with _timed(steps, "thread_projection") as step:
+        try:
+            rebuilt = await thread_rebuild.rebuild(ch)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: thread projection rebuild failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = rebuilt.rows or 0
+        print(f"  {rebuilt.line}")
     return 0
 
 

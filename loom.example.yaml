@@ -3024,9 +3024,9 @@ settings:
   # rest. [live]
   # session_brief_max_windows: 4
 
-  # Seconds a per-process (org, namespace, agent) mentor profile is cached (a failed
-  # read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints,
-  # empty mentor.brief). [live]
+  # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
+  # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
+  # the mentor everywhere (no pack section, no call hints, empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
   # At most this many hints per session, each code once, counted in each namespace the
@@ -6526,7 +6526,9 @@ settings:
   # kept; 0 = forever. The Postgres authority refuses it. [restart]
   # retention_memory_embeddings_days: 0
 
-  # Days `loom.conversations` rows are kept; 0 = forever. [restart]
+  # Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a
+  # thread's title, metadata and run_id are deleted too, once unchanged for this long
+  # with no turn of the thread left; ClickHouse-only keeps them. [restart]
   # retention_conversations_days: 0
 
   # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are
@@ -6710,8 +6712,8 @@ settings:
   # pg_admission_gap_rows: 200
 
   # Revisions per namespace ClickHouse may not hold yet that a memory.search scores from
-  # Postgres beside its legs; a search of a namespace with more waits for them.
-  # [restart]
+  # Postgres beside its legs; a search of a namespace with more waits for the
+  # publication of those not parked. [restart]
   # pg_search_overlay_rows: 64
 
   # Vectors of this process's recent writes kept to rule out a commit landing in another
