@@ -338,6 +338,27 @@ async def test_a_batch_that_publishes_while_the_pass_builds_keeps_its_watermark(
 
 
 @pytest.mark.asyncio
+async def test_a_batch_that_publishes_before_the_watermark_read_gets_one_full_pass(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An upload's batch moves scip_commit_jvm from the key's commit to its own after the
+    pass read the state and before it read the watermark: the key names another commit
+    than the one the pass builds from, so the pass runs in full once, as after any writer
+    that keeps no key, and the key follows it."""
+    repo = _kept(git_head=HEAD, scip_commit_jvm=BASE)
+    real_target = w.compiler_target
+
+    async def published(r: Any, cfg: Any) -> str:
+        repo.state["scip_commit_jvm"], repo.versions["scip_commit_jvm"] = NEXT, 9
+        return await real_target(r, cfg)
+
+    monkeypatch.setattr(w, "compiler_target", published)
+    res = await _pass(repo)
+    assert not res.errors and host.harness == [("--full", HEAD)]
+    assert json.loads(repo.state[_KEY])["at"] == HEAD
+
+
+@pytest.mark.asyncio
 async def test_reached_at_is_read_before_the_target(
     host: _Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1714,15 +1735,17 @@ async def test_note_without_inputs_rebuilds_once(
 async def test_rebuild_dates_the_cleared_watermark(
     host: _Host, key: str | None, at: datetime
 ) -> None:
-    """Beside a key that reads, the cleared watermark keeps the time of the pass that
-    moved it, so a JVM file the fast tier rewrote since still reads as stale. Beside none,
-    a writer that may have skipped sources dated the row, which is dated the first second
-    `scip_stale_paths` takes as a JVM watermark's instead: every JVM file reads as stale.
-    The clear lands one version past the row the pass read, and the pass builds from it."""
+    """The cleared watermark reads as no run on this build (`scip_stale_paths`); its time
+    is for an N-1 replica, which reads it. Beside a key that reads, it keeps the time of
+    the pass that moved it, so N-1 reads a JVM file the fast tier rewrote since as stale.
+    Beside none, a writer that may have skipped sources dated the row, which is dated the
+    first second N-1's `scip_stale_paths` takes as a JVM watermark's instead: N-1 reads
+    every JVM file as stale. The clear lands one version past the row the pass read, and
+    the pass builds from it."""
     repo = _noted(key)
     state = await repo.all_state("org", "code-jvm")
     read = repo.versions["scip_commit_jvm"]
-    stored = w._stored_inputs(state)
+    stored = w._stored_inputs(state, repo.state["scip_commit_jvm"])
     assert await w._rebuild_every_root(repo, _cfg(), state, stored, read) == read + 1
     assert repo.writes == [("scip_commit_jvm", "", at)]
     assert repo.detail["scip_commit_jvm"] == "note inputs changed"

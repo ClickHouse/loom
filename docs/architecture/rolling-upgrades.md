@@ -7547,11 +7547,16 @@ full stop covers it.
      for, in any other window that runs the indexer each such file it changed (under an
      umbrella root, one no member owns only beside a changed file a member owns), and
      rebuilds every member for a change to an umbrella tsconfig the member list is read
-     from, a nested one included, or to a link to one or on the way to one; a window N-1
+     from, a nested one included, or to a link to one or on the way to one, and for a
+     change to a config that was an umbrella at the window's base or to a link the base
+     held that a hub's path can pass through; a window N-1
      runs keeps those rows, which then read as current on both builds, as they do on N-1
      alone, until N's next full run, a window N runs that changes the file and runs the
      indexer, or one that rebuilds the file's project for a config change (any such
-     window, for a file no member owns). When N's
+     window, for a file no member owns). N reads a nested umbrella once per path a
+     reference reaches it by, as tsc 5.9.3 does, where N-1 reads it once per real
+     directory and drops the members a second path's `../` names; N fails a pass whose
+     discovery needs more than 10,000 such readings, which N-1 indexes. When N's
      one indexer process, with no member list, skipped a project whose config does not
      load, N's harness lists each tracked file the index lacks as failed instead, so it
      keeps its rows, marked stale (`scip_stale:typescript:<path>`, the commit), where
@@ -7597,9 +7602,13 @@ full stop covers it.
      a row: a `.java` or `.scala` row reads current when written before that second or
      indexed at the watermark's commit, and N reads such a file against `scip_commit_jvm`
      alone, as stale while that is unset, where N-1 reads it against `scip_commit`. An N
-     TypeScript or Go pass that finds its tier current moves the watermark's stamp
-     forward when every row newer than it was indexed at its target and no uploaded batch
-     of the tier waits to move, keeping the entry's detail; N-1 has no such pass. That
+     TypeScript, Go, Python or C++ pass that finds its tier current moves the watermark's
+     stamp forward when every row of the tier's files newer than it was indexed at its
+     target and no uploaded batch of the tier waits to move, keeping the entry's detail;
+     N-1 has no such pass. N-1 reads every TypeScript, Go and `.pyi` file against
+     `scip_commit`'s time, so while it serves reads, an N C++ pass that moves that stamp
+     forward makes N-1 read such a file written since the last C++ move as current, as
+     any C++ move does on N-1. That
      write, every N native pass's move after its build, and its clear of the watermark
      for a base it cannot diff, a Go module failure no retry key names or a JVM note whose
      inputs changed land one version past the watermark row the pass read (`set_state`'s

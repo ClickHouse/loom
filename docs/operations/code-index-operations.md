@@ -899,7 +899,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   nested one's (`files: []` with references, which no member owns), or to a link to one
   or on the way to one, rebuilds every member: it can drop a member, or turn one into an
   umbrella, whose files no member owns then. So does a change to a config that was an
-  umbrella at the window's base, or to a link the base held that is no TypeScript file: a
+  umbrella at the window's base, or to a link the base held that a hub's path can pass
+  through (one named as a `.json` config, or one that does not lead to a regular file): a
   hub that turns into a project drops the members it named, and a member whose directory
   holds their files owns them then without compiling them. The member list follows
   references as tsc 5.9.3 does, from the path a reference reached a config by: a nested
@@ -2737,7 +2738,9 @@ stamped before then has landed or can no longer land, before it reads the rows t
 row the move does not read is stamped after the watermark, while the hosts' clocks agree
 within a second, and reads stale by its age. A native TypeScript or Go pass chooses its
 stamp and takes the fence before it reads its target; the C++ and Python passes, and a
-batch other than a Go or JVM one, choose theirs and take it when they move. A Go batch
+batch other than a Go or JVM one, choose theirs and take it when they move, and a C++ or
+Python pass that finds its tier current chooses its stamp before it reads its target and
+takes the fence before the restamp reads the rows. A Go batch
 holds the fence longer (below), and a JVM batch takes none.
 
 On an entry that both the native Go worker and Go uploads feed, a batch moves
@@ -2816,7 +2819,8 @@ the next pass applies them again (`batches_held` in the pass's outcome). A nativ
 that cannot take it skips the entry, its watermark unmoved and its tier's record as it was
 (`file-rows fence held; the watermark moves next pass` in the pass's skipped list): a
 TypeScript or Go pass before it builds, a C++ or Python delta pass after it applied its
-delta, which the next pass applies again. A full run's move, the C++ tier's or a Python
+delta, which the next pass applies again, and a C++ or Python pass that finds its tier
+current before it restamps. A full run's move, the C++ tier's or a Python
 pass with no watermark yet, takes the fence again five seconds after each wait of up to 30
 seconds, for as long as a fence an unanswered insert left can live and one wait more
 (about three minutes with the default `ch_timeout_write_s`), and then fails the pass: a

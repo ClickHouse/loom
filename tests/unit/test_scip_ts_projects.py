@@ -103,31 +103,66 @@ def test_the_umbrella_configs_are_the_root_and_each_nested_hub(tmp_path: Path) -
     assert _MOD.umbrella_configs(tmp_path) == frozenset()
 
 
-def test_the_hubs_at_a_base_are_its_umbrella_configs_and_links(tmp_path: Path) -> None:
+def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pass(
+    tmp_path: Path,
+) -> None:
     """Of the window's paths, those that held an umbrella config at the base, under any
-    name and with comments, or a link that is not a TypeScript file: a regular config, a
-    JSON blob past the read limit, a file that is no JSON object, a TypeScript file and a
-    path the base lacks are none."""
+    name and with comments, or a link named as a config or one that does not lead to a
+    regular file there: to a directory, a missing path, another link or outside the tree.
+    A regular config, a JSON blob past the read limit, a file that is no JSON object, a
+    link to a regular file, a TypeScript file and a path the base lacks are none."""
     hub = '{"files": [], // a hub\n "references": [{"path": "../a"}]}'
     _write(tmp_path, "hubs/tsconfig.json", hub)
     _write(tmp_path, "hubs/one.json", hub)
     _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
     _write(tmp_path, "big.json", json.dumps({"files": [], "references": ["a"], "x": "y" * 2**20}))
     _write(tmp_path, "notes.txt", "[1, 2]")
+    _write(tmp_path, "LICENSE", "text\n")
     _write(tmp_path, "a/x.ts", "export const x = 1;\n")
-    (tmp_path / "linked").symlink_to("hubs")
-    (tmp_path / "a/y.ts").symlink_to("x.ts")
+    for link, target in (
+        ("linked", "hubs"),  # a directory
+        ("cfg.json", "a/tsconfig.json"),  # named as a config
+        ("gone", "missing"),
+        ("chained", "linked/one.json"),  # through another link
+        ("up", "../elsewhere"),
+        ("docs/LICENSE", "../LICENSE"),  # a regular file, by `..`
+        ("docs/hubs", "../linked/x/../.."),  # back out of a link: where the link leads
+        ("license", "LICENSE"),  # a regular file
+        ("a/y.ts", "x.ts"),
+    ):
+        (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / link).symlink_to(target)
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     base = _git(tmp_path, "rev-parse", "HEAD").strip()
     paths = ["hubs/tsconfig.json", "./hubs/one.json", "a/tsconfig.json", "big.json"]
-    paths += ["notes.txt", "a/x.ts", "linked", "a/y.ts", "gone/tsconfig.json"]
+    paths += ["notes.txt", "a/x.ts", "linked", "cfg.json", "gone", "chained", "up"]
+    paths += ["docs/LICENSE", "docs/hubs", "license", "a/y.ts", "deleted/tsconfig.json"]
     assert _MOD.hubs_at(tmp_path, base, paths) == {
         "hubs/tsconfig.json",
         "hubs/one.json",
         "linked",
+        "cfg.json",
+        "gone",
+        "chained",
+        "up",
+        "docs/hubs",
     }
+
+
+def test_a_base_the_checkout_cannot_read_fails_the_filter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`filter --umbrella --base` over a commit git cannot read exits 2 with git's own
+    error, where an empty selection would read as no member to index."""
+    members = _hub_layout(tmp_path)
+    _git(tmp_path, "init", "-q")
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"libs/tsconfig.json\0")
+    argv = ["filter", "--checkout", str(tmp_path), "--umbrella", "--base", "0" * 40]
+    assert _MOD.main([*argv, "--changed-file-list", str(listed), "--", *members]) == 2
+    assert "fatal:" in capsys.readouterr().err
 
 
 def test_a_change_to_a_nested_hub_keeps_the_full_set(tmp_path: Path) -> None:
@@ -305,7 +340,7 @@ def test_a_directory_link_loop_is_read_as_far_as_the_kernel_follows_it(tmp_path:
     hubs: set[Path] = set()
     assert sorted(discover_umbrella_projects(tmp_path, hubs=hubs)) == ["a", "hubs/a"]
     deepest = max(len(hub.parts) for hub in hubs) - len(tmp_path.parts)
-    assert deepest == 42  # the root, hubs, 40 links, tsconfig.json
+    assert deepest == 42  # hubs, 40 links, tsconfig.json
     assert {"hubs/sub", "hubs/tsconfig.json"} <= _MOD.umbrella_configs(tmp_path)
 
 

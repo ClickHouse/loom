@@ -29,6 +29,7 @@ import argparse
 import contextlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -224,55 +225,113 @@ _BASE_CONFIG_LIMIT = 1 << 20
 
 
 def hubs_at(checkout: Path, commit: str, paths: Iterable[str]) -> set[str]:
-    """Of `paths`, the names that held an umbrella config at `commit`, or a link that is
-    not a TypeScript file. A hub that turns into a project, by an edit or a link's
-    retarget, drops the members it named, and a member that does not run can own their
-    files then (one whose directory holds theirs); no hub at the head names the change
-    (`umbrella_configs`). A config of that shape no reference reached, and a link to
-    anything else, count too: the full set rebuilds where a narrower one would do."""
+    """Of `paths`, the names that held an umbrella config at `commit`, or a link a hub's
+    path can pass through: one named as a config (`.json`), or one that does not lead to
+    a regular file there (`_leads_to_a_file`). A hub that turns into a project, by an
+    edit or a link's retarget, drops the members it named, and a member that does not run
+    can own their files then (one whose directory holds theirs); no hub at the head names
+    the change (`umbrella_configs`). A config of that shape no reference reached, and
+    such a link to anything else, count too: the full set rebuilds where a narrower one
+    would do."""
     wanted = {posix_path(p) for p in paths if not is_typescript_path(p)}
     if not wanted:
         return set()
-    git = ["git", "-C", str(checkout)]
-    listed = subprocess.run(
-        [*git, "ls-tree", "-r", "-l", "-z", "--full-tree", commit], capture_output=True, check=True
-    ).stdout
-    held: set[str] = set()
-    blobs: dict[bytes, list[str]] = {}
+    tree = _tree_at(checkout, commit, wanted)
+    links = {name: oid for name, oid in tree.links.items() if name in wanted}
+    texts = _blobs_at(checkout, [*tree.configs, *links.values()])
+    held = {
+        name
+        for name, oid in links.items()
+        if name.endswith(".json") or not _leads_to_a_file(name, texts[oid], tree)
+    }
+    for oid, names in tree.configs.items():
+        try:
+            config = load_tsconfig(Path(names[0]), texts[oid])
+        except ValueError:  # not JSON, or not an object: no config TypeScript loads
+            continue
+        if is_umbrella_tsconfig(config):
+            held.update(names)
+    return held
+
+
+class _Tree(NamedTuple):
+    """A commit's tree as `hubs_at` reads it."""
+
+    files: frozenset[str]  # every regular file
+    links: dict[str, bytes]  # every link, by name: its blob, the name it holds
+    configs: dict[bytes, list[str]]  # a blob within the read limit -> the asked names of it
+
+
+def _tree_at(checkout: Path, commit: str, asked: set[str]) -> _Tree:
+    """`commit`'s files and links (`git ls-tree`), and the blobs of the `asked` files a
+    config could be read from. A name that is not UTF-8 is left out: no window lists it
+    (`_read_lines`)."""
+    listed = _git_out(checkout, "ls-tree", "-r", "-l", "-z", "--full-tree", commit)
+    files: set[str] = set()
+    links: dict[str, bytes] = {}
+    configs: dict[bytes, list[str]] = {}
     for record in filter(None, listed.split(b"\0")):
         meta, _, raw = record.partition(b"\t")
         try:
             name = raw.decode()
         except UnicodeDecodeError:
-            continue  # no window lists it (`_read_lines`)
-        if name not in wanted:
             continue
         mode, kind, oid, size = meta.split()
         if mode == b"120000":
-            held.add(name)
-        elif kind == b"blob" and int(size) <= _BASE_CONFIG_LIMIT:
-            blobs.setdefault(oid, []).append(name)
-    oids = list(blobs)
+            links[name] = oid
+        elif kind == b"blob":
+            files.add(name)
+            if name in asked and int(size) <= _BASE_CONFIG_LIMIT:
+                configs.setdefault(oid, []).append(name)
+    return _Tree(frozenset(files), links, configs)
+
+
+def _blobs_at(checkout: Path, oids: list[bytes]) -> dict[bytes, bytes]:
+    """Each blob's bytes, through one `git cat-file --batch`; `_tree_at` listed them."""
+    oids = list(dict.fromkeys(oids))
     if not oids:
-        return held
-    out = subprocess.run(
-        [*git, "cat-file", "--batch"],
-        input=b"".join(o + b"\n" for o in oids),
-        capture_output=True,
-        check=True,
-    ).stdout
+        return {}
+    out = _git_out(checkout, "cat-file", "--batch", stdin=b"".join(o + b"\n" for o in oids))
+    found: dict[bytes, bytes] = {}
     at = 0
     for oid in oids:
         end = out.index(b"\n", at)
-        size = int(out[at:end].split()[2])  # "<oid> blob <size>": ls-tree listed the blob
-        data, at = out[end + 1 : end + 1 + size], end + 2 + size
-        try:
-            config = load_tsconfig(Path(blobs[oid][0]), data)
-        except ValueError:  # not JSON, or not an object: no config TypeScript loads
+        size = int(out[at:end].split()[2])  # "<oid> blob <size>"
+        found[oid], at = out[end + 1 : end + 1 + size], end + 2 + size
+    return found
+
+
+def _leads_to_a_file(name: str, target: bytes, tree: _Tree) -> bool:
+    """Whether the link `name`, which holds `target`, leads to a regular file of `tree`
+    through no other link: a reference names a directory or a `.json` config, so no
+    hub's path passes through it unless its own name is a config's. The walk starts in
+    the link's directory, which holds no link on its path (git tracks no file past one),
+    so a `..` leaves the directory walked into, as the kernel takes it. An absolute
+    target, or one that leaves the tree, does not."""
+    walked = posixpath.dirname(name).split("/") if "/" in name else []
+    text = target.decode("utf-8", "replace")
+    if text.startswith("/"):
+        return False
+    for part in text.split("/"):
+        if part in ("", "."):
             continue
-        if is_umbrella_tsconfig(config):
-            held.update(blobs[oid])
-    return held
+        if part == "..":
+            if not walked:
+                return False
+            walked.pop()
+            continue
+        walked.append(part)
+        if "/".join(walked) in tree.links:
+            return False
+    return "/".join(walked) in tree.files
+
+
+def _git_out(checkout: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    """git's output in the checkout; a failure raises `CalledProcessError` with git's
+    stderr, which `filter` prints."""
+    return subprocess.run(
+        ["git", "-C", str(checkout), *args], input=stdin, capture_output=True, check=True
+    ).stdout
 
 
 def _expand_references(
@@ -1410,8 +1469,11 @@ def main(argv: list[str] | None = None) -> int:
                 hubs = umbrella_configs(args.checkout)
                 if args.base:
                     hubs |= hubs_at(args.checkout, args.base, changed)
-        except (DiscoveryUnbounded, subprocess.CalledProcessError) as e:
+        except DiscoveryUnbounded as e:
             print(f"filter: {e}", file=sys.stderr)
+            return 2
+        except subprocess.CalledProcessError as e:  # the base's tree, which git cannot read
+            print(f"filter: {e}: {e.stderr.decode(errors='replace').strip()}", file=sys.stderr)
             return 2
         projects = select_projects_for_delta(list(args.projects), changed, extended, hubs)
     # One NUL-terminated path per record: a member directory is a path, so a space, a

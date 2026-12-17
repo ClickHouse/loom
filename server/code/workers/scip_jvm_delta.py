@@ -111,9 +111,10 @@ ROOT_SKIPPED = ">> jvm root skipped: "
 # The state key each pass that succeeds writes: what its skips depend on outside the
 # tree, the watermark it moved to, and whether it left sources out.
 NOTE_INPUTS = f"{WATERMARK}_note"
-# The time of a watermark cleared beside no key that reads: the first second
+# The time of a watermark cleared beside no key that reads: the first second an N-1
 # scip_stale_paths takes as a JVM watermark's, older than every fast-tier row, so no
-# `.java`, `.kt` or `.scala` compiler row reads as current until a full pass moves it.
+# `.java`, `.kt` or `.scala` compiler row reads as current there until a full pass moves
+# it. This build reads a cleared watermark as no run, whatever its time.
 _VOUCHES_FOR_NONE = datetime(1970, 1, 1, 0, 0, 1)
 
 
@@ -340,7 +341,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return None
     scip_commit, past, _ = await read_watermark(repo, cfg, WATERMARK)
-    stored = _stored_inputs(state)
+    stored = _stored_inputs(state, scip_commit)
     if (
         bool(scip_commit)  # an empty watermark already runs in full: nothing to clear again
         and await asyncio.to_thread(_full_pass_due, stored)
@@ -607,18 +608,19 @@ def _note_inputs(tools: _Tools, at: str, *, left_out: bool) -> str:
     return json.dumps({"rules": rules, "tools": found, "at": at, "left_out": left_out})
 
 
-def _stored_inputs(state: IndexState) -> _Inputs | None:
+def _stored_inputs(state: IndexState, watermark: str) -> _Inputs | None:
     """The key the last pass that succeeded wrote; None when it is missing, empty or does
-    not read, or when the state contradicts it: its `at` is not the set watermark, which
-    a writer that keeps no key moved, or it says nothing was left out while a note stands,
-    which its pass did not write."""
+    not read, or when the state contradicts it: its `at` is not `watermark`, the commit
+    the pass read the watermark at (`read_watermark`), which a writer that keeps no key
+    moved, also after `state` was read, or it says nothing was left out while a note
+    stands, which its pass did not write."""
     try:
         stored = json.loads(str((state.get(NOTE_INPUTS) or {}).get("value") or ""))
         rules, tools = int(stored["rules"]), frozenset(map(str, stored["tools"]))
         at, left_out = stored["at"], stored["left_out"] is not False
     except (ValueError, TypeError, KeyError):
         return None
-    if at != (state.get(WATERMARK) or {}).get("value") or (not left_out and _note_stands(state)):
+    if at != watermark or (not left_out and _note_stands(state)):
         return None
     return _Inputs(rules, tools, left_out)
 
@@ -656,12 +658,15 @@ async def _rebuild_every_root(
 ) -> int:
     """scip_commit_jvm cleared, as a base-unknown exit clears it, so this pass and, if it
     fails, the next ones run in full and build every root, and the version of the row
-    the pass then builds from. Beside a key that reads (`stored`), the watermark is at
-    the commit that key's pass moved it to, and the row keeps its time: a JVM file the
-    fast tier rewrote since still reads as stale. Beside none, a writer that keeps no key,
-    and may have skipped sources, dated the row: it is dated _VOUCHES_FOR_NONE instead,
-    so every JVM file reads as stale. Until a full pass moves the watermark the tier's
-    card reads as before its first pass, with this detail. As the Go tier's
+    the pass then builds from. This build reads the cleared watermark as no run, so every
+    JVM file reads as stale until a full pass moves it (`scip_stale_paths`); the row's
+    time is for an N-1 replica, which reads it. Beside a key that reads (`stored`), the
+    watermark is at the commit that key's pass moved it to, and the row keeps its time:
+    on N-1 a JVM file the fast tier rewrote since still reads as stale. Beside none, a
+    writer that keeps no key, and may have skipped sources, dated the row: it is dated
+    _VOUCHES_FOR_NONE instead, so N-1 reads every JVM file as stale too. Until a full pass
+    moves the watermark the tier's card reads as before its first pass, with this detail.
+    As the Go tier's
     module-failure clear: a batch that moved the watermark since the pass read it at
     version `past` keeps it (`check_unmoved` raises `BuildSuperseded`), and the clear
     lands one version past that row, so one that publishes after the check keeps its own."""

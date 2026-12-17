@@ -152,9 +152,10 @@ async def test_a_rebuild_dates_the_cleared_watermark(
     _files(ch_client, org, ns, [(path, reached_a + timedelta(minutes=5), B)])
     assert await repo.scip_stale_paths(org, ns, [path, kept]) == {path}
 
-    past = (await read_watermark(repo, cfg, w.WATERMARK)).version
+    read = await read_watermark(repo, cfg, w.WATERMARK)
     state = await repo.all_state(org, ns)
-    await w._rebuild_every_root(repo, cfg, state, w._stored_inputs(state), past)
+    stored = w._stored_inputs(state, read.commit)
+    await w._rebuild_every_root(repo, cfg, state, stored, read.version)
     mark = (await repo.all_state(org, ns))["scip_commit_jvm"]
     at = reached_a if keyed else datetime(1970, 1, 1, 0, 0, 1)
     assert (mark["value"], mark["updated_at"]) == ("", at)
