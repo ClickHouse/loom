@@ -303,8 +303,10 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
 - An idempotent replay is looked up only after authorization and policy admit
   the call, so a stored answer never reaches another principal; its key also holds the
   end user the token is pinned to, so it never reaches another end user of the same
-  subject. A replayed call judged in its handler is served from the stored answer and
-  asks no rule.
+  subject. The stored answer of a call addressed by a row's id is served once the
+  caller holds the op's role on the namespace that held the row; otherwise the call
+  runs as one sent with no key ([Idempotency](#idempotency)). A replayed call judged in
+  its handler is served from the stored answer and asks no rule.
 - The history policy step of this sequence judges a call by the rules of the
   namespace the role gate checked the caller's role on, and of no other. The
   history policy of a call addressed by a row's id, and of a copy into a
@@ -316,7 +318,9 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   `audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` by
   an admin of the namespace and `namespace.register` of a namespace that is
   registered are judged in their handler, for the namespace they name, and
-  `code.draft_doc` for the namespace it writes to. The refusal is the same
+  `code.draft_doc` for the namespace it writes to. A `blacklist.sweep` with a
+  namespace's pattern is judged at this step for the namespace it names and in
+  its handler for the pattern's namespace. The refusal is the same
   `403 POLICY_FORBIDDEN`.
 - A rate limiter or traffic classifier that fails lets the request through and
   logs the failure: an outage of that machinery degrades fairness, not
@@ -595,6 +599,14 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
   Under any other token of the subject the call runs and stores its own answer.
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
+- The stored answer of a call addressed by a row's id (`memory.update_by_id`,
+  `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
+  `decision.review`) records the namespace that held the row. A retry gets it once
+  its caller holds the op's role on that namespace, wherever the row is by then.
+  Otherwise the call runs as one sent with no key: the handler answers, as for an
+  id no namespace holds where the caller does not reach the row, with no
+  `X-Idempotent-Replay`, and the stored answer stays for a caller the namespace
+  admits.
 - The header is ignored on ops that are not idempotent.
 - A `read` op and an op of kind `idempotent, no replay` in the
   [operations reference](./operations.md#reading-the-table) store no answer: a call

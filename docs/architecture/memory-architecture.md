@@ -194,7 +194,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     An undecided row ([stage and speaker](../features/memory/extraction.md#stage-and-speaker),
     `memory/domain/memory_stage.py`) disputes nothing, and a decision disputes no idea.
     Each peer statement selects the stage with its SQL twin
-    (`UNDECIDED_SQL AS undecided`; under Postgres a set reads it from each peer's head, and
+    (`UNDECIDED_SQL AS undecided`; under Postgres a write reads it from each peer's head, and
     from each gap row its commit absorbs),
     and the conflict and the resolver's mark read only the decided peers
     (`_disputed_verdict`). An idea is
@@ -239,7 +239,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     conflicted event an older build judged is read once more for its release (`_UNJUDGED`
     matches its vector row by the distiller's tags and the `observed` class). An event
     joins no cluster (`_LIVE_VECTORS`, `_PEER_ROWS_SQL`), so the resolver never judges,
-    flags or retires one.
+    flags or retires one. A release makes no model call but runs on the resolver's passes,
+    so it waits where a judgement waits: with the resolver off or its model's key missing,
+    and for a namespace the queue reads leave out
+    ([the conflict resolver](#the-conflict-resolver)).
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))

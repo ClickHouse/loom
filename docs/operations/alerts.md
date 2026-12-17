@@ -677,9 +677,9 @@ The oldest pending memory delivery has been older than `deliveryOldestPendingSec
 for a minute: writes are not reaching ClickHouse. A publication lane sends a write within
 about one `LOOM_PG_PUBLISH_INTERVAL_MS` and its insert, and takes what a stopped writer held
 once its lease ends, so a backlog this old for a minute means ClickHouse refuses, hangs or
-does not answer the inserts, or no lane runs. Searches in namespaces that
-owe rows answer 503 `PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`; writes keep
-committing.
+does not answer the inserts, or no lane runs. Searches, and revisions (`memory.update`,
+`memory.update_by_id`) of searchable rows, in namespaces that owe rows answer 503
+`PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`; other writes keep committing.
 
 First step: ClickHouse's health and its errors for `loom.memory` inserts, then `GET
 /v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse
@@ -766,8 +766,9 @@ again.
 The oldest unconfirmed marker the lanes' last sweeps read is older than 60 seconds: a
 replica of the replicated ClickHouse has not shown a published row for a minute ([confirmed
 publication](../architecture/storage-authority.md#confirmed-publication)). Searches in that
-namespace wait for the marker, then answer 503 `PROJECTION_BEHIND`, or read sequentially on
-SharedMergeTree.
+namespace score its marked writes from Postgres until they outnumber
+`LOOM_PG_SEARCH_OVERLAY_ROWS`, then wait for the markers and answer 503 `PROJECTION_BEHIND`,
+or read sequentially on SharedMergeTree.
 
 First step: the oldest markers' tables and namespaces, then the replicas that
 `LOOM_CH_CLUSTER` lists: `system.replication_queue` and `system.replicas` (`is_readonly`,

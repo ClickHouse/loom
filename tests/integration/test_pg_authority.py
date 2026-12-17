@@ -608,11 +608,57 @@ async def test_a_bulk_write_of_bytes_another_key_holds_is_judged_on_the_authorit
         assert out.status_code == 200, out.text
         written = [r["memory_key"] for r in out.json()["written"] if r.get("version")]
         assert written == ([] if keeper == "undelivered" else ["b"]), out.text
+        if keeper == "rewritten":
+            # Judged against what `a` holds now: no conflict with it either.
+            assert out.json()["written"][0]["conflict_verdict"] == "clear", out.text
+            for key in ("a", "b"):
+                got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+                assert got.json()["status"] == "active", got.text
     finally:
         # The hour-leased delivery must not outlive the test.
         await pg_conn.execute(
             "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2", org, ns
         )
+
+
+async def test_a_write_is_not_merged_into_bytes_a_key_was_rewritten_from(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A memory.set of the bytes a key held before a revision that answered at its commit
+    lands under its own key: the key holds them no more, whatever ClickHouse holds yet."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    value = f"the rewritten keeper's fact {uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns, "a", value))).status_code == 200
+    await _published(pg_conn, org)
+    assert (await call("memory.set", _set(ns, "a", "another fact"))).status_code == 200
+    out = await call("memory.set", _set(ns, "b", value))
+    assert out.status_code == 200, out.text
+    assert (out.json()["conflict_verdict"], int(out.json()["version"]) > 0) == ("clear", True)
+    for key in ("a", "b"):
+        got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+        assert (got.json()["status"], got.json()["duplicate_of"]) == ("active", ""), got.text
+
+
+async def test_a_revision_is_not_judged_a_restatement_of_a_rewritten_key(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A memory.update to the bytes another key held before a revision that answered at
+    its commit is judged against what the key holds now: neither a duplicate of it nor
+    in conflict with it."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    value = f"the rewritten keeper's fact {uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns, "a", value))).status_code == 200
+    assert (await call("memory.set", _set(ns, "c", "a fact of its own"))).status_code == 200
+    await _published(pg_conn, org)
+    assert (await call("memory.set", _set(ns, "a", "another fact"))).status_code == 200
+    out = await call(
+        "memory.update", {"namespace": ns, "agent": "a", "memory_key": "c", "value": value}
+    )
+    assert out.status_code == 200, out.text
+    assert (out.json()["conflict_verdict"], out.json()["duplicate_of"]) == ("clear", ""), out.text
+    for key in ("a", "c"):
+        got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+        assert (got.json()["status"], got.json()["duplicate_of"]) == ("active", ""), got.text
 
 
 async def _older_builds_revisions(pg_conn: Any, org: str, ns: str) -> None:
@@ -8007,6 +8053,59 @@ async def test_a_settled_delivery_is_neither_renewed_nor_parked_nor_released(
         seq,
     )
     assert (row["parked"], row["held"]) == (False, True)
+
+
+async def test_a_stored_answer_by_id_records_the_namespace_that_holds_the_row(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """Fails when the `done` row of a keyed `memory.update_by_id` does not record the
+    namespace that holds the row, or a repeat of the key is not answered from it; or when
+    a `done` row whose `row_namespace` is null, which records none, is served: its repeat
+    runs the handler and carries no replay marker. Or when the `done` row of a keyed call
+    of an id no namespace holds does not record `-`, or its repeat is not answered from
+    it."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    written = await call("memory.set", _set(ns, "k", "a fact to update"))
+    assert written.status_code == 200, written.text
+    body = {"memory_id": written.json()["memory_id"], "value": "the fact, updated"}
+    keyed = {"Idempotency-Key": uuid.uuid4().hex}
+    first = await call("memory.update_by_id", body, **keyed)
+    assert first.status_code == 200 and first.json()["updated"], first.text
+    assert "X-Idempotent-Replay" not in first.headers
+    stored = await pg_conn.fetchrow(
+        "SELECT state, row_namespace FROM loom.idempotency "
+        "WHERE org = $1 AND operation = 'memory.update_by_id'",
+        org,
+    )
+    assert (stored["state"], stored["row_namespace"]) == ("done", ns)
+    served = await call("memory.update_by_id", body, **keyed)
+    assert served.headers.get("X-Idempotent-Replay") == "true", served.text
+    assert served.json() == first.json()
+
+    recorded = await pg_conn.execute(
+        "UPDATE loom.idempotency SET row_namespace = NULL "
+        "WHERE org = $1 AND operation = 'memory.update_by_id'",
+        org,
+    )
+    assert recorded == "UPDATE 1"
+    ran = await call("memory.update_by_id", body, **keyed)
+    assert ran.status_code == 200 and ran.json()["updated"], ran.text
+    assert "X-Idempotent-Replay" not in ran.headers
+
+    unheld = {"memory_id": str(uuid.uuid4()), "value": "nothing holds this id"}
+    other = {"Idempotency-Key": uuid.uuid4().hex}
+    missing = await call("memory.update_by_id", unheld, **other)
+    assert missing.status_code == 200 and not missing.json()["updated"], missing.text
+    assert "X-Idempotent-Replay" not in missing.headers
+    rows = await pg_conn.fetch(
+        "SELECT state, row_namespace FROM loom.idempotency "
+        "WHERE org = $1 AND operation = 'memory.update_by_id' ORDER BY created_at",
+        org,
+    )
+    assert [(r["state"], r["row_namespace"]) for r in rows] == [("done", None), ("done", "-")]
+    again = await call("memory.update_by_id", unheld, **other)
+    assert again.headers.get("X-Idempotent-Replay") == "true", again.text
+    assert again.json() == missing.json()
 
 
 async def test_a_retry_that_took_over_a_fenced_claim_stores_no_residue(

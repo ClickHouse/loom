@@ -604,6 +604,19 @@ The handler authorizes the caller on the scope that holds the row, on one of two
 Every refusal on these two paths answers as a missing row does, except those two
 blacklist cases, which refuse with 403 since neither pattern belongs to another tenant.
 
+A stored idempotent answer skips the handler, so the transport makes the same check
+before it serves one. The answer of a row-scoped op records the namespace its handler
+admitted the caller on as the one that holds the row, and a repeat of the key is served
+it only once `authz.row_in_scope` admits the caller on that namespace at the op's role
+(`gates.idempotency_check`). A repeat is checked at the op's declared role, not at a
+finer role its handler asks for the action. Any other repeat runs its handler as a call
+with no key. For its own key, a caller the check does not admit is still answered 409
+`IDEMPOTENT_CONFLICT` for another body and 503 `IDEMPOTENT_IN_PROGRESS` while the first
+call runs, which says that it sent the key before and nothing of the row. An answer
+whose handler admitted the caller on no namespace (an answer as for a missing row, the
+removal of an org or global blacklist pattern) records that and is served with no
+check. An answer that records nothing is not served for a row-scoped op.
+
 `extraction_policy.get` and `memory.verify` carry a `namespace` field the transport
 cannot authorize, because a transport may fill it from the caller's session. Both declare
 `skip_namespace_authz=True` and `row_scoped=True`, and the handler authorizes the
@@ -960,7 +973,11 @@ the new token (naming it as `granted_to`). The calls addressed by a row's id tha
 [tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
 lists write it for the namespace that holds the row, once their handler has admitted the
 caller there, and so do the calls it lists whose namespace only their handler checks; a
-call answered as for an id no namespace holds writes none.
+call answered as for an id no namespace holds writes none. A call by a row's id answered
+from a stored idempotent result writes it for the namespace that result records, once the
+caller is admitted there, and so does `memory.verify` by key answered from a stored
+result. A stored result of any other op runs no handler and writes none from a handler's
+check.
 Code search traces keep only the query digest. Neither the audit row nor the digest-only
 trace can be switched off.
 
@@ -1111,12 +1128,24 @@ tokens.
 `policy.set` over the event ledger (`server/identity/app/history_policy.py`, `policy_gate.py`). A
 rule can `forbid` or `require` an op given what the same agent, session or user did
 before. The gate runs after authorization and before the handler, for the namespace the
-role gate checked the caller's role on, and for no other. For a call addressed
+role gate checked the caller's role on, and for no other. Every ask the transports' gate
+and a handler's `gate_row` make for one call binds the `formerly`, `count_within` and
+`not_since` leaves, and files the decision row, under the agent, user and session the
+call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
+the ones the call sent, an empty one as it is, whether or not the op's input declares the
+field, `-` for one it did not send, and the user a token is pinned to. For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
 asks for no namespace it does not admit the caller on: a call by id is then answered as
-for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. An op whose namespace
+for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. The handler of
+`blacklist.sweep` asks for the namespace of a namespace pattern once it has admitted the
+caller as a writer there, beside the gate's ask for the namespace the call names; for an
+org or a global pattern it admits the caller on no namespace and asks for none. The
+handler of `erasure.status` checks the caller on the namespace of the erasure of a
+namespace or of a session, with a token and on a server that verifies none, and asks for
+that namespace; an org admin's read of the status of a collection's erasure is admitted on
+the org and asks for none. An op whose namespace
 only its handler checks is judged the same way, once the handler has admitted the caller.
 The handlers of `code.why`, `code.catch_up` and `code.draft_targets` ask for the code
 namespace they read, which for a call that names a repository and no branch namespace of
@@ -1134,7 +1163,11 @@ on no single namespace is judged by no namespace's rules
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. See [tokens and grants](../guides/tokens-and-grants.md).
+credential is shown per window. A read files its exposure row under the agent, user and
+session of its validated input (`*` for a search that names no agent), so a leaf keyed by
+one of them is bound, before the handler, to the three of the judged call's validated
+input, and in a handler's ask to the ones the call's ledger row is filed under. See
+[tokens and grants](../guides/tokens-and-grants.md).
 
 ## Identity modes
 

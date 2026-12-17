@@ -894,12 +894,16 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue among them; a boot would do both under the startup probe's budget. No
-   sync state is read before that copy ends (rules 322 and 370 of [rolling
-   upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that size the
-   sync states and the learnings queue). The working-memory blocks' copy takes about five
-   minutes for a million live blocks; count them on ClickHouse with
-   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. A boot runs
+   learnings queue and the conversation threads among them; a boot would do both under the
+   startup probe's budget, and refuses to copy more than 1,000,000 conversation thread rows,
+   naming `loom migrate`. No sync state is read before their copy ends (rules 322 and 370 of
+   [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
+   size the sync states and the learnings queue). The working-memory blocks' copy takes
+   about five minutes for a million live blocks; count them on ClickHouse with
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The thread
+   copy prints a line per million rows, `SELECT count() FROM loom.conversation_threads`
+   gives their number, and with both stores on one host it copied 1,000,000 rows in 34
+   seconds; a network between them slows it, and its first lines give the rate. A boot runs
    a step still open, as after a `--target` migrate, before it is ready, and resumes one
    stopped by its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
