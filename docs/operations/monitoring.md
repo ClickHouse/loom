@@ -623,7 +623,9 @@ carries the rows each sweep deleted (`expired_keys`, `expired_evidence`, `swept_
 `swept_staged`, `swept_content`, `swept_delete_checks`, `expired_delete_checks`,
 `expired_jobs`, `expired_uploads`, and `swept_<source>_jobs` per publish kind, such as
 `swept_conversation_threads_jobs`), `rescans_failed` and `sweep_seconds`, the time its
-batches ran.
+batches ran. The `code_pg_retention_sweep` worker deletes compiler-tier uploads
+(outcome `expired_scip_rows`); its sweep gauges carry `table="jobs:code_scip"`, apart
+from the memory worker's `jobs`.
 
 | Gauge                                            | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
