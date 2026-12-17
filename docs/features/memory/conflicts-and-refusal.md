@@ -44,7 +44,7 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
 - A canonical-form match is a **merge**: nothing is written.
 - Cosine at or above the duplicate threshold, with the same content words (most
   regular plurals and tenses count as the word), no differing values and no negation
-  on one side only, is a **duplicate**; a value update or a negation falls through to
+  word on one side only, is a **duplicate**; a value update or a negation falls through to
   the conflict check.
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through

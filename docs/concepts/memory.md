@@ -333,7 +333,7 @@ A searchable `memory.set` runs these checks in order:
      than the new row's, which answers `conflict`;
    - cosine at or above the duplicate threshold with the same content words, no
      differing value (a number, time, amount or unit; "27:10" / "26:30") and no
-     negation on one side only ("supports resumable uploads" / "does not support
+     negation word on one side only ("supports resumable uploads" / "does not support
      resumable uploads") → `duplicate`;
    - cosine at or above the conflict threshold but different → `conflict`, both rows
      `conflicted`;

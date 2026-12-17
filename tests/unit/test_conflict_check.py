@@ -372,6 +372,10 @@ _NEGATED = [
     ("The worker retries uploads", "The workers don't retry uploads"),
     # an aside that qualifies the statement is no history
     ("Uploads resume in Safari", "Uploads resume in Safari (was not tested in Safari)"),
+    # a word that only reads as a negation on both sides does not hide the real one
+    ("The Stop hook captures the transcript", "The Stop hook does not capture the transcript"),
+    ("The tokenizer drops stop words", "The tokenizer no longer drops stop words"),
+    ("The janitor removes stopped containers", "The janitor does not remove stopped containers"),
 ]
 
 

@@ -53,22 +53,25 @@ _COMMON_STARTERS = frozenset(
     "there here then now yes no not later earlier last first next also however".split()
 )
 # "no-op" and "--no-verify" are names, "no-one" is "nobody". A contraction counts with
-# either apostrophe or none.
+# either apostrophe or none. A named group is the word its forms read as.
 _NEGATION_RE = re.compile(
-    r"\b(?:not|never|no longer|no-one|no(?!-)|none|nobody|nothing|nowhere|neither|nor|"
-    r"cannot|without|stop(?:s|ped|ping)?|quit(?:s|ting)?|\w+n['\u2019]t|(?:do|does|did|is|"
-    r"was|are|were|has|have|had|would|should|could|ca|wo|ai|must|need|sha)nt)\b",
+    r"\b(?:(?P<stop>stop(?:s|ped|ping)?)|(?P<quit>quit(?:s|ting)?)|(?P<not>cannot|"
+    r"\w+n['\u2019]t|(?:do|does|did|is|was|are|were|has|have|had|would|should|could|ca|wo|"
+    r"ai|must|need|sha)nt)|not|never|no longer|no-one|no(?!-)|none|nobody|nothing|nowhere|"
+    r"neither|nor|without)\b",
     re.I,
 )
 
 
-def negates(text: str) -> bool:
-    """Whether `text` states a negation: "not", "never", "no", "no longer", "no-one",
-    "none", "nobody", "nothing", "nowhere", "neither", "nor", "cannot", "without", any
-    form of "stop" or "quit", or a "n't" contraction, with either apostrophe or none
-    ("doesnt", "wont"). A word test: negation by meaning ("fails to") is not read, and
-    "not only", "no doubt" and Python's `None` are."""
-    return _NEGATION_RE.search(text) is not None
+def negations(text: str) -> frozenset[str]:
+    """The negation words `text` states, normalised to compare as a set: a "n't"
+    contraction with either apostrophe or none ("doesnt", "wont") and "cannot" as "not",
+    any form of "stop" or "quit" as that word, and "never", "no", "no longer", "no-one",
+    "none", "nobody", "nothing", "nowhere", "neither", "nor" and "without" as written.
+    A word test: negation by meaning ("fails to") is not read, and "not only", "no doubt",
+    the Stop hook and Python's `None` read as negations, so the same word on both sides
+    cancels out."""
+    return frozenset(m.lastgroup or m.group(0).lower() for m in _NEGATION_RE.finditer(text))
 
 
 def _norm(v: str) -> str:
@@ -77,7 +80,7 @@ def _norm(v: str) -> str:
 
 def distinguishing_values(text: str) -> dict[str, set[str]]:
     """The values that make a memory say something another memory does not:
-    dates, quantities, identifiers, proper names, and whether it negates.
+    dates, quantities, identifiers, proper names and negation words.
     Normalised for comparison; pure."""
     t = text or ""
     dates = {_norm(m.group(0)) for r in _DATE_RES for m in r.finditer(t)}
@@ -93,13 +96,12 @@ def distinguishing_values(text: str) -> dict[str, set[str]]:
         if m.group(1).lower() not in _COMMON_STARTERS
         and not re.fullmatch(_MONTHS, m.group(1).lower())
     }
-    negation = {"negated"} if negates(t) else set()
     return {
         "dates": dates,
         "quantities": quantities,
         "identifiers": idents,
         "names": names,
-        "negation": negation,
+        "negation": set(negations(t)),
     }
 
 
@@ -121,7 +123,7 @@ class MergeVerdict:
 def merge_preserves(sources: list[str], merged: str) -> MergeVerdict:
     """True when every distinguishing value of every source survives in the
     merged text (dates, quantities, identifiers, names by normalised
-    substring; negation by presence). The check is one-sided: a passing
+    substring; negation words by normalised word). The check is one-sided: a passing
     merge may still be wrong, a failing one has certainly lost a value."""
     merged_vals = distinguishing_values(merged)
     merged_norm = _norm(merged)
@@ -132,9 +134,9 @@ def merge_preserves(sources: list[str], merged: str) -> MergeVerdict:
             missing = [v for v in vals[kind] if v not in merged_vals[kind] and v not in merged_norm]
             if missing:
                 lost.setdefault(i, {})[kind] = missing
-        if vals["negation"] and not merged_vals["negation"]:
-            lost.setdefault(i, {})["negation"] = ["negation dropped"]
+        if missing := sorted(vals["negation"] - merged_vals["negation"]):
+            lost.setdefault(i, {})["negation"] = missing
     return MergeVerdict(ok=not lost, lost=lost)
 
 
-__all__ = ["MergeVerdict", "distinguishing_values", "merge_preserves", "negates"]
+__all__ = ["MergeVerdict", "distinguishing_values", "merge_preserves", "negations"]

@@ -12,7 +12,7 @@ from typing import Any
 
 from server.core.datetimes import to_naive_utc
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
-from server.memory.domain.merge_guard import negates
+from server.memory.domain.merge_guard import negations
 
 
 @dataclass(frozen=True)
@@ -209,15 +209,17 @@ def same_content_words(a: str, b: str) -> bool:
     "saying the same thing" — the difference between a restatement and a
     one-word update, which the duplicate step must not swallow. Two values that
     differ make an update however the words around them changed ("my PB is 27:10" /
-    "beat my PB, 26:30"). A value that negates the other says the opposite, though
-    its words hold all of the other's ("supports X" / "does not support X"); a
-    negation on one side only counts wherever it stands, so a restatement that adds
-    a negated clause goes to the conflict check too."""
+    "beat my PB, 26:30"). Two values that state different negation words say different
+    things, though one side's words hold all of the other's ("supports X" / "does not
+    support X", "The Stop hook runs" / "The Stop hook does not run"), wherever the
+    words stand, so a restatement that adds a negated clause goes to the conflict check
+    too."""
     # an aside counts ("resumable (not in Safari)"), not the old value an update names
-    if negates(_HISTORY_ASIDE_RE.sub("", a)) != negates(_HISTORY_ASIDE_RE.sub("", b)):
+    if negations(_HISTORY_ASIDE_RE.sub("", a)) != negations(_HISTORY_ASIDE_RE.sub("", b)):
         return False
     a, b = strip_parentheticals(a), strip_parentheticals(b)
-    if values_differ(a, b) or negates(a) != negates(b):  # and so do the main clauses
+    # the main clauses must agree too: "resumable (not in Safari)" / "not resumable"
+    if values_differ(a, b) or negations(a) != negations(b):
         return False
     wa, wb = _content_word_sets(a, b)
     if not wa or not wb:

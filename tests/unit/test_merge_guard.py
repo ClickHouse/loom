@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from server.memory.domain.merge_guard import distinguishing_values, merge_preserves, negates
+from server.memory.domain.merge_guard import distinguishing_values, merge_preserves, negations
 
 
 def test_values_are_extracted_by_kind() -> None:
@@ -17,7 +17,7 @@ def test_values_are_extracted_by_kind() -> None:
     assert "512 mb" in v["quantities"]
     assert "#117959" in v["identifiers"] and "v2.3.1" in v["identifiers"]
     assert "caroline" in v["names"] and "paris" in v["names"]
-    assert v["negation"] == {"negated"}
+    assert v["negation"] == {"not"}
     assert distinguishing_values("she likes tea")["negation"] == set()
 
 
@@ -94,6 +94,28 @@ def test_a_merge_that_drops_any_negation_is_refused(negated: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("source", "merged"),
+    [
+        ("The Stop hook does not save transcripts.", "The Stop hook saves transcripts."),
+        ("The lookup does not return None.", "The lookup returns None."),
+    ],
+)
+def test_a_word_that_reads_as_a_negation_does_not_hide_a_dropped_one(
+    source: str, merged: str
+) -> None:
+    v = merge_preserves([source], merged)
+    assert not v.ok and v.lost[0]["negation"] == ["not"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Stop the server.", "The Stop hook runs.", "The janitor removes stopped containers."],
+)
+def test_the_same_negation_word_on_both_sides_cancels_out(text: str) -> None:
+    assert merge_preserves([text], f"{text[:-1]} on every host.").ok
+
+
+@pytest.mark.parametrize(
     "plain",
     [
         "The client wants it.",
@@ -104,4 +126,4 @@ def test_a_merge_that_drops_any_negation_is_refused(negated: str) -> None:
     ],
 )
 def test_words_that_only_look_negative_are_no_negation(plain: str) -> None:
-    assert not negates(plain)
+    assert not negations(plain)
