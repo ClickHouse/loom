@@ -479,6 +479,27 @@ async def test_skipped_and_edited_rows_name_the_one_path_command(world: World) -
 # ---- the purpose model ----
 
 
+def test_the_purpose_model_is_the_configured_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a Purpose is asked of another model than `code_draft_doc_model` (the
+    deployment's own model when it is empty), or of a provider whose key is missing."""
+    client = SimpleNamespace(provider="anthropic")
+    asked: list[str | None] = []
+
+    def _client_for(model: str | None) -> Any:
+        asked.append(model)
+        return client
+
+    monkeypatch.setattr(handler, "get_llm_client_for_model", _client_for)
+    monkeypatch.setattr(handler, "provider_key_missing", lambda provider: False)
+    monkeypatch.setattr(handler.settings, "code_draft_doc_model", "purpose-model")
+    assert handler._model() is client
+    monkeypatch.setattr(handler.settings, "code_draft_doc_model", "")
+    assert handler._model() is client
+    assert asked == ["purpose-model", None]
+    monkeypatch.setattr(handler, "provider_key_missing", lambda provider: True)
+    assert handler._model() is None
+
+
 async def test_purpose_model_is_skipped_over_the_cost_cap(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

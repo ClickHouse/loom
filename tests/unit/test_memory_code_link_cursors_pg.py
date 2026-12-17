@@ -1076,3 +1076,13 @@ async def test_the_event_backfill_scans_again_instead_of_reading_the_queue(
     await event_refs.event_backfill(500, code_link_pass.PassResult(), refused=[])
     again = json.loads(world.keys["event_backfill"])
     assert again["done"] is False and again["caught_up"] is True
+
+
+def test_a_pass_that_marked_itself_behind_comes_back_at_the_behind_interval() -> None:
+    """Fails when the worker's row does not read `memory_code_links_behind_interval_seconds`,
+    or when that wait is not shorter than the interval a caught-up pass waits."""
+    from server.workers.registry import worker_spec
+
+    spec = worker_spec("memory_code_links")
+    assert spec.behind_interval_seconds == settings.memory_code_links_behind_interval_seconds
+    assert spec.behind_interval_seconds < spec.interval_seconds

@@ -1451,6 +1451,7 @@ LANE_PICKS = _picks(
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
     "server.auth.pg_attempts._expire_sql": "deletes expired attempt counts",
+    "server.auth.pg_claims.EXPIRE_SQL": "deletes expired sign-in state keys",
     "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
     "server.core.jobs._ERASE_FINISHED_NAMESPACES": "deletes an erased scope's finished jobs",
@@ -1543,6 +1544,9 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
 # harmless. A new leader-only write is fenced, or named here with its reason.
 UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.auth.pg_attempts._expire_sql": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_claims.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.memory.store.pg_memory.claim_due": (
