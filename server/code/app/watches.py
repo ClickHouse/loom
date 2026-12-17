@@ -57,7 +57,7 @@ async def coverage_for(
     tiers = compiler_tiers(judged_primary(cfg, state), state, {}, runs)
     git_dir, gap = await history_dir(cfg)
     head = state_value(state, "git_head")
-    return await commit_coverage(git_dir, commit, head, tiers, gap=gap)
+    return await commit_coverage(git_dir, commit, head, tiers, gap=gap, cfg=cfg)
 
 
 def tier_summary(coverage: dict[str, Any]) -> list[dict[str, Any]]:

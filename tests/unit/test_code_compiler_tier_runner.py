@@ -25,7 +25,7 @@ TIERS = [
     ("code_scip_jvm_delta", "server.code.workers.scip_jvm_delta", "scip_commit_jvm"),
 ]
 # The tiers that run the repository's own build, so a self-registered entry gets them
-# only inside the sandbox (`runs_repo_code`).
+# only inside the sandbox (`compiler_tier.BUILDS_REPO_CODE`).
 RUNS_REPO_CODE = {"code_scip_delta", "code_scip_jvm_delta"}
 
 

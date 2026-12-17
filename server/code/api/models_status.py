@@ -17,15 +17,14 @@ from server.code.domain.event_coverage import EventCoverage
 class CodeIndexStatusInput(_CodeIdentity):
     # A merge commit (7–40 hex) to check against every tier. The answer rides
     # `commit_coverage`: `ready` once the fast tier and every compiler tier the entry
-    # runs have reached it, a tier still before its first run included while a worker
-    # of it or code_scip_apply can run it here. A reviewer polls this before analysing
-    # a merged PR.
+    # runs have reached it; a tier before its first run counts only while this entry can
+    # get it here. A reviewer polls this before analysing a merged PR.
     # Until the fast tier reaches the commit it answers as one the mirror does not hold.
     commit: str = Field(
         "",
         description="Optional merge commit SHA: whether every index tier covers it "
-        "(commit_coverage.ready); a tier before its first run counts only while something "
-        "here can run it.",
+        "(commit_coverage.ready); a tier before its first run counts only while this entry "
+        "can get it here.",
     )
     # The reviewer's changed files; `commit_coverage` then names which of them a later
     # merge changed (`paths_changed_overlap`).
@@ -63,9 +62,10 @@ class CodeCommitTierCoverage(BaseModel):
 class CodeCommitCoverage(BaseModel):
     """Whether every index tier has reached one commit. `ready` is true only when the
     fast tier and every compiler tier the entry runs, one before its first run only while
-    a worker of it or code_scip_apply can run it here, have reached it; `waiting_on`
-    names the ones that have not. A commit the fast tier has not reached answers as a
-    commit the mirror does not hold (`in_mirror` false, every `covered` null)."""
+    code_scip_apply or a worker that runs this entry here can give it that run, have
+    reached it; `waiting_on` names the ones that have not. A commit the fast tier has not
+    reached answers as a commit the mirror does not hold (`in_mirror` false, every
+    `covered` null)."""
 
     commit: str = ""
     in_mirror: bool = False

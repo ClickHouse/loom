@@ -729,9 +729,13 @@ watermark. While `code_scip_apply` runs, each upload it applies moves the waterm
 the tier it names: a switched-off tier with a watermark gets no note, and one without is
 noted as having no applied upload, with `code.scip_status` named for a batch already
 sent. `commit_coverage` and coverage watches wait on a tier before its first run only
-while one of its workers or `code_scip_apply` can run it here. On Loom Lite with both off,
-a commit the fast tier and every tier with a watermark cover is ready. For C/C++ the worker that gives a first run is `code_scip_full`:
-the delta worker only moves the watermark a full run set.
+while `code_scip_apply` or one of its workers can run it here for that entry. On Loom
+Lite with both off, a commit the fast tier and every tier with a watermark cover is
+ready. So is one whose remaining tiers' workers all skip the entry without the sandbox:
+an entry added through `code.repo.add` on a host where the sandbox cannot run gets no
+`code_scip_full` or JVM run, and with a network remote no compiler tier at all. For C/C++
+the worker that gives a first run is `code_scip_full`: the delta worker only moves the
+watermark a full run set.
 
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left

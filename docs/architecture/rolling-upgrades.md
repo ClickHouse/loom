@@ -7678,8 +7678,8 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      no row here, and its answers judge the tiers its index carries a watermark for, the
      tier the entry names included only when its index carries it. N judges the rows a
      removed entry left the same way. N also waits on a tier before its first run while
-     one of that tier's workers or `code_scip_apply` can run it here; N-1 waits only on a
-     tier with a watermark. N's wait holds for a coverage watch once every process that
+     `code_scip_apply` or one of that tier's workers can run it here for that entry; N-1
+     waits only on a tier with a watermark. N's wait holds for a coverage watch once every process that
      runs `code_coverage_notify` or serves `code.coverage.watch` runs N. Until then an N-1
      process can deliver a watch on a commit that the fast tier and every tier with a
      watermark cover while N still waits on such a first run. That delivery stands: N

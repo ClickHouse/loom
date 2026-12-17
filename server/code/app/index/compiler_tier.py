@@ -103,7 +103,6 @@ async def run_tier[R: TierResult](
     run_repo: Callable[[CodeRepo, RepoConfig, R], Awaitable[bool | None]],
     *,
     entry_locked: bool = False,
-    runs_repo_code: bool = False,
     gc_checkout: bool = False,
     extras: Callable[[R], dict[str, Any]] | None = None,
     health_tier: str = "",
@@ -118,25 +117,25 @@ async def run_tier[R: TierResult](
     records how long it ran (`_note_run`).
 
     `run_repo(repo, cfg, result)` does one entry's work. A `BaseUnknown` clears the
-    tier's `watermark` so the next run indexes in full; any other failure is isolated
-    to its entry, recorded in `result.errors` and noted on the pass. With
-    `entry_locked` the entry's lock is taken without waiting: a full re-index moving
-    the checkout makes the entry a skip, not an error. Without it, in Postgres mode, the
-    entry's `code_tier:` lease is taken the same way, so two processes never run one
-    entry's tier at once; ClickHouse-only takes none. `runs_repo_code` marks a tier
-    that executes the repository's own build (C++ CMake configure): a self-registered
-    entry gets it only inside the sandbox. Without the sandbox a self-registered
-    entry with a network remote gets no tier at all (`unsandboxed_skip`). With
-    `gc_checkout` each entry's checkout is repacked when due (`gc_if_due`) after its
-    work, under the entry lock where the tier takes it; only this tier's worker moves
-    that tree. A failed gc (a checkout this user cannot search) is logged, not recorded:
-    a later pass with nothing due could not clear it. Each entry's outcome is its
-    `health_tier` record (default: `producer`; `tier_health.record`): a failure, or a
-    success unless `run_repo` added a skip; when it returned False (it attempted nothing:
-    the entry was not due) the entry gets an ok record only if it holds none
-    (`tier_health.owned`), so the tier's records count the entries it owns. An entry
-    the tier does not own, or one another Loom instance indexes (no tier of this
-    deployment runs it), drops its record (`tier_health.forget`)."""
+    tier's `watermark` so the next run indexes in full; any other failure is isolated to
+    its entry, recorded in `result.errors` and noted on the pass. With `entry_locked`
+    the entry's lock is taken without waiting: a full re-index moving the checkout makes
+    the entry a skip, not an error. Without it, in Postgres mode, the entry's
+    `code_tier:` lease is taken the same way, so two processes never run one entry's
+    tier at once; ClickHouse-only takes none. A worker in `BUILDS_REPO_CODE` runs the
+    repository's own build: a self-registered entry gets it only inside the sandbox.
+    Without the sandbox a self-registered entry with a network remote gets no tier at
+    all (`unsandboxed_skip`). With `gc_checkout` each entry's checkout is repacked when
+    due (`gc_if_due`) after its work, under the entry lock where the tier takes it; only
+    this tier's worker moves that tree. A failed gc (a checkout this user cannot search)
+    is logged, not recorded: a later pass with nothing due could not clear it. Each
+    entry's outcome is its `health_tier` record (default: `producer`;
+    `tier_health.record`): a failure, or a success unless `run_repo` added a skip; when
+    it returned False (it attempted nothing: the entry was not due) the entry gets an ok
+    record only if it holds none (`tier_health.owned`), so the tier's records count the
+    entries it owns. An entry the tier does not own, or one another Loom instance
+    indexes (no tier of this deployment runs it), drops its record
+    (`tier_health.forget`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
 
@@ -181,7 +180,7 @@ async def run_tier[R: TierResult](
             if (
                 skip := "being erased"
                 if erased
-                else unsandboxed_skip(cfg, worker, runs_repo_code=runs_repo_code)
+                else unsandboxed_skip(cfg, worker, runs_repo_code=worker in BUILDS_REPO_CODE)
             ):
                 result.skipped.append(f"{cfg.namespace}: {skip}")
                 continue
@@ -363,10 +362,33 @@ UNSANDBOXED_TIER_SKIP = (
 SANDBOX_REQUIRED_SKIP = (
     "LOOM_CODE_SANDBOX_REQUIRED is set and the sandbox cannot run here: no clone, fetch or tier"
 )
+# Workers whose tier runs the repository's own build (CMake configure, Maven, Gradle, sbt):
+# an entry added through `code.repo.add` gets them only inside the sandbox
+BUILDS_REPO_CODE = frozenset({"code_scip_delta", "code_scip_full", "code_scip_jvm_delta"})
 # (worker, org, namespace) whose skip was logged.
 _unsandboxed_logged: TtlCache[tuple[str, str, str], bool] = TtlCache(
     math.inf, name="code.unsandboxed_logged", maxsize=10_000
 )
+
+
+def unsandboxed_reason(
+    cfg: RepoConfig, *, runs_repo_code: bool = False, git_only: bool = False, sandbox: bool
+) -> str:
+    """`unsandboxed_skip`'s rule for a host where the sandbox does (`sandbox`) or does not
+    run: why the entry's job must not run there, '' when it may. No probe and no log, so
+    a status can ask it."""
+    required = settings.code_sandbox_required
+    if (cfg.source != "registry" and not required) or sandbox:
+        return ""
+    if required:
+        return SANDBOX_REQUIRED_SKIP
+    if runs_repo_code:
+        return UNSANDBOXED_SKIP
+    if is_local_remote(cfg.git_remote):
+        return ""
+    if not settings.code_self_service_git_unsandboxed:
+        return UNSANDBOXED_NETWORK_SKIP
+    return "" if git_only else UNSANDBOXED_TIER_SKIP
 
 
 def unsandboxed_skip(
@@ -384,25 +406,16 @@ def unsandboxed_skip(
     as plain processes. Every other caller keeps the skip, so no compiler tier of
     that entry (dependency installs, module downloads, submodules) runs.
     Logged once per entry and worker."""
-    required = settings.code_sandbox_required
-    if (cfg.source != "registry" and not required) or sandbox_available():
-        return ""
-    if required:
-        reason = SANDBOX_REQUIRED_SKIP
-    elif runs_repo_code:
-        reason = UNSANDBOXED_SKIP
-    elif is_local_remote(cfg.git_remote):
-        return ""
-    elif not settings.code_self_service_git_unsandboxed:
-        reason = UNSANDBOXED_NETWORK_SKIP
-    elif git_only:
-        return ""
-    else:
-        reason = UNSANDBOXED_TIER_SKIP
-    key = (worker, cfg.org, cfg.namespace)
-    if key not in _unsandboxed_logged:
-        _unsandboxed_logged.put(key, True)
-        logger.warning("%s: %s/%s skipped: %s", worker, cfg.org, cfg.namespace, reason)
+    if cfg.source != "registry" and not settings.code_sandbox_required:
+        return ""  # no probe for an operator's entry
+    reason = unsandboxed_reason(
+        cfg, runs_repo_code=runs_repo_code, git_only=git_only, sandbox=sandbox_available()
+    )
+    if reason:
+        key = (worker, cfg.org, cfg.namespace)
+        if key not in _unsandboxed_logged:
+            _unsandboxed_logged.put(key, True)
+            logger.warning("%s: %s/%s skipped: %s", worker, cfg.org, cfg.namespace, reason)
     return reason
 
 

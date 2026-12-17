@@ -1653,7 +1653,7 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
     from server.code.api.models_status import CodeIndexStatusInput
     from server.code.app.index import commit_coverage as cc
 
-    async def _cov(git_dir, commit, head, tiers, paths=None, gap=""):
+    async def _cov(git_dir, commit, head, tiers, paths=None, gap="", cfg=None):
         return {
             "commit": commit,
             "in_mirror": True,
@@ -1730,6 +1730,109 @@ async def test_a_tier_before_its_first_run_holds_back_a_commit_only_while_it_can
     monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
     for name, value in switches.items():
         monkeypatch.setattr(settings, name, value)
+    index_status.reset_repo_status_cache()
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
+    assert out.commit_coverage is not None
+    assert out.commit_coverage.waiting_on == waiting
+    assert out.commit_coverage.ready is (not waiting)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("storage", "switch", "remote", "build_file", "sandbox", "waiting"),
+    [
+        (
+            "chdb",
+            "code_scip_full_enabled",
+            "/srv/mirrors/clickhouse.git",
+            "CMakeLists.txt",
+            False,
+            [],
+        ),
+        (
+            "chdb",
+            "code_scip_full_enabled",
+            "/srv/mirrors/clickhouse.git",
+            "CMakeLists.txt",
+            True,
+            ["C++"],
+        ),
+        (
+            "chdb",
+            "code_scip_full_enabled",
+            "/srv/mirrors/clickhouse.git",
+            "CMakeLists.txt",
+            None,
+            ["C++"],
+        ),
+        (
+            "chdb",
+            "code_scip_go_delta_enabled",
+            "/srv/mirrors/clickhouse.git",
+            "go.mod",
+            False,
+            ["Go"],
+        ),
+        (
+            "clickhouse",
+            "code_scip_go_delta_enabled",
+            "https://git.example/acme/clickhouse.git",
+            "go.mod",
+            False,
+            [],
+        ),
+    ],
+    ids=[
+        "lite-no-sandbox",
+        "lite-sandbox",
+        "lite-not-probed",
+        "lite-go-local-mirror",
+        "server-network-remote",
+    ],
+)
+async def test_a_first_run_no_worker_here_gives_the_entry_holds_back_no_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: str,
+    switch: str,
+    remote: str,
+    build_file: str,
+    sandbox: bool | None,
+    waiting: list[str],
+) -> None:
+    """An entry added through `code.repo.add` whose tree's one build file calls for a tier with no
+    watermark, uploads off and that tier's worker on. Without the sandbox the worker skips
+    the entry (a build tier always, any tier for a network remote), so nothing here gives
+    the tier its first run and the head the fast tier reached is ready. With the sandbox,
+    before this process probed it, or for a static tier over a local mirror, it waits."""
+    import dataclasses
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import sandbox as sandbox_mod
+    from server.code.domain.index import repos as repos_mod
+    from server.settings import LITE_DEFAULTS
+
+    listed = repos_mod.repo_for_namespace
+
+    def registry(org: str, ns: str) -> RepoConfig | None:
+        cfg = listed(org, ns)
+        return cfg and dataclasses.replace(cfg, source="registry", git_remote=remote)
+
+    head = _STATE["git_head"]["value"]
+
+    class OneBuildFile(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return _with_tree(org, ns, {"git_head": _STATE["git_head"]}, {build_file})
+
+    monkeypatch.setattr(repos_mod, "repo_for_namespace", registry)
+    monkeypatch.setattr(sandbox_mod, "_available", sandbox)
+    monkeypatch.setattr(index_status, "CodeRepo", OneBuildFile)
+    monkeypatch.setattr(settings, "storage", storage)
+    if storage == "chdb":
+        for name, value in LITE_DEFAULTS.items():
+            if name.startswith("code_scip_") and name.endswith("_enabled"):
+                monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
+    monkeypatch.setattr(settings, switch, True)
     index_status.reset_repo_status_cache()
     out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
     assert out.commit_coverage is not None

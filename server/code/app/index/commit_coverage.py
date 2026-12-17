@@ -126,16 +126,18 @@ async def commit_coverage(
     tiers: list[dict[str, Any]],
     paths: list[str] | None = None,
     gap: str = "",
+    cfg: Any = None,
 ) -> dict[str, Any]:
     """The coverage block `code.index_status` returns for `commit`.
 
     `tiers` are the status's compiler tiers (producer, label, watermark_key,
     commit). Every tier is required. One whose first run has not set its
-    watermark yet counts only while a worker of it or code_scip_apply can run it
-    here (`tier_health.unfed_producers`). `ready` is true only when the fast tier
-    and every tier that counts reach the commit. `waiting_on` names the tiers that
-    do not yet, in the status's order. An empty `git_dir` is a host without the
-    mirror; `gap` says why (`mirrors.history_dir`)."""
+    watermark yet counts only while code_scip_apply or a worker that runs this entry
+    here can give it that run (`tier_health.unfed_producers`); `cfg` is the entry.
+    `ready` is true only when the fast tier and every tier that counts reach the
+    commit. `waiting_on` names the tiers that do not yet, in the status's order. An
+    empty `git_dir` is a host without the mirror; `gap` says why
+    (`mirrors.history_dir`)."""
     commit = (commit or "").strip()
     paths_asked = [p for p in (paths or []) if isinstance(p, str) and p][:2000]
     out: dict[str, Any] = {
@@ -180,7 +182,7 @@ async def commit_coverage(
 
     waiting: list[str] = [] if fast else ["fast tier"]
     known = fast is not None
-    unfed = tier_health.unfed_producers() if tiers else frozenset()
+    unfed = tier_health.unfed_producers(cfg) if tiers else frozenset()
     for t in tiers:
         wm = str(t.get("commit") or "")
         cov = await covered(git_dir, commit, wm) if wm and not outside else None
