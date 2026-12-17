@@ -514,22 +514,22 @@ _AGENT_TRUSTS_SQL = f"""
 """
 
 
-# Under the Postgres authority the trusts live in Postgres and the namespaces in ClickHouse:
-# the auth retention worker reads the active agent trusts from Postgres and has ClickHouse
-# count the live namespaces each machine mark tags, binding no list of trusts (one row per
-# mark that tags a live namespace), then joins the two here (`read_agent_trusts`). A gauge
-# thread has no event loop to read Postgres on, so the probe exports that reading. The read
-# is split at the end of its WHERE, where the registry's `skip` term goes.
-_AGENT_MARKS_WHERE = """
+# Under the Postgres authority the trusts live in Postgres and the namespaces in
+# ClickHouse: the auth retention worker reads the active agent trusts from Postgres and has
+# ClickHouse count the live namespaces each machine mark tags, binding no list (one row
+# per mark that tags a live namespace), then joins the two here (`read_agent_trusts`). A
+# gauge thread has no event loop to read Postgres on, so the probe exports that reading.
+_AGENT_MARKS_SQL = f"""
         SELECT org, mark, count() AS made,
-               countIf(created_at >= now() - INTERVAL {window:UInt32} SECOND) AS recent
+               countIf(created_at >= now() - INTERVAL {{window:UInt32}} SECOND) AS recent
         FROM loom.namespaces FINAL
         ARRAY JOIN tags AS mark
-        WHERE startsWith(mark, 'machine:') AND active = 1"""
-_AGENT_MARKS_GROUP = f"""
+        WHERE startsWith(mark, 'machine:') AND active = 1
         GROUP BY org, mark
         SETTINGS {integrity_census.FINAL_SINGLE_PASS}
 """
+# The registry columns that read takes: an org owing a delivery has them read from the head.
+_AGENT_MARK_COLUMNS = ("org", "tags", "active", "created_at")
 # not a setting: the agent trust gauges' cache period (metrics_gauges), which it matches
 AGENT_TRUSTS_PERIOD_S = 300.0
 _Series = dict[str, list[tuple[float, dict[str, str]]]]
@@ -574,11 +574,13 @@ async def _agent_marks(ch: Any) -> dict[tuple[str, str], tuple[int, int]]:
     window as it is set at this read."""
     from server.core import pg_registry
 
-    # An org owing the registry a delivery is counted at the next reading.
-    with pg_registry.skipping() as skip:
-        params: dict[str, Any] = {"window": settings.otel_trust_surge_window_s}
-        left_out = await skip.term(params)
-        rows = await ch.query_all(_AGENT_MARKS_WHERE + left_out + _AGENT_MARKS_GROUP, params=params)
+    # An org owing the registry a delivery, such as one provisioning agents now, is counted
+    # from the head: left out, the gauges would read its trusts as empty.
+    params: dict[str, Any] = {"window": settings.otel_trust_surge_window_s}
+    with pg_registry.patching(_AGENT_MARK_COLUMNS, "active") as registry:
+        source = await registry.source(params)
+        sql = _AGENT_MARKS_SQL.replace("loom.namespaces FINAL", source)
+        rows = await ch.query_all(sql, params=params)
     return {(str(r["org"]), str(r["mark"])): (int(r["made"]), int(r["recent"])) for r in rows}
 
 

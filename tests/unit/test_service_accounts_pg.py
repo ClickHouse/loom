@@ -17,7 +17,7 @@ import contextlib
 import inspect
 import time
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import ModuleType
 from typing import Any, cast
 
@@ -792,11 +792,18 @@ async def test_the_worker_reads_the_trusts_once_a_period_and_only_its_process_ex
     async def agent_trusts() -> list[dict[str, Any]]:
         return [{"org": "acme", "name": "fleet", "max_agents": 3}]
 
-    async def none_owing(names: list[str], params: dict[str, Any]) -> str:
-        return ""  # no org owes the registry a delivery: the read leaves none out
+    # acme owes the registry a delivery: its three agents are read from the head.
+    made = datetime(2030, 1, 1, tzinfo=UTC)
+    head = [{"org": "acme", "tags": ["machine:fleet"], "active": True, "created_at": made}] * 3
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "loom.mirror_deliveries" in sql:
+            return [{"org": "acme"}]
+        assert "FROM loom.namespaces" in sql and "active" in sql and args[0] == ["acme"]
+        return head
 
     monkeypatch.setattr(pg_machines, "agent_trusts", agent_trusts)
-    monkeypatch.setattr(pg_mirrors, "behind", none_owing)
+    monkeypatch.setattr(pg, "fetch", fetch)
     ch = _Recorder(
         strict=True,
         answers={
@@ -806,7 +813,14 @@ async def test_the_worker_reads_the_trusts_once_a_period_and_only_its_process_ex
     await otel_probes.read_agent_trusts(ch)
     await otel_probes.read_agent_trusts(ch)
     assert len(ch.statements) == 1  # once a period
-    assert "{" not in ch.statements[0].replace("{window:UInt32}", "")  # binds no list
+    sql, bound = ch.statements[0], ch.bound[0]
+    patched = f"{pg_mirrors.PATCH_PARAM}0"
+    assert set(bound) == {"window", pg_mirrors.BEHIND_PARAM, patched}  # binds no trust
+    # acme's mirror rows are left out and its head rows counted in their place.
+    assert f"org NOT IN {{{pg_mirrors.BEHIND_PARAM}:Array(String)}}" in sql
+    assert bound[pg_mirrors.BEHIND_PARAM] == ["acme"]
+    assert f"arrayJoin({{{patched}:" in sql and "ARRAY JOIN tags AS mark" in sql
+    assert bound[patched] == [("acme", ["machine:fleet"], True, made.replace(tzinfo=None))] * 3
     assert probe()["agent_trusts_at_cap"] == [(1.0, {})]  # type: ignore[index]
     # A reading older than two periods is no longer exported.
     series, _ = otel_probes._agent_trusts  # type: ignore[misc]

@@ -206,7 +206,7 @@ SITES = {
     "server/observability/budget.py::spend_sql": "builder: budget._read",
     "server/observability/capture_consent.py::_read": "orgs: consent read as off",
     "server/observability/integrity_census.py::slice_sql": "gauge: the census reads it twice (_registered_again)",
-    "server/observability/otel_probes.py::_agent_marks": "skip: counted at the next reading",
+    "server/observability/otel_probes.py::_agent_marks": "patch: read again the next period",
     "server/observability/otel_probes.py::_probe_agent_trusts": "gauge: a deployment total",
     "server/storage/retention_admission.py::_org_backlog": "orgs: the pass runs again",
     "server/storage/retention_overrides.py::fetch_namespace_overrides": "ch_only: the head's writer or reader under Postgres",
@@ -232,7 +232,6 @@ SKIP_SITES = {
     "server/memory/store/profile_schemas.py::list_active",
     "server/memory/store/reminders.py::named_inboxes",
     "server/memory/workers/profile_consolidation.py::run_pass",
-    "server/observability/otel_probes.py::_agent_marks",
 }
 
 # A `ch_only` function that does not branch itself, and the caller that does.
