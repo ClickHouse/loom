@@ -283,6 +283,10 @@ test("a session whose LOOM_API_KEY is not printable ASCII is told so and, beside
     const notice = "Loom: the hooks use LOOM_API_KEY, which Claude Code does not pass to the loom MCP tools.";
     assert.ok(context.startsWith(`${refusal}\n\n${notice}`), context);
     assert.ok(context.includes("and send another token saved there."), context);
+    // The token to save is the hooks' once it is corrected.
+    const fix = `correct the LOOM_API_KEY token, then save it as \`token\` in ${config(beside)} and restart Claude Code.`;
+    assert.ok(context.endsWith(`Tell the user once: ${fix}\n`), context);
+    assert.equal(context.includes("save the LOOM_API_KEY token"), false, context);
     assert.doesNotMatch(JSON.stringify(told), /sk-made|up-key|cfg\.tok/);
     assert.equal(JSON.parse(fs.readFileSync(config(beside), "utf8")).token, "cfg.tok");
     // Nothing saved: the token is saved where the helper reads, so the helper

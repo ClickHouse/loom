@@ -685,6 +685,37 @@ test("beside a saved token that is not printable ASCII the notice says the Loom 
   assert.equal(applyPluginOptions(env, paths, { envHidden: true }).helperFinds, "refused");
 });
 
+test("for a hooks' token that is not printable ASCII the notice says to correct it before saving it", () => {
+  const dir = tmp();
+  const paths = { configPath: path.join(dir, "config.json"), tokenPath: path.join(dir, "token") };
+  const saved = JSON.stringify({ token: "cfg.tok" });
+  fs.writeFileSync(paths.configPath, saved);
+  const named = path.join(dir, "secret");
+  fs.writeFileSync(named, "sk-made\u00e9up-key\n");
+  const rows = [
+    [{ LOOM_API_KEY: "sk-made\tup-key" }, "LOOM_API_KEY"],
+    [{ LOOM_API_KEY_FILE: named }, "LOOM_API_KEY_FILE"],
+  ];
+  for (const [given, name] of rows) {
+    const env = { ...given, LOOM_CONFIG_FILE: paths.configPath };
+    const plan = applyPluginOptions(env, paths, { envHidden: true });
+    assert.equal(plan.helperFinds, "another", name);
+    const notice = installTokenNotice(plan, env);
+    const fix = `correct the ${name} token, then save it as \`token\` in ${paths.configPath} and restart Claude Code.`;
+    assert.ok(notice.endsWith(`and send another token saved there. Tell the user once: ${fix}`), notice);
+    assert.doesNotMatch(notice, /save the LOOM_API_KEY|sk-made|up-key|cfg\.tok/);
+  }
+  // A token a header can carry is saved as it is.
+  const env = { LOOM_API_KEY: "env.tok", LOOM_CONFIG_FILE: paths.configPath };
+  const carried = installTokenNotice(applyPluginOptions(env, paths, { envHidden: true }), env);
+  assert.ok(
+    carried.endsWith(`save the LOOM_API_KEY token as \`token\` in ${paths.configPath} and restart Claude Code.`),
+    carried,
+  );
+  // A saved token is never replaced.
+  assert.equal(fs.readFileSync(paths.configPath, "utf8"), saved);
+});
+
 test("a token that is not printable ASCII is still replaced in what a hook keeps or sends", async () => {
   const odd = "sk-made\tup-key-0001";
   const said = `the key ${odd} was read`;

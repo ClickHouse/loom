@@ -833,11 +833,12 @@ A hook or a script writes it to standard error once. With context injection
 on (`LOOM_INJECT_CONTEXT`), the SessionStart hook hands it to the person: as
 the `systemMessage` of its answer under Claude Code's plugin, elsewhere as a
 line that opens with `Tell the user once:`; the line on which token the Loom
-tools send follows it. The status check reports the refusal either way: it
-fails its `token` line with it and says it again on its
-`code hook: principal` line. `loom doctor --client` judges the token it finds
-by the same rule: its `client:token` line fails and it starts no check
-script. The token a first-session sign-up hands back is judged the same way.
+tools send follows it, and says to correct the hooks' token before saving it.
+The status check reports the refusal either way: it fails its `token` line
+with it and says it again on its `code hook: principal` line.
+`loom doctor --client` judges the token it finds by the same rule: its
+`client:token` line fails and it starts no check script. The token a
+first-session sign-up hands back is judged the same way.
 
 ### Hosted / remote Loom — one config file
 

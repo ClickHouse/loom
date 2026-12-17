@@ -645,11 +645,12 @@ in.
   token than the helper will send, from LOOM_API_KEY or the named file, or the
   helper will find none or one that is not printable ASCII, the primer says to
   save the hooks' token in the config; for a hooks' token that is itself
-  refused, the line follows the refusal. There too, when that helper will send
-  the config's token and the config names another server than the MCP entry's,
-  the primer says so. The hook saves the control-plane base of the endpoint in
-  use, the `server_url` option's or the default's, excluding `/mcp` and the
-  query but keeping any proxy prefix. It also saves the mode parsed from the
+  refused, the line follows the refusal and says to correct that token before
+  saving it. There too, when that helper will send the config's token and the
+  config names another server than the MCP entry's, the primer says so. The
+  hook saves the control-plane base of the endpoint in use, the `server_url`
+  option's or the default's, excluding `/mcp` and the query but keeping any
+  proxy prefix. It also saves the mode parsed from the
   endpoint, the prompt pointers setting, the `prompt_context` and
   `prompt_recall` options as written, and whether it ran for the plugin. The
   status script reads these from `loom-install-<hash>.json` because its shell
