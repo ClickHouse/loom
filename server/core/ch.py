@@ -503,8 +503,21 @@ _attempt_check: ContextVar[Callable[[], None] | None] = ContextVar("ch_attempt_c
 @contextmanager
 def checked_attempts(check: Callable[[], None]) -> Iterator[None]:
     """Run `check` before every attempt of each insert and statement the block sends; what
-    it raises ends the call without sending that attempt."""
-    token = _attempt_check.set(check)
+    it raises ends the call without sending that attempt. Nested blocks COMPOSE: a block
+    inside another `checked_attempts` block (a write-deadline fence inside a seeder's
+    entry-lease fence) runs the outer check first on every attempt, so an inner fence
+    never drops the outer one — a retry that passes the deadline check still refuses to
+    send once the caller's lease has moved."""
+    outer = _attempt_check.get()
+    if outer is not None:
+
+        def composed() -> None:
+            outer()
+            check()
+
+    else:
+        composed = check
+    token = _attempt_check.set(composed)
     try:
         yield
     finally:

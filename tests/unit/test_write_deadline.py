@@ -849,6 +849,101 @@ async def test_a_control_state_cas_retry_past_the_deadline_never_resends_its_alt
     assert len(alters) == 1, "the internal retry resent the compare-and-set past the deadline"
 
 
+class _LeaseLost(RuntimeError):
+    """What a caller's entry-lease check raises when ownership moved mid-call."""
+
+
+async def test_a_nested_checked_attempts_block_keeps_the_callers_lease_check(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    driver: tuple[ch_mod.CHClient, _Driver],
+) -> None:
+    """Review 4955603105: `checked_attempts` held ONE callback, so the deadline fence
+    nested inside a caller's `checked_attempts` (a seeder's entry-lease check) replaced
+    it — after the first ALTER answered 242 and the lease moved, the retry still sent
+    its ALTER with the deadline live, advancing a step another pass already owns. The
+    two checks compose: every attempt runs the caller's fence first, so the retry never
+    leaves the driver."""
+    from server.core.control_state import KeeperControlState
+
+    client, fake = driver
+
+    async def reconnect(seen: int | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(client, "_reconnect", reconnect)
+    state = KeeperControlState(client)
+    fake.row = _NO_ROW  # the read-back after a refused attempt finds no key
+    lease = {"lost": False}
+
+    def lease_check() -> None:
+        if lease["lost"]:
+            raise _LeaseLost("the entry moved to another pass")
+
+    def strike(sql: str) -> None:
+        if sql.startswith("ALTER"):
+            lease["lost"] = True  # ownership moved while the first attempt was in flight
+            raise _readonly_242()  # and the deadline is still live
+
+    fake.strike = strike
+    write_deadline.start()
+    with ch_mod.checked_attempts(lease_check):
+        with pytest.raises(_LeaseLost):
+            await state.cas("f:k", 1, "g1", {"n": 1})
+    alters = [sql for sql in fake.sent if sql.startswith("ALTER")]
+    assert len(alters) == 1, "the retry resent the compare-and-set after the lease moved"
+
+
+async def test_a_nested_lease_check_holds_for_the_delete_and_revive_retries(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    driver: tuple[ch_mod.CHClient, _Driver],
+) -> None:
+    """The review names all three nested fences: the tombstone delete and the revive
+    wrap their attempts the same way, so the composed lease check must refuse their
+    retries too — one ALTER for the tombstone, one UPDATE for the revive."""
+    from server.core import control_state as cs_mod
+    from server.core.control_state import KeeperControlState
+
+    client, fake = driver
+
+    async def reconnect(seen: int | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(client, "_reconnect", reconnect)
+    state = KeeperControlState(client)
+    lease = {"lost": False}
+
+    def lease_check() -> None:
+        if lease["lost"]:
+            raise _LeaseLost("the entry moved to another pass")
+
+    def strike(sql: str) -> None:
+        if sql.startswith("INSERT"):
+            raise DatabaseError("Code: 346. DB::Exception: Node exists")
+        if sql.startswith("ALTER"):
+            lease["lost"] = True
+            raise _readonly_242()
+
+    fake.strike = strike
+    fake.row = ("f:k", 1, "x", "g1", json.dumps({"n": 1}))  # the key is live: a delete fits
+    write_deadline.start()
+    with ch_mod.checked_attempts(lease_check):
+        with pytest.raises(_LeaseLost):
+            await state.delete_if("f:k", 1, "g1")
+    tombstones = [s for s in fake.sent if s.startswith("ALTER") and "body = {body:String}" in s]
+    assert len(tombstones) == 1, "the retry resent the tombstone after the lease moved"
+
+    fake.sent.clear()
+    lease["lost"] = False
+    fake.row = ("f:k", 4, "x", "old-gen", cs_mod.TOMBSTONE_JSON)  # every read-back: a tombstone
+    with ch_mod.checked_attempts(lease_check):
+        with pytest.raises(_LeaseLost):
+            await state.create("f:k", {"n": 1})
+    revives = [s for s in fake.sent if s.startswith("ALTER") and "gen = {gen:String}" in s]
+    assert len(revives) == 1, "the retry resent the revive after the lease moved"
+
+
 async def test_a_control_state_delete_retry_past_the_deadline_never_resends_its_alter(
     monkeypatch: pytest.MonkeyPatch,
     clock: ManualClock,
