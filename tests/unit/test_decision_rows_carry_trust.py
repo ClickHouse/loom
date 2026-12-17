@@ -35,6 +35,9 @@ DECISION_ROW_MODELS: dict[str, str] = {
 
 # The models that serve memory rows and no decision's trust fields, each with why.
 NOT_DECISION_ROWS: dict[str, str] = {
+    "server.erasure.api.models_speaker.SpeakerQuotingDecision": (
+        "an erasure preview names decisions that quote the speaker and whether each can change"
+    ),
     "server.identity.api.models._SnapshotMemoryRow": (
         "stored columns exported for namespace.restore; trust fields are computed at read "
         "and are never stored or restored"
@@ -123,6 +126,12 @@ def test_each_decision_row_model_is_served_and_declares_the_trust_fields():
         assert name in found, f"{name} is reached from no op"
         assert op in found[name][1], f"{name} is not reached from {op}"
     assert without_trust(found) == []
+
+
+def test_only_the_erasure_preview_serves_quoting_decisions_without_trust() -> None:
+    found = reachable(ALL_OPERATIONS)
+    _, ops = found["server.erasure.api.models_speaker.SpeakerQuotingDecision"]
+    assert ops == {"erasure.speaker_preview"}
 
 
 def test_the_tables_are_disjoint_and_each_reason_says_why():
