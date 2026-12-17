@@ -706,7 +706,7 @@ function NamespaceRow({
         aria-current={active ? "true" : undefined}
         className="flex-1 min-w-0 text-left flex items-center gap-2 px-2 py-1.5 rounded-sm text-text"
       >
-        <RoleIcon role={r.role} kind={r.kind} status={r.status} />
+        <RoleIcon role={r.role} kind={r.kind} status={r.status} tokenRole={r.token_role} />
         <span className="flex-1 min-w-0">
           <span className="text-sm truncate block">{first}</span>
           {second && <span className="text-xs text-text-muted truncate block">{second}</span>}
@@ -741,10 +741,12 @@ function RoleIcon({
   role,
   kind,
   status,
+  tokenRole,
 }: {
   role: MyNamespaceEntry["role"];
   kind?: MyNamespaceEntry["kind"];
   status?: MyNamespaceEntry["status"];
+  tokenRole?: MyNamespaceEntry["token_role"];
 }) {
   // A request with no grant beside it gives no access until it is approved.
   if (status === "pending") {
@@ -753,7 +755,8 @@ function RoleIcon({
     );
   }
   const word = roleWord(kind, role);
-  const label = role === "jwt" ? "Your token's access" : `You're ${word === "admin" ? "an" : "a"} ${word}`;
+  const token = tokenRole ? `Your token's access: ${roleWord(kind, tokenRole)}` : "Your token's access";
+  const label = role === "jwt" ? token : `You're ${word === "admin" ? "an" : "a"} ${word}`;
   return (
     <Icon name={role === "admin" ? "star" : "user"} size="xs" color="var(--color-text-muted)" aria-label={label} />
   );
