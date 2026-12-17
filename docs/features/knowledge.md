@@ -2243,8 +2243,9 @@ its transcript is written once the store has one; after that it is given up on, 
 refused file, and checked once more on each periodic full listing and on a full sync
 request. A transcript whose download link is not on the store's own hosts is given up
 on under `transcript_off_host`, and the token is never sent there. A link that answers a
-redirect is read once more, without the token, only on the store's hosts; any other
-redirect leaves the transcript unread until a later pass.
+redirect to another of the store's hosts is read there once, without the token; a redirect
+off the store's hosts, and a second redirect, leaves the transcript unread until a later
+pass.
 
 | `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                           |
 | ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
