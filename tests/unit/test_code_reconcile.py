@@ -505,6 +505,77 @@ def test_find_stale_paths_judges_blob_rows_by_one_ls_tree_and_the_rest_by_diffs(
     assert res.paths_total == 6 and res.commits_distinct == 1 and not res.truncated
 
 
+def test_a_successful_tree_read_retires_a_blobless_row_the_tree_lacks():
+    """The review round's scenario: ten rows recorded their blob, one copied row none
+    and its indexed commit cannot be diffed. The listing SUCCEEDS and lacks the blobless
+    path — a failed diff must not leave it untouched: the tree's absence retires it."""
+    rows3 = [(f"src/f{i}.py", HEAD, f"b{i}") for i in range(10)]
+    rows3.append(("src/legacy.py", "gone", ""))  # no blob, unknown commit
+    tree = {f"src/f{i}.py": f"b{i}" for i in range(10)}  # the legacy path is absent
+
+    async def ls_tree_blobs(git_dir, sha):
+        return dict(tree)
+
+    calls: list[str] = []
+    diff = _diff_factory({}, calls)  # "gone" raises: the legacy row's commit is unknown
+    res = asyncio.run(
+        find_stale_paths(
+            _RepoWithBlobs(rows3),
+            "/git",
+            "o",
+            "n",
+            HEAD,
+            diff_files=diff,
+            ls_tree_blobs=ls_tree_blobs,
+            in_scope=lambda p: True,
+        )
+    )
+    assert res.tree_ok and res.commits_failed == 1
+    assert res.gone == ["src/legacy.py"], "a successful listing retires what it lacks"
+    assert "src/legacy.py" not in res.stale, "a path the tree lacks is gone, not reindexed"
+
+
+def test_a_tree_read_reindexes_a_blobless_row_it_cannot_verify():
+    """The sibling arm: the blobless row's path IS in the tree, but its commit cannot
+    be diffed — its content cannot be verified, so the row is reindexed rather than
+    left untouched; and when the diff DOES run clean, the row stands (verifiable)."""
+    rows3 = [("src/a.cpp", HEAD, "b1"), ("src/legacy.cpp", "gone", "")]
+    tree = {"src/a.cpp": "b1", "src/legacy.cpp": "x"}
+
+    async def ls_tree_blobs(git_dir, sha):
+        return dict(tree)
+
+    res = asyncio.run(
+        find_stale_paths(
+            _RepoWithBlobs(rows3),
+            "/git",
+            "o",
+            "n",
+            HEAD,
+            diff_files=_diff_factory({}, []),
+            ls_tree_blobs=ls_tree_blobs,
+            in_scope=lambda p: True,
+        )
+    )
+    assert res.stale == ["src/legacy.cpp"], "unverifiable content reindexes, not silence"
+    assert res.gone == []
+
+    # the same row with a diff that RUNS and reports nothing changed stands
+    res2 = asyncio.run(
+        find_stale_paths(
+            _RepoWithBlobs([("src/a.cpp", HEAD, "b1"), ("src/legacy.cpp", "c1", "")]),
+            "/git",
+            "o",
+            "n",
+            HEAD,
+            diff_files=_diff_factory({"c1": set()}, []),
+            ls_tree_blobs=ls_tree_blobs,
+            in_scope=lambda p: True,
+        )
+    )
+    assert res2.stale == [] and res2.gone == [], "verifiable and unchanged: untouched"
+
+
 def test_find_stale_paths_falls_back_to_diffs_when_head_cannot_be_listed():
     rows3 = [("src/a.cpp", "c1", "b1"), ("src/b.cpp", "c1", "b2")]
 
