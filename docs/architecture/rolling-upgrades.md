@@ -7942,7 +7942,21 @@ writes those tables in ClickHouse as before.
      `tests/unit/test_idempotency_transport.py` check N's side. The mixed-version gate
      does not check this rule.
 
-408. **The mentor's code facts are the calling token's** (no migration, no stored form):
+408. **Compiler-tier uploads are jobs under the Postgres authority**
+     (`082_job_part_hashes.sql`, `loom.job_part_hashes`). Under the Postgres authority N
+     keeps a `code.scip_ingest` batch as a `loom.jobs` row of kind `code_scip` with a hash
+     row per part, and its `code_scip_apply` claims those jobs; N-1 keeps a batch in
+     `code_scip_batches` and applies it from there. Side by side, a batch whose parts
+     reached both builds would complete on neither, and two applies could run in one
+     namespace, so the full stop the first release after 1.4 needs covers this change: no
+     N-1 process serves beside N. N reads no `code_scip_batches` row under the Postgres
+     authority: a batch an earlier build staged and did not apply is not applied, and
+     `code.scip_status` answers 404 for it, as for a batch past its 30 days; upload it
+     again. Under the ClickHouse authority the tables, the statements and the worker are
+     N-1's. A rollback leaves the jobs, which N-1 does not read: batches uploaded to N are
+     uploaded again.
+
+409. **The mentor's code facts are the calling token's** (no migration, no stored form):
      for a call's hint, the `mentor` section of `context.pack`, the mentor line of the
      MCP handshake and `mentor.brief`, N's mentor counts the repositories `code.repos`
      lists as readable to the calling token and the `code.*` calls made in those code
