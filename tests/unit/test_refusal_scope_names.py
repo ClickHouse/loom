@@ -613,6 +613,8 @@ def test_no_log_line_holds_a_refused_scope(
         for kind in sorted(_REFUSALS):
             assert env.refused_over_http(kind, marked).status_code == 403
         assert env.refused_past_the_screen("star-viewer", marked)["isError"] is True
+        if name_id != "long":  # over `/mcp` the screen answers a name that cannot be listed
+            assert env.refused_over_mcp("star-viewer", marked)["isError"] is True
     assert caplog.records
     for record in caplog.records:
         assert marked[:16] not in record.getMessage(), record.name

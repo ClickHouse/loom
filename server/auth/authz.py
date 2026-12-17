@@ -864,7 +864,10 @@ async def _check_delegated(
             return known_grant
         return await _creator_grant(org, namespace, auth.creator)
 
-    denied = _denied_message(auth, org, namespace)
+    def denied() -> str:
+        # Built where it is raised: an admitted call measures no name.
+        return _denied_message(auth, org, namespace)
+
     is_read = required_role.value <= Role.VIEWER.value
     restricted = await may_be_restricted(org, namespace)
     if restricted:
@@ -885,19 +888,19 @@ async def _check_delegated(
                 and await _for_wording(_creator_join_admits_member(auth, org, namespace))
             ):
                 raise _refused(
-                    denied,
+                    denied(),
                     org,
                     namespace,
                     hint=_access_hint(auth, org, namespace, reader=True),
                     auth=auth,
                 )
-            raise PermissionError(denied)
+            raise PermissionError(denied())
     grant = await _grant()
     if grant is not None and grant.value >= required_role.value:
         return
     # A restricted namespace's refusal stays generic.
     if restricted:
-        raise PermissionError(denied)
+        raise PermissionError(denied())
     if grant is None:
         # The token is admitted through its creator's grant, so the creator is who joins: as
         # a reader where that admits the call (a read, or a member's write the member rule
@@ -908,7 +911,7 @@ async def _check_delegated(
             and await _for_wording(_creator_join_admits_member(auth, org, namespace))
         )
         raise _refused(
-            denied,
+            denied(),
             org,
             namespace,
             hint=_access_hint(auth, org, namespace, reader=reader),

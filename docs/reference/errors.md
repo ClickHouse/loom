@@ -76,12 +76,15 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   a code store, the tool is not a code or tracker tool and the connection reaches `loom_op`:
   check the name against `namespace.list_mine` before requesting a grant. A namespace that
   does not exist gets the same refusal and the same step.
-- A refusal that names the org and namespace a request sent names them as one quoted name,
-  `'<org>/<namespace>'`, with line breaks and control characters escaped. A name that is
-  not valid UTF-8 or is more than 2,046 bytes is written `(name not shown)` and is never
-  cut. For such a name the code or tracker index refusal leaves `namespace` out of its
-  fields, and `UNKNOWN_BRANCH` carries an empty `branch`. The text is for a person: a
-  client reads `code` and `detail`.
+- The role, collection, member claim, history policy and code or tracker index refusals
+  name the org and namespace a request sent as one quoted name, `'<org>/<namespace>'`,
+  with line breaks and control characters escaped. A name that is not valid UTF-8, or that
+  is more than 2,046 bytes as an answer lists it (the bound of
+  [unknown fields](./http-api.md#unknown-and-removed-fields)), is written
+  `(name not shown)` and is never cut. The code or tracker index refusal leaves
+  `namespace` out of its fields when the namespace alone is such a name, and
+  `UNKNOWN_BRANCH` carries an empty `branch` for such a branch. The text is for a person:
+  a client reads `code` and `detail`.
 - Some codes add fields to `detail`: `errors` and `errors_more` on a validation failure,
   `current_sha256` on a precondition failure, `retry_after_s` on the retryable
   refusals, `table` and `migration` on `SCHEMA_PENDING`, `reason` (and `left_s`) on the
