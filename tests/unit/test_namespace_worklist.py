@@ -542,7 +542,9 @@ def open_reports(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     async def open_counts(org: str, namespace: str) -> dict[str, Any]:
         assert (org, namespace) == ("o", "n")
         by_kind = [r["kind"] for r in rows]
-        counts = {kind: by_kind.count(kind) for kind in ("missing", "incorrect", "outdated")}
+        counts = {
+            kind: by_kind.count(kind) for kind in ("missing", "incorrect", "outdated", "remove")
+        }
         return {**counts, "oldest_at": min((r["created_at"] for r in rows), default=None)}
 
     async def list_reports(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:

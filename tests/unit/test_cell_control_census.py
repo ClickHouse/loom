@@ -318,6 +318,14 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/source_controls.py": {
         ("delete_namespaces", "DELETE FROM", "{table}"): 1
     },
+    # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
+    "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
+    # erasure reached after it was stored, and every record of a purged decision.
+    "server/memory/store/decision_reviews.py": {
+        ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
+        ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
+    },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {
@@ -444,6 +452,15 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_journal.py": {
         ("add_partition", "CREATE TABLE", "loom.{name}"): 1,
         ("_drop", "DROP TABLE", "loom.{name}"): 1,
+    },
+    # A reconcile's ClickHouse scratch table, and its bulk republication from it into the
+    # memory tables.
+    "server/memory/store/restore_backlog.py": {
+        ("_fill.insert", "INSERT INTO", "{TABLE}"): 1,
+        ("_insert", "INSERT INTO", "loom.{table}"): 1,
+        ("create", "CREATE TABLE", "{TABLE}"): 1,
+        ("drop", "DROP TABLE IF EXISTS", "{TABLE}"): 1,
+        ("republish", "TRUNCATE TABLE", "{TABLE}"): 1,
     },
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},

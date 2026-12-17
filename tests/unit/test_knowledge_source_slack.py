@@ -335,7 +335,7 @@ def test_the_notice_says_what_loom_reads_who_sees_it_and_how_to_be_left_out() ->
         "keeps a thread for 90 days after its last message, and removes any message deleted "
         "here. To exclude a thread from Loom, add the :no_entry_sign: reaction to its first "
         "message. To have a thread excluded or your words removed, reply to the person who "
-        "posted this."
+        "posted this. If you use Loom, you can also choose Ask to remove… on the thread."
     )
 
 

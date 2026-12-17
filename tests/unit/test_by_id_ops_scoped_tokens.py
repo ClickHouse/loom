@@ -197,8 +197,6 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # where a turn starts only in a namespace the caller's token writes
     # (`_writer_gate`), and only as a service account calling as itself
     # (`_worker_subject`).
-    # `reads_rules` is the org admin's check, else `row_in_scope` at admin on the
-    # namespace the scope names.
     # An instructions sync names its namespaces in a list; `_sync_namespaces` keeps only
     # those `row_reach` admits at writer; an instructions plan reads only the namespaces
     # `resolve_namespaces` admits at viewer.
@@ -211,7 +209,6 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "_authorize_status_read",
         "namespace_for_id",
         "_worker_subject",
-        "reads_rules",
         "_sync_namespaces",
         "resolve_namespaces",
         "_list_scope",

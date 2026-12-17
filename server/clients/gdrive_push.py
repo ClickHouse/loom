@@ -6,7 +6,7 @@ import time
 from typing import Any
 
 from server.clients._http import get_client
-from server.clients._vendor import VendorError, bearer_get, raise_for_status, request_json
+from server.clients._vendor import VendorError, bearer_get, raise_unless_success, request_json
 
 _ROOT = "https://www.googleapis.com/drive/v3"
 
@@ -82,4 +82,4 @@ async def stop(token: str, channel: dict[str, Any]) -> None:
         headers={"Authorization": f"Bearer {token}"},
         json={"id": channel["id"], "resourceId": channel["resource_id"]},
     )
-    raise_for_status(response, "stop push channel")
+    raise_unless_success(response, "stop push channel")

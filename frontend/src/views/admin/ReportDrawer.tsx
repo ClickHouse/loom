@@ -11,7 +11,7 @@ import { Modal } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { focusViewHeading } from "../../lib/place";
-import { kindLabel, noItemWords, stateLabel, stateTone } from "../../lib/reportWords";
+import { kindLabel, noItemWords, removalAsk, requesterOutcome, stateLabel, stateTone } from "../../lib/reportWords";
 import { REVISION_RUNS_RELEASE_BEHIND, RUNS_OF_REVISION } from "../../lib/runsWords";
 import { useStore } from "../../lib/state";
 import { versionTime } from "../../lib/versionTime";
@@ -387,6 +387,10 @@ function ReportBody({
     resolvedBy(report, openReference) ??
     (report.resolution_revision ? resolvedWith(report.target_kind, report.resolution_revision) : null);
   const reasonLabel = REASON_LABEL[report.state] ?? "Reason";
+  // A removal request: what it asks, what was done as its requester reads it, and to its
+  // admins who asked and the document a decision cites.
+  const removal = report.kind === "remove";
+  const outcome = requesterOutcome(report);
 
   return (
     <div className="space-y-4">
@@ -411,7 +415,28 @@ function ReportBody({
         </MetaRow>
         <MetaRow label="Item">{item}</MetaRow>
         {reported && <MetaRow label="Reported revision">{reported}</MetaRow>}
+        {removal && <MetaRow label="Asks to">{removalAsk(report)}</MetaRow>}
+        {removal && !!report.requester_email && (
+          <MetaRow label="Requester email">
+            <span className="break-all">{report.requester_email}</span>
+          </MetaRow>
+        )}
+        {removal && !!report.cited_document && (
+          <MetaRow label="Cited document">
+            <Link
+              component="button"
+              type="button"
+              size="sm"
+              weight="mono"
+              className="max-w-full break-all text-left"
+              onClick={() => openDocument(report.cited_document ?? "")}
+            >
+              {report.cited_document}
+            </Link>
+          </MetaRow>
+        )}
       </MetaList>
+      {outcome && <Alert role="status" state="info" text={outcome} />}
       {!readable ? (
         <Alert state="info" text="This item was deleted, or you cannot read it." />
       ) : changed ? (
@@ -426,14 +451,24 @@ function ReportBody({
         correctionOpen={correctionOpen}
         onChanged={onChanged}
       />
-      <section className="space-y-1">
-        <SectionHeading label="Problem" level={3} />
-        {report.problem ? (
-          <p className={TEXT}>{report.problem}</p>
-        ) : (
-          <p className="m-0 text-sm text-text-muted">{readable ? WORDS_CHANGED : WORDS_UNREADABLE}</p>
-        )}
-      </section>
+      {removal ? (
+        // A request's note, which its requester may leave out.
+        report.problem && (
+          <section className="space-y-1">
+            <SectionHeading label="Note" level={3} />
+            <p className={TEXT}>{report.problem}</p>
+          </section>
+        )
+      ) : (
+        <section className="space-y-1">
+          <SectionHeading label="Problem" level={3} />
+          {report.problem ? (
+            <p className={TEXT}>{report.problem}</p>
+          ) : (
+            <p className="m-0 text-sm text-text-muted">{readable ? WORDS_CHANGED : WORDS_UNREADABLE}</p>
+          )}
+        </section>
+      )}
       {report.suggested_correction && (
         <section className="space-y-1">
           <SectionHeading label="Suggested correction" level={3} />

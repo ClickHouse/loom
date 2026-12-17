@@ -36,6 +36,7 @@ METADATA: list[dict[str, Any]] = [
     {"source_item_type": "slack_thread", "source_modified_at": "2026-11-04T11:15:00Z"},
     {"source_item_type": "slack_channel_day", "source_modified_at": "2026-11-04"},
     {"source_item_type": "other_document", "ingested_format": "transcript"},
+    {"source_item_type": "pr_description", "ingested_format": "transcript"},
     {"source_item_type": "podcast", "ingested_format": "transcript"},
     {"source_modified_at": "2026-11-04T13:15:00+02:00"},  # a pdf, with an offset
     {"source_modified_at": "2026-11-04T11:15:00"},  # naive: UTC

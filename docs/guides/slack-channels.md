@@ -84,7 +84,8 @@ Loom now reads the public messages of this channel, including threads started in
 30 days before today, so that people and agents with access to Engineering in Loom can
 search and cite them. A language model reads them to find decisions. Loom keeps the
 messages while they are in Slack, and removes any message deleted here. To have a
-thread excluded or your words removed, reply to the person who posted this.
+thread excluded or your words removed, reply to the person who posted this. If you use
+Loom, you can also choose Ask to remove… on the thread.
 ```
 
 The notice follows the source's options:

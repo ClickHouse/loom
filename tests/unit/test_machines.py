@@ -24,6 +24,7 @@ pytestmark = pytest.mark.filterwarnings("default")
 ENDPOINT = "http://testserver/oauth/token"
 CI = "https://ci.example"
 _ENSURE_NAMESPACE = agents.ensure_namespace  # the fixture stands in for it
+_JWKS_URI = machines._jwks_uri  # the fixture stands in for it
 
 
 def _key_source(monkeypatch: pytest.MonkeyPatch, pick: Any) -> None:
@@ -701,6 +702,41 @@ def test_a_trust_with_its_keys_address_skips_discovery(bots, monkeypatch) -> Non
     _key_source(monkeypatch, signing_key)
     r = _exchange(TestClient(oauth_app()), _ci_token(bots, agent_id="a1"), client_id="fleet")
     assert r.status_code == 200 and fetched == ["https://keys.example/jwks.json"]
+
+
+def test_a_discovery_redirect_to_another_host_is_not_followed_and_a_keys_address_asks_none(
+    bots, monkeypatch
+) -> None:
+    """Fails when a discovery document that answers a redirect to another host is read
+    there, or when a trust with its keys address sends a discovery request at all."""
+    import httpx
+
+    from server.clients import _http
+
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        if len(asked) == 1:
+            return httpx.Response(307, headers={"Location": "https://elsewhere.example/doc"})
+        # What the other host would answer: a document that names the trust's issuer.
+        doc = {"issuer": CI, "jwks_uri": "https://elsewhere.example/keys"}
+        return httpx.Response(200, json=doc)
+
+    shared = _http._build(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(_http, "_client", shared)
+    monkeypatch.setattr(machines, "_jwks_uri", _JWKS_URI)
+    monkeypatch.setattr(machines, "_discovered", {})
+    c = TestClient(oauth_app())
+    try:
+        r = _exchange(c, _ci_token(bots, agent_id="a1"), client_id="fleet")
+        assert r.json()["error"] == "temporarily_unavailable"
+        assert asked == [f"{CI}/.well-known/openid-configuration"]
+        bots["registered"]["fleet"]["jwks_uri"] = "https://keys.example/jwks.json"
+        r = _exchange(c, _ci_token(bots, agent_id="a1"), client_id="fleet")
+        assert r.status_code == 200 and len(asked) == 1
+    finally:
+        asyncio.run(shared.aclose())
 
 
 @pytest.mark.parametrize("raw", [False, True])

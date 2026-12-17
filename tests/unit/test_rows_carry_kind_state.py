@@ -54,6 +54,10 @@ NOT_KIND_ROWS: dict[str, str] = {
     "server.tasks.api.models_question.QuestionPrecedent": (
         "decision rows only, whose stage is served as `stage`"
     ),
+    "server.memory.api.models_decision.QueueRow": (
+        "decision rows waiting for a person's review or marked wrong, served by "
+        "decision.review_queue; a set-aside decision's kind state is read through memory.get"
+    ),
 }
 
 

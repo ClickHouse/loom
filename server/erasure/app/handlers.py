@@ -20,6 +20,7 @@ from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app.groups import listed_members
 from server.core import ch, pg
+from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.core.hashing import valid_unicode
@@ -69,6 +70,7 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
+from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
 from server.memory.app.copy_rule_audit import readable_sources
 from server.memory.app.provenance import session_owner, writer_actor
@@ -222,8 +224,16 @@ async def _request_speaker(
     ignored = _removed_purge(input)  # before prepare, which loses model_fields_set
     reach = await speaker_saga.authorize(input, auth)
     await require_speaker_rollout()
-    input = await speaker_saga.prepare(input, decisions_reach=reach)
-    erasure_id = await run_erasure_detached(input)
+    report = None
+    if input.report_id:
+        namespaces = parse_speaker_scope(input.scope_value).namespaces
+        report = await removal_requests.report_for_erasure(input.org, namespaces, input.report_id)
+    input = await speaker_saga.prepare(
+        input,
+        decisions_reach=reach,
+        report=("", "") if report is None else (report["namespace"], report["report_id"]),
+    )
+    erasure_id = await _run_for_report(input, report)
     with ch.sequential_reads():
         row = await erasure_ledger.fetch_request_status(erasure_id)
     return ErasureRequestOutput(
@@ -233,6 +243,31 @@ async def _request_speaker(
         requested_at=row["requested_at"] if row is not None else datetime.now(UTC),
         ignored_args=ignored,
     )
+
+
+async def _run_for_report(input: ErasureRequestInput, report: dict[str, Any] | None) -> str:
+    """Register and start the saga; a removal request it answers is taken for it first,
+    under the saga's id, and handed back as it was when the registration fails."""
+    if report is None:
+        return await run_erasure_detached(input)
+    erasure_id = str(uuid.uuid4())
+    await removal_requests.take_for_erasure(report, erasure_id)
+    try:
+        return await run_erasure_detached(input, erasure_id=erasure_id)
+    except Exception:
+        await removal_requests.release_for_erasure(report, erasure_id)
+        raise
+
+
+async def speaker_status_as_caller(erasure_id: str) -> ErasureStatusOutput | None:
+    """`erasure.status` of a speaker saga as the current caller reads it
+    (`_authorize_status_read` decides); None when it is not found, not readable to the
+    caller, or no speaker saga. Read with sequential consistency: a removal request
+    decides on it right after its own write, while the saga may complete on another
+    replica."""
+    with ch.sequential_reads():
+        out = await handle_erasure_status(ErasureStatusInput(erasure_id=erasure_id))
+    return out if out.found and out.scope_type == "speaker" else None
 
 
 def _removed_purge(input: ErasureRequestInput) -> list[str]:
@@ -765,10 +800,9 @@ async def _speaker_view(
 ) -> str:
     """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
     restricted namespace hidden from the caller, or a collection it may not read."""
-    where = (
-        f" AND NOT (scope_type = 'speaker' AND hasAny({_SPEAKER_NS}, {{sp_hidden:Array(String)}}))"
-    )
-    params["sp_hidden"] = hidden
+    named, bound = has_one_of(_SPEAKER_NS, hidden, "sp_hidden")
+    where = f" AND NOT (scope_type = 'speaker' AND {named})"
+    params.update(bound)
     if not authz.is_platform_admin(auth):
         where += (
             f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
@@ -826,12 +860,14 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             params["col_prefix"] = COLLECTION_PREFIX
             params["col_readable"] = await sharing.readable(auth, org)
         if hidden:
+            # Both terms read the one set of parameters.
+            named, bound = one_of("scope_value", hidden, "hidden")
+            in_session, _ = one_of("JSONExtractString(scope_value, 'namespace')", hidden, "hidden")
             where += (
-                " AND NOT ((scope_type = 'namespace' AND scope_value IN {hidden:Array(String)})"
-                " OR (scope_type = 'session'"
-                " AND JSONExtractString(scope_value, 'namespace') IN {hidden:Array(String)}))"
+                f" AND NOT ((scope_type = 'namespace' AND {named})"
+                f" OR (scope_type = 'session' AND {in_session}))"
             )
-            params["hidden"] = hidden
+            params.update(bound)
         where += await _speaker_view(auth, org, hidden, params)
         return where, params
     ns_list = await auth_context.rollup_member_namespaces(org)
