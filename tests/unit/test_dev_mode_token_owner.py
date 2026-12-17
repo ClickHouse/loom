@@ -566,6 +566,7 @@ def _identities(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     "route",
     [
         "token.mint-auth-off",
+        "token.mint-auth-off-ns_roles",
         "service_accounts-auth-off",
         "service_accounts-auth-on",
         "personal_tokens-auth-on",
@@ -596,8 +597,14 @@ def test_the_saves_to_work_of_a_mint_route_does_not_grow_with_its_namespaces(
 
     def identities_of_a_mint(namespaces: list[str]) -> int:
         built.clear()
-        body: dict[str, Any] = {"name": f"t-{len(namespaces)}", "namespaces": namespaces}
-        body.update({"org": "acme", "roles": [role]} if by_token_mint else {"role": role})
+        body: dict[str, Any] = {"name": f"t-{len(namespaces)}"}
+        if route.endswith("ns_roles"):
+            # A per-namespace token: the map names the namespaces and the role on each.
+            body.update({"org": "acme", "ns_roles": dict.fromkeys(namespaces, role)})
+        elif by_token_mint:
+            body.update({"org": "acme", "namespaces": namespaces, "roles": [role]})
+        else:
+            body.update({"namespaces": namespaces, "role": role})
         r = client.post(path, json=body, headers=headers)
         assert r.status_code == 200, r.text
         assert r.json()["namespaces"] == namespaces

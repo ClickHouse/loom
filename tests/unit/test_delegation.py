@@ -1011,13 +1011,22 @@ def _claim(**kw: Any) -> delegation.Delegated:
 
 
 def test_writable_namespaces_answers_the_listed_names_writes_answers() -> None:
-    """`writes` is the gate's reading of one name; `writable_namespaces` answers it for
-    every listed name, for each shape of claim."""
+    """`writes` is `ceiling_role` at write for one name; `writable_namespaces` answers it
+    for every listed name, for each shape of claim."""
     answers: set[str] = set()
     for namespaces, roles, ns_roles, creator, write_claim in itertools.product(
         # A list, one that names `a` twice, and one that lists `*`.
         (["a", "b", "c"], ["a", "b", "a"], ["a", "*"]),
-        ([], ["viewer"], ["writer"], ["admin"], ["platform_admin"]),
+        # None, each one alone, and two in both orders: the highest of a list counts.
+        (
+            [],
+            ["viewer"],
+            ["writer"],
+            ["admin"],
+            ["platform_admin"],
+            ["viewer", "admin"],
+            ["admin", "viewer"],
+        ),
         (
             None,  # flat
             {"a": "viewer", "b": "writer", "c": "admin"},
@@ -1044,7 +1053,7 @@ def test_writable_namespaces_answers_the_listed_names_writes_answers() -> None:
 
 
 @pytest.mark.parametrize("scoped", [False, True], ids=["flat", "ns_roles"])
-def test_writable_namespaces_builds_one_identity_and_scans_no_claim(
+def test_writable_namespaces_builds_one_identity_and_asks_no_claim_reader(
     monkeypatch: pytest.MonkeyPatch, scoped: bool
 ) -> None:
     """One identity a call, and no reader that walks a claim once for each name asked."""
@@ -1074,8 +1083,12 @@ def test_writable_namespaces_builds_one_identity_and_scans_no_claim(
         record(AuthorizationClaims, reader)
     assert claim.writable_namespaces() == frozenset(named[::2])
     assert calls == ["as_auth"]
-    # The recorders are the readers `writes` asks: one name there reaches them.
-    assert claim.writes(named[0]) and len(calls) > 2
+    # The recorders are the readers `writes` asks. For one name it reaches `ceiling_role`,
+    # which reads the write claim and, by the shape of the claim, the role map or the list.
+    calls.clear()
+    assert claim.writes(named[0])
+    reader = "effective_role" if scoped else "can_access"
+    assert set(calls) == {"as_auth", "ceiling_role", "can_write", reader}
 
 
 async def test_the_dev_mode_parent_is_a_flat_writer() -> None:

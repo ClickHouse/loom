@@ -136,8 +136,10 @@ class Delegated:
         `ceiling_role` at write for an identity of this claim's own org."""
         auth = self.as_auth("")
         listed = frozenset(self.namespaces)
-        claim = auth.write_namespaces
-        inside = listed if not claim or "*" in claim else listed.intersection(claim)
+        write_claim = auth.write_namespaces
+        inside = (
+            listed if not write_claim or "*" in write_claim else listed.intersection(write_claim)
+        )
         if auth.has_ns_roles():
             ns_roles = self.ns_roles or {}
             return frozenset(
@@ -148,7 +150,8 @@ class Delegated:
         flat = max(auth.wielded_roles, default=None)
         if flat is None or flat < Role.WRITER:
             return frozenset()
-        # A primary flat token writes by its subject's grants: no claim bounds it.
+        # `ceiling_role` reads no claim of a primary flat token, which writes by its
+        # subject's grants.
         return inside if auth.creator else listed
 
 
