@@ -1631,16 +1631,17 @@ async def test_a_batch_past_an_expired_one_that_only_ended_a_mark_leaves_its_fil
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("named", ["pass", "batch"])
+@pytest.mark.parametrize("named", ["pass", "batch", "moved"])
 async def test_a_file_an_apply_wrote_before_its_move_reads_stale_while_its_key_names_it(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, named: str
 ) -> None:
     """The Python tier's `applying_key` names an apply whose move has not given it up: a
     native pass's, or an uploaded batch's whose first part arrived half an hour before.
     Each file of the tier with a compiler row written since the key's version less the
-    clock margin, or since the upload for a batch, reads stale, and so does one whose
-    mark of the tier was ended since; a file written before, and one of another tier,
-    read fresh. Once the key is given up, each reads by its watermark again."""
+    clock margin reads stale, and so does one whose mark of the tier was ended since; a
+    file written before, after the batch's upload too, and one of another tier, read
+    fresh. So does each once the key is given up, or while it names a batch whose move
+    landed, as the watermark's row names it beside its commit."""
     from server.code.domain.index.compiler_tiers import named_detail
     from server.code.workers import scip_py_delta as py_worker
 
@@ -1669,14 +1670,16 @@ async def test_a_file_an_apply_wrote_before_its_move_reads_stale_while_its_key_n
     mark = f"scip_stale:python:{ended}"
     await repo.set_states(org, ns, {mark: a})
     await build(before, 20)  # after the batch's upload, before the key named the apply
-    uploaded = _ago(30) if named == "batch" else None
+    uploaded = None if named == "pass" else _ago(30)
     value = f"pass:{b}" if named == "pass" else str(uuid.uuid4())
     applying = f"{py_worker.WATERMARK}_applying"
     await repo.set_state(org, ns, applying, value, detail=named_detail(b, uploaded))
     await build(after, name=f"{after}#2")  # an apply that finds them unchanged writes none
     await build(TS)
     await repo.set_states(org, ns, {mark: ""})
-    stale = {after, ended} | ({before} if named == "batch" else set())
+    if named == "moved":  # its move landed, and the key's give-up failed
+        await repo.set_state(org, ns, py_worker.WATERMARK, b, detail=value)
+    stale = set() if named == "moved" else {after, ended}
     assert await repo.scip_stale_paths(org, ns, paths) == stale
     await repo.set_state(org, ns, applying, "")
     assert await repo.scip_stale_paths(org, ns, paths) == set()

@@ -596,8 +596,9 @@ async def mark_unmoved_rows(
     mark and writes no row, `MARKS_PAGE` at a time: the files the batch may have written,
     whose list an expired one's parts took with them, and a file another build wrote from
     the clock margin before the batch's apply (`named_since`). Until then the stale read
-    reads the same files stale (`CodeRepo.scip_stale_paths`). A mark stands under any
-    later move, until a delta of the tier applies or deletes the file."""
+    reads the files of the attempt the key names stale (`CodeRepo.scip_stale_paths`). A
+    mark stands under any later move, until a delta of the tier applies or deletes the
+    file."""
     from server.code.domain.index.compiler_tiers import SUFFIXES, TIERS
     from server.code.domain.index.state import MARKS_PAGE, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads

@@ -56,9 +56,12 @@ class _FieldBoundCH:
             size = len(format_bind_value(value).encode())
             if size > SERVER_FIELD_LIMIT:
                 raise RuntimeError(f"Field value too long: {name} renders {size} bytes")
-        if "keys" in params:  # the tiers' `applying_key`s
-            keys = params["keys"] if self.applying else []
-            return [{"state_key": k, "detail": "", "version": 10**18} for k in keys]
+        if "keys" in params:  # the tiers' watermarks and `applying_key`s
+            keys = [k for k in params["keys"] if k.endswith("_applying")] if self.applying else []
+            return [
+                {"state_key": k, "state_value": "pass:" + "b" * 40, "detail": "", "version": 1}
+                for k in keys
+            ]
         if "since" in params:  # what an apply wrote since its key: none of them
             return []
         asked = {str(p) for p in params.get("paths", [])}

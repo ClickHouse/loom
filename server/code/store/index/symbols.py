@@ -16,7 +16,9 @@ from server.code.domain.index.compiler_tiers import (
     INDEXED_AT_TIERS,
     TIERS,
     applying_key,
+    named_detail_of,
     named_since,
+    owns_path,
     path_watermark_key,
 )
 from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
@@ -810,40 +812,55 @@ class SymbolsMixin(CodeRepoBase):
             )
             fresh |= {str(r["path"]) for r in rows}
         for watermark, since in unmoved.items():
-            owned = [p for p in asked if p in fresh and path_watermark_key(p) == watermark]
-            fresh -= await self._unmoved_paths(org, ns, watermark, since, owned)
+            tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
+            owned = [
+                p
+                for p in asked
+                if p in fresh and path_watermark_key(p) == watermark and owns_path(tier, p)
+            ]
+            fresh -= await self._unmoved_paths(org, ns, tier, since, owned)
         # the query names the FRESH paths; every other asked path is stale
         return set(asked) - fresh
 
     async def _unmoved_applies(self, org: str, ns: str, watermarks: set[str]) -> dict[str, int]:
-        """Each of `watermarks` whose `applying_key` names an apply, with the version its
-        rows are read from (`named_since`). The key is written before the apply's first row
-        and given up once its move has landed, or by the claim that marks its files
-        (`entry_lock._no_batch_unmoved`); one that names a batch recorded applied, whose
-        give-up failed, reads its files stale too, until the next claim gives it up."""
+        """Each of `watermarks` whose `applying_key` names an apply its move has not
+        followed, with the version the rows of the attempt the key names are read from
+        (`named_since`). The key is written before the apply's first row and given up once
+        its move has landed, or by the claim that marks its files
+        (`entry_lock._no_batch_unmoved`). A batch's move that landed names the batch beside
+        its commit in the watermark's row (`scip_apply._moved`), so a key whose give-up
+        failed after it reads no file stale."""
         keys = {applying_key(w): w for w in sorted(watermarks)}
         rows = await self._ch.query_all(
             """
-            SELECT state_key, detail, version FROM loom.code_index_state FINAL
+            SELECT state_key, state_value, detail, version FROM loom.code_index_state FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
-              AND state_key IN {keys:Array(String)} AND state_value != ''
+              AND state_key IN {keys:Array(String)}
             """,
-            {"org": org, "ns": ns, "keys": list(keys)},
+            {"org": org, "ns": ns, "keys": [*keys, *keys.values()]},
         )
-        return {
-            keys[str(r["state_key"])]: named_since(int(r["version"]), r["detail"]) for r in rows
-        }
+        state = {str(r["state_key"]): r for r in rows}
+        unmoved: dict[str, int] = {}
+        for key, watermark in keys.items():
+            named = state.get(key)
+            if named is None or not named["state_value"]:
+                continue
+            moved = state.get(watermark) or {}
+            commit = named_detail_of(named["detail"])[0]
+            if (moved.get("state_value"), moved.get("detail")) == (commit, named["state_value"]):
+                continue
+            unmoved[watermark] = named_since(int(named["version"]))
+        return unmoved
 
     async def _unmoved_paths(
-        self, org: str, ns: str, watermark: str, since: int, paths: list[str]
+        self, org: str, ns: str, tier: str, since: int, paths: list[str]
     ) -> set[str]:
         """The `paths` holding a compiler-tier row version, a symbol or an edge, live or a
-        tombstone, written at `since` or later, or whose mark of the tier `watermark` moves
-        was ended by a row written then or later: of the files `entry_lock.mark_unmoved_rows`
-        marks once a claim reads the apply its tier's `applying_key` names expired
+        tombstone, written at `since` or later, or whose mark of `tier` was ended by a row
+        written then or later: of the files `entry_lock.mark_unmoved_rows` marks once a
+        claim reads the apply its tier's `applying_key` names expired
         (`scip_paths_written_since`, `scip_marks_written_since`), those asked. The paths
         and their marks travel in statements that each fit one HTTP form field."""
-        tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
         prefix = f"{SCIP_STALE_PREFIX}{tier}:"
         written: set[str] = set()
         groups = chunks_multi(
