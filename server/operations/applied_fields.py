@@ -54,6 +54,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "read_again": "",
         "recording_links": "",
         "confirm": "",
+        "optout_reaction": "",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`

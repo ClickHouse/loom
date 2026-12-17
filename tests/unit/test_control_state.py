@@ -1698,6 +1698,179 @@ async def test_a_repeated_pass_starts_no_second_copy_of_a_stalled_page_read(
         await asyncio.sleep(0.05)  # let the abandoned fetch finish on the released gate
 
 
+async def test_a_child_cancelled_predicate_or_delete_skips_its_key_and_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4954304911: a predicate or delete task cancelled independently (its own
+    driver or pool layer gave up) is the child's cancellation, never the sweep's —
+    propagating it ended the pass before the cursor save, so three sweeps each re-read
+    the page, re-cancelled on the same key and never deleted the later one. The pass
+    skips the cancelled key like any failed document and deletes what follows."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    monkeypatch.setattr(cs, "_sweep_predicates", {})
+    deleted: list[str] = []
+    pages: list[int] = []
+    docs = {
+        "p:a": cs.Versioned("p:a", 1, "g1", "x", {"dead": True}),
+        "p:b": cs.Versioned("p:b", 1, "g2", "x", {"dead": True}),
+        "p:c": cs.Versioned("p:c", 1, "g3", "x", {"dead": True}),
+    }
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [d for k, d in docs.items() if k not in deleted]
+            pages.append(len(rows))
+            return rows
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            if key == "p:b":
+                raise asyncio.CancelledError  # the delete's own driver gave up on it
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if doc.key == "p:a":
+            raise asyncio.CancelledError  # the predicate's own pool gave up on it
+        return bool(doc.body["dead"])
+
+    cs.register_dead("p:", is_dead)
+    for _ in range(3):  # three beats: the cancelled children must not pin the cursor
+        assert await cs.sweep_dead(max_docs=10, budget_s=1.0) <= 1
+    assert deleted == ["p:c"], f"a cancelled child pinned the sweep: {deleted} {pages}"
+    # every pass examined the page and moved past both cancelled keys; p:c is gone from
+    # the page from pass 2 on (deleted on pass 1), the two cancelled keys stay on it.
+    assert pages == [3, 2, 2], pages
+    assert cs._sweep_predicates == {} and cs._sweep_deletes == {}
+
+
+async def test_cancelling_the_sweep_cancels_an_in_flight_predicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dev′ sibling of the page-fetch cancel test, on the new child-cancel arm: a
+    cancellation of the sweep itself lands on the `wait` arm of `_bounded` and must
+    still propagate as `CancelledError` (the sweep stops, the cursor stays) — the
+    failed-document conversion is only for a child that was cancelled on its own. The
+    in-flight predicate is cancelled by the sweep's cancel path; one that swallows the
+    cancel stays tracked for the drain, never leaked untracked."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    predicates: dict[str, asyncio.Task[bool]] = {}
+    monkeypatch.setattr(cs, "_sweep_predicates", predicates)
+    release = asyncio.Event()
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            return [cs.Versioned("f:k0", 1, "g0", "x", {"dead": True})]
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        while not release.is_set():
+            try:
+                await asyncio.shield(release.wait())
+            except asyncio.CancelledError:
+                pass  # a predicate awaiting an event nobody sets swallows the cancel
+        return True
+
+    cs.register_dead("f:", is_dead)
+    try:
+        sweep = asyncio.create_task(cs.sweep_dead(max_docs=10, budget_s=0.5))
+        await asyncio.sleep(0.05)  # the predicate is in flight, tracked
+        assert "f:k0" in predicates, "the in-flight predicate is not tracked"
+        stalled = predicates["f:k0"]
+        sweep.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sweep  # the sweep's own cancel propagates; it is not a failed document
+        assert "f:k0" in predicates, "a swallowed cancel dropped the live predicate untracked"
+        assert not stalled.done(), "a cancel-swallowing predicate died on a swallowed cancel"
+        release.set()
+        await asyncio.sleep(0.05)  # the released predicate lands; its callback pops it
+        assert predicates == {}, "a landed predicate stayed tracked"
+        assert stalled.done() and not stalled.cancelled(), "the predicate never ended"
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)
+
+
+async def test_a_stalled_predicate_is_tracked_once_bounded_and_drained(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4954304918: a predicate that swallows the abandon-cancel stays live, so
+    three passes must start one predicate for that key, not three — the outstanding set
+    is tracked by key, bounded, skips a duplicate launch, and shutdown drains it. A
+    second key past the bound is passed over, not stacked on."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    predicates: dict[str, asyncio.Task[bool]] = {}
+    monkeypatch.setattr(cs, "_sweep_predicates", predicates)
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_PREDICATES", 1)  # one stalled predicate fills it
+    release = asyncio.Event()
+    started: list[str] = []
+    docs = {
+        "f:k0": cs.Versioned("f:k0", 1, "g0", "x", {"dead": True}),
+        "f:k1": cs.Versioned("f:k1", 1, "g1", "x", {"dead": True}),
+    }
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            return list(docs.values())
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        started.append(doc.key)
+        if doc.key == "f:k0":
+            while not release.is_set():
+                try:
+                    await asyncio.shield(release.wait())
+                except asyncio.CancelledError:
+                    pass  # a predicate awaiting an event nobody sets swallows the cancel
+        return bool(doc.body["dead"])
+
+    cs.register_dead("f:", is_dead)
+    try:
+        # eight passes (F-C1's repro shape): the old code started and leaked one live
+        # predicate per pass — eight tasks still live after the drain. Now: one start.
+        for _ in range(8):
+            assert await cs.sweep_dead(max_docs=10, budget_s=0.05) == 0
+        # pass 1 launched f:k0's predicate and abandoned it alive (tracked, its
+        # swallowed cancel leaving it pending); passes 2-8 skipped the key (still
+        # outstanding) and passed f:k1 over (bound full) — one live predicate in all.
+        assert started == ["f:k0"], f"passes stacked predicates: {started}"
+        assert "f:k0" in predicates, "the stalled predicate is not tracked"
+        stalled = predicates["f:k0"]
+        await asyncio.wait_for(cs.drain_dead_deletes(), timeout=10.0)  # what shutdown drains
+        assert predicates == {}, "a drained predicate stayed tracked"
+        assert not stalled.done(), "a cancel-swallowing predicate died on a swallowed cancel"
+        assert len(predicates) == 0 and not stalled.done(), (
+            "F-C1: the leaked predicate stayed live and untracked past the drain"
+        )
+        release.set()
+        await asyncio.sleep(0.05)  # let the released predicate finish on the released gate
+        assert stalled.done(), "the drained predicate never ended"
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)
+
+
 async def test_a_failing_page_read_rotates_past_and_starves_no_later_prefix(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

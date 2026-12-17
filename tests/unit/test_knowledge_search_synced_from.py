@@ -26,6 +26,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.mcp_identity import resource_digest, resource_uri
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.observability import degradations
+from server.transport.mcp_runs import caller_session
 
 ORG = "acme"
 SOURCE_ID = "00000000-0000-0000-0000-00000000000a"
@@ -491,7 +492,7 @@ def _answer(hit: _SearchHit, monkeypatch: pytest.MonkeyPatch, now: datetime) -> 
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    return mcp_tools.search_answer(payload, {"query": "lamp"}, "team", "")
+    return mcp_tools.search_answer(payload, {"query": "lamp"}, "team", caller_session(None, ""))
 
 
 def test_the_search_tool_names_the_source_and_its_age_and_marks_the_hit_as_data(

@@ -86,7 +86,8 @@ def test_each_kind_parses_into_its_keys() -> None:
 @pytest.mark.parametrize(
     ("source_kind", "kind", "value", "note", "reason"),
     [
-        ("slack", "title_contains", {"text": "abc"}, "", "kind_not_ready"),
+        ("web", "title_contains", {"text": "abc"}, "", "kind_not_ready"),
+        ("slack", "meeting", {"meeting_id": "12345678901"}, "", "rule_kind"),
         ("notion", "participant", {"email": "a@b.c"}, "", "rule_kind"),
         ("recording", "thread", {"permalink": "x"}, "", "rule_kind"),
         ("recording", "nope", {"text": "abc"}, "", "rule_kind"),

@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from server.settings import settings
+from server.tracker.domain.errors import NotProvided
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import doc_row, str_list, upstream_dt
 from server.tracker.store.source.sql import KIND_TABLES, all_tokens, text_match, text_tokens
@@ -29,6 +30,10 @@ _RCA_COLS = (
     " rca_affected_versions, rca_same_root_cause, rca_duplicates_of,"
     " substring(rca_notes, 1, 600) AS rca_notes"
 )
+
+
+async def _no_rows() -> list[dict[str, Any]]:
+    return []
 
 
 def restricted_repo(kind: str) -> str:
@@ -210,14 +215,28 @@ class RestrictedReads(SourceBase):
         self, org: str, ns: str, *, number: int, limit: int = 20
     ) -> dict[str, Any]:
         """One core incident, the PRs that fix it and their backports, its
-        incident.io lifecycle row when the number is an INC id. Restricted."""
+        lifecycle row when the number is an INC id. Each read runs when the
+        source has its table (the incident's also needs an incident repo);
+        with neither the source provides nothing for it. Restricted."""
         self._require_restricted("incident context")
         repo = restricted_repo("incident")
+        lacking = await self.lacking(("core_incidents", "slack_incidents"))
+        if not repo:  # Loom's setting, not the source: no number names an incident
+            lacking.insert(0, "LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident")
+        head = bool(repo) and "core_incidents" not in lacking
+        if not head and "slack_incidents" in lacking:
+            raise NotProvided(lacking)
         ctx = (
             await self._doc_context("core_incidents", f"{repo}#{int(number)}", limit)
-            if repo
+            if head
             else {}
         )
+        # beside the incident read, the lifecycle row is a part of the answer:
+        # a lifecycle table not known to be there leaves it out
+        if "slack_incidents" in lacking or (
+            ctx and await self.lacking(("slack_incidents",), unknown_lacks=True)
+        ):
+            return ctx
         rows = await self._rows(
             "slack_incident",
             f"""SELECT channel_name, incident_id, title, status, lifecycle_state, urgency,
@@ -256,6 +275,21 @@ class RestrictedReads(SourceBase):
         # an incident carries its recorded root cause (the RCA columns, about
         # one incident in five with a confidence): read it with the head
         extra = _RCA_COLS if table == "core_incidents" else ""
+        # an optional table: a source without it, or not known to have it,
+        # names no instance
+        has_mentions = not await self.lacking(("rel_instance_mentions",), unknown_lacks=True)
+        mentions_read = (
+            self._rows(
+                "doc_instances",
+                f"""SELECT spoken_name, instance_id, mention_count
+                    FROM {self.db}.rel_instance_mentions
+                    WHERE from_id = {{id:UUID}} ORDER BY mention_count DESC LIMIT 10""",
+                {"id": doc_id},
+                cache_key=["mentions", doc_id],
+            )
+            if has_mentions
+            else _no_rows()
+        )
         head, linked, mentions = await asyncio.gather(
             self._rows(
                 "doc_head",
@@ -277,14 +311,7 @@ class RestrictedReads(SourceBase):
                 {"id": doc_id, "limit": max(1, min(int(limit) * 3, 120))},
                 cache_key=["edges", doc_id],
             ),
-            self._rows(
-                "doc_instances",
-                f"""SELECT spoken_name, instance_id, mention_count
-                    FROM {self.db}.rel_instance_mentions
-                    WHERE from_id = {{id:UUID}} ORDER BY mention_count DESC LIMIT 10""",
-                {"id": doc_id},
-                cache_key=["mentions", doc_id],
-            ),
+            mentions_read,
         )
         if not head:
             return {}

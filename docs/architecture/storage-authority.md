@@ -233,6 +233,8 @@ that moves it.
 | `loom.mcp_worker_accounts`              | `(org, connection_id)`                                     | a source worker account: owner (`subject`), worker, profile digest, generation, resource realm digest, whether it is active, the deadline of a link in flight (`link_until`), and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                |
 | `loom.mcp_worker_approvals`             | `(org, namespace, worker_id, profile_digest)`              | a collection's approval of a worker profile: allowed modes, team access, generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                                                  |
 | `loom.mcp_worker_source_readers`        | `(org, namespace, source_id, subject)`                     | a team reader's link to a worker source: the reader (`subject`), selection generation, connection and its generation, link generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                |
+| `loom.auth_attempts`                    | `(kind, key_sha256, bucket)`                               | the sign-in, sign-up and workload-token attempts of each kind and hashed key per 10 seconds, on the Postgres clock, copied from ClickHouse at the upgrade's boot; deleted once past the longest window the kind counts over ([retention sweeps](#retention-sweeps))                                                                                                                                                  |
+| `loom.auth_attempt_slots`               | `kind`                                                     | the new keys each attempt kind admitted over its last 16 slots, which bound the rows keys with no attempt in the window write                                                                                                                                                                                                                                                                                        |
 
 A head is the row `loom.memory FINAL` would serve: a commit replaces it only when its
 version is not older, as `ReplacingMergeTree(version)` decides. Holding the row
@@ -819,11 +821,14 @@ open, which it rolls back. Loom's own statements leave no pooled session state p
 transaction: a session-level `SET`, advisory lock or `LISTEN`, or a `WITH HOLD` cursor, runs
 on a connection outside the pool. The one such connection Loom reuses is a source write's
 lock session, after `pg_advisory_unlock_all` ended its locks; each hold sets its timeouts
-again. `tests/unit/test_pg_pooled_session_state.py` counts these statements in each file; it
-does not see a `SET` built elsewhere and passed by name, and a temporary table without
-`ON COMMIT DROP` and an SQL `PREPARE` are left to review. The driver turns `jit` off for its
-type lookups and restores the session's value after them; every Loom session starts with
-`jit` off, so neither changes it.
+again. A task stamp's catch-up (`loom.task_stamp()`) takes a session advisory lock on a
+pooled connection and releases it before the function returns, on an error too, so it leaves
+none. `tests/unit/test_pg_pooled_session_state.py` counts these statements in each Python
+file under `server/`; it does not see a `SET` built elsewhere and passed by name, and a
+temporary table without `ON COMMIT DROP`, an SQL `PREPARE` and a session lock taken inside
+an SQL function, as `loom.task_stamp()` takes one, are left to review. The driver turns
+`jit` off for its type lookups and restores the session's value after them; every Loom
+session starts with `jit` off, so neither changes it.
 
 Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
 Postgres work is its statements. A request's `Server-Timing` `pg` metric and its ledger
@@ -1707,7 +1712,7 @@ as its own commit would while the standby is down.
 
 ### Retention sweeps
 
-Rows that have served their time are deleted by two always-on workers, not by the
+Rows that have served their time are deleted by always-on workers, not by the
 delivery passes: `pg_retention_sweep` deletes idempotency keys past their 24 hours,
 erased memories' ids past `LOOM_PG_ERASURE_EVIDENCE_HOURS` (with the usage counter row
 of each that no head holds), taken-over settled deliveries past the insert bound,
@@ -1716,9 +1721,11 @@ memory.delete_version check jobs once finished or 30 days after their enqueue in
 state, whether or not the `delete_version_check` worker runs;
 `knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
 deliveries, ingestion jobs no run has saved for 30 days and uploads 7 days past their
-expiry. They run whatever `LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not
-stop retention, on the delivery passes' busy and idle intervals, and run only under the
-Postgres authority. Two workers, one per plane, because each plane's sweeps live in its own
+expiry; `auth_pg_retention_sweep` deletes sign-in and sign-up attempt counts once past the
+longest window their kind counts over, a day for the kinds that count over a day and an hour
+for every other. They run whatever `LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off
+does not stop retention, on the delivery passes' busy and idle intervals, and run only under
+the Postgres authority. One worker per plane, because each plane's sweeps live in its own
 store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
@@ -3014,16 +3021,10 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
    Keeper runs everywhere and chDB embeds one (`server/core/chdb.py`). A ClickHouse-authority
    server imports no Postgres backend and opens no Postgres connection.
 2. Postgres authority: `pg_control_state.PgControlState`, a row of the table of the same name
-   (pg migration 074) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
+   (pg migration 076) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
    `pg.enabled()`.
 
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
-races two writers on each. A build of a branch from a base keeps its phase, its base and the
-branch's chunk-id seed in one document per namespace, `seed/<org>:<namespace>`
-(`server/code/app/index/seed_state.py`); the seed of a published branch stays in its document for as
-long as the namespace lives on one authority, and a namespace's erasure deletes it. The
-authority mover does not carry it: a branch moved to another authority re-chunks the files
-it touches until its feature writes the document again. A deployment that moves from the
-ClickHouse authority to Postgres with documents in the KeeperMap table has them in neither
-the mover's copy (`authority_copy` classes the table empty by design) nor the new table
-until its feature writes them again.
+races two writers on each. A deployment that moves from the ClickHouse authority to Postgres
+with documents in the KeeperMap table has them in neither the mover's copy (`authority_copy`
+classes the table empty by design) nor the new table until its feature writes them again.

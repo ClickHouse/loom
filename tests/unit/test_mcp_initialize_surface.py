@@ -31,6 +31,7 @@ from server.operations import toolsets
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_config, mcp_primer, mcp_tools
 from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
+from server.transport.mcp_runs import caller_session
 from tests.unit._mcp_request import handle_request
 
 # ---- Tool annotations (derived from registry metadata) ----
@@ -389,12 +390,12 @@ def test_initialize_issues_session_id_and_caches_client(_mcp_client) -> None:
     try:
         # The provenance cache is keyed on the ISSUED id, so later POSTs
         # echoing the header resolve to the right client.
-        assert mcp._MCP_AGENT_BY_SESSION.get(sid) == "cursor"
+        assert mcp._MCP_AGENT_BY_SESSION.get(caller_session(None, sid)) == "cursor"
         # The id itself names the client, for the workers
         # whose cache never saw this initialize.
         assert sid.endswith(".cursor")
     finally:
-        mcp._MCP_AGENT_BY_SESSION.pop(sid, None)
+        mcp._MCP_AGENT_BY_SESSION.pop(caller_session(None, sid), None)
 
 
 def test_a_session_end_drops_its_cached_client(_mcp_client, monkeypatch) -> None:
@@ -412,10 +413,10 @@ def test_a_session_end_drops_its_cached_client(_mcp_client, monkeypatch) -> None
         },
     )
     sid = resp.headers["mcp-session-id"]
-    assert sid in mcp._MCP_AGENT_BY_SESSION
+    assert caller_session(None, sid) in mcp._MCP_AGENT_BY_SESSION
     ended = _mcp_client.delete("/mcp", headers={"Mcp-Session-Id": sid})
     assert ended.status_code == 200, ended.text
-    assert sid not in mcp._MCP_AGENT_BY_SESSION
+    assert caller_session(None, sid) not in mcp._MCP_AGENT_BY_SESSION
 
 
 def test_session_id_echoed_on_subsequent_posts(_mcp_client) -> None:
@@ -466,7 +467,7 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     )
     assert "live" not in payload
     for arguments in ({"query": "question"}, {"query": "question", "live": False}):
-        answer = mcp_tools.search_answer(payload, arguments, "scope", "")
+        answer = mcp_tools.search_answer(payload, arguments, "scope", caller_session(None, ""))
         assert set(answer["structuredContent"]) == set(payload)
         assert "live" not in answer["structuredContent"]
 

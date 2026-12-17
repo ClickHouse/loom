@@ -42,3 +42,20 @@ def test_json_stdout_parses_when_sources_fail(
     assert json.loads(out) == {}
     assert "down (d1): UNAVAILABLE" in err and "nocred: not configured" in err
     assert closed == [True]
+
+
+def test_the_check_names_the_tables_a_hidden_catalogue_refused_or_left_unknown() -> None:
+    """A refused optional table and the undescribed ones each get a line, apart from the
+    absent tables, which no line names."""
+    from server.tracker.domain import contract as rc
+
+    rep = rc.diff(
+        "widgets",
+        "loom_qa",
+        {},
+        refused=["checks"],
+        undescribed=["component_risk_snapshot", "core_incidents"],
+    )
+    lines = tracker._render_contract_report(rep)
+    assert "  optional refused to this credential: checks" in lines
+    assert "  optional not described (unknown): component_risk_snapshot, core_incidents" in lines

@@ -1455,8 +1455,37 @@ async def _embed_scan(org: str, ns: str) -> tuple[str, list[str]]:
     return scan, members or [ns]
 
 
+def _chunk_key(row: dict[str, Any]) -> tuple[str, str]:
+    return str(row["path"]), str(row["chunk_id"])
+
+
+def _embed_stop_reason(result: Any, org: str, calls: Any, n: int, held_before: int) -> str | None:
+    """The message a page of the embed backfill stops on, or None to keep going.
+
+    Each says the next page would be the same: model calls switched off, the provider
+    refused the credentials, the provider left the org's calls unanswered, a page that
+    embedded nothing on failures, or one whose rows a store member's entry lease keeps."""
+    if result.switched_off:
+        return f"  {org}'s model calls are switched off — stopping"
+    if result.credentials_refused:
+        return (
+            f"  the embedding provider refused the credentials "
+            f"({result.key_refused.get(org, '')}) — "
+            "stopping; fix the key and re-run"
+        )
+    if calls.aside:
+        # Loom's own text: the provider, the model and the last failure's status, never
+        # its answer.
+        return f"  {calls.outage.error} — stopping; re-run once it answers"
+    if n == 0 and result.failed:
+        return "  stalling on failures — stopping; re-run to retry"
+    if n == 0 and result.held > held_before:
+        return "  an entry lease of these rows is held — stopping; re-run later"
+    return None
+
+
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
-    from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, _embed_rows
+    from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, OrgCalls, _embed_rows
     from server.core import org_registry
     from server.embedding.embedder import get_embedder
     from server.settings import settings
@@ -1466,6 +1495,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     total = 0
     started = time.monotonic()
     result = CodeEmbedRecoveryResult()
+    calls = OrgCalls()
     declared = False
 
     async def _finish(code: int) -> int:
@@ -1477,6 +1507,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             poisoned=result.poisoned,
             switched_off=result.switched_off,
             credentials_refused=result.credentials_refused,
+            provider_unavailable=result.provider_unavailable,
         )
         await _compact_after_bulk(total, embedder.model_name)
         if declared:
@@ -1489,13 +1520,14 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             started=started,
             done=total,
             rows_written=total,
-            errors=result.failed + result.credentials_refused,
+            errors=result.failed + result.credentials_refused + result.provider_unavailable,
             counters={
                 "embedded": total,
                 "embed_reused": result.reused,
                 "failed": result.failed,
                 "poisoned": result.poisoned,
                 "credentials_refused": result.credentials_refused,
+                "provider_unavailable": result.provider_unavailable,
             },
             phase="embed",
         )
@@ -1519,6 +1551,9 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     # pending rows nor chunks, so a `recording` cell records nothing, and the pass's
     # status row, keyed by namespace, needs no org.
     rows = await _pending()
+    # The stubs the provider did not answer after a probe it answered: left as they are,
+    # they would lead every later page, each page sending its batch per text.
+    unanswered: set[tuple[str, str]] = set()
     declared = bool(rows)
     for name in published:
         try:
@@ -1536,7 +1571,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             print(f"  {org} is not active on this cell — stopping", file=sys.stderr)
             return await _finish(1)
         held_before = result.held
-        n = await _embed_rows(
+        n, left = await _embed_rows(
             repo,
             "code_chunks",
             rows,
@@ -1544,6 +1579,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             text_of=lambda r: str(r.get("context_text") or r.get("content") or ""),
             max_attempts=settings.code_embed_max_attempts,
             result=result,
+            calls=calls,
             refused=refused,
         )
         total += n
@@ -1551,29 +1587,19 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             f"  embedded {total} (+{n}); reused={result.reused} "
             f"failed={result.failed} poisoned={result.poisoned}"
         )
-        if result.switched_off:
-            # Its rows stay as they are, so the next page would be the same one.
-            print(f"  {org}'s model calls are switched off — stopping", file=sys.stderr)
+        stop = _embed_stop_reason(result, org, calls, n, held_before)
+        if stop is not None:
+            print(stop, file=sys.stderr)
             return await _finish(1)
-        if result.credentials_refused:
-            # Its rows stay as they are, so the next page would be the same one.
+        unanswered.update(_chunk_key(r) for r in left)
+        page = await _pending()
+        rows = [r for r in page if _chunk_key(r) not in unanswered]
+        if page and not rows:
             print(
-                f"  the embedding provider refused the credentials "
-                f"({result.key_refused.get(org, '')}) — "
-                "stopping; fix the key and re-run",
+                "  stalling on texts the embedding provider does not answer — "
+                "stopping; re-run to retry",
                 file=sys.stderr,
             )
             return await _finish(1)
-        if n == 0 and result.failed:
-            print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)
-            return await _finish(1)
-        if n == 0 and result.held > held_before:
-            # Rows a store member's entry lease keeps from this run stay as they are, so
-            # the next page would be the same one.
-            print(
-                "  an entry lease of these rows is held — stopping; re-run later", file=sys.stderr
-            )
-            return await _finish(1)
-        rows = await _pending()
     print(f"embed phase complete: {total} chunks embedded")
     return await _finish(0)

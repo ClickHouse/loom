@@ -18,6 +18,7 @@ from server.code.domain.draft_doc import Scope
 from server.code.domain.extract import bounded_parse
 from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
+from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain import memory_stage, pr_block_select
 from server.memory.domain.code_change import LOCATED, relocation, worst
@@ -230,14 +231,17 @@ PER_PATH_ROWS = 50
 class DecisionRows(NamedTuple):
     """What `decisions_for_paths` read: the rows it serves, the rows the cap left out,
     how many paths' reads reached PER_PATH_ROWS (more rows may match there), how many
-    paths' code-links reads failed (rows reached only by a link are missing there), and
-    whether the caller was refused the trunk namespace (nothing was read)."""
+    paths' code-links reads failed (rows reached only by a link are missing there),
+    whether the caller was refused the trunk namespace (nothing was read), and whether
+    the request is narrowed to one user or session, whose rows the read cannot keep to
+    (nothing was read)."""
 
     served: list[dict[str, Any]]
     left_out: list[dict[str, Any]]
     paths_full: int = 0
     links_skipped: int = 0
     refused: bool = False
+    narrowed: bool = False
 
 
 async def decisions_for_paths(
@@ -258,14 +262,18 @@ async def decisions_for_paths(
     path, `found_on` the paths whose read returned it, in the order given, `line` (the
     pre-edit block's line, the value cut) and `text` (the value as that read holds it:
     cut at its ceiling when `value_truncated`). Each path's read keeps its
-    top PER_PATH_ROWS rows. `refused`, and nothing read, when the caller may not read
-    `trunk_ns`."""
+    top PER_PATH_ROWS rows. `narrowed`, and nothing read (no grant, memory row or link),
+    for a request narrowed to one user or session or whose scope does not resolve: the
+    row statements bind no user or session. `refused`, and nothing read, when the caller
+    may not read `trunk_ns`."""
     from server.memory.api.models_for_file import MemoryForFileInput
     from server.memory.app.code_link_reads import readable_namespaces
     from server.memory.app.for_file import listing_line, listing_rows, value_text
 
     if not trunk_ns or not paths:
         return DecisionRows([], [])
+    if request_narrowed():
+        return DecisionRows([], [], narrowed=True)
     if trunk_ns not in await readable_namespaces(org, {trunk_ns}):
         return DecisionRows([], [], refused=True)
     unique = list(dict.fromkeys(paths))

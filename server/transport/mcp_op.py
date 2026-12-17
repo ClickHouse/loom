@@ -334,6 +334,10 @@ _INSTEAD: dict[str, str] = {
         "and retention… → Exclusion rules) or with `loom sources rules` (the SDK CLI): tell "
         "the user, and read the counts with knowledge.source.inspect"
     ),
+    "erasure.suppressions_remove": (
+        "a namespace admin removes a words-kept-out entry on the Erasures page, under Words "
+        "kept out after erasures, or with `loom erasure suppressions remove`: tell the user"
+    ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
@@ -407,6 +411,11 @@ _PERSON_FIELD_INSTEAD = {
         "A person confirms that channel members were told, in the dashboard or with "
         "`loom knowledge source add --members-notified`. Show the person the notice from a "
         f"dry run (members_notified false) and ask them. {_NO_WORKAROUND}"
+    ),
+    "optout_reaction": (
+        "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
+        "Exclusion rules) or with `loom sources optout-reaction --reaction` (the "
+        f"clickhouse-loom CLI, signed in with `loom login`). {_NO_WORKAROUND}"
     ),
 }
 

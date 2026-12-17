@@ -770,8 +770,8 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     Not obvious: a body user the token is not pinned to, or `*` under a narrowed scope, is
     refused for every op, writes included. A scope that does not resolve is refused here for
     a read op (`SCOPED_OPS`) and for an op that would otherwise write or count as user '-'
-    (`_would_act_as_nobody`); any other op is admitted and its first memory read raises.
-    An op that cannot keep its answer inside a narrowed scope is refused with
+    (`_would_act_as_nobody`); any other op is admitted and its first memory read raises or
+    is not made. An op that cannot keep its answer inside a narrowed scope is refused with
     AuthInsufficientError."""
     from server.core.errors import AuthInsufficientError
     from server.identity.domain.read_scope import (
@@ -805,7 +805,7 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     if isinstance(result, Exception):
         if op.name in SCOPED_OPS or _would_act_as_nobody(op):
             raise _read_scope_error(op, result)
-        # Bound above: a memory read inside this op raises the same refusal.
+        # Bound above: a memory read inside this op raises the same refusal or is not made.
         return input_obj
     return with_read_identity(input_obj, result)
 
@@ -827,7 +827,8 @@ def _would_act_as_nobody(op: Operation) -> bool:
     """An op that, admitted under a scope that did not resolve, would write or count
     as user '-': a write whose body carries a user or session, and cost.summary (its
     counts are filtered by the body's user). Code-index ops carry a user field but
-    reach no user's rows: their memory reads raise the bound refusal on their own."""
+    reach no user's rows: their memory reads raise the bound refusal on their own or are
+    not made."""
     if op.name.startswith("code."):
         return False
     fields = getattr(op.input_model, "model_fields", {})

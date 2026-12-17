@@ -48,7 +48,7 @@ async def test_one_unreachable_lease_keeps_the_vectors_embedded_for_the_other_na
     monkeypatch.setattr(embed_recovery, "_members_of", lambda keys: keys)
 
     async def vectors(repo: Any, org: str, ns: str, sources: Any, group: Any, *_: Any) -> Any:
-        return group, {i: [0.5, 0.5] for i in range(len(group))}, {}
+        return embed_recovery._Staged(group, {i: [0.5, 0.5] for i in range(len(group))}, {}, [])
 
     monkeypatch.setattr(embed_recovery, "_group_vectors", vectors)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
@@ -77,13 +77,14 @@ async def test_one_unreachable_lease_keeps_the_vectors_embedded_for_the_other_na
             text_of=lambda r: "text",
             max_attempts=3,
             result=result,
+            calls=embed_recovery.OrgCalls(),
             refused=[],
             holds=_Holds({"a": EntryLockUnavailable("a"), "c": True}),
         )
     finally:
         pass_context.clear()
 
-    assert embedded == 2
+    assert embedded.embedded == 2
     assert sorted(r["namespace"] for r in written) == ["b", "c"]
     assert result.held == 1
 

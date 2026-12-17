@@ -66,6 +66,7 @@ class _Repo:
         self.state: dict[str, dict[str, Any]] = state or {}
         self.written: list[tuple[str, str, str, str]] = []
         self.discarded: list[str] = []
+        self.discarded_marks: list[int | None] = []
 
     async def all_state(self, org: str, ns: str) -> dict[str, Any]:
         return self.state.get(ns, {})
@@ -90,13 +91,30 @@ class _Repo:
     async def rewrite_state(self, *args: Any, **kwargs: Any) -> None:
         await self.set_state(*args, **kwargs)
 
-    async def seed_discard(self, org: str, ns: str) -> None:
+    async def seed_discard(self, org: str, ns: str, *, max_version: int | None = None) -> None:
         self.discarded.append(ns)
+        self.discarded_marks.append(max_version)
 
-    async def clear_state_if(self, org: str, ns: str, key: str, expect: str) -> None:
+    async def clear_state_if(
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        expect: str,
+        expect_version: int | None = None,
+        expect_detail: str | None = None,
+    ) -> None:
         """The conditional clear: the empty value lands only while the row reads `expect`
-        (the store writes a tombstone row, one newest row per key)."""
-        await self.set_state_if(org, ns, key, expect, "")
+        (and, when pinned, still carries the version and detail the caller wrote)."""
+        await self.set_state_if(
+            org,
+            ns,
+            key,
+            expect,
+            "",
+            expect_version=expect_version,
+            expect_detail=expect_detail,
+        )
 
     async def set_state_if(
         self,
@@ -107,13 +125,16 @@ class _Repo:
         value: str,
         detail: str = "",
         expect_version: int | None = None,
+        expect_detail: str | None = None,
     ) -> bool:
         """The conditional write: the row moves only while it still reads `expect`
-        (and, when pinned, still carries the version the caller read)."""
+        (and, when pinned, still carries the version and detail the caller read)."""
         row = self.state.get(ns, {}).get(key) or {}
         if str(row.get("value") or "") != expect:
             return False
         if expect_version is not None and int(row.get("version") or 0) != expect_version:
+            return False
+        if expect_detail is not None and str(row.get("detail") or "") != expect_detail:
             return False
         await self.set_state(org, ns, key, value, detail)
         return True
@@ -125,7 +146,17 @@ class _Repo:
         return 0
 
     async def seed_write_mark(self, org: str, ns: str) -> tuple[int, ...]:
-        return (0,)
+        return (
+            max(
+                (
+                    int(r.get("version") or 0)
+                    for rows in self.state.values()
+                    for r in rows.values()
+                    if isinstance(r, dict)
+                ),
+                default=0,
+            ),
+        )
 
     async def file_identities(self, org: str, ns: str) -> dict[str, Any]:
         return {}
@@ -229,10 +260,10 @@ async def _heal_world(
                 if path in (failing or set()):
                     # The batch retires a failed file's payload in the call that wrote it.
                     await tombstone_file(repo_, cfg.org, cfg.namespace, path=path, keep_row=True)
-            return list(stale), {}
+            return list(stale), {}, 0
         if missing:
-            return [], dict(missing)  # the backfill refused them
-        return [], {}
+            return [], dict(missing), 0  # the backfill refused them
+        return [], {}, 0
 
     async def tombstone_file(
         repo_: Any, org: str, ns: str, *, path: str, keep_row: bool = False, **_kw: Any
@@ -636,10 +667,11 @@ async def test_a_give_up_paused_at_its_drop_does_not_end_a_new_build() -> None:
 async def test_a_finish_undo_undoes_only_its_own_head_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The undo pins the head VALUE it wrote, not a row version. A newer build that
-    re-publishes the same value is re-publishing this finish's own rows: the undo clears
-    the row and readers wait for a re-publication — a conservative wait, never a wrong
-    head. The rewound document that settled meanwhile is not the undo's to touch."""
+    """The undo pins the version of the row THIS finish wrote (review round, thread
+    4955603093, overturning the value-only undo): a later build that re-publishes the
+    same head value wrote a newer row, and that row is not this finish's to clear —
+    the same-value republish stands and its readers keep their watermark. The rewound
+    document that settled meanwhile was never the undo's to touch."""
     from server.code.app.index import bootstrap
 
     h1 = "c" * 40
@@ -662,18 +694,25 @@ async def test_a_finish_undo_undoes_only_its_own_head_value(
 
     original = repo.clear_state_if
 
-    async def clearing_clear(org: str, ns: str, key: str, expect: str) -> None:
+    async def clearing_clear(
+        org: str,
+        ns: str,
+        key: str,
+        expect: str,
+        expect_version: int | None = None,
+        expect_detail: str | None = None,
+    ) -> None:
         if key == "git_head":
             await second_pass()
-        await original(org, ns, key, expect)
+        await original(org, ns, key, expect, expect_version, expect_detail)
 
     repo.clear_state_if = clearing_clear  # type: ignore[method-assign]
     monkeypatch.setattr(bootstrap, "finish_first_index", rewinding_finish)
     with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
         await seed._finish(repo, _cfg(), h1, "code-main")
-    assert await repo.get_state(_ORG, "code-feat", "git_head") == "", (
-        "a same-value republish is the undo's own head value: readers wait for a "
-        "re-publication, they never read another head"
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == h1, (
+        "the re-published row is newer than the one this finish wrote: the undo's "
+        "version pin leaves it standing"
     )
     assert _doc()["phase"] == seed_state.DONE, "the settled document is not the undo's to touch"
 
@@ -958,6 +997,202 @@ async def test_a_finish_blanks_only_the_cursor_it_read() -> None:
     assert await repo.get_state(_ORG, "code-feat", "git_head") == "", "the rewind stands"
 
 
+async def test_a_seed_discard_tombstones_only_rows_the_copy_copied() -> None:
+    """Thread 4955603083: pause the discard between two tables. A refresh resumes the
+    give-up, settles it and publishes a full build; the poller then selects every live
+    row of the NEXT table — including the new build's rows — and tombstones them. The
+    discard is bounded to the copy's own rows: the version the copy landed at, recorded
+    in the document the ownership recheck confirmed."""
+    h1, h2 = "c" * 40, "e" * 40
+    _hold(seed.HEAL, base="code-main", copy_mark=7)
+    repo = _StateRepo({"code-feat": {"git_head": {"value": h1, "detail": "seeded"}}})
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        # the give-up resumes for the refresh: it settles, and a new build starts
+        await seed._give_up(_StateRepo({}), _cfg(), "the base is no longer an index here")
+        await seed_state.advance(
+            _ORG, "code-feat", seed.HEAL, expect=(seed_state.DONE,), head=h2, base="code-main"
+        )
+
+    original = repo.seed_discard
+
+    async def pausing_discard(org: str, ns: str, **kw: Any) -> int:
+        await second_pass()  # the new build publishes while this discard is between tables
+        return await original(org, ns, **kw)
+
+    repo.seed_discard = pausing_discard  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
+        await seed._give_up(repo, _cfg(), "a full build is under way", expect=(seed.HEAL,))
+    assert repo.discarded_marks == [7], (
+        "the discard was bounded to the rows the copy copied, not the new build's"
+    )
+
+
+async def test_a_finish_may_not_reserve_over_a_newer_builds_dependents_step() -> None:
+    """Thread 4955603088: pause H1 at `file_identities`, before it reserves `finish`.
+    A refresh rewinds to HEAL for H2 and reaches DEPENDENTS with H2's rows. H1 resumes:
+    the reservation must refuse a document it never observed — accepting that phase
+    would replace H2's build and publish its rows under H1."""
+    h1, h2 = "c" * 40, "e" * 40
+    _hold(seed.DEPENDENTS, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _StateRepo({"code-feat": {}})
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        # the branch moved: a rewind heals H2 and its dependents step runs on H2's rows
+        await seed_state.advance(_ORG, "code-feat", seed.HEAL, expect=(seed.DEPENDENTS,), head=h2)
+        await seed_state.advance(_ORG, "code-feat", seed.EDGES, expect=(seed.HEAL,), head=h2)
+        await seed_state.advance(_ORG, "code-feat", seed.DEPENDENTS, expect=(seed.EDGES,), head=h2)
+
+    original = repo.file_identities
+
+    async def pausing_identities(org: str, ns: str) -> dict[str, Any]:
+        await second_pass()  # H2's build reaches DEPENDENTS while H1 reads the identities
+        return await original(org, ns)
+
+    repo.file_identities = pausing_identities  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    doc = _doc()
+    assert doc["phase"] == seed.DEPENDENTS and doc["head"] == h2, (
+        "the newer build's reservation stands; H1 published nothing over it"
+    )
+
+
+async def test_a_finish_undo_clears_no_later_publication_of_its_own_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thread 4955603093: after the rewind, a second pass republishes the SAME head H1
+    (detail `bootstrap`). The delayed undo's clear pins the version AND the detail the
+    original finish wrote, not only the commit: the later publication's row stands."""
+    from server.code.app.index import bootstrap
+
+    h1, h2 = "c" * 40, "d" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _StateRepo({"code-feat": {}})
+    state = {"second": False}
+
+    async def rewinding_finish(repo_: Any, org: str, ns: str, head: str, *_a: Any, **_k: Any):
+        # the publication lands H1's watermark, then this pass pauses inside the
+        # completion — the window the review names
+        await repo_.set_state(org, ns, "git_head", head, detail="seeded")
+        if not state["second"]:
+            state["second"] = True
+            # a rewind clears the head, a full build finishes and republishes H1 itself
+            await seed_state.advance(_ORG, "code-feat", seed.HEAL, expect=(seed.FINISH,), head=h2)
+            await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
+            await repo_.clear_state_if(_ORG, "code-feat", "git_head", h1)
+            await repo_.set_state(_ORG, "code-feat", "git_head", h1, detail="bootstrap")
+        return "indexing"
+
+    monkeypatch.setattr(bootstrap, "finish_first_index", rewinding_finish)
+    with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == h1, (
+        "the later publication of the same head survives the delayed undo"
+    )
+    assert _doc()["phase"] == seed_state.DONE
+
+
+async def test_a_dropped_dependents_caller_takes_the_full_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thread 4955603098: the dependents step overflowed the queue and DROPPED a caller
+    the EDGES pass will never revisit (its row is not newer than the copy mark, and the
+    settled owed record no longer names it). The owed record must not be settled as if
+    the step covered it: dropped work falls back to the full build, as a full queue does."""
+    from types import SimpleNamespace
+
+    import server.code.domain.index.repos as repos
+
+    repo = _HealRepo(["src/a.py"])
+    await _heal_world(monkeypatch, repo)
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+
+    async def dropping_batch(
+        repo_: Any, cfg_: Any, head_: str, paths: Any, owed_: Any, result_: Any, stop_: Any
+    ) -> tuple[list[str], dict[str, str], int]:
+        return ["src/a.py"], {}, 1  # the third caller was dropped
+
+    monkeypatch.setattr(seed, "_heal_batch", dropping_batch)
+    result = SimpleNamespace(errors=[], new=[], updated=[], removed=[], skipped=0)
+    progress = await seed.build_step(_cfg(), repo, "c" * 40, result=result)
+    assert progress is None, "dropped dependents work takes the full build"
+    doc = _doc()
+    assert doc["phase"] == seed_state.DONE and doc.get("full") == "the dependents queue is full", (
+        "dropped dependents work falls back to the full build, like a full queue"
+    )
+    assert repo.discarded == ["code-feat"], "the copy goes with it"
+
+
+async def test_a_stale_head_under_a_healing_build_is_repaired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cursor 4955597072: a rewind crashed between its advance to `heal` and its
+    watermark clear. The next pass sees `heal` at the new head, skips the rewind, and
+    would index under a head that still makes the branch readable while its rows are
+    being healed. The pass repairs it: the stale head goes before any heal write."""
+    from types import SimpleNamespace
+
+    import server.code.domain.index.repos as repos
+
+    h1, h2 = "c" * 40, "e" * 40
+    _hold(seed.HEAL, base="code-main", head=h2, copy_mark=5)
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    repo = _StateRepo({"code-feat": {"git_head": {"value": h1, "detail": "seeded"}}})
+
+    async def moving_heal(*_a: Any, **_k: Any) -> None:
+        raise seed_state.SeedMoved("stop the pass after the repair")
+
+    monkeypatch.setattr(seed, "_heal_phase", moving_heal)
+    progress = await seed.build_step(
+        _cfg(), repo, h2, result=SimpleNamespace(errors=[], new=[], updated=[], removed=[])
+    )
+    assert progress["partial"], "the pass stopped at the moved document"
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == "", (
+        "a branch mid-heal is not readable at a stale head"
+    )
+    assert _doc()["phase"] == seed.HEAL, "the repair heals; it does not give up"
+
+
+async def test_a_same_head_publication_drops_the_delayed_bootstrap_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cursor 4950952623: `build_step` returns None because the namespace reached `done`
+    at the PLAN'S OWN head — another pass published exactly this head while the plan
+    waited. The guard covers only a newer head today; the same-head fallthrough still
+    runs `index_slice`, clears the inherited seed and rewrites copied chunks."""
+    from types import SimpleNamespace
+
+    import server.code.app.index.bootstrap as bootstrap
+    import server.code.app.index.ingest_pass as ingest_pass
+
+    head = "c" * 40
+    _hold(seed_state.DONE, base="code-main", built_from="code-main", head=head)
+    repo = _StateRepo({"code-feat": {"git_head": {"value": head, "detail": "seeded"}}})
+    calls: list[str] = []
+
+    async def slicing(*_a: Any, **_k: Any) -> dict[str, Any]:
+        calls.append("slice")
+        return {"done": 0, "total": 0, "stage": "indexing"}
+
+    monkeypatch.setattr(bootstrap, "index_slice", slicing)
+    plan = SimpleNamespace(cfg=_cfg(), repo=repo, head=head)
+    await ingest_pass._bootstrap_leg(  # type: ignore[arg-type]
+        plan,
+        SimpleNamespace(new=[], updated=[], removed=[], skipped=0, errors=[]),  # type: ignore[arg-type]
+        SimpleNamespace(stop_after=None),  # type: ignore[arg-type]
+    )
+    assert calls == [], "a published seeded branch is never rebuilt by a delayed plan"
+
+
 async def test_a_give_up_cursor_clear_blanks_no_new_builds_cursor() -> None:
     """The sibling of the drop: the give-up's slice-cursor blank was a recheck then an
     unowned write. Pause inside the blank, let a second pass settle the reservation and
@@ -1081,10 +1316,17 @@ async def test_a_give_up_whose_clear_lands_after_a_new_head_keeps_the_new_head()
         # the CAS shape: the pause lands before the conditional clear applies
         original = repo.clear_state_if
 
-        async def clearing_clear(org: str, ns: str, key: str, expect: str) -> None:
+        async def clearing_clear(
+            org: str,
+            ns: str,
+            key: str,
+            expect: str,
+            expect_version: int | None = None,
+            expect_detail: str | None = None,
+        ) -> None:
             if key == "git_head":
                 await second_pass()
-            await original(org, ns, key, expect)
+            await original(org, ns, key, expect, expect_version, expect_detail)
 
         repo.clear_state_if = clearing_clear  # type: ignore[method-assign]
     else:
@@ -1272,10 +1514,17 @@ async def test_a_finish_undo_keeps_a_head_published_after_its_read(
         # the CAS shape: the pause lands before the conditional clear applies
         original = repo.clear_state_if
 
-        async def clearing_clear(org: str, ns: str, key: str, expect: str) -> None:
+        async def clearing_clear(
+            org: str,
+            ns: str,
+            key: str,
+            expect: str,
+            expect_version: int | None = None,
+            expect_detail: str | None = None,
+        ) -> None:
             if key == "git_head":
                 await second_pass()
-            await original(org, ns, key, expect)
+            await original(org, ns, key, expect, expect_version, expect_detail)
 
         repo.clear_state_if = clearing_clear  # type: ignore[method-assign]
     else:
@@ -1604,7 +1853,7 @@ async def test_a_degraded_heal_error_keeps_the_payload_it_wrote(
     monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
 
     _hold(seed.HEAL, base="code-main", copy_mark=100)
-    tried, _refused = await seed._heal_batch(
+    tried, _refused, _dropped = await seed._heal_batch(
         _HealRepo(["src/a.rb", "src/b.rb"]),
         _cfg(),
         "c" * 40,
@@ -1725,7 +1974,7 @@ async def test_an_ignore_rule_added_between_two_calls_retires_the_copied_file(
         for p in paths[2]:
             repo.owed.append([p])
             repo.tombstoned.append(p)
-        return [], {}
+        return [], {}, 0
 
     async def scope(cfg: Any, head: str) -> Any:
         return lambda path: path in taken
@@ -1806,8 +2055,8 @@ async def test_a_failed_tree_listing_keeps_the_build_in_heal_until_it_recovers(
         if missing:
             repo.attempted.extend(missing)
             state["added"] = True
-            return list(missing), {}
-        return [], {}
+            return list(missing), {}, 0
+        return [], {}, 0
 
     monkeypatch.setattr(reconcile, "find_stale_paths", find_stale)
     monkeypatch.setattr(seed, "_heal_batch", heal_batch)
@@ -1964,7 +2213,7 @@ async def test_the_heal_batch_returns_no_value_its_caller_never_reads(
     monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
 
     _hold(seed.HEAL, base="code-main", copy_mark=100)
-    tried, refused = await seed._heal_batch(
+    tried, refused, _dropped = await seed._heal_batch(
         _HealRepo(["src/a.py"]), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None
     )
     assert tried == ["src/a.py"]
@@ -2766,12 +3015,12 @@ class _Watched(_Repo):
 
         monkeypatch.setattr(store, "CodeRepo", _Gate)
 
-    async def seed_discard(self, org: str, ns: str) -> None:
+    async def seed_discard(self, org: str, ns: str, **kw: Any) -> None:
         from server.code.app import common
 
         self.gated.append(await common.seeding(org, ns))
         self.cursors.append(_doc(ns).get("phase", ""))
-        await super().seed_discard(org, ns)
+        await super().seed_discard(org, ns, **kw)
         if self.fail_after_discard:  # the next write of the give-up fails
             from server.core.control_state import control_state
 

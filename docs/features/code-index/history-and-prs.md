@@ -902,8 +902,9 @@ At the `standard` and `full` tiers the brief also has a `rationale` section: the
 decisions and constraints (rows typed `decision`, or tagged `decision` or `constraint`,
 active or conflicted as the pre-edit block shows them) in the repository's trunk code
 namespace whose `files` or code links touch the PR's files. It is read on every call, from
-the trunk namespace only when the caller may read it, and never stored with the brief, so
-a decision recorded or changed after the merge shows up on the next read. It reads the
+the trunk namespace only when the caller may read it and the request is not narrowed to
+one user or session, and never stored with the brief, so a decision recorded or changed
+after the merge shows up on the next read. It reads the
 first `LOOM_CODE_REVIEW_BRIEF_RATIONALE_PATHS` (10) changed files, source files first, of
 those the brief stores, and keeps at most `LOOM_CODE_REVIEW_BRIEF_RATIONALE_ROWS` (8)
 rows, those with something to check first. It serves whole rows, `check` rows first and
@@ -937,12 +938,13 @@ The section's verdict is `check` when any row says so, then `unknown`, then `cle
 changed path and every matching row was checked; otherwise it says `unknown`, and the
 causes say what was left: no repository is configured for the namespace (`no_repo`), the
 brief stores no changed path (`no_paths`), the caller may not read the trunk namespace
-(`trunk_not_readable`), a stored changed-path list that may be cut (`paths_maybe_cut`: the
-brief stores the first 50 changed files plus the files of the diff's hunks, up to 200, so
-a list of 50 or more may hold fewer than the PR changed), changed paths of that list not
-read (`paths_not_read`), a path whose read reached its 50 rows (`paths_at_row_ceiling`), a
-path whose code-links read failed (`links_not_read`), or rows the row cap left out that
-had something to check (`rows_not_read`).
+(`trunk_not_readable`), the request is narrowed to one user or session, so no row is read
+(`read_scope_narrowed`), a stored changed-path list that may be cut (`paths_maybe_cut`:
+the brief stores the first 50 changed files plus the files of the diff's hunks, up to 200,
+so a list of 50 or more may hold fewer than the PR changed), changed paths of that list
+not read (`paths_not_read`), a path whose read reached its 50 rows
+(`paths_at_row_ceiling`), a path whose code-links read failed (`links_not_read`), or rows
+the row cap left out that had something to check (`rows_not_read`).
 
 `code.conventions` states the repository's recurring maintainer checks as facts over one
 PR's diff (`pr_number`, `head_sha`, `files` or `diff`), never as opinions; `rules` narrows
@@ -1037,7 +1039,7 @@ once, on its first step.
 | `conventions_failed`       | the `code.conventions` call raised: no step has conventions                                                                                                                                                                                                       |
 | `conventions_unknown:<n>`  | `n` of the seven rules answered `unknown`, as every rule does without the PR's files and diff (a merged PR the PR ledger does not hold, no git mirror on this host, a head the mirror lacks) or after a failed read: no step shows a break such a rule would show |
 | `conventions_left_out:<n>` | `n` evidence rows that show a break on no step: on a file with no step (its change is in no function, such as a list of settings, or the token budget trimmed its rows), or past the three a step carries                                                         |
-| `decisions_unread`         | the rationale read failed, the caller may not read the trunk code namespace, or no repository is configured for the namespace: no step has decisions                                                                                                              |
+| `decisions_unread`         | the rationale read failed, the caller may not read the trunk code namespace, the request is narrowed to one user or session, or no repository is configured for the namespace: no step has decisions                                                              |
 | `decisions_paths_left:<n>` | the rationale read did not read `n` files that have a step: past its path cap, or not among the `paths` rows the brief stores. Their steps have no decisions, whether or not one governs the file                                                                 |
 | `not_ordered:<n>`          | `n` touched definitions the section names in `not_read` and not as rows, so not as steps                                                                                                                                                                          |
 | `step_refs_cut:<n>`        | the token budget left no room for `n` of the steps' decisions and conventions, which went from the last steps first                                                                                                                                               |
@@ -1087,11 +1089,19 @@ other run is left out of the list and of every count.
 
 A token narrowed below the namespace (`own_user`, `own_session`) gets `runs: []` on every
 history row and brief, and no `run_rows`, with no read of the links: a run's goal and
-decisions are not filtered by user. A namespace with no repository configured lists none
-either. A failed read, and a read before the server has loaded the repository registry,
-serves the rows and the brief without runs and names `runs_unread` in `degraded`; a
-failed read of the checks or the decisions leaves that part out of each run and names
-`code_runs: checks_unread` or `code_runs: decisions_unread`.
+decisions are not filtered by user. Its brief's `rationale` reads no memory row either,
+since the statements that read decision and constraint rows for it bind no user or
+session: `rows` is empty and the section's verdict is `unknown`, with the cause
+`read_scope_narrowed` where the namespace has a repository and the brief stores a changed
+path (`no_repo` or `no_paths` otherwise). So such a brief's `verdict` is never
+`covered_no_gaps` or `nothing_to_check`: where it would otherwise be one of the two it is
+`unsettled`, with `rationale:unknown` in `verdict_causes`; `gaps` for another reason and
+`no_source_change` are unchanged. A namespace with no repository configured lists no run
+either. A failed read, and a read
+before the server has loaded the repository registry, serves the rows and the brief
+without runs and names `runs_unread` in `degraded`; a failed read of the checks or the
+decisions leaves that part out of each run and names `code_runs: checks_unread` or
+`code_runs: decisions_unread`.
 
 ### Scoring the regression record against confirmed bugs
 
