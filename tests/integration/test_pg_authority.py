@@ -635,7 +635,8 @@ async def test_a_revision_is_not_judged_a_restatement_of_a_rewritten_key(
     call: Any, pg_conn: Any, org: str
 ) -> None:
     """A memory.update to the bytes another key held before a revision that answered at
-    its commit is no duplicate of that key: the verdict reads the key's head."""
+    its commit is judged against what the key holds now: neither a duplicate of it nor
+    in conflict with it."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     value = f"the rewritten keeper's fact {uuid.uuid4().hex[:6]}"
     assert (await call("memory.set", _set(ns, "a", value))).status_code == 200
@@ -646,8 +647,10 @@ async def test_a_revision_is_not_judged_a_restatement_of_a_rewritten_key(
         "memory.update", {"namespace": ns, "agent": "a", "memory_key": "c", "value": value}
     )
     assert out.status_code == 200, out.text
-    assert out.json()["conflict_verdict"] != "merge", out.text
-    assert out.json()["duplicate_of"] == "", out.text
+    assert (out.json()["conflict_verdict"], out.json()["duplicate_of"]) == ("clear", ""), out.text
+    for key in ("a", "c"):
+        got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+        assert (got.json()["status"], got.json()["duplicate_of"]) == ("active", ""), got.text
 
 
 async def _older_builds_revisions(pg_conn: Any, org: str, ns: str) -> None:

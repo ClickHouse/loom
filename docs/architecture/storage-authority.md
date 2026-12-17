@@ -649,8 +649,10 @@ sequenceDiagram
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
    names one, and every pinned one)
    and passes them to `check_on_commit`, so a later round can add to them;
-   `memory.bulk_set` and `memory.update` let `check_on_commit` read them the same way
-   (`_read_peers`). ClickHouse
+   `memory.bulk_set` lets `check_on_commit` read them the same way (`_read_peers`). A
+   revision (`memory.update`, `memory.update_by_id`) captures nothing and no commit
+   judges its verdict again, so it first waits until ClickHouse holds every revision the
+   namespace committed, then reads its peers the same way. ClickHouse
    ranks the namespace's vectors; the rows of the peers in the writer's scope are then
    read from their heads (`pg_memory.heads_by_keys`), not from `loom.memory`, which
    trails them. The pinned peers outside that scope are ranked by a statement that

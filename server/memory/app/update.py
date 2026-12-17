@@ -8,7 +8,7 @@ import asyncio
 import functools
 import json
 from collections.abc import Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -707,11 +707,24 @@ async def _update_conflict_check(
 ) -> Any:
     """The semantic conflict check memory.set runs, on the revised value and against
     peers of the revised row's scope key (an apply-everywhere is judged against
-    everywhere rows); a pinned contradiction raises before the version is written."""
+    everywhere rows); a pinned contradiction raises before the version is written.
+
+    Under the Postgres authority no commit checks this verdict again, as memory.set's
+    and a batch's commits do, so the check reads at the barrier (`pg_validation.admit`):
+    the peers' vectors then agree with the heads it reads."""
+    from server.core.ch import sequential_reads
     from server.memory.app.conflicts import check_on_commit
+    from server.memory.app.search import pg_validation
+    from server.memory.domain.memory_types import judged_alone
     from server.observability.otel import traced
 
-    with traced("conflicts.check_on_commit", memory_type=existing.memory_type, op=op):
+    # A row with no vector, or of a type judged alone, reads no peer.
+    reads_peers = bool(embedding) and not judged_alone(existing)
+    sequential = reads_peers and await pg_validation.admit(input.org, [existing.namespace])
+    with (
+        traced("conflicts.check_on_commit", memory_type=existing.memory_type, op=op),
+        sequential_reads() if sequential else nullcontext(),
+    ):
         conflict_result = await check_on_commit(
             org=input.org,
             namespace=existing.namespace,

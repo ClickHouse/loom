@@ -655,14 +655,19 @@ def revising(
     monkeypatch.setattr(update, "project_revised_edges", nothing)
     monkeypatch.setattr(update, "project_stated_relations", nothing)
     if race.authority == "postgres":
+        from server.memory.app.search import pg_validation
         from server.memory.store import pg_memory, pg_publish
         from server.settings import settings
 
         async def generations(org: str) -> dict[tuple[str, str], int]:
             return {}
 
+        async def published(*args: Any, **kw: Any) -> bool:
+            return False  # ClickHouse holds every revision: the check reads at once
+
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_memory, "policy_generations", generations)
+        monkeypatch.setattr(pg_validation, "admit", published)
         monkeypatch.setattr(pg_publish, "commit", race.commit)
         monkeypatch.setattr(pg_publish, "publish", race.publish)
     return race

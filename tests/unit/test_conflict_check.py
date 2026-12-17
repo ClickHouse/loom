@@ -354,16 +354,21 @@ async def test_a_peer_erased_from_the_postgres_authority_is_no_peer(
     from server.memory.store import pg_memory
     from server.settings import settings
 
+    asked: list[list[str]] = []
+
     async def _erased(org: str, namespace: str, ids: list[str]) -> set[str]:
+        asked.append(ids)
         return set(ids)
 
-    async def _no_heads(*a: Any, **k: Any) -> dict[Any, Any]:
-        return {}  # the authority holds no head of it; the pinned arm reads ClickHouse
+    async def _heads(keys: Any, **k: Any) -> dict[Any, Any]:
+        # The candidates' heads, which stage B reads under this authority.
+        return {i: {**r, "memory_type": "semantic", "tags": []} for i, r in enumerate(env.rows)}
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(pg_memory, "erased_ids", _erased)
-    monkeypatch.setattr(pg_memory, "heads_by_keys", _no_heads)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", _heads)
     res = await _check("PR 1 is about the merge join")
+    assert asked == [[_P1]], "the peer reached the erasure check"
     assert res.verdict == "clear" and res.peers == []
 
 
