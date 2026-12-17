@@ -4,6 +4,7 @@ they shared it, so existing ciphertexts still open."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import hashlib
@@ -101,35 +102,52 @@ def test_the_previous_root_still_opens_and_reseal_moves_values_to_the_new_one(
     assert resealed("code_repos.token", _legacy(b"x", "another").encrypt(b"y").decode()) is None
 
 
+def _purpose(module: object, arg: ast.expr) -> object:
+    """A `seal()` purpose as its module holds it: a literal, a name or a `module.NAME`;
+    None for any other expression."""
+    if isinstance(arg, ast.Constant):
+        return arg.value
+    if isinstance(arg, ast.Name):
+        return getattr(module, arg.id, None)
+    if isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name):
+        return getattr(getattr(module, arg.value.id, None), arg.attr, None)
+    return None
+
+
 def test_every_sealing_purpose_is_resealed() -> None:
     """Every purpose the server seals under is in `loom secrets reseal`, or a
     rotation leaves those values opening only with the previous root. The
-    purposes are read from the code: each `seal(...)` call's first argument, a
-    literal or a module constant."""
-    import ast
+    purposes are read from the code: each `seal(...)` call's first argument, as
+    its module holds it, or for an argument that names no such string, the
+    purposes VARIABLE_PURPOSES lists for it."""
+    import importlib
     from pathlib import Path
 
     from server.cli.secrets import PG_SEALED, SEALED
 
     found: set[str] = set()
-    for path in Path("server").rglob("*.py"):
+    variable: set[tuple[str, str]] = set()
+    for path in sorted(Path("server").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        consts = {
-            t.id: n.value.value
+        calls = [
+            n
             for n in ast.walk(tree)
-            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
-            for t in n.targets
-            if isinstance(t, ast.Name) and isinstance(n.value.value, str)
-        }
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "seal" and n.args:
-                a = n.args[0]
-                if isinstance(a, ast.Constant):
-                    found.add(a.value)
-                elif isinstance(a, ast.Name) and a.id in consts:
-                    found.add(consts[a.id])
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "seal"
+        ]
+        if not calls:
+            continue
+        module = importlib.import_module(".".join(path.with_suffix("").parts))
+        for call in calls:
+            purpose = _purpose(module, call.args[0])
+            if isinstance(purpose, str):
+                found.add(purpose)
+            else:
+                variable.add((path.as_posix(), ast.unparse(call.args[0])))
+    assert variable == set(VARIABLE_PURPOSES), "list each in VARIABLE_PURPOSES"
+    found |= {purpose for purposes in VARIABLE_PURPOSES.values() for purpose in purposes}
     listed = {purpose for *_, purpose, _ in SEALED} | {purpose for *_, purpose, _ in PG_SEALED}
-    assert found and found <= listed | set(SHORT_LIVED), found
+    unlisted = found - listed - set(SHORT_LIVED) - set(UNREACHED)
+    assert found and not unlisted, unlisted
 
 
 def test_every_sealed_postgres_column_is_resealed() -> None:
@@ -225,6 +243,11 @@ SHORT_LIVED: dict[str, str] = {
         "the link an org sign-up mails, which only its recipient holds and which is refused "
         "after 24 hours: nothing is stored to reseal"
     ),
+    "connected_accounts.pkce": (
+        "the PKCE verifier of a connected-account grant in flight, kept with its pending "
+        "state for ten minutes: a callback whose verifier no longer opens is refused, so "
+        "the grant is started again"
+    ),
     "knowledge_sources.worker_setup_evidence": (
         "a worker setup preview's evidence, which the caller holds and registration refuses "
         "after the 300-second evidence age"
@@ -248,6 +271,30 @@ SHORT_LIVED: dict[str, str] = {
         "the position inside a memory.suggestions cursor, which only the caller holds: "
         "nothing is stored to reseal, and a cursor sealed under a root no longer configured "
         "is refused with VALIDATION_FAILED, so the list is started again"
+    ),
+}
+
+
+# `seal()` calls whose purpose argument names no string its module holds, by file and
+# argument: the purposes each can take.
+VARIABLE_PURPOSES: dict[tuple[str, str], frozenset[str]] = {
+    ("server/knowledge/app/sources.py", "purpose"): frozenset(
+        {"knowledge_sources.credential", "knowledge_sources.secret"}
+    ),
+    ("server/tracker/app/github_feed.py", "spec.purpose"): frozenset(
+        {"tracker-github-feed", "tracker-linear-feed"}
+    ),
+}
+# Purposes sealed into a store `loom secrets reseal` cannot reach, each with what seals
+# its values again instead.
+UNREACHED: dict[str, str] = {
+    "tracker-github-feed": (
+        "a GitHub feed's token, kept in the team's own record database, which the "
+        "reseal's client cannot reach: each write of its repository row seals it again, "
+        "so a successful `loom tracker-feed sync` turn reseals it"
+    ),
+    "tracker-linear-feed": (
+        "a Linear feed's API key, kept and sealed again as a GitHub feed's token is"
     ),
 }
 
@@ -686,3 +733,141 @@ async def test_reseal_refuses_while_a_model_change_is_pending_read_in_order(
     with pytest.raises(RuntimeError, match=message):
         await cli.reseal_all(ch, dry_run=False)
     assert reads == [True] and ch.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_reseal_reaches_query_history_passwords_and_leaves_an_erased_namespace(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """A namespace erasure deletes its query-history registrations, so each is resealed
+    from a re-read under the namespace's lease and written under the org's writer fence
+    only while no erasure has reached the namespace: a row removed since the scan, or in a
+    namespace an erasure reached, is not written back."""
+    from contextlib import asynccontextmanager
+    from datetime import datetime
+
+    from server.cli import secrets as cli
+    from server.core import lease_writes, leases
+    from server.knowledge.app import query_history_sources as sources
+
+    purpose = "query_history_sources.password"
+    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    stale = seal(purpose, "pw")
+    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+
+    def registration(namespace: str, name: str, password_enc: str) -> dict:
+        return {
+            "org": "acme",
+            "namespace": namespace,
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "name": name,
+            "source_id": f"source-{name}",
+            "host": "db.example.com",
+            "port": 9440,
+            "secure": True,
+            "user": "reader",
+            "password_enc": password_enc,
+            "cluster": "",
+            "databases": ["sales"],
+            "actor": "user:admin",
+            "source_class": "asserted",
+            "created_at": datetime(2026, 1, 1),
+            "tombstoned_at": None,
+            "version": 7,
+            "query_log": 1,
+        }
+
+    kept = registration("docs", "kept", stale)
+    current = {
+        ("docs", "kept"): kept,
+        ("docs", "current"): registration("docs", "current", seal(purpose, "pw2")),
+        ("docs", "lost"): registration("docs", "lost", "gAAAA-not-a-token"),
+        ("erased", "gone"): registration("erased", "gone", stale),
+    }
+    scanned = [*current, ("docs", "removed")]
+    held: list[str] = []
+    fenced: list[str] = []
+    inserted: list[tuple[str, dict]] = []
+
+    class Ch:
+        async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+            if "loom.query_history_sources" in sql:
+                return [{"org": "acme", "namespace": ns, "name": name} for ns, name in scanned]
+            return []
+
+        async def query_one(self, sql: str, params: dict | None = None) -> dict | None:
+            if "loom.query_history_sources" in sql:
+                assert held, "a registration was read again outside its lease"
+                assert params is not None
+                return current.get((params["ns"], params["name"]))
+            return None
+
+        async def insert(self, table: str, rows: list[dict], settings: dict) -> None:
+            assert held and fenced, "a registration was written outside its lease and fence"
+            inserted.extend((table, row) for row in rows)
+
+    @asynccontextmanager
+    async def lease(name: str, **_kw: object):
+        held.append(name)
+        try:
+            yield True
+        finally:
+            held.pop()
+
+    @asynccontextmanager
+    async def fence(name: str, **_kw: object):
+        fenced.append(name)
+        try:
+            yield lambda uncertain: None
+        finally:
+            fenced.pop()
+
+    async def erasure_since(org: str, namespace: str, since: int, askers: object) -> bool:
+        assert fenced == ["query_history.writer/acme"]
+        return namespace == "erased"
+
+    monkeypatch.setattr(leases, "holding", lease)
+    monkeypatch.setattr(lease_writes, "fenced", fence)
+    monkeypatch.setattr(sources, "erasure_since", erasure_since)
+    counts, lost, _ = await cli.reseal_all(Ch(), dry_run=dry_run)
+    key = "loom.query_history_sources.password_enc"
+    assert counts[key] == (2 if dry_run else 1) and lost == {key: ["acme/docs/lost"]}
+    if dry_run:
+        assert inserted == []
+        return
+    [(table, written)] = inserted
+    assert table == "loom.query_history_sources"
+    assert written == {**kept, "password_enc": written["password_enc"], "version": 8}
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    assert unseal(purpose, written["password_enc"]) == "pw"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["github", "linear"])
+async def test_a_tracker_feed_write_seals_its_token_again_under_the_new_root(
+    monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """The reseal cannot reach a feed's token, kept in the team's own record database
+    (UNREACHED): every write of the feed's repository row seals it again under the
+    root secret, with its provider's purpose."""
+    from server.tracker.app import github_feed as feed
+
+    purpose = feed._PROVIDERS[provider].purpose
+    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    row = {"org": "acme", "repository": "acme/widgets", "token_enc": seal(purpose, "read-only")}
+    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    written: list[dict] = []
+
+    async def put_repository(ch: object, row: dict) -> None:
+        written.append(row)
+
+    monkeypatch.setattr(feed.store, "put_repository", put_repository)
+    await feed._put(object(), row, purpose)
+    [stored] = written
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    assert unseal(purpose, stored["token_enc"]) == "read-only"
