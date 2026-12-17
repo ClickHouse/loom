@@ -560,8 +560,8 @@ _CALL = (1767225600, "again|admin")  # the stamp of the call the tests make: 202
 
 
 def _many_versions(copies: int, profile: int, *, scrubbed: bool = False) -> list[str]:
-    """Each version table's rows: the memory's named version and `copies` later copies of
-    its text on the key, the next versions, and `profile` versions of the user's profile
+    """Each version table's rows: the memory's named version, `copies` later copies of its
+    text at the versions after it on the key, and `profile` versions of the user's profile
     built from the memory, from `_NS_VERSION` on. With `scrubbed`, ClickHouse holds the
     profile versions scrubbed, stamped with one of `_LONG_REASONS` in turn
     (`_alternating`)."""
@@ -665,8 +665,8 @@ async def test_a_retry_over_thousands_of_versions_binds_fields_that_fit(
     version. With thousands of each and reasons of the longest kind, every bound field stays
     within `ch_params.FIELD_BYTES` (ClickHouse refuses a form field past its limit), every
     copy takes the call's stamp and every profile version its own. Fails when the copies or
-    the stamps go in one field, or when a statement past the first stamps rows it holds no
-    stamp for."""
+    the stamps go in one field, or when a statement other than the last stamps rows it holds
+    no stamp for."""
     from server.core import ch_params
 
     copies, held = 7000, _alternating(3000)
@@ -708,7 +708,7 @@ async def test_a_set_of_stamps_with_no_row_to_scrub_runs_no_mutation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The authority hands over the stamps of every profile version an earlier redaction
-    reached, which ClickHouse has scrubbed already. A set of them past the first is counted
+    reached, which ClickHouse has scrubbed already. Each set of them but the last is counted
     and runs no mutation when none of its rows is left to scrub: the request waits on one
     mutation per table, as for a single set, and every version keeps its stamp. Fails when
     such a set runs its mutation."""

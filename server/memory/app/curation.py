@@ -871,7 +871,7 @@ async def redact_version(
     by_blob = redacted_by[:128]
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations, and under Postgres one more per table for each set of the
-    # authority's stamps past the first that holds a row ClickHouse has yet to scrub
+    # authority's stamps but the last that holds a row in it ClickHouse has yet to scrub
     # (`redaction.redact_versions`). A failure after them is reported, and a retry reaches
     # the same rows, since the lookups count redacted versions too.
     copies = await memory_repo.redact_versions(

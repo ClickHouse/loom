@@ -2365,12 +2365,12 @@ memory and not its version, so a profile built from another version of it is scr
 The named version and every profile version reached are scrubbed in one statement per
 version table, so the redaction issues two mutations however many profile versions name the
 memory, one more per table under the Postgres authority for each set of its redaction stamps
-past the first that holds a row ClickHouse has yet to scrub, and one more when a shared copy
-promoted from the key holds the text. The cached answers and ask precedents whose window
-held a scrubbed profile key or a shared copy's key are deleted with those of the memory's
-own key. A window records bare keys, and every user's profile has the same key, so this
-reach is org-wide: one redaction clears every cached answer and precedent in the org that
-rendered any user's profile, in every namespace, and each profile key reached adds one
+but the last that holds a row in it ClickHouse has yet to scrub, and one more when a shared
+copy promoted from the key holds the text. The cached answers and ask precedents whose
+window held a scrubbed profile key or a shared copy's key are deleted with those of the
+memory's own key. A window records bare keys, and every user's profile has the same key, so
+this reach is org-wide: one redaction clears every cached answer and precedent in the org
+that rendered any user's profile, in every namespace, and each profile key reached adds one
 deletion per table. A profile version whose trace names no memory ids
 (`profile.fold:<label>` alone, as a build that does not record its sources writes it,
 including an older build during a rolling upgrade) is not reached and keeps the text until
