@@ -147,6 +147,27 @@ def _decision_links_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_speaker_suppressions() -> Iterator[None]:
+    """Every discussion write reads its namespace's speaker suppressions; here a namespace
+    has none, with no read. A test of suppression replaces them with
+    `monkeypatch.setattr(speaker_entries, "active_entries", ...)` (and `entry_ids`).
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.erasure.app import speaker_entries
+
+    async def no_entries(org: str, namespace: str) -> tuple[Any, ...]:
+        return ()
+
+    async def no_ids(org: str, namespace: str) -> frozenset[str]:
+        return frozenset()
+
+    real = (speaker_entries.active_entries, speaker_entries.entry_ids)
+    speaker_entries.active_entries = no_entries  # type: ignore[assignment]
+    speaker_entries.entry_ids = no_ids  # type: ignore[assignment]
+    yield
+    speaker_entries.active_entries, speaker_entries.entry_ids = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_vector_index_state() -> Iterator[None]:
     """A knowledge write asks which namespaces have a vector index, and the answer is
     kept per org for a cache period: without this a test would be served the state
@@ -251,6 +272,30 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_removal_requests() -> Iterator[None]:
+    """A document removal record that changes state and a speaker erasure that finishes
+    look for the removal requests waiting on them (`removal_requests.after_removals`,
+    `after_saga`, `after_waits_done`). The unit fakes hold none: each read finds none
+    unless a test answers it, so neither reads the erasure's hold counts. No
+    `monkeypatch`, as above."""
+    from server.knowledge.store import reports
+
+    before = (reports.taken_by_document, reports.taken_by_erasure, reports.completed_taking)
+
+    async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def _no_erasure(*_args: Any, **_kwargs: Any) -> set[str]:
+        return set()
+
+    reports.taken_by_document = _none  # type: ignore[assignment]
+    reports.taken_by_erasure = _none  # type: ignore[assignment]
+    reports.completed_taking = _no_erasure  # type: ignore[assignment]
+    yield
+    reports.taken_by_document, reports.taken_by_erasure, reports.completed_taking = before
+
+
+@pytest.fixture(autouse=True)
 def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     """A delete, move, exclusion, retag, source retirement, a turn of namespace
     retention on and an admin's document or source read read the active legal holds
@@ -325,16 +370,17 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A sync turn reads its source's retention and its acting changes, and a source's
-    add, list, inspect and removal read or write its controls, changes and governance
-    row (`server.knowledge.store.source_controls`, `source_governance`), and list and
-    inspect read the namespace's documents retention beside it. The unit fakes hold none
-    of them: each read finds no row and no namespace retention and each write is dropped,
-    unless a test is marked `source_controls` or patches the statement it runs. No
-    `monkeypatch`, as above."""
+    """A sync turn reads its source's retention, its acting changes and its exclusion
+    rules, and a source's add, list, inspect and removal read or write its controls,
+    changes, rules and governance row (`server.knowledge.store.source_controls`,
+    `source_rules`, `source_governance`), and list and inspect read the namespace's
+    documents retention beside it. The unit fakes hold none of them: each read finds no
+    row and no namespace retention and each write is dropped, unless a test is marked
+    `source_controls` or patches the statement it runs. No `monkeypatch`, as above."""
     from server.knowledge.app import source_controls as controls_app
     from server.knowledge.store import source_controls as controls
     from server.knowledge.store import source_governance as governance
+    from server.knowledge.store import source_rules as rules
 
     async def _none(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -386,6 +432,22 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "retention_page": _no_rows,
             "counts": _nothing_counted,
             "pass_order": _no_map,
+            "stored_items": _no_rows,
+            "stored_copies": _no_map,
+            "turn_headers": _no_map,
+            "deferred_rule_removals": _no_map,
+        },
+        rules: {
+            "read_active": _no_rows,
+            "active_rule_ids": _no_keys,
+            "rules_version": _zero,
+            "ruled_sources": _no_keys,
+            "document_notes": _no_rows,
+            "write_notes": _none,
+            "next_rule_no": _first,
+            "rules_next_version": _first,
+            "insert": _none,
+            "delete_namespaces": _none,
         },
         controls_app: {"namespace_retention": _no_namespace_retention},
     }

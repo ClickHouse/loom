@@ -395,6 +395,10 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
   entries retain their behavior. Colon suffixes remain unchanged. An ID that does not
   resolve contributes zero to Loom's cost estimate. Its provider charge remains unknown
   to Loom.
+- **Long-context rates.** A request whose input, cached tokens included, passes its
+  model's long-context threshold is priced at that tier's rates for every token, from
+  `server/observability/cost_accumulator.py` (`_LONG_CONTEXT`). A model that table does
+  not list bills its base rate at any length.
 - **Telemetry is best-effort.** The ledger emitter is batched and never fails a request; a
   crash can lose the unflushed queue (`LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` bounds the
   window when the events stream is on).

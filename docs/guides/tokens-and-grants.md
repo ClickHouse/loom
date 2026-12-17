@@ -105,8 +105,8 @@ profile's session. A hint for a run given neither option names the server of
 the session stored without `--profile` when `LOOM_BASE_URL` is unset; when it
 is set, `loom login` signs in there, as the run did, and the hint names no
 server. A sign-in hint never repeats `--org`, which at `loom login` picks the
-org's cell. A message of the Python or TypeScript SDK that tells you to sign in
-names the whole command, such as
+org's cell. A message of the Python, TypeScript, Go or Rust SDK that tells you to sign
+in names the whole command, such as
 `loom login --server https://loom.example.com --profile work`: the server the
 session was at or the client was built for, and the profile the client holds.
 
@@ -319,7 +319,8 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 - **Registering is owning.** `namespace.register` makes the caller the namespace's `admin`.
   With self-signup (`LOOM_IDENTITY_PROVIDER=trust-network`) the first principal to claim a
   name owns it; `loom claim-release --org <org> --namespace <ns>` revokes its grants,
-  clears the owner and deactivates it. The name stays reserved
+  clears the owner and deactivates it, and removes the namespace from every bot
+  registered on it. The name stays reserved
   (its memories are kept, and whoever claimed it next would own them); erasing the
   namespace removes the data but not the reservation.
 - **Restoring into a namespace needs its admin.** `namespace.restore` into an existing
@@ -453,7 +454,10 @@ tool at once; a collection there is named by its title.
 what was asked for, cut to what the caller's token allows and to the caller's live grants:
 
 - the caller's org only (an org-wide `*` token names one);
-- `viewer`, `writer` or `admin` only; `org_admin` and `platform_admin` are never delegated;
+- `viewer`, `writer` or `admin` only; `admin/token.mint` reads its `roles` and `ns_roles`
+  as written and refuses any other spelling (another case, white space around the name)
+  with 422, `VALIDATION_FAILED` for a `roles` entry and the list of failed checks for an
+  `ns_roles` value; `org_admin` and `platform_admin` are never delegated;
 - on each named namespace, at most the person's live grant; a namespace without one is
   refused (403 naming it). A per-namespace child of a sign-in token (or of a flat
   `loom mint-token` token) takes that grant, as the gate admits the token there on its
@@ -639,13 +643,17 @@ covers it gets the generic "cannot access" message
 ([restricted namespaces](../architecture/security.md#restricted-namespaces)). If the
 classification cannot be read, access is denied.
 
-- Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
-  caller cannot read. `admin.users` lists no grant, request or owner of a restricted
+- Search fan-out, context packs, org-wide rollups and the platform-admin diagnostics
+  that name a namespace, an agent or a request (`/v1/admin/events.tail`,
+  `budget.violations`, `consumers`, and `fleet.cost` grouped by namespace or agent) skip
+  the restricted namespaces the caller cannot read. `admin.users` lists no grant, request or owner of a restricted
   namespace the caller cannot read, and answers a call that names one as a call that
   names a namespace with no members. Every call runs the listing again, a call repeated
   with one idempotency key included, so each call that names one the caller can read
   writes its audit row. When the restricted set cannot be read it lists no user, and
-  `degraded` names `identity: restricted_unread`.
+  `degraded` names `identity: restricted_unread`. `namespace.list` leaves out each
+  restricted namespace the caller cannot read; when the restricted set cannot be read it
+  lists no namespace, and `degraded` names `identity: restricted_unread`.
   `code.repos` returns readable metadata only when its authorization
   gate admits the repository. It can also return permitted join, access-request or adoption
   metadata with `readable: false`, and one for each repository with an active directory
@@ -660,8 +668,30 @@ classification cannot be read, access is denied.
   for each restricted namespace whose direct grant it writes for the new token,
   with the minter as actor and the token's subject as `granted_to`.
   An inbox watch writes one for the inbox's owner namespace, and the MCP primer
-  (audit `op` `mcp.primer`) for the default namespace whose profile it renders. A read an
-  op handler admits by id, on the row's own namespace, writes none.
+  (audit `op` `mcp.primer`) for the default namespace whose profile it renders. A call
+  addressed by a row's id writes one for the namespace that holds the row, once its
+  handler has admitted the caller there and before the answer: `memory.get_by_id`,
+  `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id,
+  `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, and
+  `erasure.status` of the erasure of a namespace or of a session. `memory.copy_to`,
+  `memory.cross_promote` and `code.draft_doc` write one for the namespace they write
+  to. Of the ops whose
+  namespace only their handler checks, `memory.verify` by key, `audit.list`,
+  `extraction_policy.get` by an admin of the namespace and `namespace.register` of a
+  namespace that is registered write one for the namespace they name, and `code.why`,
+  `code.catch_up` and `code.draft_targets` for the code namespace they read. Such a call
+  writes one row for each of these
+  namespaces it was admitted on, never two for one, and one answered as for an id no
+  namespace holds writes none. A call its handler admitted there writes the row whether
+  it is then served, fails, or is refused by a [history policy](#add-history-policy)
+  rule of that namespace, as a call does that names a namespace the role gate checks.
+  The rules of a namespace the role gate does not check judge a call only once its
+  handler's check has admitted the caller there: `memory.verify` by key, `audit.list`,
+  `extraction_policy.get`, `namespace.register`, `code.why`, `code.catch_up`,
+  `code.draft_targets` and `code.draft_doc` that such a rule refuses write the row, as a
+  call by a row's id does, and one its handler does
+  not admit is judged by no rule and writes none. A call answered from a stored
+  idempotent result runs no handler and writes none from a handler's check.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller
   who passes the four checks at `admin`.
@@ -676,6 +706,17 @@ classification cannot be read, access is denied.
 - `grants.pending_for_me` never lists a request on a restricted namespace with no admin to
   an org admin, and `namespace.join` refuses a request on a restricted namespace with no admin
   ([let people join](#let-people-join-a-namespace)).
+- A [bot](../operations/sso.md#bots-and-ci) can be registered with a role on a restricted
+  namespace. Its token then names the namespace, and reads or writes there only while the
+  token's own subject (`sa:<name>`, or `sa:<name>:<agent>` for an agent of a trust) holds a
+  live direct grant that reaches the op's role; on a restricted repository a member also
+  writes its own team rows with a viewer grant
+  ([restricted namespaces](../architecture/security.md#restricted-namespaces)). The bot
+  listing shows every registered role of a listed bot, this one included, and no grant:
+  unlike the memberships `admin.users` leaves out, a registration is the operator's
+  configuration and admits no bot there by itself. `/v1/admin/bots.list` lists a platform
+  admin the bots of the orgs that admit it, and `loom bot list` an operator on the host
+  the bots of every org.
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever
@@ -710,7 +751,12 @@ Enforcement is off unless `LOOM_POLICY_MODE` turns it on. `policy.set`, `policy.
 
 A policy rule restricts what a caller may do based on its own recent history in
 `loom.agent_events`, evaluated at call time after the role check. Rules are per
-`(org, namespace)` and can only take permission away.
+`(org, namespace)` and can only take permission away. They judge a call addressed by a
+row's id, a copy into the namespace, `code.draft_doc` into the namespace, and `code.why`,
+`code.catch_up` and `code.draft_targets` of a repository whose trunk the namespace is, as
+they judge a call that names the namespace: once the handler has found the row and
+admitted the caller on its namespace
+([history policies](../features/tasks-and-decisions.md#history-policies)).
 
 - `effect: "forbid"` denies when the condition holds (`count_within 1h memory.set gte 200`
   is a durable, cross-replica per-agent rate limit).
@@ -913,7 +959,9 @@ says the subject is already revoked: the first revocation's reason and author st
 platform admin does the same from anywhere with `POST /v1/admin/revoke_subject`
 ([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)), and reads
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
-`?subject=<subject>`.
+`?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
+(an org admin removal there, or a revocation of one of its end users); `loom revoke-token
+--list` on the host lists every row.
 
 Every process that verifies tokens keeps its own copy of the set, loaded at start-up and
 refreshed every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (default 30 s), so a revocation

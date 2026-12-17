@@ -49,6 +49,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "knowledge_source_listings": ("builder", "test_knowledge_mirrors.py"),
     "knowledge_source_controls": ("builder", "test_source_controls.py"),
     "knowledge_source_changes": ("builder", "test_source_controls.py"),
+    "knowledge_source_rules": ("builder", "test_source_rules.py"),
     "knowledge_source_kept_items": ("builder", "test_source_controls.py"),
     "knowledge_group_members": ("builder", "test_crawl_storage_contracts.py"),
     "machine_identities": ("builder", "test_machines.py"),
@@ -180,6 +181,12 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "erasure_hold_waits": ("builder", "test_hold_waits_migration.py"),
     "erasure_requests": ("gap", "platform"),
     "erasure_reversals": ("gap", "platform"),
+    "speaker_erasure_items": (
+        "insert_once",
+        "its one writer, speaker_items._insert_ch, inserts every column; a read's write-back "
+        "replaces an item whole",
+    ),
+    "speaker_suppressions": ("builder", "test_erasure_suppressions.py"),
     "idempotency": ("gap", "platform"),
     "learnings_queue": ("gap", "memory"),
     "llm_response_cache": ("gap", "platform"),

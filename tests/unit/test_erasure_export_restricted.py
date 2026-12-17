@@ -14,13 +14,14 @@ import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.ch_params import fits
 from server.core.errors import AuthInsufficientError
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
 from server.erasure.store import exports as store_exports
 from server.erasure.store.exports import Shown
 from server.operations.base import Role
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl, run
 
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
 
@@ -355,6 +356,35 @@ def test_an_export_leaves_out_what_it_may_not_show_before_its_limit(shown, first
     )
     assert [r["namespace"] for r in got] == [first]
     assert got[0]["context"] == "Doc"  # the chunk's stored context is exported with it
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_export_leaves_out_more_hidden_namespaces_than_one_parameter_carries(tmp_path) -> None:
+    """1,100 hidden names, longer together than one parameter may be: the clause binds
+    them in parameters that each fit and together hold every name once, and a read, by a
+    client that refuses a longer parameter, holds the readable namespace's row and
+    neither the first hidden name's nor the last's. Fails when the list is bound whole,
+    and when a name in a later parameter is exported."""
+    many = tuple(f"r{i:063d}" for i in range(1100))
+    shown = Shown(hidden=many)
+    sql, params = shown.clause()
+    bound = [part for name, part in params.items() if name.startswith("shown_hidden")]
+    assert not fits(many) and len(bound) == 2 and all(fits(part) for part in bound)
+    assert [name for part in bound for name in part] == list(many)
+
+    values = ", ".join(
+        f"(now64(3), '{ORG}', '{ns}', 'memory.set', 'user u1')" for ns in (many[0], STD, many[-1])
+    )
+    ch = FieldBoundCH(
+        tmp_path,
+        ddl("audit_log"),
+        f"INSERT INTO loom.audit_log (ts, org, namespace, event_type, subject) VALUES {values}",
+    )
+    got = asyncio.run(
+        store_exports.export_audit_by_subject_substring(ORG, "u1", limit=10, shown=shown, ch=ch)
+    )
+    assert [r["namespace"] for r in got] == [STD]
+    assert ch.statements == 1
 
 
 _TURNS = (

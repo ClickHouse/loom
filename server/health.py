@@ -89,8 +89,8 @@ def _health_provider_fields(
     LOOM_REQUIRE_REAL_PROVIDERS.
     """
     from server.assistant.app.service import assistant_state
+    from server.auth import attempts, keyring, revocation
     from server.auth import claims as signin_claims
-    from server.auth import keyring, revocation
     from server.code.app.index import ingest_trigger, tier_health
     from server.code.app.index.sandbox import LAYOUT_REFUSED, layout_refusal, sandbox_state
     from server.code.domain.index.repos import known_repo_count
@@ -145,7 +145,11 @@ def _health_provider_fields(
             analysis_fix=analysis_fix,
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
-            oauth_signin_state_full=signin_claims.keeper_full(),
+            oauth_signin_state_full=signin_claims.full(),
+            # The device starts' bound is sign-in state's: reported above.
+            auth_attempts_full=tuple(
+                k for k in attempts.full_kinds() if k != signin_claims.DEVICE_STARTS
+            ),
             stale_participants=provider_barrier.stale_participants(),
             carry_pinned=tuple(rmt_carry.pinned_overdue()),
             refused_configuration=provider_runtime.refused_configuration(),
@@ -583,18 +587,29 @@ async def _backlog() -> dict[str, dict[str, Any]]:
     workers' readings live in the process that runs them, by default not this one).
     Its counts stop at LOOM_PG_BACKLOG_COUNT_CAP (`capped`); the block's `parked_*`
     fields count in full."""
+    from server.core import org_registry
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
+    from server.memory.workers import pg_delivery
+    from server.tasks.store import pg_task_outbox
+    from server.workers import pg_publish_jobs
 
     now = time.monotonic()
     at = _backlog_cache["at"]
     if at is None or now - at >= settings.pg_backlog_health_cache_seconds:
         cap = settings.pg_backlog_count_cap
-        _backlog_cache["value"] = {
+        readings = {
             "memory": await pg_memory.backlog(cap),
             "audit_outbox": await pg_memory.outbox_backlog(cap),
             "knowledge": await pg_documents.backlog(cap),
+            # Leaves out the orgs no claim takes, as the send worker's reading does.
+            "task_outbox": await pg_task_outbox.backlog(
+                cap, await org_registry.work_refused() or []
+            ),
         }
+        for publisher in pg_delivery.PUBLISHERS:
+            readings[publisher.source] = await pg_publish_jobs.backlog(publisher, cap)
+        _backlog_cache["value"] = readings
         _backlog_cache["at"] = now
     age = round(now - _backlog_cache["at"], 1)
     return {

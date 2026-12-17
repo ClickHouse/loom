@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
@@ -18,6 +19,16 @@ from server.memory.store import pg_memory
 from tests.integration._pg_database import own_database
 
 pytestmark = pytest.mark.asyncio
+
+
+async def _point_at_journal(conn: Any) -> None:
+    """Point every delivery at its revision's journal row, as a commit stamps its own."""
+    await conn.execute(
+        "UPDATE loom.memory_deliveries d SET committed_at = j.committed_at "
+        "FROM loom.memory_journal j WHERE d.committed_at IS NULL "
+        "AND (d.org, d.namespace, d.seq) = (j.org, j.namespace, j.seq)"
+    )
+
 
 # The database is the test's own, so fixed org names cannot meet another test's rows.
 ORG, OTHER = "acme", "other"
@@ -38,20 +49,39 @@ _DELIVERIES = {
 }
 
 
+async def _revisions(conn: Any, org: str, namespace: str, seqs: str, *args: Any) -> None:
+    """The revisions of `seqs` (a set-returning expression over `args` from $3), each with
+    the journal row its delivery points at."""
+    await conn.execute(
+        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
+        "version, content_sha256, actor, source_class, audit) "
+        f"SELECT $1, $2, s, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', '{{}}'::jsonb "
+        f"FROM {seqs} s",
+        org,
+        namespace,
+        *args,
+    )
+    await _journal_rows(conn, org, namespace, seqs, *args)
+
+
+async def _journal_rows(conn: Any, org: str, namespace: str, seqs: str, *args: Any) -> None:
+    """The journal rows of `seqs`, committed now."""
+    await conn.execute(
+        f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+        "SELECT $1, $2, s, now(), '-', '', '', '', gen_random_uuid(), 1, 'x', 'a', 'derived', "
+        f"""'', '{{"row": {{}}, "audit": {{}}}}' FROM {seqs} s""",
+        org,
+        namespace,
+        *args,
+    )
+
+
 async def _seed(conn: Any) -> dict[tuple[str, str], int]:
     generations = {}
     for org, namespaces in _DELIVERIES.items():
         for namespace, (settled, parked, owed) in namespaces.items():
             total = settled + parked + len(owed)
-            await conn.execute(
-                "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
-                "version, content_sha256, actor, source_class, audit) "
-                "SELECT $1, $2, s, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', '{}'::jsonb "
-                "FROM generate_series(1, $3::bigint) s",
-                org,
-                namespace,
-                total,
-            )
+            await _revisions(conn, org, namespace, "generate_series(1, $3::bigint)", total)
             # Settled: taken over, waiting for the sweep. Parked: an endless lease.
             await conn.execute(
                 "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_token, "
@@ -73,6 +103,7 @@ async def _seed(conn: Any) -> dict[tuple[str, str], int]:
                     i,
                     targets,
                 )
+            await _point_at_journal(conn)
             await conn.execute(
                 "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, $3)",
                 org,
@@ -156,30 +187,6 @@ async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
     assert await behind(ORG, None, pg_memory.MEMORY_ROW) == {"a": generations[ORG, "a"]}
     assert await behind(OTHER, None) == {"b": generations[OTHER, "b"]}
     await _read_through_the_index(conn, sent)
-    for sql in sent:
-        assert "namespace_write_stamps" not in sql  # no search reads a stamp
-
-
-async def test_the_barrier_reads_no_stamp_a_clear_raised(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A clear still raises its namespace's stamp, for the lanes' evidence rule: the
-    barrier finds nothing owed and no marker, so the read stays plain."""
-    import asyncpg
-
-    from server.core import write_stamps
-
-    async with own_database() as dsn:
-        conn = await asyncpg.connect(dsn)
-        try:
-            # The statement a cleared delivery's transaction sends before its commit.
-            await write_stamps.raise_stamps(conn, [(ORG, "b")])
-            monkeypatch.setattr(pg, "fetch", conn.fetch)
-            for namespaces in (["a", "b"], None):
-                seen = await pg_memory.barrier(ORG, namespaces, pg_memory.SEARCHED, marked=True)
-                assert seen == pg_memory.Barrier({})
-        finally:
-            await conn.close()
 
 
 async def test_the_watermark_capture_reads_the_owed_deliveries_through_their_index(
@@ -218,10 +225,10 @@ async def test_a_keys_owed_revisions_are_read_through_the_index_once(
     await transaction.start()
     try:
         # A distinct value per identity field, so a field read against another's
-        # placeholder finds nothing; a trigger copies the payload's fields to their columns.
+        # placeholder finds nothing.
         await conn.execute(
-            "UPDATE loom.memory_revisions SET user_id = 'us', "
-            'row = \'{"agent": "ag", "session_id": "se", "memory_key": "k"}\' '
+            "UPDATE loom.memory_journal SET user_id = 'us', agent = 'ag', session_id = 'se', "
+            "memory_key = 'k' "
             "WHERE org = $1 AND namespace = 'a' AND seq IN ($2::bigint, $2::bigint + 1)",
             ORG,
             owing,
@@ -264,19 +271,13 @@ async def test_the_scoped_claim_reads_the_owed_deliveries_through_their_index(
 ) -> None:
     conn, _ = seeded
     # The claim a search's wait runs on its namespace, with every org's owed deliveries
-    # due and carrying a payload (one without is parked, not returned); rolled back, so
-    # the other tests see the seeded rows.
+    # due; rolled back, so the other tests see the seeded rows.
     transaction = conn.transaction()
     await transaction.start()
     try:
         await conn.execute(
             "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 second' "
             "WHERE NOT settled AND lease_until <> 'infinity'"
-        )
-        await conn.execute(
-            "UPDATE loom.memory_revisions r SET row = '{}'::jsonb FROM loom.memory_deliveries d "
-            "WHERE (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq) "
-            "AND NOT d.settled AND d.lease_until <> 'infinity'"
         )
         claims = await pg_memory.claim_due(10, scope=(ORG, "a"), refused=[])
     finally:
@@ -330,6 +331,9 @@ async def test_the_barrier_reads_one_owed_delivery_of_a_namespace_far_behind(
                 settled,
                 generation,
             )
+            await _journal_rows(
+                conn, ORG, "ns1", "generate_series($3::bigint + 1, $4::bigint)", settled, generation
+            )
             await conn.execute(
                 "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
                 "SELECT $1, 'ns' || i, s, 0, now() "
@@ -341,6 +345,7 @@ async def test_the_barrier_reads_one_owed_delivery_of_a_namespace_far_behind(
                 generation,
                 pg_memory.SEARCH_DOC,
             )
+            await _point_at_journal(conn)
             await conn.execute("ANALYZE loom.memory_deliveries")
             await conn.execute("ANALYZE loom.scope_generations")
             sent: list[str] = []
@@ -399,6 +404,15 @@ async def test_a_search_barrier_finds_a_parked_write_through_its_index(
                     "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, "
                     "memory_id, version, content_sha256, actor, source_class, audit) "
                     "VALUES ($1, $2, $3, '-', $4::uuid, $3, 'x', 'a', 'derived', '{}'::jsonb)",
+                    org,
+                    namespace,
+                    seq,
+                    memory_id,
+                )
+                await conn.execute(
+                    f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                    "VALUES ($1, $2, $3, now(), '-', 'a', '-', 'k', $4::uuid, $3, 'x', 'a', "
+                    """'derived', '', '{"row": {}, "audit": {}}')""",
                     org,
                     namespace,
                     seq,
@@ -463,6 +477,7 @@ async def test_a_search_barrier_finds_a_parked_write_through_its_index(
             await head(ORG, "u", 2, superseded)
             # A parked delete: the head is the tombstone.
             await owe(ORG, "v", row, parked, refused, live={"tombstoned_at": "2026-01-01"})
+            await _point_at_journal(conn)
             await conn.execute("ANALYZE loom.memory_deliveries")
             await conn.execute(
                 "CREATE FUNCTION pg_temp.generic_plan(q text) RETURNS SETOF text "
@@ -518,11 +533,10 @@ async def test_the_oldest_owed_row_is_of_a_delivery_that_can_still_send_it(
 ) -> None:
     # The relink sweep begins no later than this commit. Fails when a settled delivery, one
     # owing no memory row, one parked with its payload cleared or one of a refused or
-    # deleted org (no claim takes it) holds the sweep back, or when one leased, held by
-    # `loom reconcile` or parked out of attempts (an operator's retry sends it) does not.
+    # deleted org (no claim takes it) holds the sweep back, or when one leased or parked out
+    # of attempts (an operator's retry sends it) does not.
     import asyncpg
 
-    from server.core import pg_lease
     from server.core.datetimes import to_naive_utc
 
     async with own_database() as dsn:
@@ -542,10 +556,13 @@ async def test_the_oldest_owed_row_is_of_a_delivery_that_can_still_send_it(
                     seq,
                     hours * 3600,
                 )
+                # Pointed at its commit, as the commit stamps it.
                 await conn.execute(
                     "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
-                    f"lease_until, fenced_until, last_error) VALUES ($1, 'a', $2, $3, {lease}, "
-                    "now() - interval '1 day', $4)",
+                    "lease_until, fenced_until, last_error, committed_at) "
+                    f"SELECT $1, 'a', $2, $3, {lease}, now() - interval '1 day', $4, "
+                    "committed_at FROM loom.memory_revisions WHERE org = $1 AND namespace = 'a' "
+                    "AND seq = $2",
                     org,
                     seq,
                     targets,
@@ -568,8 +585,6 @@ async def test_the_oldest_owed_row_is_of_a_delivery_that_can_still_send_it(
             assert await pg_memory.oldest_owed_row_commit([]) is None
             await owe(4, 1, row | doc, leased)
             assert await pg_memory.oldest_owed_row_commit([]) == await committed(4)
-            await owe(5, 2, row, parked, error=pg_lease.HELD_BY_RECONCILE)
-            assert await pg_memory.oldest_owed_row_commit([]) == await committed(5)
             await owe(6, 3, row, parked, error="ClickHouseError code 241")
             assert await pg_memory.oldest_owed_row_commit([]) == await committed(6)
             await conn.execute(
@@ -616,3 +631,312 @@ async def test_an_index_of_that_name_with_another_predicate_refuses_the_boot() -
         finally:
             await conn.close()
         assert predicate == "(NOT settled)"
+
+
+def _delivery_scans(plan: Any) -> list[str]:
+    """Each read of memory_deliveries in a plan: its node and the index it reads through.
+    A bitmap index scan names its index and no table."""
+    found = []
+    if plan.get("Relation Name") == "memory_deliveries" or plan.get("Index Name", "").startswith(
+        "memory_deliveries"
+    ):
+        found.append(f"{plan['Node Type']} {plan.get('Index Name', '')}".strip())
+    for child in plan.get("Plans", []):
+        found += _delivery_scans(child)
+    return found
+
+
+def _journal_partitions(plan: Any) -> set[str]:
+    """The partitions of memory_journal a plan reads."""
+    name = plan.get("Relation Name", "")
+    found = {name} if name.removeprefix("memory_journal_").isdigit() else set()
+    for child in plan.get("Plans", []):
+        found |= _journal_partitions(child)
+    return found
+
+
+def _reads_the_gap_through_its_indexes(scans: list[str]) -> bool:
+    """Each leg through its own partial index and nothing else of memory_deliveries."""
+    indexes = {scan.rsplit(" ", 1)[-1] for scan in scans if scan.startswith(("Index", "Bitmap I"))}
+    plain = [scan for scan in scans if not scan.startswith(("Index", "Bitmap"))]
+    return indexes == {"memory_deliveries_owed", "memory_deliveries_parked"} and not plain
+
+
+async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the gap read misses an owed or a parked delivery owing a searched target,
+    # counts one settled, owing no searched target, past the namespace's generation or of
+    # another namespace or org, comes back out of seq order or past its bound, reads a
+    # revision's head other than its key's or opens it with a content key other than its
+    # own, takes the newest marker of a namespace or org it does not read, or reads
+    # memory_deliveries other than through memory_deliveries_owed and
+    # memory_deliveries_parked (without the parked index the parked leg reads the queue's
+    # memory_deliveries_due), reads the journal in the statement on the deliveries, sends
+    # its statement on the journal without a gap within the cap, or reads a journal
+    # partition no commit time of the gap names.
+    import asyncpg
+
+    from server.memory.domain.content_keys import seal_row
+    from server.memory.store import pg_journal
+    from server.memory.store.rows import MemoryRow, build_memory_version_row
+
+    async with own_database() as dsn:
+        conn = await asyncpg.connect(dsn)
+        try:
+            await pg.init_connection(conn)
+            # Settled deliveries of many namespaces, so a read that scans the table or the
+            # queue's index reads thousands.
+            await conn.execute(
+                "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
+                "version, content_sha256, actor, source_class, audit) "
+                "SELECT o, 'n' || i, s, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', "
+                "'{}'::jsonb FROM unnest(ARRAY[$1, $2]) o, generate_series(1, 200) i, "
+                "generate_series(1, 20) s",
+                ORG,
+                OTHER,
+            )
+            await conn.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
+                "SELECT org, namespace, seq, 0, now() FROM loom.memory_revisions"
+            )
+
+            def version_row(
+                org: str, namespace: str, key: str, version: int, memory_id: str
+            ) -> dict[str, Any]:
+                head = MemoryRow(
+                    memory_id=memory_id,
+                    org=org,
+                    namespace=namespace,
+                    agent="a",
+                    user_id="-",
+                    session_id="-",
+                    memory_key=key,
+                    memory_type="semantic",
+                    value=f"value {key}",
+                    confidence=1.0,
+                    version=version,
+                    pinned=False,
+                    created_at=datetime(2026, 1, 1),
+                    expires_at=None,
+                )
+                return pg_memory.encode_row(build_memory_version_row(head))
+
+            async def current(
+                namespace: str, key: str, seq: int, memory_id: str, *, sealed: bool = False
+            ) -> None:
+                # The key's head at `seq`: version `seq`, as `owe` numbers them; `sealed`
+                # under its memory's own content key.
+                row = version_row(ORG, namespace, key, seq, memory_id)
+                if sealed:
+                    content_key = os.urandom(32)
+                    await conn.execute(
+                        "INSERT INTO loom.content_keys (org, namespace, key_id, key) "
+                        "VALUES ($1, $2, $3::uuid, $4)",
+                        ORG,
+                        namespace,
+                        memory_id,
+                        content_key,
+                    )
+                    row = seal_row(row, content_key)
+                await conn.execute(
+                    "INSERT INTO loom.memory_current (org, namespace, agent, user_id, "
+                    "session_id, memory_key, memory_id, version, seq, content_sha256, row) "
+                    "VALUES ($1, $2, 'a', '-', '-', $3, $4::uuid, $5, $5, 'x', $6::jsonb)",
+                    ORG,
+                    namespace,
+                    key,
+                    memory_id,
+                    seq,
+                    row,
+                )
+
+            ids: dict[int, str] = {}
+
+            async def owe(org: str, namespace: str, seq: int, targets: int, lease: str) -> None:
+                ids[seq] = str(uuid.uuid4())
+                row = version_row(org, namespace, f"k{seq}", seq, ids[seq])
+                await conn.execute(
+                    "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, "
+                    "memory_id, version, content_sha256, actor, source_class, audit, row) "
+                    "VALUES ($1, $2, $3, '-', $4::uuid, $3, 'x', 'a', 'derived', '{}'::jsonb, "
+                    "$5::jsonb)",
+                    org,
+                    namespace,
+                    seq,
+                    ids[seq],
+                    row,
+                )
+                committed_at = await conn.fetchval(
+                    f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                    "VALUES ($1, $2, $3, now(), '-', 'a', '-', $4, $5::uuid, $3, 'x', 'a', "
+                    "'derived', '', jsonb_build_object('row', $6::jsonb, 'audit', '{}'::jsonb)) "
+                    "RETURNING committed_at",
+                    org,
+                    namespace,
+                    seq,
+                    f"k{seq}",
+                    ids[seq],
+                    row,
+                )
+                await conn.execute(
+                    "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                    "lease_until, fenced_until, committed_at) "
+                    f"VALUES ($1, $2, $3, $4, {lease}, now(), $5)",
+                    org,
+                    namespace,
+                    seq,
+                    targets,
+                    committed_at,
+                )
+
+            leased, parked = "now() + interval '30 seconds'", "'infinity'"
+            doc, row, audit = pg_memory.SEARCH_DOC, pg_memory.MEMORY_ROW, pg_memory.AUDIT_ROW
+            await owe(ORG, "n1", 21, doc | audit, leased)
+            await owe(ORG, "n1", 22, row, parked)
+            await owe(ORG, "n1", 23, audit, leased)  # owes no searched target
+            await owe(ORG, "n1", 24, audit, parked)
+            await owe(ORG, "n1", 25, row, leased)
+            await owe(ORG, "n1", 26, doc, parked)
+            await owe(ORG, "n1", 27, doc, leased)
+            await owe(ORG, "n1", 40, doc, leased)  # past the generation
+            await owe(ORG, "n2", 21, doc, parked)
+            # n4 parked twice, then owed; n5 parked only.
+            await owe(ORG, "n4", 21, doc, parked)
+            await owe(ORG, "n4", 22, row, parked)
+            await owe(ORG, "n4", 23, doc, leased)
+            await owe(ORG, "n5", 21, doc, parked)
+            await owe(ORG, "n5", 22, row, parked)
+            await owe(OTHER, "n1", 28, doc, leased)
+            # k21 and k22 are their own heads; k25's head is a newer revision of its key,
+            # of another id (a delete and a bulk set since), sealed under that id's key;
+            # the id of k26 is also under another key, with a newer version there (a
+            # namespace restored into itself), which is not k26's head; k27 has no head
+            # (erased).
+            await current("n1", "k21", 21, ids[21])
+            await current("n1", "k22", 22, ids[22])
+            await current("n1", "k25", 30, str(uuid.uuid4()), sealed=True)
+            await current("n1", "k26", 26, ids[26])
+            await current("n1", "k26-restored", 31, ids[26])
+            await conn.execute(
+                "INSERT INTO loom.scope_generations (org, scope, generation) "
+                "SELECT org, namespace, 39 FROM loom.memory_revisions GROUP BY org, namespace"
+            )
+            await conn.execute("ANALYZE loom.memory_deliveries")
+            await conn.execute("ANALYZE loom.memory_revisions")
+            await conn.execute("ANALYZE loom.scope_generations")
+            sent: list[tuple[str, tuple[Any, ...], list[Any]]] = []
+
+            async def fetch(sql: str, *args: Any) -> list[Any]:
+                rows = await conn.fetch(sql, *args)
+                sent.append((sql, args, rows))
+                return rows
+
+            monkeypatch.setattr(pg, "fetch", fetch)
+            gap = await pg_memory.gap(ORG, ["n1", "n3"], 10)
+            assert gap.over == {} and gap.marked == 0 and list(gap.rows) == ["n1"]
+            # The deliveries' statement reads no journal. The journal's plan reads only the
+            # partitions of the commit times the first read.
+            (deliveries, _, _), (journal, args, _) = sent
+            assert "memory_journal" not in deliveries and "memory_journal" in journal
+            plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {journal}", *args)
+            committed = {pg_journal.partition_name(t) for t in args[3]}
+            assert _journal_partitions(plan[0]["Plan"]) == committed
+            assert [g.seq for g in gap.rows["n1"]] == [21, 22, 25, 26, 27]
+            assert [
+                g.head and (g.head["memory_key"], g.head["version"]) for g in gap.rows["n1"]
+            ] == [
+                ("k21", 21),
+                ("k22", 22),
+                ("k25", 30),
+                ("k26", 26),
+                None,
+            ]
+            assert [g.row["memory_key"] for g in gap.rows["n1"]] == [
+                "k21",
+                "k22",
+                "k25",
+                "k26",
+                "k27",
+            ]
+            assert gap.rows["n1"][2].head["value"] == json.dumps("value k25")
+            # On a replicated ClickHouse the same statement reads the newest unconfirmed
+            # marker of the namespaces read, not another namespace's or another org's.
+            marks = await conn.fetch(
+                "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version) "
+                "SELECT o, n, 'memory', '[]'::jsonb, 1 FROM unnest($1::text[], $2::text[]) "
+                "AS m(o, n) RETURNING org, namespace, id",
+                [ORG, ORG, ORG, OTHER],
+                ["n1", "n1", "n2", "n1"],
+            )
+            newest = max(r["id"] for r in marks if (r["org"], r["namespace"]) == (ORG, "n1"))
+            marked = await pg_memory.gap(ORG, ["n1", "n3"], 10, marked=True)
+            assert marked.marked == newest and marked.rows.keys() == gap.rows.keys()
+            # Past the cap: the read stops at its bound, in seq order, and the journal's
+            # statement reads the namespace within it alone.
+            gap = await pg_memory.gap(ORG, ["n1", "n2"], 2)
+            assert gap.over == {"n1": 39} and [g.seq for g in gap.rows["n2"]] == [21]
+            assert gap.parked == []
+            (sql, args, rows), (_, sent_args, _) = sent[-2:]
+            assert [(r["namespace"], r["seq"]) for r in rows] == [
+                ("n1", 21),
+                ("n1", 22),
+                ("n1", 25),
+                ("n2", 21),
+            ]
+            assert sent_args[1:3] == (["n2"], [21])
+            await conn.execute(f"PREPARE gap AS {sql}")
+            execute = f"EXECUTE gap('{ORG}', ARRAY['n1', 'n2'], {args[2]}, {args[3]})"
+            for mode in ("force_custom_plan", "force_generic_plan"):
+                await conn.execute(f"SET plan_cache_mode = {mode}")
+                plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {execute}")
+                scans = _delivery_scans(plan[0]["Plan"])
+                assert _reads_the_gap_through_its_indexes(scans), (mode, scans)
+            # A namespace past the cap is waited for only while it holds an owed delivery,
+            # which the read sees past its bound: n4's is its third, n5 has none.
+            sent.clear()
+            spread = await pg_memory.gap(ORG, ["n4", "n5"], 1)
+            assert (spread.over, spread.parked, spread.rows) == ({"n4": 39}, ["n5"], {})
+            # No gap within the cap, so no statement on the journal; nor for a namespace
+            # with no gap at all.
+            await pg_memory.gap(ORG, ["n3"], 10)
+            assert ["memory_journal" in statement for statement, _, _ in sent] == [False, False]
+            # A delivery the journal's drop carries forward between the two statements
+            # points at a copy of its row in the current hour, its old partition gone: the
+            # journal is read once more there.
+            copied = ", ".join(
+                "clock_timestamp()" if col == "committed_at" else col
+                for col in pg_memory.JOURNAL_COLUMNS.split(", ")
+            )
+            carry = (
+                "WITH old AS (DELETE FROM loom.memory_journal "
+                "WHERE (org, namespace, seq) = ($1, 'n2', 21) RETURNING *), "
+                f"copy AS (INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                f"SELECT {copied} FROM old RETURNING committed_at) "
+                "UPDATE loom.memory_deliveries d SET committed_at = copy.committed_at FROM copy "
+                "WHERE (d.org, d.namespace, d.seq) = ($1, 'n2', 21)"
+            )
+
+            async def carried(sql: str, *args: Any) -> list[Any]:
+                if "memory_journal" in sql and len(sent) == 1:
+                    await conn.execute(carry, ORG)
+                return await fetch(sql, *args)
+
+            sent.clear()
+            monkeypatch.setattr(pg, "fetch", carried)
+            moved = await pg_memory.gap(ORG, ["n2"], 10)
+            assert [(g.seq, g.row["memory_key"]) for g in moved.rows["n2"]] == [(21, "k21")]
+            assert ["memory_journal" in statement for statement, _, _ in sent] == [
+                False,
+                True,
+                True,
+            ]
+            monkeypatch.setattr(pg, "fetch", fetch)
+            # The check catches a parked leg read another way.
+            await conn.execute("DEALLOCATE gap")
+            await conn.execute("DROP INDEX loom.memory_deliveries_parked")
+            await conn.execute(f"PREPARE gap AS {sql}")
+            plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {execute}")
+            assert not _reads_the_gap_through_its_indexes(_delivery_scans(plan[0]["Plan"]))
+        finally:
+            await conn.close()

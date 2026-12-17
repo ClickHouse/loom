@@ -1,8 +1,9 @@
 """The auth plane's own reads and writes (server/auth/): the grants a token's
 claim is capped at, the subject revocations a mint reads, the sign-in state's
-compare-and-set in Keeper, the JIT registry reads, and SCIM's user, subject and
-revocation reads. The OAuth exchange and grant change claims are leases
-(`server.core.leases`), whose statements are recorded with the leases."""
+compare-and-set in Keeper and the copy's drop of its keys, the JIT registry
+reads, and SCIM's user, subject and revocation reads. The OAuth exchange and
+grant change claims are leases (`server.core.leases`), whose statements are
+recorded with the leases."""
 
 from __future__ import annotations
 
@@ -23,6 +24,9 @@ async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grant_cache._read(ORG, "alice@x.io")
     await revocation._read_revocations(["alice"])
     await revocation.list_active()
+    # The admin listing: the orgs its rows name, then the rows of the orgs it may read.
+    await revocation.named_orgs()
+    await revocation.list_active(orgs=[ORG])
     await jit.registry_row(ORG, NS)
     await jit.accounts_naming(ORG, "alice@x.io")
     await jit._ever_granted(ORG, {"namespace": NS, "owner": "alice"})
@@ -32,6 +36,8 @@ async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     with contextlib.suppress(claims.Busy):
         await claims.swap(ch, "code:abc", None, "v1", 0)
     await claims.swap(ch, "code:abc", "v1", "v2", 0)
+    # The copy into Postgres at the upgrade's boot: a copied page's drop from Keeper.
+    await claims._forget(ch, [{"claim_key": "code:abc"}])
 
 
 async def _scim(ch: RecordingCH, c: dict[str, Any]) -> None:

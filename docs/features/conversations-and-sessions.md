@@ -49,7 +49,11 @@ answers `stored: false, reason: "deleted"`.
 `tool`), `content`, and optionally `msg_id`, `reasoning` (the model's reasoning kept in
 its own column), `user_id`, `run_id`, `metadata` and `tokens`. The thread is created on
 the first append; `conversation.create` only attaches a `title`, `metadata` or `run_id`
-up front.
+up front. `conversation.create` and `conversation.update` refuse thread `metadata` that
+holds NaN, an infinity, a lone surrogate (half of a UTF-16 pair) or a value deeper than
+1024 levels (the outer object is the first) with a 422 naming `metadata`: ClickHouse
+cannot read such JSON. The titler leaves a thread whose stored metadata ClickHouse cannot
+read untitled, so its `title_refused` mark never replaces the caller's keys.
 
 - **Idempotent on `msg_id`.** A turn whose `(thread_id, msg_id)` already landed is not
   written again (`reason: "duplicate"`), and one deleted since is not written back
@@ -484,7 +488,9 @@ read scope, answers 404. While a replica still runs a build without workstream m
 op answers 503 `OVERLOADED` with a 30 second retry. Every revision records the repository
 and branch it was saved from: `brief_get` serves `branches` and `repos`, first reached
 first, since the brief was created, and for a workstream `closed_at`, `closed_by` and a
-first line naming the workstream, its state and its branches. A name deleted and saved
+first line naming the workstream, its state and its branches. A repository is named as
+Loom [reads a repository reference](code-index/repositories.md#how-loom-reads-a-repository-reference),
+so a URL is served without its user info and named once. A name deleted and saved
 again starts open, with no branches from before: its branches and state count only the
 saves and closes stamped at or after its first save, so a save or close of the deleted
 brief stamped in that same millisecond still counts.
@@ -498,7 +504,8 @@ the one user's. Its filters combine: `project`, `mine_only` (the calling agent's
 `key_prefixes` (at most 4, such as `work/`, each behind the caller's owner prefix, so a
 token bound to one user lists only that user's briefs), `state` (`open` leaves closed
 workstreams out, `closed` keeps only them), `repo` (the newest save's), `branch` and
-`saved_within_days`. With `branch`, a brief is listed when a revision from that branch,
+`saved_within_days`. The repositories it serves, and the `repo` filter, are read as
+`brief_get` reads them, and the filter matches what the brief stores. With `branch`, a brief is listed when a revision from that branch,
 and from `repo` when given, was saved since the brief was created, within
 `saved_within_days` when given, and `branch_saved_at` is when the newest such revision was
 saved; a name deleted and saved again is not listed for a branch only its earlier life was

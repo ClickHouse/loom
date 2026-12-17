@@ -234,8 +234,6 @@ GENERIC_SQL_EXCLUSIONS = {
         ("sql", "INSERT INTO", "{t}"): 6,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
-    # Each namespace's Postgres write stamp, only ever raised.
-    "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
     # The unconfirmed markers of a clear or a direct write, and the sweep's delete.
     "server/core/unconfirmed.py": {
         ("", "INSERT INTO", "{TABLE}"): 1,
@@ -272,6 +270,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/workers/retention_restamp.py": {("_submit", "UPDATE", "{set_clause}"): 1},
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
+    },
+    # A schema check's definition upsert, and the delete of a detached target's definition
+    # or of one Postgres cannot store, both on `TABLE`, loom.knowledge_schema_checks.
+    "server/knowledge/store/pg_schema_checks.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("", "DELETE FROM", "{TABLE}"): 1,
     },
     # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
     # an erasure's removal from the copy, each over a fixed list of the copy's tables.
@@ -314,11 +318,21 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/source_controls.py": {
         ("delete_namespaces", "DELETE FROM", "{table}"): 1
     },
+    # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
+    "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
+    # erasure reached after it was stored, and every record of a purged decision.
+    "server/memory/store/decision_reviews.py": {
+        ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
+        ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
+    },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {
         ("", "INSERT INTO", "{_MAP}"): 1,
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1,
+        ("_scrub_rescan_entries", "DELETE FROM", "{_CURSORS}"): 1,
+        ("_delete_namespace_cursors", "DELETE FROM", "{_CURSORS}"): 1,
     },
     "server/erasure/store/steps_living_documents.py": {
         ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1,
@@ -434,10 +448,19 @@ GENERIC_SQL_EXCLUSIONS = {
     # A row-link table's links, written again with their row's sort key.
     "server/memory/store/graph_relink.py": {("_key_links_sql", "INSERT INTO", "{tables.rowed}"): 1},
     # The memory journal's hourly partitions, each named from its hour: the next one made,
-    # a past empty one dropped.
+    # one past the horizon dropped.
     "server/memory/store/pg_journal.py": {
         ("add_partition", "CREATE TABLE", "loom.{name}"): 1,
-        ("_drop_if_empty", "DROP TABLE", "loom.{name}"): 1,
+        ("_drop", "DROP TABLE", "loom.{name}"): 1,
+    },
+    # A reconcile's ClickHouse scratch table, and its bulk republication from it into the
+    # memory tables.
+    "server/memory/store/restore_backlog.py": {
+        ("_fill.insert", "INSERT INTO", "{TABLE}"): 1,
+        ("_insert", "INSERT INTO", "loom.{table}"): 1,
+        ("create", "CREATE TABLE", "{TABLE}"): 1,
+        ("drop", "DROP TABLE IF EXISTS", "{TABLE}"): 1,
+        ("republish", "TRUNCATE TABLE", "{TABLE}"): 1,
     },
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},

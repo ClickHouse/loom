@@ -21,7 +21,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.errors import ValidationError as LoomValidationError
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers, ledger_reads, replay, saga
-from server.erasure.app.saga_steps import SESSION_STEPS
+from server.erasure.app.saga_steps import PG_AUTHORITY_STEPS, SESSION_STEPS
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
 from server.erasure.domain.ledger_sql import UNFINISHED_REACHING, unfinished_reaching_params
 from server.erasure.domain.scopes import (
@@ -42,7 +42,8 @@ from tests.unit.erasure_saga_stub import saga_runner
 
 ORG = "o"
 NS = "team"
-STEP_NAMES = [name for name, _ in SESSION_STEPS]
+# The steps a ClickHouse-only session saga runs.
+STEP_NAMES = [name for name, _ in SESSION_STEPS if name not in PG_AUTHORITY_STEPS]
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
 
 
@@ -335,7 +336,7 @@ async def test_the_answer_cache_and_originals_never_wait_for_a_session_saga(
 async def test_a_session_saga_never_holds_back_a_collection_write() -> None:
     class _Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            assert "scope_type NOT IN ('user_id', 'session')" in sql
+            assert "scope_type NOT IN ('user_id', 'session', 'speaker')" in sql
             return [{"scope_type": "session", "scope_value": _scope()}]
 
     assert not await ledger_reads.namespace_erasure_open_on(_Conn(), ORG, NS)

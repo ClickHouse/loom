@@ -29,7 +29,7 @@ from server.memory.app import copy_rules
 from server.memory.app.copy_ops import copied_memory_row
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING
-from server.memory.domain.delete_marks import caller_trace, copy_rule_trace
+from server.memory.domain.delete_marks import caller_trace, copy_rule_trace, set_aside_trace
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import LocalCH, ddl
 from tests.unit.principals import ORG, acting_as, principal
@@ -552,7 +552,8 @@ async def test_a_locked_head_is_not_replaced(one: Any) -> None:
 @needs_clickhouse
 async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
     """One row for each thing the statement tells apart: only a live row at the copy
-    identity whose trace names this rule and whose lineage names the source counts."""
+    identity whose trace names this rule, a set-aside's prefix aside, and whose lineage
+    names the source counts."""
     columns = (
         "org, namespace, agent, user_id, session_id, memory_key, value, version, status, "
         "memory_id, source_trace, cross_promoted_from_memory_id, "
@@ -573,6 +574,7 @@ async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
         row("b/pending-older-revision", "proposed", trace="copy_rule:runbooks@1"),
         row("c/accepted-and-selected"),
         row("d/accepted-and-stopped"),
+        row("d/set-aside-since", trace=set_aside_trace("copy_rule:runbooks@3")),
         row("e/also-stopped", "superseded"),
         row("f/rejected", "rejected"),
         row("g/deleted", gone="'2029-01-01 00:00:00'"),
@@ -592,15 +594,15 @@ async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
 
     assert await read(100) == {
         "pending": 2,
-        "stopped": 2,
+        "stopped": 3,
         "stopped_rows": [
             (key, mid("copy/" + key), mid(key))
-            for key in ("d/accepted-and-stopped", "e/also-stopped")
+            for key in ("d/accepted-and-stopped", "d/set-aside-since", "e/also-stopped")
         ],
     }
     # The list is cut, the count is not.
     cut = await read(1)
-    assert (cut["stopped"], [r[0] for r in cut["stopped_rows"]]) == (2, ["d/accepted-and-stopped"])
+    assert (cut["stopped"], [r[0] for r in cut["stopped_rows"]]) == (3, ["d/accepted-and-stopped"])
 
 
 async def test_the_local_single_user_runs_its_rules(

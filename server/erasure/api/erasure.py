@@ -7,8 +7,9 @@ Ops:
   - `erasure.list`     — recent sagas the caller may see
 
 Scopes (`ScopeType`): `user_id` (one user across the org's namespaces),
-`namespace` (one namespace), `namespace_list` (several, one saga) and `session` (one
-session's raw turns in one namespace).
+`namespace` (one namespace), `namespace_list` (several, one saga), `session` (one
+session's raw turns in one namespace) and `speaker` (one person's words in the meetings
+and chats of some namespaces, from a speaker preview).
 """
 
 from __future__ import annotations
@@ -26,11 +27,15 @@ from pydantic import (
 
 from server.core.hashing import valid_unicode
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
-from server.erasure.domain.scopes import parse_namespace_list, parse_session_scope
+from server.erasure.domain.scopes import (
+    parse_namespace_list,
+    parse_session_scope,
+    parse_speaker_scope,
+)
 from server.knowledge.api.models_legal_holds import omit_none
 from server.operations.base import MCP_HIDDEN
 
-ScopeType = Literal["user_id", "namespace", "namespace_list", "session"]
+ScopeType = Literal["user_id", "namespace", "namespace_list", "session", "speaker"]
 # An export reads a user or namespaces, never one session.
 ExportScopeType = Literal["user_id", "namespace", "namespace_list"]
 ErasureStatus = Literal["in_progress", "completed", "failed"]
@@ -50,13 +55,18 @@ class ErasureRequestInput(BaseModel):
     org: str
     # What `scope_value` names: `user_id` (one user across the org's namespaces, org admin only),
     # `namespace` (one namespace, admin on it), `namespace_list` (several, org admin only) or
-    # `session` (one session's raw turns and its queued extraction, admin on its namespace).
+    # `session` (one session's raw turns and its queued extraction, admin on its namespace)
+    # or `speaker` (one person's turns in meetings and chats, from a speaker preview: admin
+    # on its one namespace, org admin for several).
     scope_type: ScopeType
     # The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or
     # {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ...,
     # "session_id": ...}, whose session id is never "-"; only a platform admin with auth on
     # may name a mirror or a code store (`acl-` or `crs-` and 24 hex digits), and no session
-    # scope does. A list is one saga, one mutation per table.
+    # scope does. A list is one saga, one mutation per table. For `speaker`, the JSON the
+    # preview's selection builds (`loom.erasure.speaker_request_from_preview`): namespaces,
+    # identifiers, selection, preview_turns, titles, include_naming_decisions and
+    # retitle_later; the ledger stores it hashed.
     scope_value: str
     requester: str = Field(..., description="email or service account that requested the erasure")
     # `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way.
@@ -71,6 +81,37 @@ class ErasureRequestInput(BaseModel):
     # forgotten spans the backends). Kept in the ledger's scope_value, so a
     # resumed saga honours it.
     external: bool = True
+    preview_sha256: str = Field(
+        default="",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="For scope_type speaker: the preview_sha256 erasure.speaker_preview "
+        "answered for this selection; required there, refused for every other scope.",
+    )
+    reference: str = Field(
+        default="",
+        max_length=100,
+        description="The request's ticket id, shown in erasure.list; never a name or an email.",
+    )
+    report_id: str = Field(
+        default="",
+        max_length=64,
+        description="For scope_type speaker: the removal request this erasure answers; it "
+        "reads taken until the erasure finishes. Refused for every other scope.",
+    )
+
+    @model_validator(mode="after")
+    def _speaker_scope_is_valid(self) -> ErasureRequestInput:
+        if self.scope_type == "speaker":
+            scope = parse_speaker_scope(self.scope_value)  # its ValueError names the field
+            if not scope.hashed and not self.preview_sha256:
+                raise ValueError("scope_type speaker needs the preview_sha256 its preview answered")
+        elif self.preview_sha256:
+            raise ValueError("preview_sha256 is only sent with scope_type speaker")
+        elif self.report_id:
+            raise ValueError("report_id is only sent with scope_type speaker")
+        if any(c in self.reference for c in "@\n\r") or not self.reference.isprintable():
+            raise ValueError("reference is a ticket id: printable, one line, no email")
+        return self
 
     @model_validator(mode="after")
     def _list_scope_is_a_json_array(self) -> ErasureRequestInput:
@@ -207,11 +248,12 @@ class ErasureStatusOutput(BaseModel):
     # The saga id asked about.
     erasure_id: str
     org: str | None = None
-    # The saga's scope kind (`user_id`, `namespace`, `namespace_list` or `session`); `None`
-    # when not found.
+    # The saga's scope kind (`user_id`, `namespace`, `namespace_list`, `session` or
+    # `speaker`); `None` when not found.
     scope_type: str | None = None
-    # The saga's scope (user id, namespace, the JSON list, or the session's JSON object); a
-    # list leaves out any mirror's or code store's name but for a platform admin.
+    # The saga's scope (user id, namespace, the JSON list, the session's JSON object, or a
+    # speaker scope's namespaces and identifier counts, never its hashes); a list leaves out
+    # any mirror's or code store's name but for a platform admin.
     scope_value: str | None = None
     # Who asked for the erasure, as given in the request.
     requester: str | None = None
@@ -262,6 +304,23 @@ class ErasureStatusOutput(BaseModel):
     # True when the erasure's scope reaches namespaces whose legal holds you may not read,
     # so the two fields above may leave some out; the same readers.
     holds_partial: bool | None = None
+    # The request's ticket id; '' when none was given.
+    reference: str = ""
+    # The counts of a `speaker` erasure, None for other scopes: documents rewritten, turns
+    # removed, titles rewritten and kept, decisions deleted, decisions that quote the person
+    # in namespaces the erasure could not reach (left in place), documents found after the
+    # preview (erased: they match by email or Slack id), documents that match by name only
+    # and were not erased (preview again to include them), and deleted documents purged for
+    # good.
+    documents_rewritten: int | None = None
+    turns_removed: int | None = None
+    titles_rewritten: int | None = None
+    titles_kept: int | None = None
+    decisions_purged: int | None = None
+    decisions_outside_scope: int | None = None
+    found_after_preview: int | None = None
+    name_only_not_erased: int | None = None
+    deleted_documents_purged: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -345,6 +404,12 @@ class ErasureListInput(BaseModel):
     status: ErasureStatus | None = None  # filter to one status if needed
     # Resume after the previous page with the same status; unset for the first page.
     cursor: str | None = None
+    person_email: str = Field(
+        default="",
+        max_length=320,
+        description="Find speaker erasures of the person with this email (admins; Loom "
+        "matches the email's hash and stores no email). Anyone else gets no rows.",
+    )
 
 
 class ErasureListRow(BaseModel):
@@ -377,6 +442,12 @@ class ErasureListRow(BaseModel):
     # True when the erasure's scope reaches namespaces whose legal holds you may not read,
     # so the two fields above may leave some out; the same readers.
     holds_partial: bool | None = None
+    # The request's ticket id; '' when none was given.
+    reference: str = ""
+    # A `speaker` erasure's counts (None for other scopes), as `erasure.status` answers them.
+    documents_rewritten: int | None = None
+    turns_removed: int | None = None
+    decisions_purged: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -385,8 +456,9 @@ class ErasureListRow(BaseModel):
 
 class ErasureListOutput(BaseModel):
     # Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace`
-    # sagas on namespaces the caller belongs to and the caller's own `session` sagas there.
-    # A `session` saga shows for 6 days.
+    # sagas on namespaces the caller belongs to and the caller's own `session` sagas there,
+    # and the `speaker` sagas of namespaces it administers. A `session` saga shows for 6
+    # days.
     rows: list[ErasureListRow]
     # Pass as `cursor` for the next page; None when this page is the last.
     next_cursor: str | None = None

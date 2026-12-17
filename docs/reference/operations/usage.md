@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Each org's metered month on this cell and its share of each line of the cell's bill: a platform admin's billing read.
 
-`POST /v1/usage.month` · not served over MCP · role `platform_admin` · idempotent
+`POST /v1/usage.month` · not served over MCP · role `platform_admin` · idempotent, no replay
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

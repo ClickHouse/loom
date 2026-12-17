@@ -50,6 +50,10 @@ ORG_KEPT: dict[str, str] = {
     "loom.erasure_reversals": (
         "the record of erasures a restore ran again or took back; aged out with the requests."
     ),
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists, which a restore's replay of the kept requests "
+        "reads; no content; aged out by its TTL."
+    ),
 }
 
 # The tables an erasure step reaches, called once per org before the coalesced delete. The
@@ -161,6 +165,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.knowledge_jobs", (("namespace", "text"), ("ingestion_id", "text"))),
     Batch("loom.knowledge_uploads", (("namespace", "text"), ("upload_id", "uuid"))),
     Batch(
+        "loom.knowledge_schema_checks",
+        tuple((c, "text") for c in ("namespace", "target_kind", "target_key", "agent")),
+    ),
+    Batch(
         "loom.knowledge_datasets",
         (
             ("namespace", "text"),
@@ -215,12 +223,26 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.org_admins", (("subject", "text"),)),
     Batch("loom.org_oidc_connections", (("connection_id", "uuid"),)),
     Batch("loom.org_token_issuers", (("issuer", "text"),)),
-    Batch("loom.namespace_write_stamps", (("namespace", "text"),)),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
     Batch("loom.budget_warning_claims", (("day", "date"), ("event_id", "uuid"))),
     Batch("loom.run_claims", (("namespace", "text"), ("run_id", "text"))),
+    # The tasks before their counts: each delete of a task subtracts from its counter row.
+    Batch("loom.tasks", (("task_id", "uuid"),)),
+    # A task event a send pass holds, or the send that parked it, may still land: its
+    # lease or its fence is waited out as a delivery's. A row never claimed has neither.
+    Batch("loom.task_outbox", (("seq", "bigint"),), leased=True),
+    Batch(
+        "loom.task_counts",
+        (
+            ("inbox", "text"),
+            ("namespace", "text"),
+            ("status", "text"),
+            ("blocked_on", "text"),
+            ("shard", "smallint"),
+        ),
+    ),
     Batch(
         "loom.suite_revisions", (("namespace", "text"), ("suite", "text"), ("revision", "integer"))
     ),
@@ -260,6 +282,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.summary_deliveries", (("namespace", "text"), ("user_id", "text"), ("token", "uuid"))
     ),
     Batch("loom.chunk_vector_state", (("namespace", "text"), ("slot", "text"))),
+    Batch("loom.conversation_threads", (("namespace", "text"), ("thread_id", "text"))),
+    Batch("loom.content_deliveries", (("namespace", "text"), ("token", "uuid"))),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )
@@ -274,6 +298,10 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.tenancy": "the cell holds the org's name, so it never comes free for another cell.",
     "loom.orgs": "the org's tombstone, which the gate refuses.",
     "loom.erasure_ledger": "the erasures a restore runs again; swept after its days.",
+    "loom.speaker_erasure_items": (
+        "a speaker erasure's write-ahead lists, which a restore's replay of the kept ledger "
+        "reads; no content; deleted with its loom.erasure_ledger row."
+    ),
     "loom.erased_memories": "deletion evidence, no content; swept to its window.",
     "loom.erased_documents": "deletion evidence, no content; swept to its window.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",

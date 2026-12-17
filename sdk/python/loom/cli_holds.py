@@ -390,27 +390,38 @@ def _erasure_text(erasure: Mapping[str, Any]) -> str:
     return text + ")"
 
 
+def _conflict_count(conflicts: object, key: str) -> int:
+    n = conflicts.get(key) if isinstance(conflicts, Mapping) else None
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
 def conflicts_lines(hold: Mapping[str, Any]) -> list[str]:
-    """What the hold keeps that its source's retention would delete, as a warning; none
-    at 0, unread, or from a server that does not count it."""
+    """What the hold keeps that its source's retention or an exclusion rule would delete,
+    as a warning; none at 0, unread, or from a server that does not count it. The
+    dashboard's `conflictsLine` says the same."""
     conflicts = hold.get("conflicts")
-    past = conflicts.get("past_retention") if isinstance(conflicts, Mapping) else None
-    if not isinstance(past, int) or isinstance(past, bool) or past <= 0:
-        return []
-    if past == 1 and hold.get("documents") == 1:
-        return [
-            "This document is past its source's retention. The hold keeps it until it is "
-            "released; then it is deleted."
-        ]
-    if past == 1:
-        return [
-            "1 of these documents is past its source's retention. The hold keeps it until it "
-            "is released; then it is deleted."
-        ]
-    return [
-        f"{past} of these documents are past their source's retention. The hold keeps them "
-        "until it is released; then they are deleted."
+    past = _conflict_count(conflicts, "past_retention")
+    ruled = _conflict_count(conflicts, "rule_matched")
+    clauses = [
+        (n, one if n == 1 else many)
+        for n, one, many in (
+            (past, "is past its source's retention", "are past their source's retention"),
+            (ruled, "matches an exclusion rule", "match an exclusion rule"),
+        )
+        if n
     ]
+    if not clauses:
+        return []
+    if hold.get("documents") == 1:
+        what = " and ".join(words for _, words in clauses)
+        return [
+            f"This document {what}. The hold keeps it until it is released; then it is deleted."
+        ]
+    (n, words), *rest = clauses
+    lead = f"{n} of these documents {words}" + "".join(f" and {m} {w}" for m, w in rest)
+    if past + ruled == 1:
+        return [f"{lead}. The hold keeps it until it is released; then it is deleted."]
+    return [f"{lead}. The hold keeps them until it is released; then they are deleted."]
 
 
 def _waiting(counts: object) -> dict[str, int]:

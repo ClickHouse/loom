@@ -7,6 +7,7 @@ import type {
   HeldDocument,
   KnowledgeSourceDetail,
   KnowledgeSourceExclusion,
+  RuleOut,
   SourceCaller,
 } from "../lib/knowledgeSources";
 import { ApiError } from "../lib/errors";
@@ -1600,6 +1601,238 @@ describe("a source's exclusion list", () => {
     expect(screen.queryByRole("button", { name: "Show its documents" })).toBeNull();
     // Closing it any other way sends nobody anywhere.
     expect(onShowDocuments).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Excluded: exclusion rules beside the restorable exclusions", () => {
+  const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
+  const RULE = (over: Partial<RuleOut>): RuleOut => ({
+    rule_id: "r_14",
+    kind: "title_contains",
+    value: { text: "[privileged]" },
+    note: "",
+    created_by: "ana@acme.com",
+    created_at: "2026-12-03T10:00:00Z",
+    removed: 2,
+    excluded: 0,
+    unchecked: 0,
+    pending_change: "",
+    ...over,
+  });
+  const GOVERNED: KnowledgeSourceDetail = {
+    ...DETAIL,
+    name: "board-calls",
+    kind: "recording",
+    sync: { ...DETAIL.sync, status: "ok", error: "" },
+    documents: [],
+    exclusions: [{ source_uri: "zoom/prep", document_id: "id-prep", title: "Board prep" }],
+    rule_counts: { title_contains: 1, document: 1, participant: 1 },
+    rules: [
+      RULE({ rule_id: "r_15", kind: "document", value: { address: "zoom/old" }, note: "Old call", removed: 1 }),
+      RULE({}),
+      RULE({ rule_id: "r_9", kind: "unreadable", value: {}, created_by: "", removed: 0 }),
+    ],
+  };
+  function open(detail: KnowledgeSourceDetail, caller: SourceCaller = ADMIN) {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(detail);
+    render(
+      <>
+        <SourceDetailsDialog
+          org="acme"
+          namespace="legal"
+          name={detail.name}
+          noun="namespace"
+          caller={caller}
+          onChanged={() => {}}
+          onClose={() => {}}
+        />
+        <ConfirmViewport />
+      </>,
+    );
+    return userEvent.setup();
+  }
+  const excluded = async () =>
+    (await screen.findByRole("heading", { name: "Excluded" })).closest("section") as HTMLElement;
+
+  // Fails when a rule is missing from the one list, when the rows leave their order
+  // (restorable, then rules by number, then documents deleted for good), when a row loses
+  // its badge or its undo, or when a rule's value reaches the list without its words.
+  it("an admin sees the restorable entry, then every rule by number with its undo", async () => {
+    open(GOVERNED);
+    const list = await excluded();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringMatching(/^Board prep.*RestorableLet back in$/),
+      "Rule r_9 · A rule Loom couldn't readnothing deleted yetOpen the rule",
+      "Rule r_14 · Title contains '[privileged]'2 deleted for goodOpen the rule",
+      "Old callDeleted for goodon Dec 3, 2026Open the rule",
+    ]);
+    expect(list).toHaveTextContent("4 excluded");
+    expect(within(rows[0]!).getByRole("button", { name: "Let back in: Board prep" })).toBeInTheDocument();
+  });
+
+  // Fails when Open the rule opens anything but Privacy and retention…, or the focus does
+  // not land on that rule's Remove…, where the undo is.
+  it("Open the rule opens Privacy and retention… at the rule's Remove…", async () => {
+    const user = open(GOVERNED);
+    await user.click(within(await excluded()).getByRole("button", { name: "Open the rule: r_14" }));
+    const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
+    const remove = await within(dialog).findByRole("button", {
+      name: "Remove rule r_14: Title contains '[privileged]'",
+    });
+    await waitFor(() => expect(remove).toHaveFocus());
+  });
+
+  // Fails when a document deleted for good is listed by its rule's number instead of its
+  // title, leaves its place after the other rules, newest first, loses its date, badge or
+  // undo, a rule added without a note shows nothing where its address belongs, or a held
+  // copy's row says something its hold's release makes false.
+  it("documents deleted for good follow the other rules, newest first, titled by their note", async () => {
+    const user = open({
+      ...GOVERNED,
+      exclusions: [],
+      rules: [
+        RULE({ rule_id: "r_16", kind: "document", value: { address: "zoom/cli" }, note: "", removed: 1 }),
+        RULE({
+          rule_id: "r_17",
+          kind: "document",
+          value: { address: "zoom/board" },
+          note: "Board prep · 2026-11-04 15:00 UTC",
+          created_at: "2026-12-05T09:00:00Z",
+          removed: 1,
+        }),
+        RULE({}),
+        RULE({
+          rule_id: "r_18",
+          kind: "document",
+          value: { address: "zoom/held" },
+          note: "Legal sync",
+          created_at: "2026-12-04T09:00:00Z",
+          removed: 0,
+        }),
+      ],
+    });
+    const rows = within(await excluded()).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "Rule r_14 · Title contains '[privileged]'2 deleted for goodOpen the rule",
+      "Board prep · 2026-11-04 15:00 UTCDeleted for goodon Dec 5, 2026Open the rule",
+      "Legal syncDeleted for goodonce no legal hold covers it · added on Dec 4, 2026Open the rule",
+      "zoom/cliDeleted for goodon Dec 3, 2026Open the rule",
+    ]);
+    expect(within(rows[3]!).getByText("zoom/cli")).toHaveClass("font-mono");
+    expect(within(rows[1]!).getByText("Board prep · 2026-11-04 15:00 UTC")).not.toHaveClass("font-mono");
+    await user.click(
+      within(rows[1]!).getByRole("button", { name: "Open the rule: Board prep · 2026-11-04 15:00 UTC" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
+    const remove = await within(dialog).findByRole("button", {
+      name: "Remove rule r_17: Board prep · 2026-11-04 15:00 UTC",
+    });
+    await waitFor(() => expect(remove).toHaveFocus());
+  });
+
+  // Fails when a reader who is not an admin is shown a rule's value, note or Open the rule,
+  // or is not told how many rules there are, document rules included.
+  it("a viewer sees the restorable entry and the number of rules, no rule text", async () => {
+    open({ ...GOVERNED, rules: null }, READER);
+    const list = await excluded();
+    expect(list).toHaveTextContent("Board prep");
+    expect(list).toHaveTextContent("3 exclusion rules");
+    expect(list).not.toHaveTextContent("[privileged]");
+    expect(list).not.toHaveTextContent("Old call");
+    expect(within(list).queryByRole("button", { name: /^Open the rule/ })).toBeNull();
+  });
+
+  // Fails when a source with neither exclusions nor rules does not say none is excluded,
+  // or the unreadable list's line hides the rules.
+  it("says none is excluded only when every group is empty, and lists rules beside an unreadable list", async () => {
+    open({ ...GOVERNED, exclusions: [], rules: [], rule_counts: {} });
+    expect(await excluded()).toHaveTextContent("No document is excluded.");
+    cleanup();
+    open({ ...GOVERNED, exclusions: [], sync: { ...GOVERNED.sync, status: "failed", error: "exclusions_unreadable" } });
+    const list = await excluded();
+    expect(list).toHaveTextContent("Loom cannot read this source's exclusion list");
+    expect(list).toHaveTextContent("Rule r_14 · Title contains '[privileged]'");
+    expect(list).not.toHaveTextContent("No document is excluded.");
+  });
+});
+
+describe("Excluded: a Slack source's opt-out reaction", () => {
+  const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
+  const SLACK: KnowledgeSourceDetail = {
+    ...DETAIL,
+    name: "eng-chat",
+    kind: "slack",
+    sync: { ...DETAIL.sync, status: "ok", error: "" },
+    documents: [],
+    exclusions: [],
+    rule_counts: {},
+    rules: [],
+    channels: [{ id: "C0123ABCD", name: "design", status: "ok", read_from: "2026-12-01T00:00:00Z" }],
+    notice: "Loom now reads the public messages of this channel.",
+    optout_reaction: "no_entry_sign",
+  };
+  function open(detail: KnowledgeSourceDetail, caller: SourceCaller = ADMIN) {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(detail);
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="eng"
+        name={detail.name}
+        noun="namespace"
+        caller={caller}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    return userEvent.setup();
+  }
+  const excluded = async () =>
+    (await screen.findByRole("heading", { name: "Excluded" })).closest("section") as HTMLElement;
+
+  // Fails when the reaction is missing from Excluded, counted as nothing, offered to a
+  // viewer as a setting, or shown anywhere else in Source details.
+  it("lists the reaction last, with Open the setting for an admin only", async () => {
+    open(SLACK);
+    const list = await excluded();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual(["Threads with the :no_entry_sign: reactionOpen the setting"]);
+    expect(list).toHaveTextContent("1 excluded");
+    expect(list).not.toHaveTextContent("No document is excluded.");
+    expect(screen.queryByText(/Opt-out reaction/)).toBeNull();
+    cleanup();
+
+    open({ ...SLACK, rules: null }, READER);
+    const viewer = await excluded();
+    expect(viewer).toHaveTextContent("Threads with the :no_entry_sign: reaction");
+    expect(within(viewer).queryByRole("button", { name: /^Open the setting/ })).toBeNull();
+    cleanup();
+
+    open({ ...SLACK, optout_reaction: "" });
+    const none = await excluded();
+    expect(none).toHaveTextContent("No document is excluded.");
+    expect(none).not.toHaveTextContent("reaction");
+  });
+
+  // Fails when Open the setting opens anything but Privacy and retention… with the
+  // reaction field focused.
+  it("Open the setting opens Privacy and retention… at the reaction field", async () => {
+    const user = open(SLACK);
+    await user.click(
+      within(await excluded()).getByRole("button", {
+        name: "Open the setting: Threads with the :no_entry_sign: reaction",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
+    const field = await within(dialog).findByRole("textbox", { name: "Opt-out reaction (emoji name)" });
+    await waitFor(() => expect(field).toHaveFocus());
+  });
+
+  // Fails when the opt-out row leaves a control unnamed or breaks an axe rule.
+  it("has no axe violations with the opt-out row", async () => {
+    open(SLACK);
+    await excluded();
+    expect(await axeViolations(document.body)).toEqual([]);
   });
 });
 

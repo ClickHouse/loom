@@ -6,8 +6,8 @@ in-process buffer; `last_writes` reads them. Where the server has a Keeper, the 
 a namespace's identity decisions last changed is one key of `loom.namespace_write_keys`
 (`identity_keys_within`), and on ClickHouse alone so is its last write, for
 read-your-writes on any replica (`written_within`). Under the Postgres authority a
-search's barrier decides read-your-writes (`pg_validation.admit`), so a write sets no
-such key.
+search's gap read decides read-your-writes (`server.memory.app.search.overlay`), so a
+write sets no such key.
 """
 
 from __future__ import annotations

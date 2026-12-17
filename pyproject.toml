@@ -22,8 +22,9 @@ classifiers = [
 
 dependencies = [
   "fastapi>=0.118",
-  "uvicorn[standard]>=0.50", # ssl_context_factory, and a worker exiting 3 stops all (server/core/tls.py)
-  "pydantic>=2.14", # an object (dict) takes fail_fast
+  "pywin32>=311; sys_platform == 'win32'", # Lite checks the data directory access list
+  "uvicorn[standard]>=0.50",               # ssl_context_factory, and a worker exiting 3 stops all (server/core/tls.py)
+  "pydantic>=2.14",                        # an object (dict) takes fail_fast
   "pydantic-settings>=2.5",
   # The YAML settings file (server/settings/_file.py); uvicorn[standard] pulls it in too.
   "pyyaml>=6.0",
@@ -112,6 +113,7 @@ dev = [
   # moves those counts with no code change, so both are pinned.
   "mypy==2.3.1",
   "types-PyYAML>=6.0",
+  "types-pywin32",
   "ruff==0.16.9",
   "build>=1.0",
   # Translation table verification uses the documentation site's parser.
@@ -129,10 +131,11 @@ ingest = [
 # The reference extractor's parsers (extractor/loom_extractor/), for its tests in this
 # environment. The server never imports them; the service installs extractor/pyproject.toml.
 extractor = [
-  "cryptography>=50,<51", # pypdf's AES: a PDF encrypted with an owner password alone opens
-  "pyarrow>=26,<27",      # Parquet: a major may change what its decoder accepts, reviewed before a bump
+  "cryptography>=50,<51",            # pypdf's AES: a PDF encrypted with an owner password alone opens
+  "pyarrow>=26,<27",                 # Parquet: a major may change what its decoder accepts, reviewed before a bump
   "pypdf>=6.21,<7",
-  "sqlglot>=30.27,<31",   # imports sqlglot.tokenizer_core, which a major may move
+  "sqlglot>=30.27,<31",              # imports sqlglot.tokenizer_core, which a major may move
+  "tzdata; sys_platform == 'win32'", # Named time zones in Parquet timestamps
 ]
 # `loom export-analytics` uploads to S3 under an assumed role, and
 # LOOM_DOCUMENT_OBJECT_STORE=s3 keeps document originals in a bucket; native Bedrock

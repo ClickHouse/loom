@@ -8,7 +8,8 @@ transcript file was read, when its first file's render does: the map then descri
 stored text. One the store no longer has, or that renders other text now, reads
 `section`; so does one whose read failed on MAX_ATTEMPTS passes. A Meet export is
 mapped from its stored text: its time markers, or `section` when the text is not one
-Loom recognizes.
+Loom recognizes. A map never names a person a speaker erasure kept out of the namespace
+(`_suppressed_maps`).
 
 Each source is handled under its sync turn's lease, so the sync and the backfill never
 write one source at once, and its maps go in one insert. Its state (a cursor, the failed
@@ -38,12 +39,14 @@ from server.code.app.index.pass_budget import rotate_to
 from server.core import leases, org_registry
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
-from server.knowledge.app import mirrors, private_sync
+from server.knowledge.app import legal_holds, mirrors, private_sync, suppression
 from server.knowledge.app import source_sync_recording as zoom
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import SourceTally
-from server.knowledge.domain.discussion import ItemMeta, TurnMap, section_map
+from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
+from server.knowledge.domain.legal_holds import EMPTY as NO_HOLDS
 from server.knowledge.domain.sources import (
+    TURN_LEASE_TTL_S,
     KnowledgeSource,
     backfill_state_at,
     home,
@@ -73,7 +76,6 @@ FAILURES_KEPT = 1_000  # not a setting: failure counts one source's state keeps 
 # The share of the pass deadline in which sources start; the rest is the margin for the
 # source under way.
 _BUDGET_SHARE = 0.8  # not a setting: the shape of every cursor-resumed worker
-_LEASE_TTL_S = 120.0  # not a setting: the sync turn lease's shape
 
 
 @dataclass
@@ -259,7 +261,7 @@ async def _source_lease(src: KnowledgeSource) -> AsyncIterator[None]:
     pass_context.set_namespace(src.namespace)
     set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
     async with leases.cluster_lease(
-        turn_lease_name(src.org, src.namespace, src.name), ttl_s=_LEASE_TTL_S
+        turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
     ):
         yield
 
@@ -284,6 +286,17 @@ async def _backfill_source(src: KnowledgeSource, result: BackfillResult, *, figu
     else:
         walk = await _drive_maps(src.org, namespace, rows, state)
     pass_context.check_stop()
+    if walk.maps:
+        kept = await _suppressed_maps(src, namespace, walk.maps)
+        walk.maps = kept.maps
+        # Under the turn lease, which the sync and the saga's wait for running turns take
+        # too: an erasure registered since the read writes nothing this pass.
+        if await suppression.entry_ids(src.org, src.namespace) != kept.applied:
+            return
+        for uri, r, hold_ids in kept.held:
+            await suppression.record_held(
+                src.org, namespace, uri, r, hold_ids=hold_ids, source_name=src.name
+            )
     await discussion_turns.write_turn_maps(walk.maps)
     figures.count(walk.maps)
     left = len(rows) - len(walk.maps)
@@ -298,6 +311,73 @@ async def _backfill_source(src: KnowledgeSource, result: BackfillResult, *, figu
         with sequential_reads():
             left = await discussion_turns.pending_count(src.org, namespace, tag)
     figures.pending += left
+
+
+@dataclass
+class _Suppressed:
+    """A walk's maps after the speaker suppression of the source's namespace, the ids of
+    the entries applied, and the documents a hold keeps the person's turns in."""
+
+    maps: list[tuple[PendingDoc, TurnMap]]
+    applied: frozenset[str]
+    held: list[tuple[str, suppression.SuppressionResult, tuple[int, ...]]]
+
+
+async def _suppressed_maps(
+    src: KnowledgeSource, namespace: str, maps: list[tuple[PendingDoc, TurnMap]]
+) -> _Suppressed:
+    """`maps` after the speaker suppression of `src.namespace`
+    (docs/architecture/speaker-erasure.md). The backfill never changes a stored text, so a
+    map an entry changes is kept only when the text is the same without the person's turns
+    (their participant entry dropped); else it reads `section` and names no one. A held
+    document keeps its map as built, and a wait row has the release erase the turns. A
+    mirrored source (`namespace` its mirror) reads no hold. A document gone or written
+    again since its map was built stays pending. SuppressionUnreadable, HoldsUnreadable:
+    the source fails the pass and its maps stay pending."""
+    # not served: the stored text is compared without the person's turns; the pass serves none
+    suppress = await suppression.suppressor(src.org, src.namespace)
+    out = _Suppressed(maps, suppression.applied_ids(suppress), [])
+    if not suppress.entries:
+        return out
+    mirrored = namespace != src.namespace
+    held = NO_HOLDS if mirrored else await legal_holds.held_set(src.org, src.namespace)
+    out.maps = []
+    for start in range(0, len(maps), TEXT_BATCH):
+        pass_context.check_stop()
+        part = maps[start : start + TEXT_BATCH]
+        named = [row.source_uri for row, tm in part if tm.time_precision != "section"]
+        stored = {
+            d.source_uri: d
+            for d in await documents_repo.get_many_by_uris(src.org, namespace, named)
+        }
+        for row, tm in part:
+            if tm.time_precision == "section":  # names no one
+                out.maps.append((row, tm))
+                continue
+            doc = stored.get(row.source_uri)
+            if doc is None or doc.revision != row.revision:
+                continue
+            meta = ItemMeta(
+                item_id=row.source_uri,
+                address=row.source_uri,
+                item_type=tm.item_type,
+                item_time=tm.item_time,
+                title=doc.title,
+                topic=tm.topic,
+            )
+            item = DiscussionItem(meta, doc.title, doc.content, tm, {})
+            result, hold_ids = await suppression.apply_held(
+                suppress, item, org=src.org, namespace=namespace, held=held
+            )
+            if hold_ids:
+                out.held.append((row.source_uri, result, hold_ids))
+            if not result.entries or hold_ids:
+                out.maps.append((row, tm))
+            elif result.item.text == doc.content:
+                out.maps.append((row, result.item.turn_map))
+            else:
+                out.maps.append((row, _section(row)))
+    return out
 
 
 async def _pending(
@@ -357,6 +437,7 @@ async def _drive_maps(
 ) -> _Walk:
     """Each export's map from its stored text, TEXT_BATCH texts a read: `marker` when Loom
     recognizes it, else `section`. A document gone or written again since is passed."""
+    # not served: the stored text is mapped into turns; the pass serves none
     walk = _Walk(state.cursor)
     for start in range(0, len(rows), TEXT_BATCH):
         pass_context.check_stop()
@@ -439,6 +520,7 @@ async def _zoom_one(
 ) -> tuple[TurnMap | None, _Step]:
     """One transcript's map, or none, and what the walk does next. Its title and metadata
     are never used: the map is what the stored text gets."""
+    # not served: the stored text is mapped into turns; the pass serves none
     metadata = json_object(row.metadata)
     meta = zoom.listing_meta(
         {

@@ -64,6 +64,8 @@ TAGS = ("in-flight:", "owed:", "code-keyed:", "per-org:", "per-mirror:", "replac
 UNBOUNDED: dict[str, str] = {
     "server/assistant/app/runtime.py::_running": _IN_FLIGHT,
     "server/auth/aliases.py::_GENERATION": "per-org: a change count, never dropped (a lower one could equal an in-flight read's)",
+    "server/auth/attempts.py::_blocks": "code-keyed: one block per attempt kind the code names",
+    "server/auth/attempts.py::_refused_at": "code-keyed: one time per attempt kind the code names",
     "server/auth/authz.py::_forgets": "per-org: a forget count, never dropped (a lower one could equal an in-flight read's)",
     "server/auth/issuer_keys.py::_fetching": _IN_FLIGHT,
     "server/auth/keyring.py::_warned": _CODE_KEYED,
@@ -138,6 +140,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/vectors/patch_parts.py::_cache": "code-keyed: one reading per table",
     "server/core/vectors/index/state.py::_cache": _PER_ORG,
     "server/core/vectors/index/state.py::_fleet": "code-keyed: one beat per index spec",
+    "server/core/vectors/index/state.py::_forgets": _PER_ORG,
     "server/core/vectors/index/state.py::_verified": _PER_ORG,
     "server/embedding/_cache.py::_INFLIGHT": _IN_FLIGHT,
     "server/embedding/embedder.py::_secondary": _CODE_KEYED,

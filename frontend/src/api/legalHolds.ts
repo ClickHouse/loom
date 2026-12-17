@@ -71,6 +71,8 @@ export interface WaitingErasure {
 
 export interface HoldConflicts {
   past_retention: number;
+  /** Documents the hold keeps whose deletion an exclusion rule still active asked for. */
+  rule_matched?: number;
 }
 
 export interface StillHeld {

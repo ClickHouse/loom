@@ -60,16 +60,16 @@ The two byte limits are the ones the skills Loom serves over MCP are built under
 
 The text of every file within the size limits is checked.
 
-| Code              | Refused                                                                                                                                                                            | Whose rule | Why                                                                                             |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------- |
-| `content_control` | Half of a surrogate pair, or a character of category Cc other than tab, line feed and a carriage return directly before a line feed                                                | Loom       | A terminal acts on control characters, and a renderer drops them.                               |
-| `hidden_text`     | U+E0000 to U+E007F (tag characters); U+202A to U+202E and U+2066 to U+2069 (explicit bidirectional controls); U+E0100 to U+E01EF where it does not directly follow a CJK ideograph | Loom       | These carry or reorder text that a reviewer does not see and a model reads.                     |
-| `shell_form`      | `!` before a backtick at a line start or after whitespace; a fence opened with three backticks and `!`                                                                             | Loom       | Some hosts run these as shell commands while they load the text, before the agent reads a word. |
-| `secret`          | A file that reads as a credential or another secret                                                                                                                                | Loom       | A library entry is copied to every reader.                                                      |
+| Code              | Refused                                                                                                                                                                                                                       | Whose rule | Why                                                                                             |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------- |
+| `content_control` | Half of a surrogate pair, or a character of category Cc other than tab, line feed and a carriage return directly before a line feed                                                                                           | Loom       | A terminal acts on control characters, and a renderer drops them.                               |
+| `hidden_text`     | U+E0000 to U+E007F (tag characters) outside the three emoji flag tag sequences; U+202A to U+202E and U+2066 to U+2069 (explicit bidirectional controls); U+E0100 to U+E01EF where it does not directly follow a CJK ideograph | Loom       | These carry or reorder text that a reviewer does not see and a model reads.                     |
+| `shell_form`      | `!` before a backtick at a line start or after whitespace; a fence opened with three backticks and `!`                                                                                                                        | Loom       | Some hosts run these as shell commands while they load the text, before the agent reads a word. |
+| `secret`          | A file that reads as a credential or another secret                                                                                                                                                                           | Loom       | A library entry is copied to every reader.                                                      |
 
 `content_control` and `hidden_text` are also applied to every string the frontmatter yields, because a quoted YAML value can spell a character with an escape that the file's own text does not hold. For a `description` written `"\e[2J"`, the file holds five printable characters and the value a host loads holds a terminal's escape character.
 
-The three implicit directional marks (U+200E, U+200F, U+061C) are not refused: right-to-left prose needs them, and they reorder nothing on their own. A variation selector directly after a CJK ideograph selects a glyph and is not refused either. Both are reported as findings.
+The three implicit directional marks (U+200E, U+200F, U+061C) are not refused: right-to-left prose needs them, and they reorder nothing on their own. A variation selector directly after a CJK ideograph selects a glyph and is not refused either. Nor are the tag characters of the three emoji flag tag sequences, the flags of England, Scotland and Wales: U+1F3F4, the subdivision code `gbeng`, `gbsct` or `gbwls` in tag letters (U+E0000 plus each ASCII letter), then U+E007F. These sequences spell only a flag; a tag character anywhere else is refused. All three kinds are reported as findings.
 
 `secret` is the detector the memory write path uses (`server.memory.domain.sensitivity.detect_sensitivity`). `line` is the first line that reads as a secret alone, and 0 when only several lines together do. The detector judges the shape of the text, not what it means. After one of its key words (`password`, `secret`, `api_key`, `access_token` and the like) and a `:` or `=`, the detector reads a value up to the first whitespace, quote, comma or semicolon, past one opening quote, and a value of eight or more characters is refused, whatever it spells: `api_key=YOUR_API_KEY` and the placeholder `api_key=<your-api-key>` both are, and so is `api_key=<your-api-key here>`, where thirteen characters precede the space. A key word joined to a prefix by `_` is not read as one (`LOOM_API_KEY=<your-token>`), five characters precede the space in `api_key=<your token>`, and a variable is no assignment (`$LOOM_API_KEY`): none of the three is refused.
 
@@ -114,20 +114,20 @@ The keys refused by name configure the host that runs the skill: its tools, hook
 
 ### Findings
 
-| Code                     | Reported                                                                                                                                 |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `html_comment`           | An HTML comment, which a rendered page does not show                                                                                     |
-| `encoded_run`            | 200 or more base64 characters in a row                                                                                                   |
-| `external_link`          | A link to an `http` or `https` address                                                                                                   |
-| `path_reference`         | `@` before a path, which some hosts read as a file to attach                                                                             |
-| `format_character`       | Any other character of category Cf, the implicit directional marks among them, and the variation selectors `hidden_text` does not refuse |
-| `bom_before_frontmatter` | A byte-order mark before the first `---`: a host that reads `---` only as the file's first bytes loads no name and no description        |
-| `key_not_in_format`      | An allowed key outside the open format's own: accepted here, refused by a strict reader of the format                                    |
-| `literal_namespace`      | The checked namespace's own name written out as a whole word ([the namespace token](#the-namespace-token))                               |
-| `original_namespace`     | On the answer of a fork: the name of the namespace the skill was forked from, written out as a whole word ([a fork](#a-fork))            |
-| `unknown_argument`       | An argument of an example call that the called operation does not take ([arguments of an example call](#arguments-of-an-example-call))   |
-| `builtin_name`           | The frontmatter's `name` is the name of a built-in skill ([the catalog](#the-catalog-of-built-in-skills))                                |
-| `builtin_text`           | The text repeats at least 10 body lines of a built-in skill's `SKILL.md`, and at least half of them                                      |
+| Code                     | Reported                                                                                                                                                                                              |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `html_comment`           | An HTML comment, which a rendered page does not show                                                                                                                                                  |
+| `encoded_run`            | 200 or more base64 characters in a row                                                                                                                                                                |
+| `external_link`          | A link to an `http` or `https` address                                                                                                                                                                |
+| `path_reference`         | `@` before a path, which some hosts read as a file to attach                                                                                                                                          |
+| `format_character`       | Any other character of category Cf, the implicit directional marks and the tag characters of the three emoji flag tag sequences among them, and the variation selectors `hidden_text` does not refuse |
+| `bom_before_frontmatter` | A byte-order mark before the first `---`: a host that reads `---` only as the file's first bytes loads no name and no description                                                                     |
+| `key_not_in_format`      | An allowed key outside the open format's own: accepted here, refused by a strict reader of the format                                                                                                 |
+| `literal_namespace`      | The checked namespace's own name written out as a whole word ([the namespace token](#the-namespace-token))                                                                                            |
+| `original_namespace`     | On the answer of a fork: the name of the namespace the skill was forked from, written out as a whole word ([a fork](#a-fork))                                                                         |
+| `unknown_argument`       | An argument of an example call that the called operation does not take ([arguments of an example call](#arguments-of-an-example-call))                                                                |
+| `builtin_name`           | The frontmatter's `name` is the name of a built-in skill ([the catalog](#the-catalog-of-built-in-skills))                                                                                             |
+| `builtin_text`           | The text repeats at least 10 body lines of a built-in skill's `SKILL.md`, and at least half of them                                                                                                   |
 
 `builtin_name` and `builtin_text` compare the checked `SKILL.md` with the `SKILL.md` of each built-in skill. `skill.check` and `skill.save` answer them, and `skill.fork` answers the ones of the save it makes. Both name `SKILL.md` with line 0, and each message ends with what to save instead: a skill of the team's own that tells the session to load the built-in first ([add a skill beside a built-in skill](../features/skills.md#add-a-skill-beside-a-built-in-skill)).
 
@@ -222,20 +222,20 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `.claude/skills/loom-debug`                                       | 2              | 0             | 0      | 0          |
 | `.claude/skills/loom-file-issue`                                  | 4              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/improve-loom-for-my-repo` | 4              | 1             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-code`                | 32             | 0             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-memory`              | 45             | 1             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-mentor`              | 84             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-code`                | 33             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-memory`              | 46             | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-mentor`              | 85             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-optimize`            | 14             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-runs`                | 4              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-setup`               | 2              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-status`              | 1              | 0             | 0      | 0          |
-| `server/transport/served_skills/loom-code`                        | 33             | 0             | 0      | 0          |
-| `server/transport/served_skills/loom-memory`                      | 46             | 1             | 0      | 0          |
+| `server/transport/served_skills/loom-code`                        | 34             | 0             | 0      | 0          |
+| `server/transport/served_skills/loom-memory`                      | 47             | 1             | 0      | 0          |
 | `skills/loom`                                                     | 134            | 0             | 0      | 0          |
-| `skills/loom-code`                                                | 34             | 0             | 0      | 0          |
-| `skills/loom-memory`                                              | 47             | 1             | 0      | 0          |
+| `skills/loom-code`                                                | 35             | 0             | 0      | 0          |
+| `skills/loom-memory`                                              | 48             | 1             | 0      | 0          |
 | `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
-| Total                                                             | 492            | 4             | 0      | 0          |
+| Total                                                             | 499            | 4             | 0      | 0          |
 
 30 skill texts are measured; 13 of them name no operation and have no row. 11 more folders are copies that answer the same names as a text above and are counted once.
 

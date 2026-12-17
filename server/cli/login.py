@@ -39,18 +39,20 @@ SDK_COMMANDS = {
     "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "
     "or reject a change plan (`loom corrections --help`).",
     "reports": "List a namespace's reports on memories and documents, read, file and settle "
-    "one (`loom reports --help`; `loom report` prints a bug report about Loom itself).",
+    "one, and ask to remove a meeting or thread (`loom reports --help`; `loom report` prints a "
+    "bug report about Loom itself).",
     "worklist": "Print what waits for a person's decision in a namespace, by kind, and one "
     "kind's rows (`loom worklist --help`).",
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
     "covers and what a release lets run (`loom holds --help`).",
     "audit": "Check whether and why one document was deleted (`loom audit --help`).",
     "erasure": "Preview one person's words in a namespace's meetings and chats, with what "
-    "could not be checked, names they may appear under and titles that name them "
-    "(`loom erasure --help`).",
-    "sources": "Read and change one source's retention, previewed and confirmed, and turn a "
-    "Zoom source's recording links on or off (`loom sources --help`); adding a source or its "
-    "channels is the server CLI's `loom knowledge source`.",
+    "could not be checked, names they may appear under and titles that name them, erase "
+    "what the preview answered, follow the erasures, and list or remove the words they keep "
+    "out of later syncs (`loom erasure --help`).",
+    "sources": "Read and change one source's retention and exclusion rules, previewed and "
+    "confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); "
+    "adding a source or its channels is the server CLI's `loom knowledge source`.",
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "
     "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
     "memory kept for one session, branch or person apply everywhere; list, dismiss and "

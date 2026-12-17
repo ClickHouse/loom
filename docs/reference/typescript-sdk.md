@@ -60,9 +60,9 @@ directory `~/.loom/.credentials.lock.d.breaking`, so a break never renames a
 lock taken after a release.
 
 A blank or whitespace key counts as no key, so the next source is read and an exported-but-empty
-variable does not become `Authorization: Bearer `. The key is held in an
-ECMAScript private field: `JSON.stringify` shows `apiKey: "…1234"` and
-`util.inspect` shows no key at all.
+variable does not become `Authorization: Bearer `. The key and the headers of the `headers` option are held in
+ECMAScript private fields: `JSON.stringify` shows `apiKey: "…1234"` and no
+header, and `util.inspect` shows neither.
 
 An error message, `JSON.stringify` and `util.inspect` of a client, its
 transport or a login, a log line, the lines `login()` prints and the `server`
@@ -460,6 +460,13 @@ the server sent):
   raises an `input` `LoomError`, not retryable, that names the option to fix
   (`onBehalfOf`, `idempotencyKey`, `namespace`, else the `headers` option) and holds no
   header name a caller wrote and no header value;
+- a `headers` option that is not an object of header names and values (an array of
+  pairs, a `Headers` object, a `Map`, another iterable, or a value that is not an
+  object) is refused when the transport is built, with an `input` `LoomError`, not
+  retryable, whose message holds no part of the option. `Transport.stream` refuses
+  such a `headers` the same way, before it asks for a token and before it sends. A
+  `headers` that is left out, `undefined` or `null` is no headers, and an object is
+  read by its own properties;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store), `auth` when the caller is
   not signed in, else `input`. A sign-in the server or identity provider could not
@@ -530,7 +537,9 @@ the `X-RateLimit-*` headers are read so a client at the floor waits for the
 refill instead of taking a 429. A per-call timeout is retried only for
 idempotent ops that are not read-only (`retryTimeouts: "idempotent"`), since
 the server may still be processing it and deduplicates only their
-`Idempotency-Key`.
+`Idempotency-Key`. An op of kind `idempotent, no replay` in the
+[operations reference](./operations.md#reading-the-table) is resent by the same
+rules and runs again, since the server stores no answer of it.
 
 | `retry` field                                | Default        | Meaning                                                                                                                        |
 | -------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -546,7 +555,14 @@ Pass a `logger` (debug, info, warn, error; `console` by default) and a
 `logLevel` (`debug`, `info`, `warn`, `error`, `off`; default from
 `LOOM_LOG_LEVEL`, else `warn`). One line per completed
 call is logged at info, retries at warn, the final failure at error, and the
-request with redacted headers at debug. Every request carries `X-Request-Id` (a
+request with redacted headers at debug: a header whose name ends in
+`Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case,
+`Idempotency-Key` excepted, is a credential header and shows at most its scheme
+word and the last four characters of its value; a header whose name is not an
+HTTP token (ASCII letters, digits and ``!#$%&'*+-.^_`|~``), such as a name that
+holds a space, a colon or a character outside ASCII, is a credential header too;
+a name is read as given, its ends not trimmed. Any other header is logged
+as given. Every request carries `X-Request-Id` (a
 `requestId` that is not 1 to 64 letters, digits, `.`, `_` or `-` is replaced by a
 generated one before sending, with a warning),
 `X-Loom-SDK` (`loom-ts/<version>`), `X-Loom-Runtime` and

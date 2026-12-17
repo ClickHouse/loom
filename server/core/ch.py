@@ -1031,19 +1031,21 @@ async def _probe_vector_state(client: CHClient) -> None:
 
 
 def condition_cache_unsafe(oldest_version: str) -> bool:
-    """Before 26.8 (ClickHouse #112086) a vector-search read with a WHERE clause
-    could record granules as non-matching, and a later SELECT with the same
-    condition silently returned fewer rows. True when the oldest replica is
-    older than that, so Loom's sessions turn the cache off whatever any
-    profile says."""
+    """The query condition cache can record granules as non-matching, so a later
+    SELECT with the same condition silently returns fewer rows:
+    - before 26.8, after a vector-search read with a WHERE clause (ClickHouse #112086);
+    - before 26.12, after a statement with a JOIN, or with a filter above LIMIT or
+      LIMIT BY on a join side (ClickHouse #121946).
+    True when the oldest replica is older than 26.12, so every Loom connection
+    turns the cache off whatever any profile says."""
     from server.core.schema.preflight import version_key
 
-    return version_key(oldest_version)[:2] < (26, 8)
+    return version_key(oldest_version)[:2] < (26, 12)
 
 
 async def _turn_off_unsafe_condition_cache(client: AsyncClient) -> None:
-    """Run every Loom session with the query condition cache off when any
-    replica predates its vector-read fix (`condition_cache_unsafe`), or when the
+    """Run every Loom connection with the query condition cache off when any
+    replica predates the fixes `condition_cache_unsafe` names, or when the
     replicas cannot be asked. Each new connection asks, so a reconnect keeps
     the setting."""
     from server.core.schema.preflight import CLUSTER_DOESNT_EXIST, replica_versions_sql, version_key
@@ -1067,7 +1069,7 @@ async def _turn_off_unsafe_condition_cache(client: AsyncClient) -> None:
         return
     if condition_cache_unsafe(oldest):
         client.set_client_setting("use_query_condition_cache", 0)
-        log.info("ClickHouse %s: sessions run with use_query_condition_cache = 0", oldest)
+        log.info("ClickHouse %s: connections run with use_query_condition_cache = 0", oldest)
 
 
 _STORED_KINDS = "('MATERIALIZED', 'ALIAS', 'EPHEMERAL')"  # as rmt_carry reads the lists
@@ -1858,6 +1860,7 @@ class CHClient:
         sql: str,
         params: dict[str, Any] | None,
         settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
     ) -> Any:
         """Run a SELECT with the standard retry; if the server rejects the
         quantized-codes setting (a replica that does not know it), turn the
@@ -1865,12 +1868,17 @@ class CHClient:
         more without the fragment. The codec path is a speed-up; a read that
         fails for want of it is the wrong trade."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
+        # Passed only with tables, so every other read, chDB's included, is sent as before.
+        payload: dict[str, Any] = (
+            {"external_data": external_data} if external_data is not None else {}
+        )
 
         async def _q(text: str) -> Any:
             res = await self._statement_client().query(
                 text,
                 parameters=bound,
                 settings=statement_settings(text, settings, cls="read"),
+                **payload,
                 **_reader_auth(),
             )
             note_result_summary(res)
@@ -1904,8 +1912,12 @@ class CHClient:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
     ) -> list[dict[str, Any]]:
-        result = await self._query_fail_open("query_all", sql, params, settings)
+        """A SELECT's rows as dicts. `external_data` sends tables in the request's body,
+        which ClickHouse does not log, unlike a parameter, which it writes into the
+        statement's text in `system.query_log`."""
+        result = await self._query_fail_open("query_all", sql, params, settings, external_data)
         return [dict(zip(result.column_names, row, strict=False)) for row in result.result_rows]
 
     async def query_columns(
@@ -2087,9 +2099,9 @@ class CHClient:
         finally:
             retention_stamps.reset_send_by(token)
         # Once per call, after the last batch; a marker that fails fails the write.
-        from server.core import write_stamps
+        from server.core import unconfirmed
 
-        await write_stamps.mark_direct(table, rows)
+        await unconfirmed.mark_direct(table, rows)
 
     async def _insert_batch(
         self,

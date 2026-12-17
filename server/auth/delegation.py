@@ -21,14 +21,14 @@ from fastapi import HTTPException
 
 from server.auth import authz
 from server.auth import jwt as jwt_mod
-from server.auth.authz import grant_role
 from server.auth.fail_closed import note_unreadable, unreadable
 from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError
+from server.core.errors import LOC_SEGMENT_CHARS, cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
 from server.observability.metrics import record_auth_refusal
-from server.operations.base import GRANT_ROLES, Role, grant_rank
+from server.operations.base import Role, grant_rank, rank_role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -129,6 +129,30 @@ class Delegated:
         """Whether a token minted from this may write new rows in `namespace`."""
         role = ceiling_role(self.as_auth(""), self.org, namespace, write=True)
         return namespace in self.namespaces and role is not None and role >= Role.WRITER
+
+    def writable_namespaces(self) -> frozenset[str]:
+        """The listed namespaces `writes` answers for, read in one pass: one identity,
+        and each name asked once of a set or of the `ns_roles` map. The rule is
+        `ceiling_role` at write for an identity of this claim's own org."""
+        auth = self.as_auth("")
+        listed = frozenset(self.namespaces)
+        write_claim = auth.write_namespaces
+        inside = (
+            listed if not write_claim or "*" in write_claim else listed.intersection(write_claim)
+        )
+        if auth.has_ns_roles():
+            ns_roles = self.ns_roles or {}
+            return frozenset(
+                ns
+                for ns in inside
+                if (role := authz.grant_role(ns_roles.get(ns))) is not None and role >= Role.WRITER
+            )
+        flat = max(auth.wielded_roles, default=None)
+        if flat is None or flat < Role.WRITER:
+            return frozenset()
+        # `ceiling_role` reads no claim of a primary flat token, which writes by its
+        # subject's grants.
+        return inside if auth.creator else listed
 
 
 def _refuse(message: str) -> HTTPException:
@@ -342,18 +366,26 @@ def _expand_wildcard(parent: AuthInfo, requested: dict[str, str | None]) -> dict
 
 
 def delegable_role(name: str | None) -> Role | None:
-    """The grant role `name` asks for (None for None). 403 for an org-wide
-    role, which is never delegated; 422 for a name that is no role."""
+    """The grant role `name` names as written (None for None), read through
+    `grant_rank` as the grant ranks are. 403 for an org-wide role in any
+    spelling, which is never delegated; 422 for any other name, a grant role
+    in another case or with white space around it included."""
     if name is None:
         return None
-    role = grant_role(name)
+    role = rank_role(grant_rank(name))
     if role is not None:
         return role
-    if name.strip().upper() in Role.__members__:
-        raise _refuse(f"{name.strip().lower()} is never delegated")
+    named = Role.__members__.get(name.strip().upper())
+    if named is not None and named > Role.ADMIN:
+        raise _refuse(f"{named.name.lower()} is never delegated")
+    # The entry is the caller's text: cut to the bound of a name in a validation refusal.
+    shown = cut_text(name, LOC_SEGMENT_CHARS)
     raise HTTPException(
         status_code=422,
-        detail={"code": "VALIDATION_FAILED", "message": f"unknown role {name!r}"},
+        detail={
+            "code": "VALIDATION_FAILED",
+            "message": f"unknown role {shown!r}: a role must be viewer | writer | admin",
+        },
     )
 
 
@@ -424,8 +456,6 @@ _account_active: TtlCache[tuple[str, str], _Account] = TtlCache(
     maxsize=10_000,
 )
 
-_RANK_ROLE = {grant_rank(name): grant_role(name) for name in GRANT_ROLES}
-
 
 async def creator_account_active(org: str, creator: str) -> bool:
     """False when the creator's account in `org` is disabled, so every token
@@ -486,7 +516,7 @@ async def _creator_account(org: str, creator: str) -> _Account:
 
 def _account_from_row(row: dict[str, Any]) -> _Account:
     counts = {k: int(row.get(k) or 0) for k in ("owned", "owned_live", "granted", "best_rank")}
-    best = _RANK_ROLE.get(counts["best_rank"])
+    best = rank_role(counts["best_rank"])
     owns_ok = counts["owned"] == 0 or counts["owned_live"] > 0
     grants_ok = counts["granted"] == 0 or best is not None
     return _Account(active=owns_ok and grants_ok, best_grant=best)

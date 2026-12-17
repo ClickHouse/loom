@@ -50,7 +50,7 @@ class ConsumersInput(BaseModel):
     """Per-consumer aggregates. One row per consumer per
     window: calls, errors, error rate, p50/p95, spend, outcome feedback."""
 
-    windows_seconds: list[int] = Field(default_factory=lambda: [86_400, 7 * 86_400])
+    windows_seconds: list[int] = Field(default_factory=lambda: [86_400, 7 * 86_400], fail_fast=True)
     limit: int = Field(200, ge=1, le=1000)
     org: str | None = None
 
@@ -164,9 +164,9 @@ class TokenMintInput(BaseModel):
     # Required: the handler answers a missing one, naming the retired `subject`.
     name: str | None = Field(None, max_length=64)
     org: str
-    namespaces: list[str] = Field(default_factory=list)
-    roles: list[str] = Field(default_factory=lambda: ["writer"])
-    ns_roles: dict[str, str] | None = None
+    namespaces: list[str] = Field(default_factory=list, fail_fast=True)
+    roles: list[str] = Field(default_factory=lambda: ["writer"], fail_fast=True)
+    ns_roles: dict[str, str] | None = Field(None, fail_fast=True)
     consumer: str = Field("", max_length=64)
     # None: 90 days; 0: never expires.
     ttl_seconds: int | None = Field(None, ge=0, le=3650 * 86400)
@@ -190,15 +190,17 @@ class TokenMintInput(BaseModel):
             raise ValueError("namespaces (or ns_roles) must name at least one namespace")
         return self
 
-    def requested_role_for(self, ns: str) -> str:
-        """The role this mint asks for on `ns`: its `ns_roles` entry (viewer for
-        a namespace the map leaves out), else the highest of the flat `roles`."""
+    def requested_roles(self) -> dict[str, str | None]:
+        """The role this mint asks for on each namespace it names, each namespace once
+        in the order named: its `ns_roles` entry (viewer for a namespace the map leaves
+        out), else the highest of the flat `roles`, which are read once."""
         if self.ns_roles:
-            return self.ns_roles.get(ns, "viewer")
+            return {ns: self.ns_roles.get(ns, "viewer") for ns in self.namespaces}
         from server.auth.authz import grant_rank
 
         known = [r for r in self.roles if grant_rank(r)]
-        return max(known, key=grant_rank) if known else "viewer"
+        flat = max(known, key=grant_rank) if known else "viewer"
+        return dict.fromkeys(self.namespaces, flat)
 
 
 class NamespaceAdoptInput(BaseModel):

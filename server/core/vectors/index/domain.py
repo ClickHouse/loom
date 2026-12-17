@@ -61,6 +61,9 @@ class IndexSpec:
     # The namespaces of one org that may hold an index (0 turns the index off for the
     # deployment).
     cap: Callable[[], int]
+    # Whether the state is Postgres's under the Postgres authority (`pg_state`), in place
+    # of `state_table`: the document index's is.
+    state_in_postgres: bool = False
 
     @property
     def index_name(self) -> str:
@@ -115,6 +118,9 @@ RESET_ERASURE: Final = "erasure"
 RESET_REEMBED: Final = "reembed"
 # The method was set to `hnsw`, or set again on a failed build.
 RESET_SET: Final = "set"
+# `loom reconcile` after a restore of either store, where one holds an index's state and the
+# other its partitions.
+RESET_RESTORE: Final = "restore"
 # Why a build began again without a reset, as the build counts it: its dead rows
 # passed the plane's bound, a purge request came after its start, or the build row it
 # found names another model or width or is older than a process below the migration.

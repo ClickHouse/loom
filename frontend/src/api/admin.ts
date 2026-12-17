@@ -165,7 +165,7 @@ export interface MentorHint {
   ops: string[];
   // The counts the rule fired on — checkable, never a value. For a hint about one key or
   // one key prefix, also the name `mentor.brief` read from the request ledger for this
-  // brief.
+  // brief; for `tracker_unused`, also the names of the tracker org's sources.
   evidence: Record<string, unknown>;
   // The plane of the first of the hint's ops that has one (a `planes` name); null or absent
   // (a server a release behind) when none does.
@@ -590,11 +590,15 @@ export interface AdminUsersResult {
   next_cursor?: string | null;
   /** Inputs this server does not know (a release behind), named rather than refused. */
   ignored_args?: string[];
+  /** Absent from a complete answer. `identity: restricted_unread`: the listing could not
+   *  check which restricted namespaces the caller may read and lists nobody (`users` empty,
+   *  `total` 0, no cursor). Any other note: part of the listing is left out. */
+  degraded?: string[];
 }
 
-/** Org-wide user list (platform admin only; the op refuses non-admin
- *  callers server-side). Aggregates subjects from namespace_grants +
- *  namespaces.owner_email + last-active on agent_events. */
+/** An org admin's listing of every subject with a grant or an owned namespace outside the
+ *  restricted namespaces the caller cannot read, with those grants and its last activity
+ *  from the audit log. */
 export async function adminListUsers(
   id: Pick<Identity, "org"> & {
     namespace?: string;
@@ -632,6 +636,12 @@ export interface ErasureListRow extends ErasureHoldFields {
   /** Rows tombstoned by this erasure that were later restored. Non-zero
    *  means "completed" status overstates what's actually erased. */
   reversals_count: number;
+  /** The request's ticket id; '' when none was given (absent from a server a release behind). */
+  reference?: string;
+  /** A speaker erasure's counts; null for other scopes. */
+  documents_rewritten?: number | null;
+  turns_removed?: number | null;
+  decisions_purged?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::WaitingOnHold`: documents of an erasure a
@@ -659,19 +669,34 @@ export interface ErasureHoldFields {
   holds_partial?: boolean;
 }
 
+/** What `listErasures` throws when a replica a release behind answered a `personEmail`
+ *  list: it names the field in `ignored_args` and answers every erasure the caller may
+ *  see, which are not all that person's. */
+export const BY_EMAIL_NOT_READY = "Not every Loom replica can find erasures by email yet; retry in a minute.";
+
 /** Audit roll-up of every erasure ever issued in this org. Scoped
  *  by caller: platform/org admin sees all; others see only
  *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
-  opts: { limit?: number; status?: ErasureListRow["status"] } & RequestOpts = {},
-): Promise<{ rows: ErasureListRow[] }> {
+  opts: { limit?: number; status?: ErasureListRow["status"]; personEmail?: string; cursor?: string } & RequestOpts = {},
+): Promise<{ rows: ErasureListRow[]; next_cursor?: string | null }> {
   const body: Record<string, unknown> = {
     org: id.org,
     limit: opts.limit ?? 50,
   };
   if (opts.status) body["status"] = opts.status;
-  return post("/v1/erasure.list", body, opts.signal);
+  // The next page of the same list: `next_cursor` of the page before.
+  if (opts.cursor) body["cursor"] = opts.cursor;
+  // The speaker erasures of the person with this email (admins; the server matches its hash).
+  if (opts.personEmail) body["person_email"] = opts.personEmail;
+  const out = await post<{ rows: ErasureListRow[]; next_cursor?: string | null; ignored_args?: string[] }>(
+    "/v1/erasure.list",
+    body,
+    opts.signal,
+  );
+  if (opts.personEmail && out.ignored_args?.includes("person_email")) throw new Error(BY_EMAIL_NOT_READY);
+  return out;
 }
 
 /** What an erasure or an export covers: one namespace, or one user across the org. */
@@ -731,6 +756,18 @@ export interface ErasureStatus extends ErasureHoldFields {
   sources_without_reader?: SourceWithoutReader[] | null;
   /** The list above is cut: more sources exist than it names. */
   sources_without_reader_truncated?: boolean;
+  /** The request's ticket id; '' when none was given. */
+  reference?: string;
+  /** A speaker erasure's counts (null for other scopes). */
+  documents_rewritten?: number | null;
+  turns_removed?: number | null;
+  titles_rewritten?: number | null;
+  titles_kept?: number | null;
+  decisions_purged?: number | null;
+  decisions_outside_scope?: number | null;
+  found_after_preview?: number | null;
+  name_only_not_erased?: number | null;
+  deleted_documents_purged?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::SourceWithoutReader`. */

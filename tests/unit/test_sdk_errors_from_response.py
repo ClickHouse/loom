@@ -147,6 +147,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "VECTOR_INPUT_TOO_LARGE": ValidationError,
     "SCOPE_TOO_LARGE": ValidationError,  # a 422 a whole-namespace search is refused with
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
+    "RULE_UNCHECKABLE": ValidationError,
     "KNOWN_AS_OF_IN_FUTURE": ValidationError,  # a 422 a read of the past is refused with
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "DATE_RANGE_EMPTY": ValidationError,  # a 422 a range with `until` before `since` gets
@@ -193,6 +194,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "GRANT_BUSY": BackendUnavailable,
     "NO_SIGNING_KEY": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GATEWAY_REQUIRED": BackendUnavailable,  # a 503 with no SDK class, never retried
+    "PROVIDER_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
     "OVERRIDE_NOT_STORED": LoomError,  # a 409 refusal by ClickHouse: no precondition, not retried
     "ENTRY_LEASE_NOT_HELD": PreconditionFailed,  # the uploading pass no longer holds its entry
     "SOURCE_REPLACED": PreconditionFailed,  # a 409 with no SDK class: mapped by status

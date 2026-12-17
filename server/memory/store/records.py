@@ -8,7 +8,7 @@ import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.core import pg
 from server.core.ch import late_send, start_guard, write_limit_s
@@ -29,7 +29,7 @@ _ACTIVE = """org = {org:String}
   AND status = 'active'
   AND tombstoned_at IS NULL"""
 
-# The FROM and WHERE both writer sets below share: each key's live rows of the kind whose
+# The FROM and WHERE every writer set below shares: each key's live rows of the kind whose
 # records are read, whose type is the schema's name.
 _LIVE_KIND_ROWS = """
     FROM loom.memory FINAL
@@ -48,6 +48,12 @@ _LIVE_WRITERS = f"""
 _PROPOSED_WRITERS = f"""
     SELECT memory_key, agent, user_id, session_id{_LIVE_KIND_ROWS}
       AND has(tags, {{proposed:String}})
+  """
+
+# Each key's identities whose live row of the kind still stands (not superseded).
+_STANDING_WRITERS = f"""
+    SELECT memory_key, agent, user_id, session_id{_LIVE_KIND_ROWS}
+      AND {served_status_sql(include_duplicates=True)}
   """
 
 # Computed columns take new names: `AS status` would shadow the column in the WHERE.
@@ -71,13 +77,31 @@ WHERE {_ACTIVE}"""
 _CLOSE_ACTIVE_RECORD = f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key = {{key:String}}"""
 
-# Retires each key's record unless its writer still has a live row of the kind under the key.
-_TOMBSTONE_KIND_RECORDS = f"""{_COPY_ACTIVE_RECORDS}
+# One writer's records at a key, inside the sort-key prefix
+# (org, namespace, schema_name, memory_key): a requirement, hypothesis or experiment record
+# is its writer's alone.
+_OF_WRITER = """
+  AND identity_agent = {agent:String}
+  AND user_id = {user_id:String}
+  AND session_id = {session_id:String}"""
+
+_CLOSE_ACTIVE_RECORD_OF = _CLOSE_ACTIVE_RECORD + _OF_WRITER
+
+
+def _close_kind_records(writers: str) -> str:
+    """Closes each key's record unless its writer is among `writers` under the key."""
+    return f"""{_COPY_ACTIVE_RECORDS}
   AND memory_key IN {{keys:Array(String)}}
-  AND (memory_key, identity_agent, user_id, session_id) NOT IN ({_LIVE_WRITERS})
+  AND (memory_key, identity_agent, user_id, session_id) NOT IN ({writers})
 {_SEQUENTIAL}"""
 
-# The same against the live writers the Postgres authority holds, read apart from the copy:
+
+# Retires each key's record unless its writer still has a live row of the kind under the key.
+_TOMBSTONE_KIND_RECORDS = _close_kind_records(_LIVE_WRITERS)
+# Supersedes it unless that row still stands: a superseded row keeps no record.
+_SUPERSEDE_KIND_RECORDS = _close_kind_records(_STANDING_WRITERS)
+
+# Either close against the live writers the Postgres authority holds, read apart from the copy:
 # only records below a version drawn before that read, and starting by `start_by` (server
 # ms) like a carried insert, so it never lands after an erasure waited out its publisher.
 _TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
@@ -109,14 +133,36 @@ _LIVE_WRITER_RECORD_AMONG = _live_writer_record(
     "{live:Array(Tuple(String, String, String, String))}"
 )
 
-# The key's newest active record.
-_ACTIVE_RECORD_ROW = f"""
-SELECT toString(record_id) AS rid, toString(memory_id) AS mid, record_json
+
+# The key's newest active record; of one writer's records with `_OF_WRITER`.
+def _active_record_row(writer: str = "") -> str:
+    return f"""
+SELECT toString(record_id) AS rid, toString(memory_id) AS mid, record_json, created_at
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
-  AND memory_key = {{key:String}}
+  AND memory_key = {{key:String}}{writer}
 ORDER BY version DESC
 LIMIT 1"""
+
+
+_ACTIVE_RECORD_ROW = _active_record_row()
+_ACTIVE_RECORD_ROW_OF = _active_record_row(_OF_WRITER)
+
+# The newest active record of one schema of each named writer at its key: two writes of
+# one identity that race both close the older record and both insert, and `active_record`
+# reads the newer. One row a writer, so `lim`, the number of writers bound, never cuts.
+# `AS rid`, never `AS record_id`: the alias would shadow the column.
+_ACTIVE_KIND_RECORDS = f"""
+SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
+  record_json, created_at
+FROM loom.memory_records FINAL
+WHERE {_ACTIVE}
+  AND memory_key IN {{keys:Array(String)}}
+  AND (memory_key, identity_agent, user_id, session_id)
+      IN {{writers:Array(Tuple(String, String, String, String))}}
+ORDER BY memory_key, identity_agent, user_id, session_id, version DESC
+LIMIT 1 BY memory_key, identity_agent, user_id, session_id
+LIMIT {{lim:UInt32}}"""
 
 # The active decision records of several keys, each with its version's id and whether
 # its writer's live row records it as proposed: the stage is on the row, not the record.
@@ -255,6 +301,7 @@ class ActiveRecord(NamedTuple):
     record_id: str
     memory_id: str | None
     record_json: str
+    created_at: datetime
 
 
 class DecisionRecord(NamedTuple):
@@ -275,6 +322,16 @@ class DecisionRecord(NamedTuple):
     def made_at(self) -> datetime:
         """When the decision was made: its stated time, else when it was recorded."""
         return self.valid_at or self.created_at
+
+
+class KindRecord(NamedTuple):
+    """One writer's active record of a kind at a key."""
+
+    memory_key: str
+    identity: tuple[str, str, str]  # the writer's (agent, user_id, session_id)
+    record_id: str
+    record_json: str
+    created_at: datetime
 
 
 class WriterRecord(NamedTuple):
@@ -308,6 +365,14 @@ class ScopedRow(NamedTuple):
     live: bool  # alive now, as the upstream rule reads a row (`upstream.alive`)
 
 
+def _writer(identity: tuple[str, str, str] | None) -> dict[str, str]:
+    """The `_OF_WRITER` parameters of `identity`; none for a key-wide statement."""
+    if identity is None:
+        return {}
+    agent, user_id, session_id = identity
+    return {"agent": agent, "user_id": user_id, "session_id": session_id}
+
+
 async def supersede_active_record(
     org: str,
     namespace: str,
@@ -317,12 +382,14 @@ async def supersede_active_record(
     close_at: datetime,
     version: int,
     now: datetime,
+    identity: tuple[str, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
-    """Close the key's active record ahead of a new one written at `version`."""
+    """Close the key's active records ahead of a new one written at `version`: only those
+    of the writer `identity` (agent, user_id, session_id) when it is given."""
     ch = ch or _default_client()
     await ch.execute(
-        _CLOSE_ACTIVE_RECORD,
+        _CLOSE_ACTIVE_RECORD if identity is None else _CLOSE_ACTIVE_RECORD_OF,
         params={
             "org": org,
             "ns": namespace,
@@ -333,6 +400,7 @@ async def supersede_active_record(
             "ver": version,
             "now": now,
             "tombstoned_at": None,
+            **_writer(identity),
         },
     )
 
@@ -346,29 +414,35 @@ async def tombstone_kind_records(
     version: int,
     ch: _CHClient | None = None,
     live: list[tuple[str, str, str, str]] | None = None,
+    status: Literal["tombstoned", "superseded"] = "tombstoned",
 ) -> None:
-    """Tombstone each key's active record of `schema`, a kind's (`record_kinds.KINDS`),
-    unless its writer still has a live row of that kind there, in one statement. Stamps
-    `tombstoned_at` and the closed `valid_to` with the current time. Every record under the
-    schema's name is the kind's, whoever registered the schema and whoever deleted the row.
+    """Close each key's active record of `schema`, a kind's (`record_kinds.KINDS`),
+    unless its writer still has a live row of that kind there, in one statement, stamping
+    the closed `valid_to` with the current time. Every record under the schema's name is
+    the kind's, whoever registered the schema and whoever deleted the row. `tombstoned` (a
+    delete) stamps `tombstoned_at` too; `superseded` (decision.record `supersedes`) closes
+    it as a newer record does, and counts a writer's row as live only while it stands, so
+    the writer of a superseded row keeps no record.
 
     Under Postgres the live writers are the heads the authority holds (`live` when the
     caller read them), and only records below `version` are copied."""
     ch = ch or _default_client()
     now = naive_utc_now_seconds()
+    superseding = status == "superseded"
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "schema": schema,
         "keys": keys,
-        "status": "tombstoned",
+        "status": status,
         "close": now,
         "ver": version,
         "now": now,
-        "tombstoned_at": now,
+        "tombstoned_at": None if superseding else now,
     }
     if not pg.enabled():
-        await ch.execute(_TOMBSTONE_KIND_RECORDS, params=params)
+        sql = _SUPERSEDE_KIND_RECORDS if superseding else _TOMBSTONE_KIND_RECORDS
+        await ch.execute(sql, params=params)
         return
     from server.core import rmt_carry
     from server.memory.store import pg_memory
@@ -376,7 +450,7 @@ async def tombstone_kind_records(
     if live is None:
         # Read durably: a writer's absence retires its record.
         live = await pg_memory.live_kind_writers(
-            org, namespace, keys, memory_type=schema, durable=True
+            org, namespace, keys, memory_type=schema, durable=True, standing=superseding
         )
     params["live"] = live
     params["start_by"] = round(await rmt_carry.measured_send_deadline(ch) * 1000)
@@ -400,17 +474,56 @@ async def active_record(
     schema_name: str,
     memory_key: str,
     *,
+    identity: tuple[str, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> ActiveRecord | None:
-    """The key's newest active record, or None."""
+    """The key's newest active record, or None; only the writer `identity`'s (agent,
+    user_id, session_id) when it is given."""
     ch = ch or _default_client()
     row = await ch.query_one(
-        _ACTIVE_RECORD_ROW,
-        params={"org": org, "ns": namespace, "schema": schema_name, "key": memory_key},
+        _ACTIVE_RECORD_ROW if identity is None else _ACTIVE_RECORD_ROW_OF,
+        params={
+            "org": org,
+            "ns": namespace,
+            "schema": schema_name,
+            "key": memory_key,
+            **_writer(identity),
+        },
     )
     if row is None:
         return None
-    return ActiveRecord(row["rid"], row["mid"], row["record_json"])
+    return ActiveRecord(row["rid"], row["mid"], row["record_json"], row["created_at"])
+
+
+async def active_kind_records(
+    org: str,
+    namespace: str,
+    schema: str,
+    writers: Sequence[tuple[str, str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[KindRecord]:
+    """The newest active record of `schema` of each of `writers`, as (memory_key, agent,
+    user_id, session_id), the writers bound a slice at a time; a writer with none is
+    absent. Read from ClickHouse under either authority, as every record is."""
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "schema": schema}
+    rows: list[dict[str, Any]] = []
+    for part in chunks(list(writers)):
+        keys = sorted({key for key, *_ in part})
+        rows += await ch.query_all(
+            _ACTIVE_KIND_RECORDS, params | {"keys": keys, "writers": part, "lim": len(part)}
+        )
+    return [
+        KindRecord(
+            str(r["memory_key"]),
+            (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
+            str(r["rid"]),
+            str(r["record_json"]),
+            r["created_at"],
+        )
+        for r in rows
+    ]
 
 
 async def active_decision_records(

@@ -2,6 +2,7 @@
 into named templates; the router runs them against one tracker namespace and
 reports per section what it searched, `restricted_required` for incident /
 escalation / customer / instance templates on a standard namespace,
+`not_provided` for a template whose table or deciding column the source lacks,
 `tracker_unavailable` when the source fails, `empty` for no rows; the readers
 enforce the restricted class themselves and every statement is keyed or
 index-served; memory.ask hands the shapes it does not know to the same
@@ -9,6 +10,7 @@ catalogue."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -28,6 +30,7 @@ from server.tracker.app import handlers as h
 from server.tracker.app import source as tsrc
 from server.tracker.domain import catalogue as cat
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.store.source import contract_reports as reports
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
 ORG, PUB, PRIV = "clickhouse", "tracker-clickhouse", "tracker-example-private"
@@ -510,6 +513,188 @@ async def test_router_serves_restricted_and_marks_failures_and_empties(wired) ->
         "what is issue #100", org=ORG, tracker_namespace=PUB, explain_only=True
     )
     assert ans.sections[0].status == "planned" and "items_by_number" not in s.calls
+
+
+# ---- what the source provides ----------------------------------------------------
+
+
+def _checked_source(monkeypatch, described: dict[str, dict[str, str]]) -> list[str]:
+    """Every read passes the contract check of a source described as `described`; a
+    statement on a table the source lacks fails as upstream fails it, any other reads no
+    row. Returns the statements read, the check's own left out."""
+    from server.tracker.app import contract as ct
+
+    seen: list[str] = []
+
+    async def _q(sql, params=None, *, credential="qa", **kw):
+        if "system.columns" in sql:
+            return [
+                {"table": t, "name": c, "type": ty}
+                for t, cols in described.items()
+                for c, ty in cols.items()
+            ]
+        seen.append(" ".join(sql.split()))
+        for table in re.findall(r"qa_intelligence\.(\w+)", sql):
+            if table not in described:
+                raise RuntimeError(f"Code: 60. Unknown table qa_intelligence.{table}")
+        return []
+
+    monkeypatch.setattr(ct, "_enforce", True)
+    monkeypatch.setattr(qi, "query_rows", _q)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_prs_touching_is_not_provided_by_a_source_without_pr_file_lists(monkeypatch) -> None:
+    """A source without `github_prs.affected_file_paths` reads it as `[]`, which would
+    answer "no merged PR touched this path": the section is `not_provided`, unread."""
+    from tests.unit.test_tracker_sources import _full_schema
+
+    described = _full_schema()
+    del described["github_prs"]["affected_file_paths"]
+    seen = _checked_source(monkeypatch, described)
+    ans = await router.answer("PRs last week touching src/Storage/", org=ORG, tracker_namespace=PUB)
+    (sec,) = ans.sections
+    assert sec.template == "prs_touching" and sec.status == "not_provided" and seen == []
+    assert "rows" not in sec.as_dict() and sec.ms == 0.0
+    assert sec.as_dict()["lacking"] == ["github_prs.affected_file_paths"]
+    assert router.render_lines(ans) == [
+        "Merged PRs touching this path: not provided, it needs github_prs.affected_file_paths "
+        "(template prs_touching)."
+    ]
+    # `memory.ask` answers such a question from memories, not with a record of nothing
+    assert await ask._catalogue("PRs last week touching src/Storage/", ORG, PUB, "x") == ([], "")
+
+
+@pytest.mark.asyncio
+async def test_test_gaps_is_not_provided_by_a_source_without_the_risk_snapshot(monkeypatch) -> None:
+    """No `component_risk_snapshot`: the section is `not_provided`, where the read would
+    fail on the absent table and answer `tracker_unavailable`."""
+    from tests.unit.test_tracker_sources import _full_schema
+
+    described = _full_schema()
+    del described["component_risk_snapshot"]
+    seen = _checked_source(monkeypatch, described)
+    ans = await router.answer(
+        "Top 10 components by untested bug ratio this year", org=ORG, tracker_namespace=PUB
+    )
+    assert [(s.template, s.status) for s in ans.sections] == [("test_gaps", "not_provided")]
+    assert seen == []
+    # a source whose contract fails still answers `tracker_unavailable`
+    del described["github_issues"]["title"]
+    reports.reset_for_tests()
+    ans = await router.answer(
+        "Top 10 components by untested bug ratio this year", org=ORG, tracker_namespace=PUB
+    )
+    assert ans.sections[0].status == "tracker_unavailable" and seen == []
+
+
+@pytest.mark.asyncio
+async def test_the_snapshot_reads_need_its_counts_not_only_the_table(monkeypatch) -> None:
+    """A `component_risk_snapshot` with only its minimum reads `total_bugs` and
+    `gap_ratio` as 0: `test_gaps` would answer `empty` and `component_risk` a row of
+    zeros. Both sections are `not_provided`, unread, and the risk reader the component
+    routes call directly answers no row."""
+    from tests.unit.test_tracker_contract_aliases import minimum
+    from tests.unit.test_tracker_sources import _full_schema
+
+    described = _full_schema(component_risk_snapshot=minimum("component_risk_snapshot"))
+    seen = _checked_source(monkeypatch, described)
+    ans = await router.answer(
+        "Top 10 components by untested bug ratio this year", org=ORG, tracker_namespace=PUB
+    )
+    assert [(s.template, s.status) for s in ans.sections] == [("test_gaps", "not_provided")]
+    s = src.TrackerSource(ORG, PUB)
+    step = cat.Step("component_risk", {"components": ["Storage"]}, "component named")
+    assert (await router._run_step(s, ORG, PUB, step, False)).status == "not_provided"
+    assert await s.component_risk_latest(ORG, PUB, ["Storage"]) == {}
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_the_component_routes_leave_out_an_undescribed_risk_snapshot(monkeypatch) -> None:
+    """A credential refused the first optional table's DESCRIBE leaves the risk snapshot
+    undescribed. `tracker.component` and the ask route answer the component's open
+    issues without the risk row, unread, where a refused read would answer
+    `tracker_unavailable`; the `component_risk` section, which is that row, reads it."""
+    from server.tracker.api.models import TrackerComponentInput
+    from tests.unit.test_tracker_sources import _full_schema, _hidden_catalogue
+
+    seen = _hidden_catalogue(
+        monkeypatch,
+        _full_schema(),
+        refused="checks",
+        unreadable=frozenset({"component_risk_snapshot"}),
+    )
+    out = await h.handle_tracker_component(
+        TrackerComponentInput(org=ORG, namespace=PUB, component="Storage")
+    )
+    assert not out.tracker_unavailable and out.risk == {}
+    assert await ask._component(src.TrackerSource(ORG, PUB), ORG, PUB, "Storage") == ([], "")
+    assert seen and all("FROM qa_intelligence.github_issues" in q for q in seen)
+    step = cat.Step("component_risk", {"components": ["Storage"]}, "component named")
+    sec = await router._run_step(src.TrackerSource(ORG, PUB), ORG, PUB, step, False)
+    assert sec.status == "tracker_unavailable"
+    assert "FROM qa_intelligence.component_risk_snapshot" in seen[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_section_reads_as_before_on_a_source_not_checked_yet(monkeypatch) -> None:
+    """The first section of a process finds no report: its admission runs the contract
+    check before the verdict, so a source that provides the template's data is read,
+    never answered `not_provided`; and with no contract enforced the read runs as
+    written."""
+    from server.tracker.app import contract as ct
+    from tests.unit.test_tracker_sources import _full_schema
+
+    seen = _checked_source(monkeypatch, _full_schema())
+    assert reports.cached("qa") is None
+    ans = await router.answer(
+        "Top 10 components by untested bug ratio this year", org=ORG, tracker_namespace=PUB
+    )
+    assert ans.sections[0].status == "empty" and reports.cached("qa") is not None
+    assert len(seen) == 1 and "FROM qa_intelligence.component_risk_snapshot" in seen[0]
+    monkeypatch.setattr(ct, "_enforce", False)
+    reports.reset_for_tests()
+    src.reset_cache_for_tests()
+    ans = await router.answer("PRs last week touching src/Storage/", org=ORG, tracker_namespace=PUB)
+    assert ans.sections[0].status == "empty" and "affected_file_paths" in seen[-1]
+
+
+@pytest.mark.asyncio
+async def test_an_incident_context_is_not_provided_without_either_incident_table(
+    monkeypatch,
+) -> None:
+    """Neither `core_incidents` nor the incident lifecycle table: the incident's section
+    is `not_provided`, unread, where a read would fail on the absent table. With the
+    lifecycle table and no incident repository the lifecycle is read alone, and the
+    absent incidents table never is. With neither the lifecycle table nor an incident
+    repository, the section names the unset repository with the absent table."""
+    from tests.unit.test_tracker_sources import _full_schema
+
+    monkeypatch.setattr(settings, "tracker_restricted_repos_json", '{"incident": "acme/incidents"}')
+    described = _full_schema()
+    del described["core_incidents"], described["slack_incidents"]
+    seen = _checked_source(monkeypatch, described)
+    ans = await router.answer("incident #2124", org=ORG, tracker_namespace=PRIV)
+    assert [(s.template, s.status) for s in ans.sections] == [("incident_context", "not_provided")]
+    assert seen == []
+    monkeypatch.setattr(settings, "tracker_restricted_repos_json", "")
+    described = _full_schema()
+    del described["core_incidents"]
+    reports.reset_for_tests()
+    seen = _checked_source(monkeypatch, described)
+    ans = await router.answer("incident #2124", org=ORG, tracker_namespace=PRIV)
+    assert [(s.template, s.status) for s in ans.sections] == [("incident_context", "empty")]
+    assert len(seen) == 1 and "FROM qa_intelligence.slack_incidents FINAL" in seen[0]
+    described = _full_schema()
+    del described["slack_incidents"]
+    reports.reset_for_tests()
+    seen = _checked_source(monkeypatch, described)
+    ans = await router.answer("incident #2124", org=ORG, tracker_namespace=PRIV)
+    (sec,) = ans.sections
+    assert sec.status == "not_provided" and seen == []
+    assert sec.lacking == ["LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident", "slack_incidents"]
 
 
 def test_op_is_registered_experimental_viewer_read() -> None:

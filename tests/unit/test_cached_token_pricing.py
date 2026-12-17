@@ -30,6 +30,69 @@ def test_haiku_default_is_priced_across_the_long_context_boundary(model: str) ->
 
 
 @pytest.mark.parametrize(
+    ("model", "dollars"),
+    [
+        # $5 in and $22.50 out per M
+        ("gpt-5.4", 1.5225),
+        # $10 in and $45 out per M
+        ("gpt-5.5", 3.045),
+        # $0.20 in and $0.75 out per M
+        ("gpt-6-luna", 0.06075),
+        # $4 in and $15 out per M
+        ("gpt-6-sol", 1.215),
+        # $4 in and $15 out per M
+        ("gpt-6.1-sol", 1.215),
+        # $20 in and $75 out per M
+        ("gpt-6-astra", 6.075),
+        # gpt-6-sol behind its provider prefix
+        ("openai/gpt-6-sol", 1.215),
+    ],
+)
+def test_gpt_long_context_rates_apply_past_272k_input_tokens(model: str, dollars: float) -> None:
+    """300,000 in and 1,000 out bill at each model's list rates past 272K input tokens."""
+    threshold, in_mult, out_mult = cost._LONG_CONTEXT[cost._price_key(model)]
+    base_in, base_out = cost.price_per_1k_tokens(model)
+    assert threshold == 272_000
+    assert cost.llm_cost_usd(model, 272_000, 1000) == pytest.approx(272 * base_in + base_out)
+    assert cost.llm_cost_usd(model, 272_001, 1000) == pytest.approx(
+        272.001 * base_in * in_mult + base_out * out_mult
+    )
+    assert cost.llm_cost_usd(model, 300_000, 1000) == pytest.approx(dollars)
+
+
+def test_gpt_long_context_prices_cached_input_at_the_long_context_rate() -> None:
+    """Cached input counts toward the 272K threshold, and past it reads at the long
+    rate: $0.50 per M on gpt-5.4 rather than $0.25."""
+    in_mult = cost._LONG_CONTEXT["gpt-5.4"][1]
+    assert cost.cache_read_price_per_1k("gpt-5.4", input_tokens=272_000) == pytest.approx(0.00025)
+    assert cost.cache_read_price_per_1k("gpt-5.4", input_tokens=300_000) == pytest.approx(
+        0.00025 * in_mult
+    )
+    # 10,000 uncached at $5 per M, 290,000 read at $0.50 per M, 1,000 out at $22.50 per M
+    assert cost.turn_cost_usd(
+        "gpt-5.4", input_tokens=10_000, output_tokens=1_000, cache_read_tokens=290_000
+    ) == pytest.approx(0.05 + 0.145 + 0.0225)
+    acc = cost.begin_op()
+    cost.report_llm("openai/gpt-5.4", 10_000, 1_000, cache_read=290_000)
+    assert acc.cost_usd == pytest.approx(0.2175)
+
+
+def test_a_model_without_a_long_context_tier_keeps_its_base_rate() -> None:
+    """The provider lists no long-context rate for gpt-5.4-mini."""
+    assert "gpt-5.4-mini" not in cost._LONG_CONTEXT
+    assert cost.llm_cost_usd("gpt-5.4-mini", 300_000, 1000) == pytest.approx(0.225 + 0.0045)
+    assert cost.cache_read_price_per_1k("gpt-5.4-mini", input_tokens=300_000) == pytest.approx(
+        0.000075
+    )
+
+
+def test_every_long_context_tier_names_a_priced_completion_model() -> None:
+    """A tier is looked up by the resolved key, so it must name a table key exactly: an
+    alias such as `claude-haiku-5.5` would resolve to a price and never apply."""
+    assert cost._LONG_CONTEXT.keys() <= cost._COMPLETION_PRICE_PER_1K_TOKENS.keys()
+
+
+@pytest.mark.parametrize(
     ("model", "key"),
     [
         ("openai/gpt-6-luna", "gpt-6-luna"),
@@ -440,11 +503,11 @@ def test_gpt41_family_is_priced_and_an_unlisted_model_is_named_once(caplog) -> N
 
 
 def test_gpt5x_is_priced_and_the_41_and_5x_cached_reads_use_their_list_rates() -> None:
-    """gpt-5.4 / 5.5 / 5.4-mini at list
-    price; cached input for the 4.1 family is 0.25x and for 5.x 0.1x of the
-    input rate, not OpenAI's generic 0.5x (which stays right for gpt-4o-mini)."""
-    assert cost.llm_cost_usd("gpt-5.4", 1_000_000, 100_000) == pytest.approx(2.5 + 1.5)
-    assert cost.llm_cost_usd("gpt-5.5", 1_000_000, 0) == pytest.approx(5.0)
+    """gpt-5.4 / 5.5 / 5.4-mini at list price under 272K input tokens; cached
+    input for the 4.1 family is 0.25x and for 5.x 0.1x of the input rate, not
+    OpenAI's generic 0.5x (which stays right for gpt-4o-mini)."""
+    assert cost.llm_cost_usd("gpt-5.4", 200_000, 100_000) == pytest.approx(0.5 + 1.5)
+    assert cost.llm_cost_usd("gpt-5.5", 200_000, 0) == pytest.approx(1.0)
     assert cost.llm_cost_usd("gpt-5.4-mini", 0, 1_000_000) == pytest.approx(4.5)
     assert cost.cache_read_price_per_1k("gpt-5.4") == pytest.approx(0.00025)
     assert cost.cache_read_price_per_1k("gpt-4.1") == pytest.approx(0.0005)

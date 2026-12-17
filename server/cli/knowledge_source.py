@@ -11,7 +11,8 @@ update that adds channels or reads one again (`--read-again`) needs `--members-n
 without it the command prints the notice to post in each channel and the command that
 confirms it, and writes nothing; a field an older server did not apply ends the command
 with 1. `add --retention-days` and `--retention-scope` set the retention a source starts
-with; the SDK CLI's `loom sources retention` changes it later. `update --pause` and
+with, and `add --rule-json` the exclusion rules; the SDK CLI's `loom sources retention`
+and `loom sources rules` change them later. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its sync pass starts; `list` names on stderr each source whose sync pass held
 a retirement, which `sync-now --accept-absent` accepts, and for a Slack source how far it
@@ -52,6 +53,7 @@ from urllib.parse import urljoin
 from server.cli._client import (
     UNDECLARED_HINT,
     add_client_options,
+    answered_detail,
     connect,
     declares,
     detail_line,
@@ -275,6 +277,14 @@ def _register_add(ssub: Any) -> None:
         choices=("discussions", "all"),
         help="What retention reaches: meeting transcripts and Slack items, or every document "
         "(notion and linear need all); default the kind's",
+    )
+    p_add.add_argument(
+        "--rule-json",
+        action="append",
+        default=[],
+        metavar="R",
+        help='An exclusion rule in force before the first sync pass, as JSON: {"kind": '
+        '"title_contains", "value": {"text": "[privileged]"}}; repeat for more; default none',
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
     p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
@@ -783,8 +793,7 @@ def _call(
             # detail is an object with a code.
             print(unserved, file=sys.stderr)
             return 2
-        # A string detail here is another server's page (a proxy's), never printed.
-        line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
+        line = detail_line(status, phrase, answered_detail(out))
         refusal = detail if isinstance(detail, dict) else {}
         code = str(refusal.get("code") or "")
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
@@ -1067,6 +1076,10 @@ _LINKS_NOT_ADDED = (
     "Turn them on once every replica runs this build."
 )
 _RETENTION_NOT_ADDED = "This server can't apply retention yet. Set it after the upgrade with:"
+_RULES_NOT_ADDED = (
+    "This server can't apply exclusion rules yet. Add them after the upgrade with the SDK "
+    "CLI's `sources rules add`."
+)
 
 
 def _retention(args: argparse.Namespace) -> dict[str, Any]:
@@ -1140,6 +1153,11 @@ def _cmd_add(args: argparse.Namespace) -> int:
         body["recording_links"] = True
     if retention := _retention(args):
         body["retention"] = retention
+    if rule_json := getattr(args, "rule_json", None):
+        rules = _item_objects(rule_json, "--rule-json")
+        if rules is None:
+            return 2
+        body["rules"] = rules
     if getattr(args, "backfill_days", None) is not None:
         body["backfill_days"] = args.backfill_days
     if getattr(args, "members_notified", False):
@@ -1177,6 +1195,7 @@ _CHECKED_FIELDS: Mapping[str, str] = {
     "read_again": _NOT_APPLIED.format(field="read_again"),
     "recording_links": _LINKS_NOT_ADDED,
     "retention": _RETENTION_NOT_ADDED,
+    "rules": _RULES_NOT_ADDED,
 }
 
 

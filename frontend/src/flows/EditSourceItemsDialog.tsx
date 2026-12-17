@@ -22,6 +22,7 @@ import {
   MEMBERS_NOTIFIED_NOT_APPLIED,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
+  okChannelNames,
   slackChannelsOf,
   slackRefusalLines,
   sourceItemText,
@@ -31,7 +32,7 @@ import {
   type KnowledgeSourceChannel,
 } from "../lib/knowledgeSources";
 import { notApplied } from "../lib/notApplied";
-import { SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { NoticeChanged, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { useStore } from "../lib/state";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
@@ -116,6 +117,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [ticked, setTicked] = useState<string | null>(null);
   const [busy, setBusy] = useState<"preview" | "save" | "reload" | null>(null);
   const [needsReload, setNeedsReload] = useState(false);
+  // A slack source's notice the mining switch rewrote, to post again; Done closes.
+  const [changedNotice, setChangedNotice] = useState("");
   const links = sourceLinks(linksText);
   const stamp = JSON.stringify([links, removed, mining]);
   const rows = slack ? channels.length : items.length;
@@ -178,6 +181,13 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           return;
         }
         onUpdated();
+        // The notice says whether a language model reads the channels: a switch alone
+        // rewrote it after the members were told (added channels showed it before).
+        const notice = out.notice ?? "";
+        if (slack && !links.length && miningChanged && notice && notice !== (source.notice ?? "")) {
+          setChangedNotice(notice);
+          return;
+        }
         onClose();
       }
     } catch (e) {
@@ -259,6 +269,19 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     }
   };
 
+  if (changedNotice)
+    return (
+      <DialogFrame
+        open
+        onCloseAutoFocus={onCloseAutoFocus}
+        onOpenChange={(open) => {
+          if (!open) onClose();
+        }}
+        title={`Edit items · ${source.name}`}
+      >
+        <NoticeChanged notice={changedNotice} names={okChannelNames(channels)} onDone={onClose} />
+      </DialogFrame>
+    );
   return (
     <DialogFrame
       open

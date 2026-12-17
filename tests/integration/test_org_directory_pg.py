@@ -1240,29 +1240,37 @@ async def test_a_restore_that_rewound_a_suspension_carries_it_back(first_cell: A
 async def _seed(org: str, *, counters: int, audit: dict[str, Any] | None = None) -> None:
     """Rows of `org` in five of the cell's batch tables: one revision whose delivery owes
     its audit row (`audit`, else one naming only its hash), `counters` usage counters, the
-    16 shards of its memories count, a write stamp and an idempotency fence."""
+    16 shards of its memories count and an idempotency fence."""
+    audit_sql = "coalesce($2::jsonb, jsonb_build_object('row_hash', $1 || '-1'))"
+    committed_at = await pg.fetchval("SELECT now()")
     await pg.execute(
         "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
         "content_sha256, actor, source_class, row, audit) VALUES ($1, 'ns', 1, '-', "
-        "gen_random_uuid(), 1, 'h', 'a', 'direct', '{}'::jsonb, "
-        "coalesce($2::jsonb, jsonb_build_object('row_hash', $1 || '-1')))",
+        f"gen_random_uuid(), 1, 'h', 'a', 'direct', '{{}}'::jsonb, {audit_sql})",
         org,
         audit,
     )
+    # The journal row the delivery points at, which holds the audit row it owes.
     await pg.execute(
-        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
-        "VALUES ($1, 'ns', 1, 4, now() - interval '1 second')",
+        "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
+        "session_id, memory_key, memory_id, version, content_sha256, actor, source_class, "
+        "payload) VALUES ($1, 'ns', 1, $3, '-', '', '', '', gen_random_uuid(), 1, 'h', 'a', "
+        f"'direct', jsonb_build_object('row', '{{}}'::jsonb, 'audit', {audit_sql}))",
         org,
+        audit,
+        committed_at,
+    )
+    await pg.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+        "committed_at) VALUES ($1, 'ns', 1, 4, now() - interval '1 second', $2)",
+        org,
+        committed_at,
     )
     await pg.execute(
         "INSERT INTO loom.memory_usage_counters (org, namespace, memory_id, evidence_count, "
         "recall_count) SELECT $1, 'ns', gen_random_uuid(), 1, 1 FROM generate_series(1, $2)",
         org,
         counters,
-    )
-    await pg.execute(
-        "INSERT INTO loom.namespace_write_stamps (org, namespace, stamp) VALUES ($1, 'ns', now())",
-        org,
     )
     await pg.execute(
         "INSERT INTO loom.org_usage_counts (org, unit, shard, n) "

@@ -23,7 +23,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from bench.code_grep_replay import RECOUNT_SQL
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
     from server.identity.store import namespace_census as nc
-    from server.insights.store.admin import budget_violations_sql
+    from server.insights.store.admin import _orgs_filter, budget_violations_sql
     from server.llm.cache import read_sql
     from server.memory.app import chunk_links as cl
     from server.memory.app import sensitivity_sweep as sw
@@ -50,7 +50,8 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ir.HIGH_WITH_EMBEDDING_SQL,
         nc.UNREGISTERED_LIVE_SQL,
         nc.BENCH_GC_CANDIDATES_SQL,
-        budget_violations_sql("AND org IN {orgs:Array(String)}" if scoped else ""),
+        # the fragment the scoped reader sends, so the corpus holds no text of its own
+        budget_violations_sql(_orgs_filter([ORG] if scoped else None)[0]),
         cl.KEYS_SQL,
         *(
             build(
@@ -667,9 +668,10 @@ async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A kind's record retired with its writer's row, and the record a live decision writer
-    holds; under Postgres, against the live writers the authority holds (one, and none:
-    an empty typed array) and by the server's send deadline."""
+    """A kind's record retired with its writer's row, a decision's superseded once none of
+    its rows stands, and the record a live decision writer holds; under Postgres, against
+    the live writers the authority holds (one, and none: an empty typed array) and by the
+    server's send deadline."""
     from server.core import rmt_carry
     from server.memory.store import pg_memory, records
 
@@ -688,10 +690,21 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
             await records.tombstone_kind_records(
                 ORG, NS, ["k1"], schema="hypothesis", version=7, ch=ch
             )
+            await records.tombstone_kind_records(
+                ORG, NS, ["k1"], schema="decision", version=7, ch=ch, status="superseded"
+            )
             await records.live_writer_record(ORG, NS, "k1", ch=ch)
     finally:
         pg_memory.live_kind_writers = real  # type: ignore[assignment]
         rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
+
+
+async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The documents resting on some decisions: the reverse table's prefix."""
+    from server.knowledge.store import document_links
+
+    keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
+    await document_links.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
 
 
 async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -873,6 +886,12 @@ def cases() -> list[Case]:
             "server.memory.store.records",
             _kind_records,
             {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
+            "knowledge.resting_pages",
+            "server.knowledge.store.document_links",
+            _resting_pages,
+            {},
         ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),

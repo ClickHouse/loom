@@ -32,9 +32,9 @@ ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a 
 NO_TRANSCRIPTS = frozenset({"notion", "linear"})  # retention there names `all` explicitly
 FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack"})  # retire on evidence anyway
 # The kinds whose turn feeds every listed item to the gate before its fetch.
-RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear"})
+RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"})
 # The kinds whose turn applies `optout_reaction`.
-REACTION_KINDS: frozenset[str] = frozenset()
+REACTION_KINDS = frozenset({"slack"})
 # What a change's `next` sets; any other key (a later build's) is not a control.
 APPLIED_FIELDS = ("retention_days", "retention_scope", "follow_store")
 CHANGE_CAUSES = ("retention", "rule", "store_check")
@@ -300,12 +300,17 @@ def _days(n: int) -> str:
     return "1 day" if n == 1 else f"{n} days"
 
 
+def rule_removed_sentence(label: str) -> str:
+    """What removing a rule says: its label in quotes, none when its row is gone."""
+    return f'The rule "{label}" is removed.' if label else "The rule is removed."
+
+
 def restored_sentence(change: Change, *, rule_label: str = "") -> str:
     """What a cancel of `change` keeps, as a sentence."""
     if change.cause == "store_check":
         return "Loom keeps transcripts Zoom deleted, as before."
     if change.cause == "rule":
-        return f"The rule {rule_label!r} is removed."
+        return rule_removed_sentence(rule_label)
     days = change.previous.get("retention_days")
     if isinstance(days, int) and not isinstance(days, bool) and days > 0:
         return f"Retention goes back to {_days(days)}."

@@ -89,15 +89,18 @@ created for an indexed repository. Its directory row in `loom.namespaces` carrie
 configuration: description, kind, visibility, join policy, conflict and proposal policy,
 cost cap, retention and retrieval defaults.
 
-| Namespace kind | Holds                                             | Read by                                                                      |
-| -------------- | ------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `memory`       | Facts, documents, conversations: the default kind | memory, knowledge and conversation operations, and fan-outs                  |
-| `code`         | One indexed repository and branch                 | the `code.*` operations, addressed by name; `loom_search` under a code scope |
-| `bench`        | A benchmark corpus                                | benchmarks; its traffic is classed `bench`                                   |
+| Namespace kind | Holds                                                       | Read by                                                                      |
+| -------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `memory`       | Facts, documents, conversations: the default kind           | memory, knowledge and conversation operations, and fan-outs                  |
+| `collection`   | Documents shared by grant ([collections](#collections))     | knowledge operations, and knowledge search's fan-out                         |
+| `personal`     | One end user's own documents and chat memories (`col-me-…`) | that user's calls, and their knowledge search's fan-out                      |
+| `code`         | One indexed repository and branch                           | the `code.*` operations, addressed by name; `loom_search` under a code scope |
+| `bench`        | A benchmark corpus                                          | benchmarks; its traffic is classed `bench`                                   |
 
-A search that fans out over all of a caller's namespaces spans the `memory` kind only
-(`LOOM_MEMORY_SEARCH_FANOUT_KINDS`): sweeping every code index for a personal fact costs
-a statement per index and finds nothing.
+A read that fans out over a caller's namespaces spans the `memory` kind only
+(`LOOM_MEMORY_SEARCH_FANOUT_KINDS`); knowledge search, `loom_search`'s knowledge leg
+included, also spans their collections (`LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`). Sweeping
+every code index for a personal fact costs a statement per index and finds nothing.
 
 **Why namespaces, not per-agent stores.** The common case is several agents and people
 that should see the same facts: a team's deploy window, a customer's history. Making the
@@ -253,16 +256,19 @@ The caller's own namespaces depend on the token:
 Then the list is narrowed:
 
 - **Kinds.** Only namespaces of the kinds in `LOOM_MEMORY_SEARCH_FANOUT_KINDS` (default
-  `memory`) are swept. Code and benchmark namespaces are read by name or with their own
-  tools. The exception is MCP `loom_search` under a code scope: it also reads the scoped
-  repository's trunk code namespace, for its documents and decisions, when the caller may
-  read it ([unified search](../features/unified-search.md#which-namespaces-it-reads)).
+  `memory`) are swept; knowledge search sweeps those of
+  `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default `memory,collection,personal`). Code and
+  benchmark namespaces are read by name or with their own tools. The exception is MCP
+  `loom_search` under a code scope: it also reads the scoped repository's trunk code
+  namespace, for its documents and decisions, when the caller may read it
+  ([unified search](../features/unified-search.md#which-namespaces-it-reads)).
 - **Restricted namespaces** stay only when the caller passes the restricted check.
 - **Soft-deleted namespaces** (`namespace.delete`) are dropped, standard or restricted:
   their memories reach only a call that addresses them, which their admin makes to review
   them before bringing them back. A call that names no namespace never lands in one.
 - **The cap.** Besides the addressed namespace, at most
-  `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` (default 32) are read, in the caller's list
+  `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` (default 32; for knowledge search
+  `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES`, default 10,000) are read, in the caller's list
   order: a scoped token's order, or a delegated token's named list; otherwise by name. A
   scoped token keeps its first ones; for anyone else the cut drops public namespaces
   before private ones. Memory, knowledge and conversation search name the rest in
@@ -346,14 +352,36 @@ than `namespace`:
   published it for every reader of the namespace ([governed definitions in
   search](#governed-definitions-in-search)).
 - Among the `context.pack` legs the scope cannot bound, conversations, which carry no
-  user, the runs manifest, which reads every session of a user, and the mentor's section,
-  whose profile counts every user's calls under the agent, answer nothing. A response's
-  mentor hint comes from the call's own arguments and result, and its session's earlier
-  calls for the same user.
+  user, the runs manifest, which reads every session of a user, the mentor's section,
+  whose profile counts every user's calls under the agent, and the namespace health
+  section, whose checks count every user's rows and calls in the namespace, answer
+  nothing. A response's mentor hint comes from the call's own arguments and result, and
+  its session's earlier calls for the same user; a hint that points at an operation the
+  read scope list refuses to a token narrowed to one user or session
+  (`AUTH_INSUFFICIENT`) is not sent.
 - `context.pack` keeps its memories, decisions and procedures sections to the request's
   `session_id` under `own_session` only. Under `own_user`, as under `namespace`, the
   session names the reader (its working memory and the pack's ledger rows), and those
   sections read the rows of every session.
+- A session-start `context.pack` lists and counts in `out_of_date` only memories inside
+  the scope, and its `instruction` names no `memory.verify`, which is refused under a
+  narrowed scope. It reports a coverage gap only when a memory inside the scope names
+  the repository's PRs or issues, or when no memory can be checked yet (the org indexes
+  no repository, or the link worker is off).
+- The memory rows a `context.pack` section holds are read inside the scope, and so are
+  the memory heads behind a hit's code-link state (`code_state`) in the pack,
+  `memory.search` and `memory.ask`. A memory `out_of_date` lists is left out of the
+  pack's other sections by its id, so another memory stored under the same key stays in
+  its section; a search hit that holds no id of a stored memory row (its head was not
+  read or holds another revision, or it is a shared copy) is left out by its key.
+- Whether a session memory has ended (`fact_scope_ended` on `memory.search`,
+  `memory.list` and `loom_search` with `include_scoped`, the `(session ended)` label of
+  a search hit, `memory.list`'s `applies: "ended"`, and the `scoped_ended` count of a
+  session-start `context.pack`) is judged from the runs inside the scope: the scope's
+  user's runs in the memory's session lineage, under `own_session` that user's runs in
+  the request's session alone. A lineage with no run inside the scope has not ended, and
+  a session id two users write under is one lineage for each of them and one lineage for
+  a caller that reads the whole namespace.
 - `namespace.inventory` counts memories and runs, and the agents, authors and subjects on
   its memory rows, inside the scope; documents and members namespace-wide (as `knowledge.*`
   and `grants.list` read them), and lists records (one per key, whoever wrote it last)
@@ -380,10 +408,15 @@ than `namespace`:
   rather than run as user `-`. Under `own_session`, ops with no session field
   (`cost.summary`, `memory.outcome`) are therefore always refused. The code-index ops
   (`code.*`) carry a user for attribution only and are admitted; a memory read inside
-  them is refused. The agent-use ops (`code.agent_use`, `code.agent_sessions`,
+  them is refused or not made: `code.history` and `code.review_brief` list no linked
+  run, and the `rationale` of `code.review_brief` reads no decision or constraint row
+  ([runs linked to a PR](../features/code-index/history-and-prs.md#runs-linked-to-a-pr)).
+  The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
   belong to a principal, not to one user. So are `code.repo.remove` and
-  `code.repo.remove_all`: retiring an index erases every user's rows in its namespace.
+  `code.repo.remove_all`: retiring an index erases every user's rows in its namespace,
+  and `code.draft_doc`, whose draft lists the trunk's team decisions to every reader of
+  the namespace.
   Namespace-wide rules (`policy.set`, `policy.delete`,
   `memory_schema.register` / `propose` / `approve`, `blacklist.*`) need a
   namespace-scoped token, and so does `policy.check`, which evaluates the caller's

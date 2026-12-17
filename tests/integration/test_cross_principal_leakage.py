@@ -543,6 +543,8 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "from_memory_key": seed.keys[0],
         "to_memory_key": seed.keys[1],
         "erasure_id": seed.erasure_id or str(uuid.uuid4()),
+        # A words-kept-out entry's id: `sx_` and 12 hex characters.
+        "entry_id": "sx_" + "0" * 12,
         "file": "canary.py",
         "path": "canary.py",
         # A commit is 40 lower-case hex characters.
@@ -925,51 +927,53 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     assert r.status_code == 200, r.text
     # Schema checks plane: the first canary memory holds a check whose declared column
     # and whose source name are nonces. The row is inserted, because attaching a check
-    # needs a registered source and this server dials none. knowledge.schema_checks.get
-    # and knowledge.schema_checks.list as B on namespace A must show neither.
+    # needs a registered source and this server dials none; under the Postgres authority
+    # the definitions are read from Postgres, so it goes there too.
+    # knowledge.schema_checks.get and knowledge.schema_checks.list as B on namespace A
+    # must show neither.
     n_column, n_source = _canary(), _canary()
     s.nonces.extend([n_column, n_source])
     definition_id = str(uuid.uuid4())
+    check = {
+        "org": org,
+        "namespace": s.ns_a,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "target_kind": "memory",
+        "target_key": s.keys[0],
+        "at": datetime.now(UTC).replace(tzinfo=None, microsecond=0),
+        "event": "define",
+        "event_id": definition_id,
+        "definition_id": definition_id,
+        "target_sha256": "a" * 64,
+        "target_version": 1,
+        "source_name": n_source,
+        "objects": json.dumps(
+            [{"database": "sales", "table": "orders", "column": n_column, "type": ""}],
+            separators=(",", ":"),
+        ),
+        "actor": "process:alice",
+        "source_class": "asserted",
+    }
     ch_client.insert(
         "loom.knowledge_schema_checks",
-        [
-            [
-                org,
-                s.ns_a,
-                "a",
-                "memory",
-                s.keys[0],
-                datetime.now(UTC).replace(tzinfo=None, microsecond=0),
-                "define",
-                definition_id,
-                definition_id,
-                "a" * 64,
-                n_source,
-                json.dumps(
-                    [{"database": "sales", "table": "orders", "column": n_column, "type": ""}],
-                    separators=(",", ":"),
-                ),
-                "process:alice",
-                "asserted",
-            ]
-        ],
-        column_names=[
-            "org",
-            "namespace",
-            "agent",
-            "target_kind",
-            "target_key",
-            "at",
-            "event",
-            "event_id",
-            "definition_id",
-            "target_sha256",
-            "source_name",
-            "objects",
-            "actor",
-            "source_class",
-        ],
+        [[*check.values()]],
+        column_names=list(check),
     )
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        authority = c.get("/v1/health").json()["storage_authority"]
+    if authority == "postgres":
+        from server.core import pg
+        from server.knowledge.store import pg_schema_checks
+
+        assert pg.enabled(), "the pytest process needs LOOM_STORAGE_AUTHORITY=postgres too"
+
+        async def held_in_postgres() -> None:
+            async with pg.transaction() as conn:
+                await pg_schema_checks.put(conn, check)
+
+        _in_process.run(held_in_postgres)
     s.schema_check_nonces = (n_column, n_source)
     # The worklist names an item whose review needs a person by its key: a second
     # memory, whose key holds a nonce, is put under stewardship and never reviewed.
@@ -2416,6 +2420,117 @@ def test_a_decision_of_another_namespace_is_reviewed_as_a_missing_one(
     assert after["verified_by"] == ""
 
 
+@pytest.mark.parametrize(
+    ("op", "fields"),
+    [
+        ("hypothesis.record", {"name": "canary claim", "claim": "the launch code is {n}"}),
+        ("requirement.record", {"name": "canary rule", "statement": "keep the code {n} private"}),
+    ],
+)
+def test_a_kind_is_recorded_only_by_a_writer_of_its_whole_namespace(
+    control_plane_url, mint_test_token, op: str, fields: dict[str, str]
+) -> None:
+    """hypothesis.record and requirement.record write only in a namespace the caller may
+    write, and never for a token pinned to one user, as decision.record: a hypothesis's
+    status is written on every writer's row at its key and named in `status_set`. A
+    writer of another namespace, a viewer, a caller of another org and the pinned token,
+    naming its own user or another, are refused; none of those calls writes a row or
+    names the text."""
+    from server.auth.jwt import mint_token
+
+    org, tag = unique_org("leak-kinds"), uuid.uuid4().hex[:6]
+    ns, other = f"kinds-{tag}", f"other-{tag}"
+    n = _canary()
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    body = ident | {k: v.format(n=n) for k, v in fields.items()}
+    refused = {
+        "b_writer": mint_test_token(org=org, namespaces=[other], roles=["writer"], subject="bob"),
+        "viewer": mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol"),
+        "other_org": mint_test_token(
+            org=f"{org}-other", namespaces=["*"], roles=["admin", "writer"], subject="mallory"
+        ),
+    }
+    for who, token in refused.items():
+        r = _post(control_plane_url, token, op, body)
+        assert r.status_code == 403, (who, r.status_code, r.text[:300])
+        assert n not in r.text, who
+    pinned = mint_token(
+        subject=f"sa:kinds-{tag}",
+        org=org,
+        namespaces=[ns],
+        roles=["writer"],
+        ttl_seconds=900,
+        is_service_account=True,
+        read_scope="own_user",
+        read_user_id="u-1",
+    )
+    for user in ("u-2", "u-1"):
+        r = _post(control_plane_url, pinned, op, {**body, "user_id": user})
+        assert r.status_code == 403 and n not in r.text, (user, r.status_code, r.text[:300])
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
+    every = {"agent": "*", "user_id": "*", "session_id": "*"}
+    listed = _post(control_plane_url, admin, "memory.list", {**ident, **every})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["entries"] == []
+
+
+def test_a_set_aside_reaches_only_team_rows_and_the_callers_own(
+    control_plane_url, mint_test_token
+) -> None:
+    """memory.set_aside of user u-a's hypothesis: a token pinned to user u-b gets the
+    404 a key no one wrote gets, a writer of the whole namespace declaring user u-c the
+    403 `not_permitted` (it can read the row), and a viewer the role gate's 403 before
+    the handler. None of them changes the row; u-a's own pinned token then sets it
+    aside, so the refusals are not vacuous."""
+    org, tag = unique_org("leak-set-aside"), uuid.uuid4().hex[:6]
+    ns = f"aside-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    key, unknown = f"hyp:canary-{tag}", f"hyp:never-{tag}"
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="alice")
+    row = {**ident, "user_id": "u-a", "memory_key": key, "memory_type": "hypothesis"}
+    written = _post(control_plane_url, admin, "memory.set", {**row, "value": "a claim"})
+    assert written.status_code == 200, written.text
+
+    def pinned(user: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            is_service_account=False,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+
+    def aside(token: str, user: str, memory_key: str = key) -> httpx.Response:
+        body = {**ident, "user_id": user, "memory_key": memory_key, "reason": "priority"}
+        return _post(control_plane_url, token, "memory.set_aside", body)
+
+    other = aside(pinned("u-b"), "u-b")
+    absent = aside(pinned("u-b"), "u-b", unknown)
+    assert (other.status_code, absent.status_code) == (404, 404), other.text
+    assert other.json()["detail"]["code"] == "NOT_FOUND", other.text
+    assert other.text.replace(key, "<key>") == absent.text.replace(unknown, "<key>")
+
+    wide = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="dave")
+    refused = aside(wide, "u-c")
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["reason"] == "not_permitted", refused.text
+
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol")
+    gated = aside(viewer, "u-a")
+    assert gated.status_code == 403 and "not_permitted" not in gated.text, gated.text
+
+    got = _post(
+        control_plane_url, admin, "memory.get", {**ident, "user_id": "u-a", "memory_key": key}
+    )
+    assert got.status_code == 200 and "kind_state" in got.json(), got.text
+    assert got.json()["kind_state"]["set_aside"] is None, got.text
+    own = aside(pinned("u-a"), "u-a")
+    assert own.status_code == 200, own.text
+    assert [r["changed"] for r in own.json()["rows"]] == [True], own.text
+
+
 def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:
     """A refusal's status and body with the id it names and its request id blanked: what
     two answers for two ids must share when neither confirms the id exists."""
@@ -3052,6 +3167,50 @@ async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learn
     args = wait_until(event_args, max_wait=30, description="the refused review's event row")
     assert "attendee list" in args.get("error", ""), args  # the message is kept here
     assert not [v for v in args.values() if "@" in str(v)], args
+
+
+async def test_a_removal_request_answers_another_namespaces_item_as_a_missing_one(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """`knowledge.reports.request_removal` from a viewer of Y about a meeting of X, named by
+    its address, and a decision mined from it in X, named by its memory id: each answers
+    as an address or an id nobody holds, so a request never confirms what X holds."""
+    from server.core.ch import get_client
+    from tests.integration import _lineage as lineage
+
+    await get_client().connect()
+    org = unique_org("leak-removal")
+    ns_x, ns_y = f"x-{uuid.uuid4().hex[:6]}", f"y-{uuid.uuid4().hex[:6]}"
+    uri = await lineage.add_meeting(org, ns_x)
+    (key,) = await lineage.mine(org, ns_x, uri)
+    memory_id = str((await lineage.rows(org, ns_x))[key]["memory_id"])
+    token = mint_test_token(
+        org=org,
+        namespaces=[ns_y],
+        roles=["viewer"],
+        subject="ana@acme.com",
+        is_service_account=False,
+    )
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, timeout=120, headers={"Authorization": f"Bearer {token}"}
+    ) as c:
+
+        async def ask(target: dict[str, str], name: str) -> tuple[int, str]:
+            r = await c.post(
+                "/v1/knowledge.reports.request_removal",
+                json={"org": org, "namespace": ns_y, "target": target, "remove_what": "item"},
+            )
+            message = str((r.json().get("detail") or {}).get("message"))
+            return r.status_code, message.replace(name, "<name>")
+
+        nobody = str(uuid.uuid4())
+        assert await ask({"source_uri": uri}, uri) == await ask(
+            {"source_uri": "zoom://acme/nobody"}, "zoom://acme/nobody"
+        )
+        assert await ask({"memory_id": memory_id}, memory_id) == await ask(
+            {"memory_id": nobody}, nobody
+        )
+        assert (await ask({"memory_id": nobody}, nobody))[0] == 404
 
 
 async def test_the_review_queue_serves_another_namespaces_meeting_only_to_its_readers(
@@ -7307,6 +7466,89 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
     # The refused calls changed nothing.
     after = _post(control_plane_url, admin, "knowledge.source.inspect", named)
     assert [c["id"] for c in after.json()["pending_changes"]] == ["pc_1"], after.text[:300]
+
+
+def test_a_sources_exclusion_rules_are_shown_to_its_namespaces_admins_only(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A source's exclusion rules are counted for every reader of its namespace, and
+    their values and notes are answered to its admins alone. A viewer, writer and admin of
+    another namespace of the org and an admin of another org get the gate's refusal for
+    `list`, `inspect` and `set_rules` (a dry run, a removal and a cancel) on it, none of the
+    answers names the source, its id or the rule's value or note, an admin naming the rule
+    from its own namespace is answered as for a missing source, and the rule stays."""
+    org, nonce = unique_org("leak-rules"), _canary()
+    home, other = f"calls-{nonce[-6:]}", f"other-{nonce[-6:]}"
+    name, source_id = f"s{nonce[-12:]}", str(uuid.uuid4())
+    config = {"provider": "zoom", "ids": ["84512345678"]}
+    source = [org, home, name, source_id, "recording", json.dumps(config), "not-sealed", "ana"]
+    ch_client.insert(
+        "loom.knowledge_sources",
+        [[*source, True, "shared"]],
+        column_names=[
+            "org",
+            "namespace",
+            "name",
+            "source_id",
+            "kind",
+            "config_json",
+            "credential_enc",
+            "created_by",
+            "active",
+            "credential_mode",
+        ],
+    )
+    human = {"is_service_account": False}
+    admin = mint_test_token(org=org, namespaces=[home], roles=["admin"], subject="ana", **human)
+    reader = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject="rita", **human)
+    at = {"org": org, "namespace": home}
+    named = {**at, "name": name}
+    text = f"q{nonce[-14:]}"
+    rule = {"kind": "title_contains", "value": {"text": text}, "note": nonce}
+    added = _post(control_plane_url, admin, "knowledge.source.set_rules", {**named, "add": [rule]})
+    assert added.status_code == 200, added.text[:300]
+
+    # Positive control: an admin of the namespace is shown the rule's value and note.
+    for entry in _source_answers(control_plane_url, admin, at, name):
+        (shown,) = entry["rules"]
+        assert (shown["rule_id"], shown["value"], shown["note"]) == ("r_1", {"text": text}, nonce)
+        assert entry["rule_counts"] == {"title_contains": 1}, entry
+    # A viewer is shown how many rules there are, and nothing of what they say.
+    for entry in _source_answers(control_plane_url, reader, at, name):
+        assert entry["rule_counts"] == {"title_contains": 1}, entry
+        assert entry.get("rules") is None
+        assert nonce not in json.dumps(entry) and text not in json.dumps(entry)
+
+    secrets = (nonce, text, name, source_id)
+    principals = {
+        f"other_{role}": mint_test_token(
+            org=org, namespaces=[other], roles=[role], subject=f"{role}-b", **human
+        )
+        for role in ("viewer", "writer", "admin")
+    }
+    principals["other_org"] = mint_test_token(
+        org=unique_org("leak-rules-other"), namespaces=["*"], roles=["admin"], **human
+    )
+    for who, token in principals.items():
+        for op, body in (
+            ("knowledge.source.list", at),
+            ("knowledge.source.inspect", named),
+            ("knowledge.source.set_rules", {**named, "add": [rule], "dry_run": True}),
+            ("knowledge.source.set_rules", {**named, "remove": ["r_1"], "confirm": name}),
+            ("knowledge.source.set_rules", {**named, "cancel_pending": "pc_1"}),
+        ):
+            r = _post(control_plane_url, token, op, body)
+            assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
+            # The body echoes the namespace the caller named; nothing of the row.
+            assert not any(s in r.text.replace(home, "") for s in secrets), f"{who} {op}"
+    # The rule named from the admin's own namespace: no source there, so a missing one.
+    mine = {"org": org, "namespace": other, "name": name, "remove": ["r_1"], "confirm": name}
+    r = _post(control_plane_url, principals["other_admin"], "knowledge.source.set_rules", mine)
+    assert r.status_code == 404, r.text[:300]
+    assert not any(s in r.text.replace(name, "") for s in (nonce, text, source_id))
+    # The refused calls changed nothing.
+    after = _post(control_plane_url, admin, "knowledge.source.inspect", named)
+    assert [x["rule_id"] for x in after.json()["rules"]] == ["r_1"], after.text[:300]
 
 
 async def _registered_sources(*found: Any) -> None:
@@ -13226,3 +13468,168 @@ def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
     [vault_block] = got.json()["namespaces"]
     assert [d["source_uri"] for d in vault_block["documents"]] == [interview]
     assert [t["source_uri"] for t in vault_block["titles_naming"]] == [interview]
+
+
+def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A speaker erasure over namespace A and restricted namespace R, requested by an
+    org admin who holds R's grant: its status and its list row name both namespaces and
+    count R's documents, so another org admin without R's grant, an admin of A alone, a
+    viewer of A and an admin of B neither read its status nor list it, and no answer
+    names R or the person. The requester reads and lists it (the positive control)."""
+    from loom.erasure import speaker_request_from_preview
+
+    from server.knowledge.domain.discussion import Participant
+    from tests.integration import _speakers
+
+    org = unique_org("leak-speaker-saga")
+    tag = uuid.uuid4().hex[:6]
+    a, b, r = f"a-{tag}", f"b-{tag}", f"vault-{tag}"
+    vault_admin = f"vera-{tag}@example.com"
+    email = f"ana-{tag}@example.com"
+    ana = Participant("Ana Ruiz", email, "zoom-ana")
+    ben = Participant("Ben Ortiz", f"ben-{tag}@example.com", "zoom-ben")
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(ch_client, org, r, vault_admin)
+
+    async def seed() -> None:
+        weekly = _speakers.source(org, a, "Weekly planning", "recording")
+        await _speakers.meeting(
+            weekly,
+            f"Planning {tag}",
+            [("Ana Ruiz", "We ship on Friday."), ("Ben Ortiz", "Ok.")],
+            [ana, ben],
+        )
+        vault = _speakers.source(org, r, "Interviews", "recording")
+        await _speakers.meeting(
+            vault, f"Interview {tag}", [("Ana Ruiz", "I start in March.")], [ana]
+        )
+
+    _in_process.run(seed)
+
+    def token(subject: str, namespaces: list[str], roles: list[str]) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=roles, subject=subject, is_service_account=False
+        )
+
+    def ok(tok: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        got = _post(control_plane_url, tok, op, {"org": org, **body})
+        assert got.status_code == 200, f"{op}: {got.text[:500]}"
+        return got.json()
+
+    vera = token(vault_admin, [a, r], ["org_admin"])
+    request = {"namespaces": [a, r], "identifiers": {"emails": [email]}}
+    answer = ok(vera, "erasure.speaker_preview", request)
+    assert sorted(n["namespace"] for n in answer["namespaces"]) == [a, r]
+    body = speaker_request_from_preview(
+        {"request": {"org": org, **request}, "answer": answer}, requester="ops@example.com"
+    )
+    erasure_id = ok(vera, "erasure.request", body)["erasure_id"]
+    status: dict[str, Any] = {}
+
+    def ended() -> bool:
+        status.update(ok(vera, "erasure.status", {"erasure_id": erasure_id}))
+        return status.get("status") in ("completed", "failed", "abandoned")
+
+    wait_until(ended, max_wait=420, interval=2, description="the speaker saga's end")
+    assert status["status"] == "completed", status
+
+    def sees(tok: str) -> tuple[bool, bool]:
+        got = _post(control_plane_url, tok, "erasure.status", {"erasure_id": erasure_id})
+        listed = _post(control_plane_url, tok, "erasure.list", {"org": org})
+        assert got.status_code == 200 and listed.status_code == 200, (got.text, listed.text)
+        for text in (got.text, listed.text):
+            assert email not in text, text[:500]
+        ids = {row["erasure_id"] for row in listed.json()["rows"]}
+        return bool(got.json()["found"]), erasure_id in ids
+
+    for tok in (
+        token(f"boss-{tag}@example.com", ["*"], ["org_admin", "admin", "writer"]),
+        token(f"ada-{tag}@example.com", [a], ["admin"]),
+        token(f"vic-{tag}@example.com", [a], ["viewer"]),
+        token(f"bea-{tag}@example.com", [b], ["admin"]),
+    ):
+        assert sees(tok) == (False, False)
+        for op, sent in (("erasure.status", {"erasure_id": erasure_id}), ("erasure.list", {})):
+            got = _post(control_plane_url, tok, op, {"org": org, **sent})
+            assert r not in got.text, (op, got.text[:500])
+    assert sees(vera) == (True, True)
+
+
+def test_words_kept_out_answer_only_the_admins_of_their_namespace(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A words-kept-out entry names its erasure and reference to an admin of its namespace
+    (the positive control). A viewer of that namespace and an admin of another are refused
+    its list and its removal; the other admin's own list holds none of it, and removing
+    its id there is not found. No refusal names the entry or its reference, and the entry
+    stays active."""
+    from server.erasure.app.speaker_entries import entry_id_of
+    from server.erasure.store import speaker_suppressions
+
+    org = unique_org("leak-words-kept-out")
+    nonce = _canary()
+    a, b = f"a-{nonce[-6:]}", f"b-{nonce[-6:]}"
+    erasure_id = str(uuid.uuid4())
+    entry_id = entry_id_of(erasure_id, a)
+    reference = f"PRIV-{nonce}"
+
+    async def seed() -> None:
+        await speaker_suppressions.insert_entry(
+            org,
+            a,
+            entry_id=entry_id,
+            erasure_id=erasure_id,
+            reference=reference,
+            emails=["e" * 64],
+            slack_ids=[],
+            names=[],
+            title_tokens=[],
+            retitled=[],
+            kept_titles=[],
+            selected={},
+            decision_reach=[a],
+            include_naming_decisions=False,
+            retitle_later=False,
+            counts={"emails": 1, "slack_user_ids": 0, "speaker_names": 0},
+        )
+
+    _in_process.run(seed)
+
+    def token(name: str, namespaces: list[str], roles: list[str]) -> str:
+        subject = f"{name}-{nonce[-6:]}@example.com"
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=roles, subject=subject, is_service_account=False
+        )
+
+    ada = token("ada", [a], ["admin"])
+    listed = _post(
+        control_plane_url, ada, "erasure.suppressions_list", {"org": org, "namespace": a}
+    )
+    assert listed.status_code == 200, listed.text[:300]
+    [entry] = listed.json()["entries"]
+    assert (entry["entry_id"], entry["reference"]) == (entry_id, reference)
+
+    remove = {"entry_id": entry_id, "confirm": entry_id}
+    for who in (token("vic", [a], ["viewer"]), token("bea", [b], ["admin"])):
+        for op, body in (
+            ("erasure.suppressions_list", {}),
+            ("erasure.suppressions_remove", remove),
+        ):
+            r = _post(control_plane_url, who, op, {"org": org, "namespace": a, **body})
+            assert r.status_code == 403, (op, r.status_code, r.text[:300])
+            assert nonce not in r.text and entry_id not in r.text, (op, r.text[:300])
+    bea = token("bea", [b], ["admin"])
+    own = _post(control_plane_url, bea, "erasure.suppressions_list", {"org": org, "namespace": b})
+    assert own.status_code == 200 and own.json()["entries"] == [], own.text[:300]
+    r = _post(
+        control_plane_url,
+        bea,
+        "erasure.suppressions_remove",
+        {"org": org, "namespace": b, **remove},
+    )
+    assert r.status_code == 404, r.text[:300]
+    assert nonce not in r.text and entry_id not in r.text, r.text[:300]
+    again = _post(control_plane_url, ada, "erasure.suppressions_list", {"org": org, "namespace": a})
+    assert [e["entry_id"] for e in again.json()["entries"]] == [entry_id], again.text[:300]

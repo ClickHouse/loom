@@ -68,6 +68,11 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "memory.import": ("memory.import", {**_IDENT, "entries": [{"memory_key": "k", "value": "v"}]}),
     "memory.import_curated": ("memory.import_curated", {**_DOC, "content": "a document"}),
+    # The key filter reads the authority's heads of its keys before any suggestion.
+    "memory.suggestions.keys": (
+        "memory.suggestions",
+        {"org": "o", "namespace": "n", "memory_keys": ["k"]},
+    ),
     # Its chunks are ClickHouse's alone, but their insert passes the refusal fence, which
     # Postgres holds under its authority.
     "memory.import_evidence": (
@@ -197,6 +202,16 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         "knowledge.source.worker.commit",
         {"org": "o", "namespace": "n", "name": "src", "claim": "c", "seq": 1},
     ),
+    # The namespace's index state is Postgres's under its authority: each op reads it
+    # first, and a set writes its method there.
+    "knowledge.vector_search_set": (
+        "knowledge.vector_search_set",
+        {"org": "o", "namespace": "n", "method": "brute_force"},
+    ),
+    "knowledge.vector_search_status": (
+        "knowledge.vector_search_status",
+        {"org": "o", "namespace": "n"},
+    ),
 }
 
 # Why an op is not sent here, as measured with Postgres refusing every connection.
@@ -264,8 +279,6 @@ EXEMPT: dict[str, str] = {
             "knowledge.suites.list",
             "knowledge.suites.results",
             "knowledge.suites.submit_results",
-            "knowledge.vector_search_set",
-            "knowledge.vector_search_status",
             "memory.auto_retirements",
             "memory.copy_rule.delete",
             "memory.copy_rule.list",
@@ -313,6 +326,8 @@ EXEMPT: dict[str, str] = {
         (
             "knowledge.citations.check",
             "knowledge.query",
+            "knowledge.source.set_retention",
+            "knowledge.source.set_rules",
             "knowledge.synthesize",
             "memory.assign_category",
             "memory.consolidate",
@@ -338,6 +353,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.corrections.open",
             "knowledge.query_history.add",
             "knowledge.reports.evidence",
+            "knowledge.reports.request_removal",
             "knowledge.reports.submit",
             "knowledge.reports.update",
             "knowledge.schema_checks.run",

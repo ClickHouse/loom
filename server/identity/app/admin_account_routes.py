@@ -9,15 +9,16 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import Field
 
 from server.auth import agents, machines, oauth, revocation, subject_revocation
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
+from server.core.input_bounds import ClosedModel
 from server.core.logging_config import log_value
 from server.core.principals import org_of_end_user_revocation, revocation_refusal
 from server.identity.app import account_admin
-from server.insights.app.admin_routes import admit_org, require_admin
+from server.insights.app.admin_routes import admit_org, admitted_orgs, require_admin
 
 log = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -61,16 +62,15 @@ def _invalid(e: ValueError) -> HTTPException:
     return HTTPException(status_code=422, detail={"code": "VALIDATION_FAILED", "message": str(e)})
 
 
-class _Input(BaseModel):
-    # A misspelled field is refused, not dropped: a lost `skip` adopts the bot
-    # it meant to leave out, a lost `org` unlinks an email in every org.
-    model_config = ConfigDict(extra="forbid")
+class _Input(ClosedModel):
+    """A misspelled field is refused, not dropped: a lost `skip` adopts the bot
+    it meant to leave out, a lost `org` unlinks an email in every org."""
 
 
 class AdoptInput(_Input):
     domain: str
     org: str = ""
-    skip: list[str] = []  # emails left out, e.g. bots'
+    skip: list[str] = Field([], fail_fast=True)  # emails left out, e.g. bots'
     apply: bool = False
     keep_tokens: bool = False
 
@@ -168,12 +168,12 @@ async def sso_password_link(input: EmailInput, info: Admin, request: Request) ->
 class BotInput(_Input):
     name: str
     org: str
-    namespace_roles: list[str]
+    namespace_roles: list[str] = Field(fail_fast=True)
     public_key_pem: str = ""
     generate_key: bool = False
     issuer: str = ""
     audience: str = ""
-    claims: list[str] = []
+    claims: list[str] = Field([], fail_fast=True)
     agent_claim: str = ""
     jwks_uri: str = ""
     max_token_s: int = 3600
@@ -246,9 +246,21 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
 
 
 @router.post("/v1/admin/bots.list")
-async def bots_list() -> dict[str, Any]:
-    """Every registered bot: its namespaces and roles, key or issuer, and limits."""
+async def bots_list(info: Admin) -> dict[str, Any]:
+    """The registered bots of the orgs the caller may read: each bot's namespaces and
+    roles, key or issuer, and limits.
+
+    An org in which the subject the token acts for is refused lists no bot, as if it
+    held none; a decision that cannot be read in one org answers 503. A listed bot is
+    the registry's row as it is saved: a role on a restricted namespace is listed like
+    any other. A registration with a role there admits no bot without a live direct
+    grant on its token's own subject, so the listing reads no classification and no
+    grant.
+    """
     rows = await machines.listed()
+    # The registry read has no limit, so no page is cut before the orgs are decided.
+    readable = set(await admitted_orgs(info, (r["org"] for r in rows)))
+    rows = [r for r in rows if r["org"] in readable]
     return {
         "bots": [
             {
@@ -377,16 +389,25 @@ def _earliest(cutoffs: Iterable[datetime | None]) -> datetime | None:
 
 @router.get("/v1/admin/revocations")
 async def revocations(
+    info: Admin,
     subject: str | None = None,
     since: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=10000)] = 1000,
 ) -> dict[str, Any]:
-    """The unexpired revocations, newest first, at most `limit` (1000 by default);
-    `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's
-    and its org admin removals, `?since=` to those written since (see
-    `loom revoke-token --list`)."""
+    """The unexpired revocations the caller may read, newest first, at most `limit`
+    (1000 by default); `?subject=` narrows them to one subject's own row, an operator
+    cutoff's, SCIM's and its org admin removals, `?since=` to those written since (see
+    `loom revoke-token --list`).
+
+    A row that names an org (an org admin removal there, or a revocation of one of its
+    end users, `<org>/user:<id>`) is left out when the subject the token acts for is
+    refused in that org, before `limit` is applied; a row that names no org is always
+    listed. A decision that cannot be read in one org answers 503."""
     if since is not None and since.tzinfo is None:
         raise _invalid(ValueError("since needs its UTC offset (RFC 3339)"))
     narrowed = None if subject is None else subject.strip()
-    rows = await revocation.list_active(narrowed, since=since, limit=limit)
+    orgs = None  # auth off: no subject to decide for
+    if info is not None:
+        orgs = await admitted_orgs(info, await revocation.named_orgs(narrowed, since=since))
+    rows = await revocation.list_active(narrowed, since=since, limit=limit, orgs=orgs)
     return {"revocations": rows}

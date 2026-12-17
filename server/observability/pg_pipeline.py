@@ -2,7 +2,7 @@
 "Pipeline SLOs").
 
 - `loom.pg.search_wait_ms`: what a read paid at the barrier when ClickHouse was behind
-  (`pg_validation.admit`), by op, outcome and traffic class: the user-visible time
+  (`pg_validation.admit_seen`), by op, outcome and traffic class: the user-visible time
   from a write to its being searchable. It stops at the read's deadline
   (`outcome=deadline`: LOOM_PG_PROJECTION_WAIT_MS, or what a re-entrant pass has left):
   the op answers 503 PROJECTION_BEHIND, a report that may skip the projection reads on.
@@ -361,7 +361,8 @@ def register(meter: Any) -> None:
     meter.create_observable_gauge(
         name="loom.pg.backlog",
         callbacks=[_backlog],
-        description="Deliveries owed to ClickHouse by source (memory|audit_outbox|knowledge) "
+        description="Deliveries owed to ClickHouse by source "
+        "(memory|audit_outbox|knowledge|task_outbox|conversation_threads) "
         "and state (pending|parked), from the last delivery pass",
         unit="1",
     )
@@ -371,7 +372,10 @@ def register(meter: Any) -> None:
         description="Age of the oldest pending delivery, by source: memory's (those a "
         "search waits for) from its commit, knowledge's from its source's latest commit, "
         "each among the first LOOM_PG_BACKLOG_COUNT_CAP by lease; the audit outbox's in "
-        "seconds past due, over every row past due",
+        "seconds past due, over every row past due; the task outbox's from its event's "
+        "seq, over every event not parked of an org that takes work; a publish kind's "
+        "(conversation_threads) from its job's enqueue, among the first "
+        "LOOM_PG_BACKLOG_COUNT_CAP it counts",
         unit="s",
     )
     meter.create_observable_gauge(

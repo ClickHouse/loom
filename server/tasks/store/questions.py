@@ -14,8 +14,13 @@ from collections.abc import Sequence
 from typing import Any, cast
 
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.tasks.store.repo import TASK_COLS
-from server.tasks.store.rows import OpenCountRow, OpenQuestionRow, QuestionCountRow, TaskRow
+from server.tasks.store.rows import (
+    TASK_COLS,
+    OpenCountRow,
+    OpenQuestionRow,
+    QuestionCountRow,
+    TaskRow,
+)
 
 # The rows `question_counts` answers: one per (namespace, inbox, for_me).
 COUNT_ROWS = 1000  # not a setting: a bound on one statement, not a knob

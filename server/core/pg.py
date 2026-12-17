@@ -39,8 +39,8 @@ from server.core import (
     request_work,
     retirement,
     tenant_pool,
+    unconfirmed,
     write_deadline,
-    write_stamps,
 )
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError, ValidationError
@@ -382,12 +382,13 @@ def unstorable(val: Any) -> bool:
 
 
 def refuse_unstorable(values: Mapping[str, Any]) -> None:
-    """ValidationError (422) naming the first field of `values` that holds text Postgres
-    cannot store, before any statement."""
+    """ValidationError (422) naming, in its message and `field`, the first field of
+    `values` that holds text Postgres cannot store, before any statement."""
     for name, val in values.items():
         if unstorable(val):
             raise ValidationError(
-                f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store"
+                f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store",
+                field=name,
             )
 
 
@@ -1239,11 +1240,9 @@ def dedicated(
 
 
 def migration_session() -> AbstractAsyncContextManager[Any]:
-    """A booting process's session for its migrations, its copies of the regression suites
-    (`server/knowledge/app/suites_boot.py`) and of the document sources' sync rows
-    (`server/knowledge/app/source_states_boot.py`), and its carry of the instance
-    transfers (`server/identity/app/transfers_boot.py`): a `long` place it waits for
-    however long it takes, since a booting process serves nothing yet and holds no other
+    """The long session of a process that serves nothing yet (a booting server, `loom
+    migrate`), for its migrations and its copies into Postgres: no statement timeout, on a
+    `long` place it waits for however long it takes, since such a process holds no other
     long place."""
     return _session(statement_timeout_ms=0, marked=True, session_class="long", timeout_s=None)
 
@@ -1522,11 +1521,12 @@ async def transaction() -> AsyncIterator[Any]:
                 # Not rolled back here: the release rolls back a BEGIN whose answer was lost.
                 _raise_if_unavailable(e)
                 raise
-            with write_stamps.collecting() as noted:
+            with unconfirmed.collecting() as noted:
                 try:
                     yield conn
-                    # The last statement before the commit (`server.core.write_stamps`).
-                    await write_stamps.raise_noted(conn, noted)
+                    # The last statement before the commit: the markers of the block's
+                    # direct writes (`unconfirmed.mark_direct`).
+                    await unconfirmed.insert_noted(conn, noted)
                     write_deadline.check("a Postgres commit")
                 except BaseException as e:
                     lost = _lost(conn)
@@ -1812,6 +1812,32 @@ async def fence_lock(conn: Any, org: str) -> None:
     await conn.execute(f"SELECT pg_advisory_xact_lock({_IDEMPOTENCY_LOCK_KEY})", org)
 
 
+# The advisory locks of the schema-check definitions. A set tries its namespace's alone
+# (`$1` the org, `$2` the namespace), so one set of a namespace decides at a time, and its
+# org's shared (`$1`); their erasure step holds the org's alone, so a set commits wholly
+# before the step or reads the registered erasure after it.
+_SCHEMA_CHECK_SETS_LOCK_KEY = (
+    "hashtextextended('loom.schema_check_sets/' || $1::text || '/' || $2::text, 0)"
+)
+_SCHEMA_CHECKS_LOCK_KEY = "hashtextextended('loom.schema_checks/' || $1::text, 0)"
+
+
+async def try_schema_check_set_locks(conn: Any, org: str, namespace: str) -> bool:
+    """The namespace's set lock and the org's schema-check lock shared, to the end of the
+    transaction; False while another set of the namespace or an erasure holds either."""
+    sql = (
+        f"SELECT pg_try_advisory_xact_lock({_SCHEMA_CHECK_SETS_LOCK_KEY}) "
+        f"AND pg_try_advisory_xact_lock_shared({_SCHEMA_CHECKS_LOCK_KEY})"
+    )
+    return bool(await conn.fetchval(sql, org, namespace))
+
+
+async def fence_schema_checks(conn: Any, org: str) -> None:
+    """The org's schema-check lock alone, to the end of the transaction: no set commits
+    while the erasure step holding it changes the rows."""
+    await conn.execute(f"SELECT pg_advisory_xact_lock({_SCHEMA_CHECKS_LOCK_KEY})", org)
+
+
 # The advisory lock of a namespace's knowledge documents (`$1` the org, `$2` the
 # namespace): a document commit holds it shared, and an erasure of the namespace's
 # documents alone, so no commit lands between the erasure's read and its delete.
@@ -1828,6 +1854,31 @@ SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::t
 DEFINITION_LOCK_KEY = "hashtextextended('loom.definition_writer/' || $1::text, 0)"
 
 
+async def _lock_namespaces(
+    conn: Any,
+    prefix: str,
+    org: str,
+    namespaces: list[str],
+    *,
+    exclusive: bool,
+    client_s: float | None = None,
+) -> None:
+    """The advisory lock `prefix` names of each of `namespaces`, to the end of the
+    transaction: one per distinct key, in ascending key order, so two holders of several
+    never wait in a cycle."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    keys = await conn.fetch(
+        "SELECT DISTINCT hashtextextended($1::text || $2::text || '/' || n, 0) AS k "
+        "FROM unnest($3::text[]) AS n ORDER BY k",
+        prefix,
+        org,
+        namespaces,
+        timeout=client_s,
+    )
+    for row in keys:
+        await conn.execute(f"SELECT {fn}($1::bigint)", row["k"], timeout=client_s)
+
+
 async def lock_suites(
     conn: Any,
     org: str,
@@ -1839,18 +1890,30 @@ async def lock_suites(
     """The advisory lock of each of `namespaces`' regression suites, to the end of the
     transaction. A result or draft write and a page of the boot's copy hold it shared, so
     they do not wait for each other; a publish and an erasure hold it exclusive, so no
-    write of the namespace commits beside them. One per distinct key, in ascending key
-    order, so two holders of several never wait in a cycle."""
-    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
-    keys = await conn.fetch(
-        "SELECT DISTINCT hashtextextended('loom.suites/' || $1::text || '/' || n, 0) AS k "
-        "FROM unnest($2::text[]) AS n ORDER BY k",
-        org,
-        namespaces,
-        timeout=client_s,
+    write of the namespace commits beside them."""
+    await _lock_namespaces(
+        conn, "loom.suites/", org, namespaces, exclusive=exclusive, client_s=client_s
     )
-    for row in keys:
-        await conn.execute(f"SELECT {fn}($1::bigint)", row["k"], timeout=client_s)
+
+
+async def lock_threads(conn: Any, org: str, namespaces: list[str], *, exclusive: bool) -> None:
+    """The advisory lock of each of `namespaces`' conversation thread heads, to the end of
+    the transaction. A titler write holds its namespace's shared, and a census count of
+    the namespaces holds them exclusive, so the count waits for a title in flight."""
+    await _lock_namespaces(conn, "loom.threads/", org, namespaces, exclusive=exclusive)
+
+
+async def lock_thread_user(conn: Any, org: str, user_id: str, *, exclusive: bool) -> None:
+    """The advisory lock of a user's conversation thread heads, to the end of the
+    transaction: a titler write of a head of the user holds it shared after its
+    namespace's (`lock_threads`), and the user's census count holds it exclusive. A count
+    takes one of the two locks only, so no holders wait in a cycle."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    await conn.execute(
+        f"SELECT {fn}(hashtextextended('loom.threads.user/' || $1::text || '/' || $2::text, 0))",
+        org,
+        user_id,
+    )
 
 
 # The advisory lock of a policy scope (`k.org`, `k.scope`), one key per scope.

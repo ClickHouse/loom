@@ -7,9 +7,11 @@ searched.
 A template whose access class the namespace cannot serve (a restricted
 read through a standard namespace) is reported as `restricted_required`,
 not silently skipped: the client learns that the answer exists behind the
-restricted namespace. A template the source could not read is
-`tracker_unavailable`. Absence of rows is `empty` — unknown, never "nothing
-exists".
+restricted namespace. A template whose table or deciding column the source
+does not hold (`catalogue.Template.needs`, or a reader's `NotProvided`) is
+`not_provided`, unread: a default would answer it as "nothing exists". A
+template the source could not read is `tracker_unavailable`. Absence of rows
+is `empty` — unknown, never "nothing exists".
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from typing import Any
 
 from server.tracker.app import source as tsource
 from server.tracker.domain import catalogue as cat
-from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.errors import NotProvided, TrackerUnavailable
 from server.tracker.store.source import TrackerSource
 
 logger = logging.getLogger("loom.tracker.router")
@@ -99,10 +101,13 @@ class Section:
     access: str
     params: dict[str, Any]
     why: str
-    status: str = "served"  # served | empty | restricted_required | tracker_unavailable
+    # served | empty | restricted_required | not_provided | tracker_unavailable
+    status: str = "served"
     rows: Any = None
     cites: str = ""
     ms: float = 0.0  # wall time of the read; 0 when nothing was read
+    # not_provided: what the read needs and does not have
+    lacking: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -117,6 +122,8 @@ class Section:
         }
         if self.status == "served":
             out["rows"] = self.rows
+        elif self.status == "not_provided":
+            out["lacking"] = list(self.lacking)
         return out
 
 
@@ -178,7 +185,10 @@ async def _run_step(
         return sec
     started = time.monotonic()
     try:
-        rows = await _call_reader(source, org, ns, t, step)
+        lacking = await source.lacking(t.needs) if t.needs else []
+        rows = None if lacking else await _call_reader(source, org, ns, t, step)
+    except NotProvided as e:  # a reader whose own reads the source cannot serve
+        lacking, rows = e.lacking, None
     except TrackerUnavailable as e:
         logger.info("tracker.answer %s unavailable: %s", t.name, e)
         sec.status = "tracker_unavailable"
@@ -190,6 +200,11 @@ async def _run_step(
         sec.status = "tracker_unavailable"
         sec.ms = round((time.monotonic() - started) * 1000.0, 1)
         _record(sec, sec.ms, restricted)
+        return sec
+    if lacking:
+        logger.info("tracker.answer %s not provided: %s", t.name, ", ".join(lacking))
+        sec.status, sec.lacking = "not_provided", list(lacking)
+        _record(sec, 0.0, restricted)
         return sec
     sec.rows = _jsonable(rows)
     sec.status = "empty" if _empty(rows) else "served"
@@ -347,13 +362,19 @@ def _d(v: Any) -> str:
 def render_lines(ans: TrackerAnswer, *, max_rows: int = 5) -> list[str]:
     """Prose lines a record answer can carry: a head per served section and
     up to `max_rows` cited rows; a `restricted_required` section is one line
-    naming what exists behind the restricted namespace."""
+    naming what exists behind the restricted namespace, a `not_provided` one a
+    line naming what it needs and does not have."""
     lines: list[str] = []
     for s in ans.sections:
         if s.status == "restricted_required":
             lines.append(
                 f"{s.title}: available through the restricted tracker namespace only "
                 f"(template {s.template})."
+            )
+            continue
+        if s.status == "not_provided":
+            lines.append(
+                f"{s.title}: not provided, it needs {', '.join(s.lacking)} (template {s.template})."
             )
             continue
         if s.status != "served":
@@ -461,17 +482,21 @@ def _render_board(s: Section, rows: list[dict[str, Any]], max_rows: int) -> list
             {"cells": [], "open": 0, "untested": 0, "flaky": 0, "bisected": 0},
         )
         c["cells"].append(f"{int(r.get('open') or 0)} {r.get('severity') or 'unrated'}")
-        for k in ("open", "untested", "flaky", "bisected"):
+        for k in ("open", "flaky", "bisected"):
             c[k] += int(r.get(k) or 0)
+        # None: the source records no linked tests, so no count is claimed
+        if r.get("untested") is None:
+            c["untested"] = None
+        elif c["untested"] is not None:
+            c["untested"] += int(r["untested"])
     total = sum(c["open"] for c in by.values())
     lines = [f"{s.title} ({len(by)} components, {total} open; searched {s.template}):"]
     for name, c in sorted(by.items(), key=lambda kv: (-kv[1]["open"], kv[0]))[:max_rows]:
-        tail = f"{c['untested']} untested"
-        if c["flaky"]:
-            tail += f", {c['flaky']} flaky"
-        if c["bisected"]:
-            tail += f", {c['bisected']} bisected"
-        lines.append(f"- {name}: {' · '.join(c['cells'])}; {tail}")
+        tail = [f"{c['untested']} untested"] if c["untested"] is not None else []
+        tail += [f"{c[k]} {k}" for k in ("flaky", "bisected") if c[k]]
+        lines.append(
+            f"- {name}: {' · '.join(c['cells'])}" + (f"; {', '.join(tail)}" if tail else "")
+        )
     return lines
 
 

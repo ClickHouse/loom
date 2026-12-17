@@ -129,6 +129,7 @@ from server.transport.mcp_tools import (
     _tools_descriptor,
     assistant_connection,
     code_only_listing,
+    forget_reading_rule,
     lists_follow_code_scope,
     plugin_listing,
     tools_follow_loading_header,
@@ -276,7 +277,7 @@ async def _dispatch_request(
     """Process one JSON-RPC request. Returns response or None (notification).
 
     ``client_name`` is the resolved MCP `clientInfo.name` for this request
-    (inline on `initialize`, else cached against `Mcp-Session-Id`). Threaded
+    (inline on `initialize`, else kept for the caller's session). Threaded
     into the write/observability paths so provenance is attributed to the
     actual client rather than the default agent.
 
@@ -821,8 +822,8 @@ def attach(app: FastAPI) -> None:
                 if not session_id:
                     session_id = new_session_id(client)
                 response.headers["Mcp-Session-Id"] = session_id
-                _remember_client_for_session(session_id, client)
-            client_name = _resolve_client_name(req, session_id)
+                _remember_client_for_session(_mcp_runs.caller_session(auth, session_id), client)
+            client_name = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
@@ -917,7 +918,10 @@ def attach(app: FastAPI) -> None:
         session_id = session_id_of(request.headers.get("mcp-session-id"))
         closed = await _mcp_runs.close_session(session_id, org, _mcp_runs.subject_of(auth))
         if session_id:
-            _MCP_AGENT_BY_SESSION.pop(session_id, None)
+            # The caller's own kept agent and reading-rule mark, no other caller's.
+            ended = _mcp_runs.caller_session(auth, session_id)
+            _MCP_AGENT_BY_SESSION.pop(ended, None)
+            forget_reading_rule(ended)
         return {"session_id": session_id or "", "run_closed": closed}
 
     app.include_router(router)

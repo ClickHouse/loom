@@ -19,11 +19,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.review_brief": {"order": ""},
     # The switches of automatic anchors, which `ignored_args` alone tells.
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    # A server a release behind stores offers alone and answers without `read_back`.
+    "code.repo.set_pr_decisions": {"read_back": "read_back"},
     # A server a release behind searches `namespace` alone, and names `namespaces` in
     # `ignored_args`.
     "decision.precedents": {"namespaces": ""},
-    # A server a release behind writes the decision without its depends_on edges.
-    "decision.record": {"depends_on": ""},
+    # A server a release behind writes the decision without its depends_on edges, and
+    # supersedes none of the decisions `supersedes` names.
+    "decision.record": {"depends_on": "", "supersedes": ""},
+    # A server a release behind answers every erasure the caller may see, as though each
+    # were the person's, and names `person_email` in `ignored_args`.
+    "erasure.list": {"person_email": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells.
@@ -48,6 +54,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "read_again": "",
         "recording_links": "",
         "confirm": "",
+        "optout_reaction": "",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`

@@ -522,11 +522,15 @@ def run_postgres_migrations() -> int:
     return run_interruptible(_go())
 
 
-def run_source_states_copy() -> int:
-    """In Postgres mode, `loom migrate`'s last step: the copy of the document sources' sync
-    rows into Postgres that a booting server runs (`source_states_boot`), here with no
-    startup probe to outlast and before any server starts."""
-    from server.core import pg_profile
+def run_postgres_copies(*, one_time_steps: bool) -> int:
+    """Under Postgres, `loom migrate`'s last step once its files applied, on one client: the
+    copy of the document sources' sync rows (`source_states_boot`), then, with
+    `one_time_steps`, the one-time steps of the first Postgres boot that have not passed
+    (`boot.carry_moved_queues`), which carry the tables this release moves to Postgres. Here
+    with no startup probe to outlast and before any server starts, so the next boot has
+    none of them to run."""
+    from server import boot
+    from server.core import pg, pg_profile
     from server.core.ch import get_client
     from server.knowledge.app import source_states_boot
 
@@ -537,15 +541,25 @@ def run_source_states_copy() -> int:
         except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
             print(f"  ✗ could not connect to ClickHouse: {e}", file=sys.stderr)
             return 1
+        doing = "the copy of the document source sync states"
         try:
             await pg_profile.check_recorded_deployment(ch)
-            copied = await source_states_boot.copy_at_boot(ch)
+            states = await source_states_boot.copy_at_boot(ch)
+            print(f"  ✓ Postgres: {states} document source sync state(s) copied")
+            if one_time_steps:
+                doing = "the first Postgres boot's one-time steps"
+                ran = await boot.carry_moved_queues(ch)
+                print(f"  ✓ Postgres: one-time steps run: {', '.join(ran) or 'none pending'}")
+        except pg.AuthorityMismatch as e:
+            print(f"  ✗ {e}", file=sys.stderr)
+            return 1
         except Exception as e:  # noqa: BLE001 — any failure exits with a message
-            print(f"  ✗ the copy of the document source sync states failed: {e}", file=sys.stderr)
+            # A failed one-time step is named in a note (`boot.carry_moved_queues`).
+            notes = getattr(e, "__notes__", None)
+            print(f"  ✗ {notes[-1] if notes else doing} failed: {e}", file=sys.stderr)
             return 1
         finally:
             await disconnect(ch)
-        print(f"  ✓ Postgres: {copied} document source sync state(s) copied")
         return 0
 
     return run_interruptible(_go())

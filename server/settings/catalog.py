@@ -579,6 +579,19 @@ class AuthSettings(BaseModel):
     # caller waits up to a second, then gets 429 (an exchange 503), so a burst
     # cannot take the shared connection pool.
     auth_attempts_concurrency: int = Field(default=8, ge=1)
+    # Under the Postgres authority, the attempts of one kind (a sign-in, sign-up, OIDC
+    # start or workload exchange) that keys with no attempt in the kind's window may make,
+    # deployment-wide, per window. Past it every such attempt answers 429, even from a
+    # person who has signed in before, and /v1/health reports `auth_attempts_full`; only
+    # a key that made an attempt within the window is let in. It bounds the rows unseen
+    # keys write; ClickHouse-only has no such bound.
+    auth_attempts_new_keys_per_window: Annotated[int, LIVE] = Field(default=500000, ge=1)
+    # Under the Postgres authority, the device sign-ins (`loom login`) the deployment starts
+    # per 15 minutes: the only sign-in state written before anyone has authenticated. Past it
+    # a new device sign-in answers 429 (slow_down) and /v1/health reports
+    # `oauth_signin_state_full`; codes, sessions and browser sign-ins are never refused by
+    # it. ClickHouse-only bounds its sign-in state by the KeeperMap's key limit instead.
+    oauth_device_starts_per_window: Annotated[int, LIVE] = Field(default=500000, ge=1)
     # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
     # deployment-wide; past it /oauth/token answers 429 until older ones age out.
     workload_exchanges_per_trust: int = Field(default=50000, ge=1)
@@ -935,7 +948,8 @@ class ClickHouseSettings(BaseModel):
     # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
     # with select_sequential_consistency and a hit this recent re-reads; in both storage
     # modes, facts.traverse and identity decisions read that way. Under Postgres a search
-    # reads no window: its barrier decides from the owed deliveries and unconfirmed markers.
+    # reads no window: its gap read decides, and it reads sequentially only when an
+    # unconfirmed marker stands or it waited for a namespace past the overlay's cap.
     # 0 turns the window off; the empty-pool retry stays. See
     # docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
@@ -1528,6 +1542,11 @@ class CodeSettings(BaseModel):
     # deadline) the commit phase leaves to the walk (reconcile heal,
     # extractor re-chunk). 0 = commits may take it all.
     code_ingest_walk_budget_share: float = 0.3
+    # CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in
+    # threads at once on one running event loop (one gate per loop; workers multiply that
+    # number across processes). More threads do not make a file faster, they only queue the
+    # event loop's own steps behind more of them for the interpreter lock.
+    code_ingest_cpu_threads: int = Field(default=2, ge=1, le=32)
     # Files per round in the walk, the bootstrap slice and a commit's file
     # list; a round prefetches its per-file resolution reads in two
     # statements. 0 = per-file reads.
@@ -1687,35 +1706,41 @@ class CodeSettings(BaseModel):
     code_scip_go_jobs: int = 2
     # Root of the Go module caches kept across passes: one per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the entry.
-    # Give it its own directory, not one that holds HOME, the Loom install or Loom's data,
-    # nor one that is, holds or sits in code_scip_jvm_cache.
+    # Give it its own directory, not one that holds HOME, the Loom install or the env file,
+    # nor one that is, holds or sits in code_repos_root, code_scip_checkout_dir, a tier
+    # checkout beside it (<code_scip_checkout_dir>.<tier>) or code_scip_jvm_cache.
     code_scip_go_modcache: str = "var/gocache"
     # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
     # without the proxy or checksum database (a vanity import host). Empty = none.
     code_scip_go_private: str = ""
-    # JVM compiler-tier deltas: the repository's Maven build as one repository job
-    # (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for
-    # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a
-    # root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
-    # scip-java (scripts/install-jvm-toolchain.sh; in the image).
+    # JVM compiler-tier deltas: the repository's Maven, Gradle or sbt build as one
+    # repository job (sandboxed for a self-registered entry), indexed by scip-java (and
+    # SemanticDB for Scala), for an entry whose scip_producer is "jvm" (explicit, or
+    # inferred from a root pom.xml, settings.gradle(.kts), build.gradle(.kts) or
+    # build.sbt). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
+    # scip-java, and sbt for sbt builds (scripts/install-jvm-toolchain.sh; in the image).
     code_scip_jvm_delta_enabled: bool = True
     # Seconds between JVM delta passes.
     code_scip_jvm_delta_interval_seconds: int = 900
     # The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path.
     code_scip_java_path: str = "scip-java"
-    # Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only.
+    # Directory holding java, javac, mvn, sbt and scip-java, searched before PATH; empty =
+    # PATH only.
     code_scip_jvm_bin_dir: str = ""
     # Seconds the JVM delta harness may run before it is killed; also the pass deadline.
     code_scip_jvm_delta_timeout_seconds: int = 7200
-    # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's.
-    # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's
-    # data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets.
+    # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's,
+    # sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx.
+    # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data
+    # memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one
+    # that its .jvmopts, or a -J option of its .sbtopts, sets.
     code_scip_jvm_heap_mb: int = Field(default=4096, ge=512)
     # Root of the JVM build caches kept across passes: one directory per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the
     # entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that
-    # holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in
-    # code_scip_go_modcache.
+    # holds HOME, the Loom install or the env file, nor one that is, holds or sits in
+    # code_repos_root, code_scip_checkout_dir, a tier checkout beside it
+    # (<code_scip_checkout_dir>.<tier>) or code_scip_go_modcache.
     code_scip_jvm_cache: str = "var/jvmcache"
 
     # --- PR history ---
@@ -1725,8 +1750,15 @@ class CodeSettings(BaseModel):
     # Seconds between PR-history sync passes.
     code_pr_history_interval_seconds: int = 900
     # Characters of a merged PR's title and description, stripped of the Loom block,
-    # HTML comments, checkbox lines and CI blocks, below which read-back calls no model.
+    # HTML comments, checkbox lines and CI blocks, below which read-back calls no model,
+    # unless it read an earlier text of the PR.
     code_pr_decisions_min_chars: int = Field(default=280, ge=0)
+    # Merged PRs whose descriptions read-back reads per repository per UTC day; the rest
+    # wait for a later day, for at most 7 days after they were queued.
+    code_pr_decisions_max_per_day: int = Field(default=200, ge=1)
+    # Seconds between passes of the code_pr_decisions worker, which reads the merged PR
+    # descriptions the PR history pass queued; it runs while PR history is on.
+    code_pr_decisions_interval_seconds: int = Field(default=300, ge=30)
 
     # --- the set-wide backport report ----------------------------------------
     # Nightly pass: runs `code.backport_gap(exact, history)` for every trunk PR of the
@@ -3965,8 +3997,13 @@ class MemorySettings(BaseModel):
     # still show the stored states but no longer hide a memory, as nothing keeps them
     # current.
     memory_code_links_enabled: bool = True
-    # Seconds between link passes.
+    # Seconds between link passes; under the Postgres authority also how long a pass's link
+    # phase starts new pages of memory writes, so an erasure waits at most about this for
+    # the lease the phase holds.
     memory_code_links_interval_seconds: int = 60
+    # Seconds before the next link pass when one under the Postgres authority left a
+    # namespace's writes unread (at least 1).
+    memory_code_links_behind_interval_seconds: int = Field(default=5, ge=1)
     # Seconds a code-links pass may run before the supervisor abandons it.
     memory_code_links_max_pass_seconds: float = Field(default=600.0, gt=0)
     # Rows per page of memory writes to link or pending links to recheck (at least 1).
@@ -3978,7 +4015,8 @@ class MemorySettings(BaseModel):
     # inserts running at the same moment are visible before the cursor passes them (at
     # least 10). A write visible later than this is passed and stays unlinked until a
     # backfill reads it; a longer wait makes that rarer and links every write that much
-    # later.
+    # later. ClickHouse-only: under the Postgres authority the pass reads committed
+    # revisions by seq, which needs no wait.
     memory_code_links_settle_seconds: int = Field(default=60, ge=10)
     # Days to retry a code-shaped name absent from trunk, measured when each pending scan starts.
     memory_code_links_pending_days: int = Field(default=14, ge=1)
@@ -6186,7 +6224,7 @@ class ProviderSettings(ModelSettings):
     def _check_gateway_hosts(self) -> ProviderSettings:
         """Every gateway host is a bare hostname, and with the gateway required
         every address Loom sends model calls to is one of them (the senders
-        refuse any other too, on every redirect hop)."""
+        refuse any other too, and follow no redirect to one)."""
         refusal = host_list_refusal("LOOM_INFERENCE_GATEWAY_HOSTS", self.inference_gateway_hosts)
         if refusal:
             raise ValueError(refusal)
@@ -6716,12 +6754,15 @@ class StorageSettings(BaseModel):
     # Revisions committed in a write's namespace during its check that its commit
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
+    # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
+    # from Postgres beside its legs; a search of a namespace with more waits for them.
+    pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.
     pg_admission_recent_vectors: int = Field(default=4096, ge=1)
     # Seconds before its lease ends that a publisher stops sending, for clock drift
     # and the time a send takes to leave the process; under Postgres, shorter than both
-    # leases (`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`).
+    # leases (`LOOM_PG_PUBLISH_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`).
     pg_lease_margin_seconds: float = Field(default=1.0, ge=0)
     # Revisions a waiting admission publishes itself for a writer that stopped before
     # publishing them; the publication lanes publish the rest.
@@ -6737,11 +6778,6 @@ class StorageSettings(BaseModel):
     # Seconds each process keeps its own backlog reading for
     # `GET /v1/health?include=postgres`.
     pg_backlog_health_cache_seconds: float = Field(default=10.0, ge=0, allow_inf_nan=False)
-    # Seconds a request that sends rows to ClickHouse itself holds their delivery, past
-    # which it sends nothing more; a memory write also waits this long for the publication
-    # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
-    # answers PUBLICATION_PENDING.
-    pg_request_lease_seconds: int = Field(default=5, ge=1)
     # Ms between the starts of a publication lane's passes, at least 50: how long a
     # commit can wait for its first send.
     pg_publish_interval_ms: Annotated[int, LIVE] = Field(default=100, ge=0, le=2000)
@@ -6754,11 +6790,18 @@ class StorageSettings(BaseModel):
     # A memory write's answer waits for the confirm too.
     pg_publish_confirm_budget_ms: Annotated[int, LIVE] = Field(default=1000, ge=0)
     # Seconds a publication lane holds the memory revisions' deliveries it claimed, for
-    # each send, before another may take them.
+    # each send, before another may take them; also how long a memory write waits for the
+    # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
+    # answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows
+    # of its own for, and how long a knowledge write holds its document's delivery and a
+    # session digest its delivery rows. At least 5, so a memory write waits at least 5
+    # seconds before it answers PUBLICATION_PENDING.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
     # Seconds the knowledge delivery worker holds a knowledge document's delivery before
     # another may take it; also the lease of each publish job the delivery worker's publish
-    # loop claims, and half of it bounds that loop's pass; also how long the conflict
+    # loop claims, and half of it bounds that loop's pass; also the lease of a content
+    # send's delivery row (evidence, chunks, user corrections, search documents no delivery
+    # owes), which an erasure waits out when its sender stopped; also how long the conflict
     # resolver sets aside a row whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Publication of committed memory revisions (the publication lanes, which every
@@ -6797,7 +6840,7 @@ class StorageSettings(BaseModel):
     # under the interval plus 60 or the insert bound plus 60, it is raised to the larger.
     pg_payload_restore_horizon_minutes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Memories one Postgres commit of a `namespace.restore` writes; each batch commits
-    # within a request's lease (`pg_request_lease_seconds`).
+    # within a writer's lease (`pg_publish_lease_seconds`).
     pg_restore_batch_rows: int = Field(default=500, ge=1)
     # Times a delivery is tried before it is parked: a search document it cannot build
     # is published as a stub for the embedding worker; a memory row ClickHouse keeps
@@ -6806,7 +6849,8 @@ class StorageSettings(BaseModel):
     # in the outbox (a row an erasure moved there, or one a claim deferred because the
     # holder it replaced may still insert it) is parked the same way
     # (`postgres.parked_audits`), and so is a knowledge document's row
-    # (`postgres.parked_knowledge_deliveries`). An unavailable ClickHouse counts no attempt.
+    # (`postgres.parked_knowledge_deliveries`) and a task event in loom.task_outbox
+    # (`postgres.backlog.task_outbox`). An unavailable ClickHouse counts no attempt.
     # Publish jobs have no attempts cap and are never parked.
     pg_delivery_max_attempts: int = Field(default=10, ge=1)
     # Hours an erased memory's id, or an erased knowledge document's `doc_id`, is kept as
@@ -6854,13 +6898,11 @@ class StorageSettings(BaseModel):
         """A margin as long as a lease ends every lease before its first send: no send
         would start, and each write would answer PUBLICATION_PENDING."""
         if self.storage_authority == "postgres" and self.pg_lease_margin_seconds >= min(
-            self.pg_request_lease_seconds,
-            self.pg_publish_lease_seconds,
-            self.pg_delivery_lease_seconds,
+            self.pg_publish_lease_seconds, self.pg_delivery_lease_seconds
         ):
             raise ValueError(
-                "LOOM_PG_LEASE_MARGIN_SECONDS must be smaller than LOOM_PG_REQUEST_LEASE_SECONDS, "
-                "LOOM_PG_PUBLISH_LEASE_SECONDS and LOOM_PG_DELIVERY_LEASE_SECONDS"
+                "LOOM_PG_LEASE_MARGIN_SECONDS must be smaller than LOOM_PG_PUBLISH_LEASE_SECONDS "
+                "and LOOM_PG_DELIVERY_LEASE_SECONDS"
             )
         return self
 
@@ -6912,6 +6954,12 @@ class TaskSettings(BaseModel):
     task_lease_sweep_interval_seconds: int = 60
     # Seconds between task-lease sweep passes that found nothing.
     task_lease_sweep_idle_interval_seconds: int = 300
+    # Under the Postgres authority, seconds between passes of the always-on worker that
+    # sends the task events committed in loom.task_outbox to ClickHouse.
+    task_event_send_interval_seconds: int = Field(default=1, ge=1)
+    # Seconds that worker holds the task events it claimed; a failed send's events are
+    # taken again this long, plus the insert bound, after its claim.
+    task_event_send_lease_seconds: int = Field(default=30, ge=5)
     # Post one Standard Webhooks-signed notice per new event batch to each
     # inbox's webhook_url; the secret comes from the env var
     # task_inboxes.webhook_secret_ref names (`LOOM_WEBHOOK_SECRET_<ORG>__<NAME>`,
@@ -7658,6 +7706,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Namespace blocks four at a time under one 20 s deadline, Slack lookups before them.
     "erasure.speaker_preview": 20000,
     "erasure.status": 25,
+    # One page of entries (FINAL over the namespace's key prefix), their drops from the
+    # namespace's speaker.suppressed audit rows, one keyed ledger read for the requesters,
+    # and the view reads that decide who sees them.
+    "erasure.suppressions_list": 1000,
+    # A point read of the entry and a synchronous insert of its next version.
+    "erasure.suppressions_remove": 1000,
     # A point read, a sync insert when the scope holds a policy, the audit row, then two
     # point reads, or for scope org one point read and the org's namespace policies.
     "extraction_policy.clear": 100,
@@ -7689,6 +7743,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and indexes the docs (about a second, off the event loop): over budget by design.
     "help.get": 20,
     "help.search": 50,
+    # As decision.record, plus the kinds gate's fleet read and the row's read-back; with
+    # `status`, or over a row not yet assessed, one writing recompute: two passes of three
+    # reads around a version write of the status tags and its vector-row mirror (26
+    # statements on ClickHouse, 74 in all with one depends_on). Against a local server,
+    # timed over HTTP after 20 warm-up calls, five runs of 200 calls alternating `status`
+    # measured p50 1,080, 1,116, 1,091, 1,097 and 1,038 ms, p99 2,652, 1,411, 1,830, 2,333
+    # and 1,460 ms, at a statement p99 of 40 to 43 ms. Priced as statements times the
+    # statement p99: 74 at 42 ms, about 3,100 ms.
+    "hypothesis.record": 3100,
     "inbox.list": 800,
     "inbox.policy_list": 800,
     "inbox.policy_set": 800,
@@ -7793,6 +7856,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.reports.list": 200,
     "knowledge.reports.update": 300,
     "knowledge.reports.evidence": 300,
+    # server/knowledge/app/removal_requests.py: resolves a link (one head read), reads the
+    # document as knowledge.get does or the decision as memory.get_by_id does, then the
+    # report's claim, a FINAL read and a synchronous insert.
+    "knowledge.reports.request_removal": 1000,
     # server/knowledge/app/corrections.py: an open takes the claim on its inputs (Keeper
     # round trips), reads the newest attempt with FINAL, reads each of up to ten inputs and
     # inserts synchronously; a get is one FINAL point read, and for a reader other than the
@@ -7871,6 +7938,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the
     # candidate records and the counts. Not measured.
     "knowledge.source.set_retention": 5000,
+    # The rules and state reads, one scan of the source's stored items (a page of 2,000
+    # addresses, or 500 with content for a kind with its own builder, and their headers or
+    # maps), the decision counts of at most 5,000 matches and the hash in a thread; a
+    # confirm adds up to 15 keyed statements under the sources lease, then a document
+    # rule's removal and the candidate records. Not measured.
+    "knowledge.source.set_rules": 5000,
     # The caller's rows and states in two reads; then, for each due source until one
     # starts a turn, the retirement read, a lease attempt, the state read under the
     # lease, and a count of the source's copies when that read shows the source is due
@@ -8079,6 +8152,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (the graph legs run concurrently; each waits for its row links, then its edges
     # or triples).
     "memory.set": 250,
+    # The kinds gate's fleet read, the key's kind heads, a version write of the set-aside
+    # tags and its vector-row mirror (20, as in hypothesis.record's recompute) and the
+    # audit row: 23 statements on ClickHouse. Against a local server, timed over HTTP
+    # after 20 warm-up calls, three runs of 200 calls alternating a set-aside and a
+    # restore measured p50 375, 375 and 373 ms, p99 425, 429 and 428 ms, at a statement
+    # p99 of 39 ms. Priced as statements times the statement p99: 23 at 39 ms, about
+    # 900 ms.
+    "memory.set_aside": 900,
     # LLM extraction (~7K-token prompt) + bulk_set (~200 ms) + ~4 batched-insert waits.
     "memory.set_from_messages": 2700,
     # Profile + pinned + score-ordered recall (+ optional knowledge.search),
@@ -8247,6 +8328,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The run, its person, three or four reads side by side (among them a precedent
     # search, which embeds the question), the blacklist check, then the task's insert.
     "question.ask": 1500,
+    # As decision.record with a second edge insert, the kinds gate's fleet read and the
+    # row's read-back, and none of its similar-decision reads (49 statements on ClickHouse
+    # with one depends_on and one derived_from). Against a local server, timed over HTTP
+    # after 20 warm-up calls, five runs of 200 calls measured p50 695, 694, 702, 694 and
+    # 668 ms, p99 1,042, 1,112, 895, 1,048 and 966 ms.
+    "requirement.record": 1500,
     # One read of the live state of up to 5,000 runs by the namespaces' key prefix, then
     # two pairs reads side by side, four slices at a time: the run rows, and the check
     # summaries folded in SQL (one row a run and check name). With 5,000 active runs
@@ -8660,8 +8747,6 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
-    # "count_only": the count of the pending suggestions alone, with no end read.
-    "memory.suggestions": {"count_only": 100},
     "memory.restore": {"undo": 130, "webhook": 130},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},

@@ -43,6 +43,10 @@ BASELINE = {
     "server/clients/_http_errors.py": 1,
     "server/clients/github.py": 1,
     "server/code/app/blame.py": 1,
+    # normalize_path's ValueError: Loom-written, it quotes none of the path it refuses.
+    "server/code/app/draft_doc.py": 1,
+    # normalize_path's ValueError: Loom-written, it quotes none of the path it refuses.
+    "server/code/app/draft_targets.py": 1,
     "server/code/app/grep.py": 1,
     "server/code/app/index/compaction.py": 1,
     "server/code/app/index/compiler_tier.py": 1,
@@ -102,11 +106,13 @@ BASELINE = {
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
     "server/knowledge/app/source_probes.py": 11,
+    # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
+    "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
     "server/knowledge/app/source_sync_notion.py": 2,
     "server/knowledge/app/source_sync_recording.py": 4,
     "server/knowledge/app/source_sync_slack.py": 1,
-    "server/knowledge/app/sources.py": 4,
+    "server/knowledge/app/sources.py": 5,
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,

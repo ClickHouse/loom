@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -83,6 +83,7 @@ async def _redact() -> list[tuple[str, dict[str, Any]]]:
         when=datetime(2026, 1, 1),
         reason_blob="pii|admin",
         head=None,
+        profiles=[],
         ch=ch,
     )
     return ch.statements
@@ -204,7 +205,14 @@ async def test_a_redaction_clears_the_reason_of_each_version_it_reaches() -> Non
         *(ddl(t) for t in tables), *(row for t in tables for row in _version_rows(t))
     )
     copies = await redaction.redact_versions(
-        _KEY, _MID, 1, when=datetime(2026, 1, 1), reason_blob="again|admin", head=None, ch=ch
+        _KEY,
+        _MID,
+        1,
+        when=datetime(2026, 1, 1),
+        reason_blob="again|admin",
+        head=None,
+        profiles=[],
+        ch=ch,
     )
     assert copies == [2, 3, 4]
     for table in tables:
@@ -411,11 +419,46 @@ def test_the_authoritys_scrub_clears_the_columns_clickhouse_clears() -> None:
     cleared = {
         col: "'[]'::jsonb" if v == "[]" else v
         for col, v in _assignments(redaction._MEMORY_SCRUB).items()
+        if col != "tags"
     }
     assert pg_memory._SCRUB_VALUES == cleared
     assert cleared["rejection_reason"] == "''"
+    # The tags keep all but the set-aside note, in both stores.
+    assert "'tags', coalesce(" in pg_memory._SCRUBBED
+    assert "WHERE NOT starts_with(t.tag, 'set-aside-note:')" in pg_memory._SCRUBBED
     # Last, so no cleared value overwrites them.
     assert pg_memory._SCRUBBED.endswith("'redacted_at', $10::text, 'redaction_reason', $11::text)")
+
+
+_TAGS = ["perf", "set-aside:other", "set-aside-on:2026-12-15", "set-aside-note:ssn 078-05-1120"]
+_KEPT = ["perf", "set-aside:other", "set-aside-on:2026-12-15"]
+
+
+def test_both_version_scrubs_drop_the_set_aside_note() -> None:
+    """A set-aside note is free text a person gave: each version a redaction rewrites drops
+    its `set-aside-note:` tag and keeps every other tag, in order."""
+    for sql in (redaction._MEMORY_SCRUB, redaction._VERSIONS_SCRUB):
+        assert _assignments(sql)["tags"] == (
+            "arrayFilter(t -> NOT startsWith(t, 'set-aside-note:'), tags)"
+        )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_scrubs_tag_filter_keeps_every_other_tag() -> None:
+    kept = _assignments(redaction._MEMORY_SCRUB)["tags"]
+    rows = run([], f"SELECT {kept} AS kept FROM (SELECT {_TAGS!r} AS tags)")
+    assert rows == [{"kept": _KEPT}]
+
+
+def test_a_version_served_from_clickhouse_drops_the_set_aside_note() -> None:
+    from server.memory.store import pg_memory
+    from tests.unit.memory_rows import memory_head
+
+    out = pg_memory._scrubbed(
+        memory_head(org="o", namespace="n", tags=_TAGS),
+        {"redacted_at": datetime(2026, 2, 1, tzinfo=UTC), "redaction_reason": "leak"},
+    )
+    assert out.tags == _KEPT
 
 
 def test_the_authority_chooses_the_redacted_rows_clickhouse_chooses() -> None:
@@ -425,15 +468,17 @@ def test_the_authority_chooses_the_redacted_rows_clickhouse_chooses() -> None:
     from server.memory.store import pg_memory
 
     assert redaction._REDACTED_ROWS.count(redaction._UNSCRUBBED) == 2
-    for where in (pg_memory._REDACTED_HEADS, pg_memory._REDACTED):
+    for where in (pg_memory._REDACTED_HEADS, pg_memory._REDACTED_REVISIONS):
         assert where.count(" IS NULL OR row->>'rejection_reason' <> '')") == 2, where
+    left = " IS NULL OR (payload->'row')->>'rejection_reason' <> '')"
+    assert pg_memory._REDACTED_PAYLOADS.count(left) == 2
     assert "rejection_reason" not in pg_memory._REDACTED_EVER
 
 
-def test_a_version_served_from_clickhouse_for_a_cleared_payload_is_scrubbed_alike() -> None:
-    """A redacted revision whose payload is cleared serves ClickHouse's copy scrubbed
-    (`pg_memory._scrubbed`): every column the authority's scrub clears is cleared there
-    too, so a column added to one scrub and not the other fails here."""
+def test_a_version_served_from_clickhouse_past_the_journal_is_scrubbed_alike() -> None:
+    """A redacted version the journal no longer holds serves ClickHouse's copy scrubbed by
+    its redaction row (`pg_memory._scrubbed`): every column the authority's scrub clears
+    is cleared there too, so a column added to one scrub and not the other fails here."""
     from server.memory.store import pg_memory
     from tests.unit.memory_rows import memory_head
 
@@ -447,9 +492,12 @@ def test_a_version_served_from_clickhouse_for_a_cleared_payload_is_scrubbed_alik
         for col, v in pg_memory._SCRUB_VALUES.items()
     }
     copy = memory_head(org="o", namespace="n", **text)
+    redacted_at = datetime(2026, 2, 1, 0, 0, 0, 250_000, tzinfo=UTC)
     out = pg_memory._scrubbed(
-        copy, {"redacted_at": "2026-02-01T00:00:00", "redaction_reason": "leak"}
+        copy, {"redacted_at": redacted_at, "redaction_reason": "leak"}
     ).model_dump()
+    # As the authority's scrub stamps it: naive UTC, to the second.
+    assert out["redacted_at"] == datetime(2026, 2, 1)
     for col in pg_memory._SCRUB_VALUES:
         assert "hunter2" not in str(out[col]), col
     assert out["value_text"] == redaction.REDACTED_VALUE

@@ -572,9 +572,9 @@ copy: under the Postgres memory authority a statement can miss a commit ClickHou
 not hold yet ([knowledge documents](storage-authority.md#knowledge-documents)). The
 allowlist admits a table only when what the
 [erasure saga](memory-architecture.md#erasure-saga) removes from it is gone for the
-analyst too: its policy carries the census live predicate of a table the saga tombstones
-(`server/erasure/store/census.py`), the saga deletes or scrubs its rows in place (as
-`agent_events.scrub` does), or the census lists it as holding no memory content. So a
+analyst too: its policy filters out the rows the saga tombstones (the table's `live`
+filter in `server/insights/domain/analysis.py`), the saga deletes or scrubs its rows in
+place (as `agent_events.scrub` does), or the census lists it as holding no memory content. So a
 statement after an erasure cannot read what it removed.
 
 ### The catalog
@@ -659,7 +659,12 @@ Retained provisioning metadata and database volumes are not erased by a code upg
 ## Model and cost
 
 OpenAI and Anthropic use the shared guarded HTTP model pool; Bedrock uses a signed
-Converse stream through that pool. The fake route is explicit and offline. Real
+Converse stream through that pool. Vertex AI calls `streamGenerateContent` through the
+same pool ([Vertex AI](llm-architecture.md#vertex-ai)) at the project and location in
+`LOOM_VERTEX_PROJECT` and `LOOM_VERTEX_LOCATION`, using Google Application Default
+Credentials, and is priced under its `vertex:<model>` key. Bedrock and Vertex AI
+refuse while model calls must go through the inference gateway. The fake route is
+explicit and offline. Real
 providers need configured credentials and a known price. `assistant_price_model`
 names a price-table reference for an alias; its operator must verify that rate for
 the selected route. A `local` server Loom sends no credential (no workload token, no
@@ -726,7 +731,8 @@ requires an approved maintenance window and a separately reviewed rollback plan.
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts.
-- `server/llm/agent.py`, `agent_http.py`, `agent_bedrock.py`: streaming model protocol.
+- `server/llm/agent.py`, `agent_http.py`, `agent_bedrock.py`, `agent_vertex.py`:
+  streaming model protocol.
 - `server/assistant/app/routes.py`, `ask.py`: chat and op surfaces.
 
 ## Invariants

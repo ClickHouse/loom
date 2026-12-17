@@ -27,6 +27,7 @@ from loom import cli as sdk_cli
 import server.cli
 from server.cli import (
     _client,
+    _ingest_http,
     _ingest_sessions,
     app,
     code_backfill,
@@ -833,8 +834,9 @@ def test_the_default_server_is_the_sdks() -> None:
 # ---- a server address in a line -----------------------------------------------------
 
 _CREDENTIAL = "https://robot:s3cret@loom.example"
-# Commands that send their first request through each sender of this package, less the
-# address: `_client.post_json`, `_client.get_json` and `_ingest_http.post_turn`.
+# Commands, less the address, whose first request goes through three senders of this
+# package: `_client.post_json`, `_client.get_json` and `_ingest_http.post_turn`. None
+# reaches `_ingest_http.post_op`, which a case of its own holds.
 _UNANSWERED = {
     "init": ["init", "--agent", "bot", "--no-files", "--server-url"],
     "demo": ["demo", "--base-url"],
@@ -880,6 +882,102 @@ def test_a_command_that_gets_no_answer_prints_no_part_of_a_credential(
         assert _client.REASON_NOT_SHOWN in out.err
     elif not port:
         assert http.client.InvalidURL.__name__ in out.err
+
+
+# Values that are no `http` or `https` address with a host: no scheme, a text before an
+# `@`, a query, and a host with a port, which reads as a scheme.
+_NO_ADDRESS = [
+    "loom.example/base",
+    "s3cret@loom.example/base",
+    "robot:s3cret@loom.example/base",
+    "s3cret@loom.example:8443/base",
+    "loom.example/base?key=s3cret",
+    "loom.example:8443",
+]
+_NOT_AN_ADDRESS = "is not an http or https address with a host"
+
+
+@pytest.mark.parametrize("address", _NO_ADDRESS)
+@pytest.mark.parametrize("command", _UNANSWERED)
+def test_a_command_sends_nothing_to_a_value_that_is_no_http_address(
+    command: str, address: str, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command given a server address that is no `http` or `https` address
+    with a host ends in an exception, opens a connection (the fixture fails the case if
+    one is opened), prints part of what stands before an `@` or in a query, or ends
+    without the line that says what the address is not."""
+    (home / "chat.md").write_text("# user\nhello\n")
+    code = _exit_code([*_UNANSWERED[command], address])
+    out = capsys.readouterr()
+    assert isinstance(code, int) and code != 0
+    assert not any(mark in out.out + out.err for mark in ("robot", "s3cret")), out.err
+    # `init` and `demo` give no reason beside an address they do not show as given.
+    hidden = command in ("init", "demo") and set("@?#") & set(address)
+    assert (_client.REASON_NOT_SHOWN if hidden else _NOT_AN_ADDRESS) in out.err
+
+
+@pytest.mark.parametrize("address", _NO_ADDRESS)
+def test_the_senders_of_a_transcript_send_nothing_to_a_value_that_is_no_http_address(
+    address: str, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `post_op` or `post_turn` of the ingest module, given a base that is no
+    `http` or `https` address with a host, ends in an exception, opens a connection (the
+    fixture fails the case if one is opened), or answers other than with the refusal and
+    the code of a call that was not sent: the refusal names the base as given when it
+    holds no `@`, `?` or `#`, else as the placeholder."""
+    shown = "<server-url>" if set("@?#") & set(address) else address
+    refusal = f"{shown} {_NOT_AN_ADDRESS}"
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer made-up-token"}
+    reply = _ingest_http.post_op(address, headers, "run.list", {}, timeout=1)
+    assert reply == _ingest_http.OpReply(0, {}, refusal, 7)
+    turn = _ingest_http.post_turn(
+        address, headers, {}, use_import=False, thread_id="t", index=0, written=0
+    )
+    assert turn == (7, {})
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("", f"ERROR: thread t turn 0: {refusal}\n")
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        *_NO_ADDRESS,
+        "https://loom.example/base",
+        "http://[::1]:7777",
+        "ftp://loom.example",
+        "file:///tmp/x",
+        "https://robot:s3cret@loom.example",
+        "http://loom.example:port",
+        "//loom.example",
+        "",
+    ],
+)
+def test_the_address_a_sender_takes_is_the_one_the_sdk_transport_takes(address: str) -> None:
+    """Fails when this package, which installs without the SDK and so holds the rule
+    itself, takes an address the SDK's transport refuses or refuses one it takes, when
+    the refusal is not empty exactly for an address the rule takes, or when a refusal
+    holds part of a credential."""
+    taken = _client.http_address(address)
+    refusal = _client.address_refusal(address)
+    assert taken == _address.sendable(address)
+    assert (refusal == "") == taken
+    assert "robot" not in refusal and "s3cret" not in refusal
+
+
+def test_a_refused_address_is_named_on_one_line() -> None:
+    """Fails when the refusal of an address that holds a line break holds it: the line a
+    command prints from it would break in two."""
+    refusal = _client.address_refusal("http://loom.example\n")
+    assert refusal.endswith(_NOT_AN_ADDRESS) and "\n" not in refusal
+
+
+def test_a_file_address_is_not_opened(tmp_path: Path) -> None:
+    """Fails when a sender hands the standard library an address the rule refuses: it
+    opens a `file:` address as a local file, whose content would read as an answer."""
+    held = tmp_path / "answer.json"
+    held.write_text('{"stored": 1}')
+    url = held.as_uri()
+    assert _client.get_json(url, "") == (0, {"detail": f"{url} {_NOT_AN_ADDRESS}"})
 
 
 # ---- a session's token a header cannot carry ------------------------------------------

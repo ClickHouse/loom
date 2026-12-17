@@ -1,15 +1,22 @@
-"""`loom sources`: one source's retention, read, previewed, confirmed and cancelled, and a
-Zoom source's recording links turned on or off.
+"""`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed
+and cancelled, a Zoom source's recording links turned on or off, and a Slack source's
+opt-out reaction set or cleared.
 
   loom sources show --namespace legal --name board-calls
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
   loom sources retention --namespace legal --name board-calls --cancel-pending pc_31
+  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\
+      --dry-run
+  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32
   loom sources links --namespace legal --name board-calls --on
+  loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\
+      --confirm eng-chat
 
 Signs in with the `loom login` session (pip install clickhouse-loom). `show` prints what the
 caller may read of the source; every other command needs a namespace admin. A change that
 deletes stored documents is previewed first and confirmed with the source's name and the
-preview's hash; turning recording links on is confirmed with the source's name. Adding a
+preview's hash; turning recording links on and setting an opt-out reaction are confirmed
+with the source's name. Adding a
 source, its items or channels, and letting an excluded document back in are the server
 CLI's `loom knowledge source` (in the server package and image; it reaches a remote server
 with --server-url and a minted token).
@@ -27,7 +34,7 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
-from loom import cli_output
+from loom import cli_output, cli_source_rules
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import CLI_TEXT, docs_session, on_terminal
 from loom.cli_holds import cause_words
@@ -95,9 +102,9 @@ support it yet, or did not answer; 2 for flags that do not go together.
 """
 _SHOW_HELP: Final = (
     "Print one source's retention, its pending deletions with the commands that stop them, "
-    "and, for namespace admins, the legal holds covering it and the deletions they defer "
-    "(knowledge.source.inspect). Exit 0 when printed; 1 when the server refused the read or "
-    "did not answer."
+    "everything it excludes with each undo, and, for namespace admins, the legal holds "
+    "covering it and the deletions they defer (knowledge.source.inspect). Exit 0 when "
+    "printed; 1 when the server refused the read or did not answer."
 )
 _LINKS_HELP: Final = (
     "Turn a Zoom source's recording links on or off: whether citations of its transcripts "
@@ -123,13 +130,35 @@ _LINKS_UNSUPPORTED: Final = (
 _CONFIRM_WITH_OFF: Final = (
     "loom sources links: --confirm goes with --on: turning links off needs no confirm"
 )
+_OPTOUT_HELP: Final = (
+    "Set or clear the opt-out reaction of one Slack source. Setting a new reaction removes "
+    "from Loom the stored threads whose first message carries it; Loom cannot count them "
+    "before it reads Slack, so the command takes the source's name, not a preview hash. "
+    "(clickhouse-loom CLI; signed in with `loom login`.)"
+)
+_OPTOUT_SET: Final = "Set the opt-out reaction of {name}."
+_OPTOUT_CLEARED: Final = (
+    "Cleared the opt-out reaction of {name}. Removals waiting on a legal hold are cancelled "
+    "when the hold ends; removed threads come back at their channel's next read."
+)
+_NOTICE_CHANGED: Final = "The notice changed. Post the new text in each channel:"
+_OPTOUT_NOT_APPLIED: Final = (
+    "The server that answered did not apply optout_reaction: a Loom process runs an older "
+    "build; retry once the rollout is done."
+)
+_CONFIRM_WITH_CLEAR: Final = (
+    "loom sources optout-reaction: --confirm goes with --reaction: clearing needs no confirm"
+)
+_NOTHING_CHANGED: Final = "Nothing was changed."
+_SET_IT_WITH: Final = "Nothing was changed. Set it with:"
 EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 
 
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "sources",
-        help="one source's retention, previewed and confirmed, and a Zoom source's links",
+        help="one source's retention and exclusion rules, previewed and confirmed, and a "
+        "Zoom source's links",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -186,6 +215,31 @@ def add_parser(sub: Any) -> None:
     switch.add_argument("--off", action="store_true", help="turn the source's recording links off")
     links.add_argument(
         "--confirm", metavar="NAME", default="", help="the source's name, to turn links on"
+    )
+    _add_optout_reaction(cmds)
+    cli_source_rules.add_parser(cmds, _common)
+
+
+def _add_optout_reaction(cmds: Any) -> None:
+    optout = cmds.add_parser(
+        "optout-reaction",
+        help="set or clear a Slack source's opt-out reaction",
+        description=_OPTOUT_HELP,
+    )
+    _common(optout)
+    which = optout.add_mutually_exclusive_group(required=True)
+    which.add_argument("--reaction", metavar="E", help="an emoji name, such as no_entry_sign")
+    which.add_argument(
+        "--clear",
+        action="store_true",
+        help="stop excluding threads by reaction; removed threads come back at their "
+        "channel's next read",
+    )
+    optout.add_argument(
+        "--confirm",
+        metavar="NAME",
+        default="",
+        help="the source's name, required for a new reaction",
     )
 
 
@@ -261,11 +315,14 @@ def command(namespace: str, name: str, args: argparse.Namespace, *flags: str) ->
 def cancel_command(
     namespace: str, name: str, args: argparse.Namespace, change: Mapping[str, Any]
 ) -> str:
-    """The command that stops a pending change; '' for an exclusion rule's change, which
-    `loom sources retention` does not stop."""
+    """The command that stops a pending change: `loom sources retention` for a retention
+    change, `loom sources rules cancel` for an exclusion rule's."""
+    change_id = str(change.get("id") or "")
     if str(change.get("cause") or "").startswith("rule"):
-        return ""
-    return command(namespace, name, args, "--cancel-pending", str(change.get("id") or ""))
+        return cli_source_rules.rules_command(
+            "cancel", namespace, name, args, "--cancel-pending", change_id
+        )
+    return command(namespace, name, args, "--cancel-pending", change_id)
 
 
 def _stop_line(
@@ -524,7 +581,7 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         if counts:
             words = ", ".join(f"{cause_words(c, kind)} {n}" for c, n in sorted(counts.items()))
             lines.append(f"Deferred by legal holds: {sum(counts.values())} ({words}).")
-    return lines
+    return lines + cli_source_rules.excluded_lines(answer, namespace, args)
 
 
 async def _show(args: argparse.Namespace, base_url: str | None) -> int:
@@ -657,8 +714,96 @@ async def _links(args: argparse.Namespace, base_url: str | None) -> int:
     return EXIT_OK
 
 
+# ---------------------------------------------------------------- the opt-out reaction
+
+
+def optout_apply_command(args: argparse.Namespace) -> str:
+    """The `loom sources optout-reaction` command that sets the reaction, as printed: the
+    flags as given, with the source's name as the one `--confirm`."""
+    words = ["loom", "sources", "optout-reaction"]
+    if args.namespace:
+        words += ["--namespace", args.namespace]
+    words += ["--name", args.name, "--reaction", args.reaction]
+    return cli_output.printed_command(
+        words, cli_output.session_words(args), ["--confirm", args.name]
+    )
+
+
+async def _optout(args: argparse.Namespace, base_url: str | None) -> int:
+    out = sys.stderr if args.json else sys.stdout  # --json keeps stdout for the answer
+    async with docs_session(args, base_url) as agent:
+
+        async def send(confirm: str) -> Mapping[str, Any]:
+            body: dict[str, Any] = {"name": args.name, "optout_reaction": args.reaction or ""}
+            if confirm:
+                body["confirm"] = confirm
+            return await agent.call(UPDATE, body)
+
+        try:
+            # The notice before, so the answer says when the change rewrote it.
+            before = await agent.call(INSPECT, {"name": args.name, "details": True})
+            answer: Mapping[str, Any] | int = (
+                await send("") if args.clear else await _optout_confirmed(send, args)
+            )
+        except NotAppliedError:
+            print(_OPTOUT_NOT_APPLIED, file=sys.stderr)
+            return EXIT_REFUSED
+        except LoomError as e:
+            message = e.detail.get("message") if isinstance(e.detail, Mapping) else None
+            print(f"loom sources: {e.code}: {_line(message or e)}", file=sys.stderr)
+            return EXIT_REFUSED
+    if isinstance(answer, int):
+        return answer
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    name = _line(answer.get("name") or args.name)
+    lines = [(_OPTOUT_CLEARED if args.clear else _OPTOUT_SET).format(name=name)]
+    notice = str(answer.get("notice") or "")
+    if notice and notice != str(before.get("notice") or ""):
+        lines += [_NOTICE_CHANGED, notice]
+    _say(out, lines)
+    cli_output.print_notes(answer)
+    return EXIT_OK
+
+
+async def _optout_confirmed(
+    send: Callable[[str], Awaitable[Mapping[str, Any]]], args: argparse.Namespace
+) -> Mapping[str, Any] | int:
+    """A new reaction, sent with the `--confirm` given. Answered CONFIRM_REQUIRED, the
+    server's message; then at a terminal the source's name asked for and, typed right,
+    sent again (anything else changes nothing, with no second request), and off one the
+    command that sets it. Answers the server's answer, or exit 1."""
+    try:
+        return await send(args.confirm)
+    except LoomError as e:
+        if e.code != "CONFIRM_REQUIRED":
+            raise
+        detail = e.detail if isinstance(e.detail, Mapping) else {}
+        message = _line(detail.get("message") or e)
+    print(f"loom sources: {message}", file=sys.stderr)
+    if not on_terminal():
+        print(f"{_SET_IT_WITH}\n  {optout_apply_command(args)}", file=sys.stderr)
+        return EXIT_REFUSED
+    try:
+        with contextlib.redirect_stdout(sys.stderr):  # input() prompts there
+            typed = await asyncio.to_thread(input, f"Type {_line(args.name)} to set it: ")
+    except EOFError:
+        typed = ""
+    if typed.strip() != args.name.strip():
+        print(_NOTHING_CHANGED, file=sys.stderr)
+        return EXIT_REFUSED
+    return await send(typed.strip())
+
+
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom sources`."""
+    if args.sources_cmd == "rules":
+        return cli_source_rules.run(args, base_url)
+    if args.sources_cmd == "optout-reaction":
+        if args.clear and args.confirm:
+            print(_CONFIRM_WITH_CLEAR, file=sys.stderr)
+            return EXIT_USAGE
+        return asyncio.run(_optout(args, base_url))
     if args.sources_cmd == "show":
         return asyncio.run(_show(args, base_url))
     if args.sources_cmd == "links":

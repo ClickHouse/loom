@@ -8,7 +8,8 @@ path as `POST /v1/<op>`. The transport is `server/transport/mcp.py`, with a
 tool call in `mcp_call.py` and `mcp_outcome.py`, bearer checks in `mcp_auth.py`, its
 listing in `mcp_tools.py`, schema shaping in `mcp_schemas.py`, protocol and
 session constants in `mcp_config.py`, the curated descriptions in
-`mcp_descriptions.py` and the served skills in `mcp_skills.py`.
+`mcp_descriptions.py`, the served skills in `mcp_skills.py` and the Server Card in
+`mcp_server_card.py`.
 
 Wiring a specific client (Claude Code, Codex, Cursor, VS Code, Claude Desktop
 and others) with `loom install` or by hand is in
@@ -20,6 +21,9 @@ and others) with `loom install` or by hand is in
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message that is not refused is answered that way with an `id` too. |
 | `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`.                                                                                                                                                                                                          |
+| `GET /mcp/server-card`           | The [MCP Server Card](https://modelcontextprotocol.io/seps/2127-mcp-server-cards), for discovery before a client connects. No token.                                                                                                                                                                                                                                         |
+
+The card holds the registry name, title, description, links and icon, this build's `version` and one `streamable-http` remote. The remote's `url` is this host's `/mcp`: `LOOM_PUBLIC_BASE_URL`, an org host's own address, or the request's Host when no public URL is set. It names the optional `Authorization` header and the protocol versions the server serves. The answer is `application/mcp-server-card+json` with `Access-Control-Allow-Origin: *`.
 
 Query parameters on the URL select what `tools/list` shows for that connection:
 
@@ -305,12 +309,21 @@ What a client gets with and without a plugin is in
   echoes it. A session id is 1 to 1,024 visible ASCII characters (`0x21` to `0x7E`):
   a header of any other value is read as no header, on `POST /mcp` and `DELETE /mcp`,
   so no response echoes it and `initialize` assigns an id as for a client that sent
-  none. The client's `clientInfo.name` is cached against the id and becomes the
-  `agent` of later calls, slugified (`Cursor` → `cursor`; absent →
-  `claude-desktop`). A name that is blank or cannot be listed (the rule for a name
-  under [Errors](#errors)) names no client: the session writes as the agent it already
-  has, else the agent its id names, else the default agent. The cache is in-process and
-  bounded.
+  none. A client may send any id of that form, so the server reads an id together with
+  the caller that sends it: the token's org claim (`*` for an org-wide token) and its
+  subject, and one caller for every request with no verified token. The agent a
+  session's client name gave it, whether the reading rule of `loom_search` was sent, and
+  the positive check of a run `X-Loom-Run-Id` claims are kept for that caller and that
+  id together: under the same id a token of another org claim or subject has its own of
+  each, as under an id nobody used. `DELETE /mcp` drops the caller's own kept agent and
+  reading-rule mark. The session's implicit run is kept for the org the caller acts in,
+  its subject and the id (the Implicit run item below). The client's `clientInfo.name`
+  is kept for the caller's session and becomes the `agent` of later calls, slugified
+  (`Cursor` → `cursor`; absent → `claude-desktop`). A name that is blank or cannot be
+  listed (the rule for a name under [Errors](#errors)) names no client: the session
+  writes as the agent it already has, else the agent its id names, else the default
+  agent. The kept agent, the reading-rule mark and the claimed-run check are kept
+  in-process and bounded.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
@@ -463,7 +476,7 @@ of every listing, callable by name:
 
 | Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom_search`   | One call searches memory, profile, knowledge and conversations in parallel and returns all four sections. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory had recorded at another time, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `loom_search`   | One call searches memory, profile, knowledge, conversations and the tracker records the caller can read, in parallel. It returns the four sections, led by a `tracker` section when the tracker leg found matches or a duplicate-check verdict. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory had recorded at another time, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                                                                                                                                                                                                                                             |
 | `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments; a `query` that is not valid UTF-8 or is past the bound of a name an error repeats ([Errors](#errors)) is refused with `VALIDATION_FAILED` and matched against nothing. A key either form does not read that holds a value (`args`, an op argument beside `arguments`, `query` beside an op) is refused with `UNKNOWN_ARGUMENT`, and an op's `arguments` that is neither an object nor empty (a JSON string) with `VALIDATION_FAILED` and a `hint`; neither runs anything. An empty `arguments` (`null`, `""`, `[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is none. |
 
@@ -477,10 +490,12 @@ result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
 listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
-`loom_search` passes a document search its query, `top_k`, `tags` and
-`namespace_scope`. Passages filtered by a document's date, folder, format, block type
-or every one of several tags come from `knowledge.search`, called by name through
-`loom_op` on a curated listing.
+`loom_search` passes a document search its query, `top_k`, `tags`, `namespace_scope`,
+`include_turns`, `since` and `until` ([a date window](../features/unified-search.md#a-date-window)).
+No listing names `namespace_scope` or `include_turns`, and a toolset with a `coding` part
+does not list `since` and `until`; a call that sends any of them is served. Passages
+filtered by a document's folder, format, block type or every one of several tags come
+from `knowledge.search`, called by name through `loom_op` on a curated listing.
 
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
@@ -732,7 +747,12 @@ arguments."` followed by each field error, every unknown key with the field
   hides a value the caller sent, the text has one more line,
   `A "…" where you sent a value hides that value: send your own value there again.`,
   and `structuredContent` has no member for it: where the example reads `…` in
-  place of a value the caller sent, the retry sends that value. An op that
+  place of a value the caller sent, the retry sends that value. A repository
+  reference (a `repo`, `repos`, `repo_name`, `document_repo` or `source.repo`
+  an op reads as one) is shown as the op reads it, without the user info of a URL
+  ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)),
+  in the text and in `structuredContent`, and the line about a hidden value
+  is not added for it. An op that
   changes state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and

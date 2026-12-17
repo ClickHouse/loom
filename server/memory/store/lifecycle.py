@@ -12,7 +12,7 @@ import logging
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from server.core import jobs, pg, pg_lease
 from server.core.ch import sequential_reads, set_query_tag
@@ -25,6 +25,7 @@ from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, pg_publish
 from server.memory.store.embeddings import (
@@ -60,6 +61,18 @@ from server.observability.budget_shape import current_budget_shape, note_budget_
 from server.settings import settings
 
 _log = logging.getLogger(__name__)
+
+
+def is_live(status: str, tombstoned_at: datetime | None) -> bool:
+    """Whether a row is live and served: not deleted, in a status reads serve. A row a
+    later write retired (`superseded`, `duplicate`) or one waiting for review (`proposed`)
+    is not."""
+    return tombstoned_at is None and status in SERVED_STATUSES
+
+
+# not a setting: tries of an `exact` write by its caller, each over the heads it read
+# again, before the caller answers 503 ADMISSION_CONTENDED because they keep moving
+CONTENDED_TRIES: Final = 3
 
 
 async def write_versions_by_ids(

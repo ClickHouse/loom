@@ -33,6 +33,7 @@ from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     extractors,
     legal_holds,
+    source_gate,
     source_gdrive_items,
     source_sync,
     source_sync_slack,
@@ -3725,6 +3726,77 @@ def test_a_meet_export_is_written_with_its_marker_turns_and_other_docs_without(
     assert world.turn_maps["https://docs.example.com/document/d/doc1/edit"] is None
 
 
+def rules_in_force(
+    monkeypatch: pytest.MonkeyPatch, kind: str, *rules: tuple[str, dict[str, str]]
+) -> list[dict[str, Any]]:
+    """Every turn's gate reads `rules` as r_1, r_2, … at rules version 1, and the
+    kept-items rows a turn inserts are what the next turn's gate reads. Answers the rows."""
+    from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
+
+    parsed = []
+    for n, (rule_kind, value) in enumerate(rules, 1):
+        k, stored, keys = parse_rule(kind, rule_kind, value, "")
+        parsed.append(Rule(f"r_{n}", k, stored, keys, "", "", datetime(2026, 12, 1, tzinfo=UTC)))
+    kept: list[dict[str, Any]] = []
+
+    async def rules_version(src: KnowledgeSource) -> int:
+        return 1
+
+    async def rules_of(src: KnowledgeSource) -> Any:
+        return RuleSet(tuple(parsed), kind=src.kind)
+
+    async def insert(rows: Any, **_: Any) -> None:
+        kept.extend(rows)
+
+    async def read(org: str, ns: str, name: str, source_id: str, **kw: Any) -> dict[str, Any]:
+        since = kw.get("since")
+        return {
+            r["item_id"]: (r["item_time"], r["reason"])
+            for r in kept
+            if since is None or r["item_time"] >= since
+        }
+
+    monkeypatch.setattr(source_gate.source_rules, "rules_version", rules_version)
+    monkeypatch.setattr(source_gate.source_rules, "rules_of", rules_of)
+    monkeypatch.setattr(source_gate.store, "insert_kept_items", insert)
+    monkeypatch.setattr(source_gate.store, "read_kept_items", read)
+    return kept
+
+
+def test_a_meet_export_naming_a_rules_attendee_is_read_once_and_never_written(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the export's attendees are not judged before the write, or when the
+    next full listing fetches the export again."""
+    kept = rules_in_force(monkeypatch, "gdrive", ("participant", {"speaker_name": "Speaker A"}))
+    world.files = [
+        _file("meet1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+    ]
+    world.file_answers["meet1"] = httpx.Response(200, text=MEET_EXPORT)
+    asyncio.run(source_sync.run_sync())
+    doc1 = "https://docs.example.com/document/d/doc1/edit"
+    assert [i.source_uri for i, _ in world.upserts] == [doc1]
+    assert [(r["item_id"], r["reason"]) for r in kept] == [("meet1", "r_1")]
+    assert _detail(world)["kept_out"] == {"r_1": {"meet1": "2026-01-01T00:00:00Z"}}
+    assert sum("/meet1/" in r.url.path for r in world.requests) == 1  # its one export
+    world.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert _listings(world) and not any("/meet1/" in r.url.path for r in world.requests)
+    assert [i.source_uri for i, _ in world.upserts] == [doc1]
+    assert _detail(world)["kept_out"] == {"r_1": {"meet1": "2026-01-01T00:00:00Z"}}
+
+
+def test_a_meet_export_is_written_when_no_rule_names_its_attendees(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = rules_in_force(monkeypatch, "gdrive", ("participant", {"speaker_name": "Speaker C"}))
+    world.files = [_file("meet1", DOCS, "2026-01-01T00:00:00.000Z")]
+    world.file_answers["meet1"] = httpx.Response(200, text=MEET_EXPORT)
+    asyncio.run(source_sync.run_sync())
+    assert [i.source_uri.split("/")[-2] for i, _ in world.upserts] == ["meet1"] and kept == []
+
+
 def test_a_meet_export_whose_turns_cannot_be_placed_reads_section() -> None:
     f = _file("meet1", DOCS, "2026-01-01T00:00:00.000Z")
     item = source_sync._meet_export(f, "u", MEET_EXPORT.replace("\n", "\r\n"), {"text_sha256": "x"})
@@ -4253,6 +4325,161 @@ def test_sync_item_takes_a_slack_address_only_when_its_turn_names_the_prefix() -
     again = source_sync.TurnResult()
     ok = source_sync.sync_item(src, f, uri, prior, run, again, _fetch, address_prefix="slack://")
     assert asyncio.run(ok) and again.reasons == {} and run.left == 5
+
+
+# ---- exclusion rules saved during a turn ----------------------------------------------
+
+
+def _ruled_gate(
+    monkeypatch: pytest.MonkeyPatch, src: KnowledgeSource, *, unreadable: bool = False
+) -> tuple[source_gate.Gate, list[Any]]:
+    """A gate opened at rules version 1 with no rule; the store now holds version 2 with
+    a title rule on "salary" (or answers neither, `unreadable`). Each recheck logs the
+    meta it judged."""
+    from server.knowledge.domain.legal_holds import HeldSet
+    from server.knowledge.domain.source_controls import Controls
+    from server.knowledge.domain.source_rules import Rule, RuleSet, RulesUnreadable, parse_rule
+
+    kind, value, keys = parse_rule(src.kind, "title_contains", {"text": "salary"}, "")
+    rule = Rule("r_1", kind, value, keys, "", "", datetime(2026, 12, 1, tzinfo=UTC))
+    judged: list[Any] = []
+
+    async def rules_version(s: KnowledgeSource) -> int:
+        if unreadable:
+            raise RulesUnreadable("down")
+        return 2
+
+    async def rules_of(s: KnowledgeSource) -> RuleSet:
+        return RuleSet((rule,), kind=s.kind)
+
+    monkeypatch.setattr(source_gate.source_rules, "rules_version", rules_version)
+    monkeypatch.setattr(source_gate.source_rules, "rules_of", rules_of)
+    gate = source_gate.Gate(
+        src,
+        Controls(src.source_id, 0, "all"),
+        HeldSet({}, {}),
+        datetime.now(UTC),
+        {},
+        {},
+        rules=RuleSet((), kind=src.kind),
+        rules_version=1,
+    )
+    real = source_gate.Gate.recheck
+
+    async def logged(self: source_gate.Gate, meta: Any) -> str:
+        judged.append(meta)
+        return await real(self, meta)
+
+    monkeypatch.setattr(source_gate.Gate, "recheck", logged)
+    return gate, judged
+
+
+def _new_item_turn(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    async def free(src: KnowledgeSource, uri: str) -> bool:
+        return True
+
+    async def not_full(org: str, turn: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(source_sync, "_may_write", free)
+    monkeypatch.setattr(source_sync, "_org_full", not_full)
+    start = time.monotonic()
+    turn = source_sync.TurnResult()
+    turn.room = 5
+    return source_sync.Pass(budget=PassBudget(start, start + 60.0), left=5), turn
+
+
+def test_sync_item_skips_before_the_fetch_an_item_a_rule_saved_mid_turn_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = KnowledgeSource(ORG, NS, "docs", "notion", "id-docs")
+    gate, _ = _ruled_gate(monkeypatch, src)
+    run, turn = _new_item_turn(monkeypatch)
+    f = {"id": "p1", "name": "Salary review", "modifiedTime": "2026-12-01T00:00:00.000Z"}
+
+    async def _fetch() -> str:
+        raise AssertionError("an item a rule matches is never fetched")
+
+    with source_gate.bound(gate):
+        assert asyncio.run(source_sync.sync_item(src, f, "https://n/p1", None, run, turn, _fetch))
+    assert run.left == 5 and turn.skipped == 1  # none of the pass bound spent
+    assert gate.kept_now == {"r_1": {"p1": "2026-12-01T00:00:00Z"}}
+
+
+def test_a_rule_saved_mid_turn_notes_the_items_copy_at_another_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No write replaces the stored copy of an item the recheck keeps out, so governance
+    is told to remove it (`rule_stale`)."""
+    src = KnowledgeSource(ORG, NS, "docs", "notion", "id-docs")
+    gate, _ = _ruled_gate(monkeypatch, src)
+    run, turn = _new_item_turn(monkeypatch)
+    f = {"id": "p1", "name": "Salary review", "modifiedTime": "2026-12-01T00:00:00.000Z"}
+    older = {"source_revision": "2026-11-01T00:00:00.000Z", "source_uri": "https://n/p1"}
+
+    async def _fetch() -> str:
+        raise AssertionError("an item a rule matches is never fetched")
+
+    with source_gate.bound(gate):
+        sync = source_sync.sync_item(src, f, "https://n/p1", older, run, turn, _fetch)
+        assert asyncio.run(sync)
+    assert gate.rule_stale == {"https://n/p1": "r_1"} and turn.skipped == 1
+
+
+def test_sync_item_fails_the_turn_when_the_rules_cannot_be_reread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = KnowledgeSource(ORG, NS, "docs", "notion", "id-docs")
+    gate, _ = _ruled_gate(monkeypatch, src, unreadable=True)
+    run, turn = _new_item_turn(monkeypatch)
+    f = {"id": "p1", "name": "Roadmap", "modifiedTime": "2026-12-01T00:00:00.000Z"}
+
+    async def _fetch() -> str:
+        raise AssertionError("nothing is fetched under rules that cannot be read")
+
+    with source_gate.bound(gate):
+        ok = asyncio.run(source_sync.sync_item(src, f, "https://n/p1", None, run, turn, _fetch))
+    assert not ok and turn.error == "exclusion_rules_unreadable" and run.left == 5
+
+
+def test_write_document_refuses_an_item_a_rule_saved_during_its_fetch_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.domain.discussion import ItemMeta
+
+    src = KnowledgeSource(ORG, NS, "board-calls", "recording", "id-calls")
+    gate, judged = _ruled_gate(monkeypatch, src)
+    _new_item_turn(monkeypatch)
+    f = {"id": "u1", "name": "Meeting 1 2026-12-01 10:00 UTC", "modifiedTime": "2026-12-01"}
+    described = ItemMeta(
+        item_id="u1",
+        address="https://z/u1",
+        item_type="meeting_transcript",
+        item_time=None,
+        title=f["name"],
+        topic="Salary review",
+    )
+    with source_gate.bound(gate):
+        wrote = asyncio.run(
+            source_sync.write_document(
+                src, f, "https://z/u1", "text", ingested_format="vtt", item_meta=described
+            )
+        )
+    assert wrote is False and judged == [described]
+
+
+def test_write_document_without_item_meta_judges_the_listing_meta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = KnowledgeSource(ORG, NS, "docs", "notion", "id-docs")
+    gate, judged = _ruled_gate(monkeypatch, src)
+    _new_item_turn(monkeypatch)
+    f = {"id": "p1", "name": "Salary review", "modifiedTime": "2026-12-01T00:00:00.000Z"}
+    with source_gate.bound(gate):
+        wrote = asyncio.run(
+            source_sync.write_document(src, f, "https://n/p1", "text", ingested_format="md")
+        )
+    assert wrote is False and judged == [source_gate.meta_of(src, f, "https://n/p1")]
 
 
 def test_grant_retries_moves_only_spent_entries_it_accepts() -> None:

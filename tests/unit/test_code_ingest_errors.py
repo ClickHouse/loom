@@ -341,3 +341,32 @@ async def test_deep_recursion_retries_once_under_a_deeper_limit_and_restores_it(
 
     with pytest.raises(ValueError):
         await ingest_edges._with_deep_recursion(_boom)
+
+
+@pytest.mark.asyncio
+async def test_the_chunk_seam_runs_chunks_and_facets_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    real = ingest.chunks_and_facets
+    loop_thread = threading.get_ident()
+    seen: list[bool] = []
+
+    def spy(
+        pf: Any,
+        path: str,
+        source: bytes,
+        max_chunk_chars: int,
+        py_layout: Any = None,
+        parse_error: str = "",
+    ) -> Any:
+        seen.append(threading.get_ident() == loop_thread)
+        return real(pf, path, source, max_chunk_chars, py_layout, parse_error)
+
+    monkeypatch.setattr(ingest, "chunks_and_facets", spy)
+    repo = _StubRepo()
+    stats = await _ingest(repo)
+    assert seen == [False]
+    assert not stats.error
+    assert any(t == "code_chunks" and rows for t, rows in repo.inserts)

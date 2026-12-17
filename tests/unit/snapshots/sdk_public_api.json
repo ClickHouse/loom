@@ -874,6 +874,14 @@
             "status": [
               "body",
               "options"
+            ],
+            "suppressions_list": [
+              "body",
+              "options"
+            ],
+            "suppressions_remove": [
+              "body",
+              "options"
             ]
           }
         },
@@ -976,6 +984,15 @@
               "options"
             ],
             "search": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "hypothesis": {
+          "class": "HypothesisOps",
+          "methods": {
+            "record": [
               "body",
               "options"
             ]
@@ -1231,6 +1248,10 @@
               "body",
               "options"
             ],
+            "reports_request_removal": [
+              "body",
+              "options"
+            ],
             "reports_submit": [
               "body",
               "options"
@@ -1312,6 +1333,10 @@
               "options"
             ],
             "source_set_retention": [
+              "body",
+              "options"
+            ],
+            "source_set_rules": [
               "body",
               "options"
             ],
@@ -1778,6 +1803,10 @@
               "options"
             ],
             "set": [
+              "body",
+              "options"
+            ],
+            "set_aside": [
               "body",
               "options"
             ],
@@ -2253,6 +2282,15 @@
               "options"
             ],
             "ask": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "requirement": {
+          "class": "RequirementOps",
+          "methods": {
+            "record": [
               "body",
               "options"
             ]
@@ -3130,6 +3168,7 @@
           "caused_by",
           "influenced_by",
           "depends_on",
+          "supersedes",
           "tags",
           "run_id",
           "session_id",
@@ -3380,16 +3419,33 @@
           "requester",
           "include_tombstoned"
         ],
+        "list": [
+          "limit",
+          "status",
+          "cursor",
+          "person_email"
+        ],
         "request": [
           "scope_type",
           "scope_value",
           "requester",
-          "urgency"
+          "urgency",
+          "reference",
+          "preview_sha256"
         ],
         "request_namespace": [
           "namespace",
           "requester",
           "urgency"
+        ],
+        "request_speaker_from_preview": [
+          "preview",
+          "requester",
+          "keep_titles",
+          "include_naming_decisions",
+          "retitle_later",
+          "reference",
+          "report_id"
         ],
         "request_user_id": [
           "user_id",
@@ -3407,6 +3463,17 @@
         ],
         "status": [
           "erasure_id"
+        ],
+        "suppressions_list": [
+          "namespace",
+          "person_email",
+          "limit",
+          "cursor"
+        ],
+        "suppressions_remove": [
+          "namespace",
+          "entry_id",
+          "confirm"
         ]
       }
     },
@@ -3506,7 +3573,8 @@
           "derived_from",
           "replaces",
           "change_note",
-          "expected_draft_sha256"
+          "expected_draft_sha256",
+          "decisions"
         ],
         "bulk_add": [
           "entries",
@@ -3681,7 +3749,8 @@
           "derived_from",
           "replaces",
           "change_note",
-          "expected_draft_sha256"
+          "expected_draft_sha256",
+          "decisions"
         ],
         "wait_for_ingest": [
           "ingestion_id",

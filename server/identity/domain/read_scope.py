@@ -355,6 +355,12 @@ _CODE_LESSONS = "the code index; its memory lessons are left out for a narrowed 
 # A code answer that lists the runs linked to a PR lists none for a narrowed token: a run's
 # goal and decisions are not filtered by user.
 _CODE_RUNS = "the code index; linked runs and their decisions are left out for a narrowed token"
+# A brief also reads no decision or constraint row for its rationale for a narrowed token:
+# the statements that read those rows bind no user or session.
+_CODE_BRIEF = (
+    "the code index; linked runs, their decisions and the rationale's decision and "
+    "constraint rows are left out for a narrowed token"
+)
 
 # Ops a narrowed token may call as they are, with the reason: they return no
 # other user's memory, either none at all or only what they read under the
@@ -382,6 +388,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.coverage.watch": _CODE_INDEX,
     "code.coverage_claim": _CODE_INDEX,
     "code.diagram": _CODE_INDEX,
+    # A draft waiting for review is a namespace document, read as `knowledge.*` reads it.
+    "code.draft_targets": "the code index and the trunk's document drafts, no user's memory",
     "code.edit_context": _CODE_LESSONS,
     "code.enclosing": _CODE_LESSONS,
     "code.examples": _CODE_INDEX,
@@ -413,7 +421,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo_group.list": _CODE_INDEX,
     "code.repo_group.set": _CODE_INDEX,
     "code.repos": _CODE_INDEX,
-    "code.review_brief": _CODE_RUNS,
+    "code.review_brief": _CODE_BRIEF,
     "code.scip_ingest": _CODE_INDEX,
     "code.scip_status": _CODE_INDEX,
     # The tie-break reads the files named by memories inside the caller's read scope.
@@ -519,6 +527,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "memory.lock": "a write",
     "memory.unlock": "a write",
     "memory.unpin": "a write",
+    "memory.set_aside": "a write: the pinned user's rows and the team's rows at the key "
+    "change; another user's reads as missing",
     "memory.outcome": "a write",
     "working_memory.set": "a write",
     "working_memory.append": "a write",
@@ -582,6 +592,9 @@ NARROW_REFUSED_OPS = frozenset(
         # the runs of every user of the namespaces its principal reads.
         "code.why",
         "code.catch_up",
+        # A drafted document lists the trunk's team decisions, read by statements that bind
+        # no user or session, and is written for every reader of the namespace.
+        "code.draft_doc",
         # A retirement erases the namespace, every user's rows in it: as `erasure.request`,
         # only a namespace-scoped caller may start it.
         "code.repo.remove",
@@ -593,6 +606,8 @@ NARROW_REFUSED_OPS = frozenset(
         # A source's retention deletes every reader's copies: only a namespace-scoped
         # token sets it.
         "knowledge.source.set_retention",
+        # A source's exclusion rules delete every reader's copies: the same.
+        "knowledge.source.set_rules",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.put",

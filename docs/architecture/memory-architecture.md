@@ -320,7 +320,27 @@ OpenAI-compatible endpoint) is no row's failure: after one call, the identity's 
 org's, with no identity header set) are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS`
 with no attempt spent, and the pass records a failed leg naming the org, with the status and
 error code, never the provider's message, which can quote part of the key. A 403 stays each
-row's failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
+row's failure, stored the same short way. A call the provider did not answer after the
+client's own retries (no connection, a timeout, a 429 or a 5xx) is no row's failure either.
+One text can draw a 5xx or a timeout every time, so the worker then sends a probe, the one
+word `loom`. When the provider answers it, the call's texts were the cause: a batch is
+isolated like any failed batch, and a text the provider does not answer alone is held for 30
+seconds on its own with no attempt spent, while its writer's other rows go on. After an
+answered probe, four such texts send no probe of their own and the fifth does. Any answer
+counts, a refusal such as a 400 included. When the probe goes unanswered, the provider is
+down: the rows whose texts came back are written, the call's other rows are held for 30
+seconds with no attempt spent, the pass starts no other call, and it records a failed leg
+naming the org. Every vector leg filters `embedding_dim > 0`.
+
+A hold, for a refused key, a gateway's refusal or an unanswered probe, applies to the
+writer, not only to the call's rows. The next selections still take the writer's other
+rows and hold them without a call, each with the hold's retry time. The stub statement
+reads the oldest `embedding_worker_batch_size` rows of the newest
+`embedding_worker_batch_size` x 4 by version. A writer held with more newer stubs than
+those selections set aside before the hold ends, about `embedding_worker_batch_size` x (30
+seconds / `embedding_worker_interval_seconds` + 4) for an unanswered probe, 1000 with the
+defaults, keeps the other writers' older rows out of every selection for as long as its
+calls go on being held.
 
 ### Repair walks
 
@@ -2578,7 +2598,7 @@ namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 
 | List                     | Holds                                                                                                                                                                                    |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(table, live, user_pred, ns_step, user_step, final)` per table that can hold content in scope. Any row in scope fails the saga.                                            |
+| `_CENSUS`                | One `Substrate(table, user_pred, ns_step, user_step, ...)` per table that can hold content in scope. Any row in scope fails the saga.                                                    |
 | `STEP_ONLY_TABLES`       | Tables a step clears that the census does not count (the shared embeddings a user erasure deletes, consolidated tombstones, term aggregates, session outcomes, the code index purge, …). |
 | `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                         |
 | `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                    |
@@ -2617,10 +2637,10 @@ The step also resets the index it empties
 ([the index row is written first](clickhouse.md#the-index-row-is-written-first)). For a
 user it first waits out every fill statement of the org's index builds, so a namespace
 whose build was copying the user's chunks holds their rows when the step reads which
-namespaces to drop. It then writes a `reset` row to `loom.chunk_vector_state` for each namespace before the
-drop, waits 31 s, drops the partitions and writes a second `reset`. The 31 s are for
-the searches: one that read the state before the first `reset` may still read the
-index, and none returns a chunk of the user, which `chunks.supersede` retired. The step
+namespaces to drop. It then writes a `reset` row to the index's state for each namespace
+before the drop, waits 31 s, drops the partitions and writes a second `reset`. The 31 s
+are for the searches: one that read the state before the first `reset` may still read
+the index, and none returns a chunk of the user, which `chunks.supersede` retired. The step
 does not wait for a fill again: a fill
 statement that is still running began after the erasure reached the user's chunks and
 copies none of them. The first row says the drop is
@@ -2645,7 +2665,8 @@ user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for o
 writer's pending or processing job is copied with no identity (`agent`, `user_id` and
 `session_id` `'-'`; `actor` empty, as the copy names no principal; the table has no
 `source_class` column) and no content, under sequential reads, so the job a writer still
-owns stays cancelled.
+owns stays cancelled. Under the Postgres authority nothing is copied: a cancel is the job's
+`cancel_requested_at` in `loom.knowledge_jobs`, which names no one.
 
 The terminal row carries `residue_count`, `residue` (per table, and the object count),
 `verified_at` and `census` (every count, zeros included, when the census counted every
@@ -2818,6 +2839,19 @@ counts down and removes, in the same transaction, each assistant rule it leaves 
 supporter, so its census counts the user's supporter rows and the org's curator drafts whose
 report is gone, not unsupported rules
 ([storage layout](storage-layout.md#the-postgres-tables)).
+
+Under the Postgres authority the one-time step `learnings_copied` copies the rows a
+ClickHouse-only build left in the two ClickHouse tables before any process serves
+(`server/memory/app/learnings_boot.py`), in `loom migrate` or at the first boot. It copies
+a page of namespaces at a time, and each namespace a page of rows at a time under the org's
+definition lock held shared: the supporter rows first, one per user and session, the
+earliest where two filings raced, then each candidate at its latest version, which an older
+copy never overwrites. A copied assistant rule's support counts are set from all its
+supporter rows in Postgres, and one that holds its rule with no supporter is what a user
+erasure leaves of it: not copied while pending, and copied blank once decided. The
+ClickHouse rows stay, so the erasure steps above still delete them, and a redaction of a
+copied candidate blanks them before the Postgres row
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 370).
 
 Private definition candidates retain their original proposal time in every version.
 Claim, model-completion and review writes share an org lease with the namespace queue
@@ -3067,9 +3101,12 @@ person. Tags match as stored, case-sensitively.
 - **Ending.** A session row ends once its lineage has had no run open for
   `memory_session_scope_idle_seconds` (default a day): its runs in `loom.agent_runs`,
   those of the lineage's own id and of each session of the lineage that wrote a row
-  read, exist, none is active, and the last ended that long ago. A run opened again in
-  the lineage reopens them. A row written with no session (`-`) and no `lineage:` tag
-  names no lineage and never ends: the runs with no session are every SDK call's. A
+  read, exist, none is active, and the last ended that long ago. The runs read carries
+  the request's read scope: for a request narrowed to one user only that user's runs
+  count, and under `own_session` only that user's runs in the request's session. A run
+  opened again in the lineage reopens them. A row written with no session (`-`) and no
+  `lineage:` tag names no lineage and never ends: the runs with no session are every SDK
+  call's. A
   branch row ends when a pull request from its branch merged at or after the row was
   written, as the code namespace's `code_pr_history` records it, the head branch matched
   in any case (`memory_links.branch_states`, the read the out-of-date marks use):
@@ -3091,9 +3128,9 @@ person. Tags match as stored, case-sensitively.
   a branch, sets `fact_scope_ended` and, on a search hit, the label
   `(session ended)` or `(branch <b> merged)` (the `memory.search` op renders its
   `reader_block` again when a label changed); a session that has not ended reads
-  `(applies to: session of 12 Dec, "<goal>")`, the goal of its newest run, cleaned and cut
-  to 40 characters, only when that run is on the record and its user is in the caller's
-  read scope. `memory.list`'s `applies: "ended"` resolves the namespace's ended lineages
+  `(applies to: session of 12 Dec, "<goal>")`, the goal of its newest run inside the
+  request's read scope, cleaned and cut to 40 characters, only when that run is on the
+  record. `memory.list`'s `applies: "ended"` resolves the namespace's ended lineages
   and merged branches first, from the lines of its newest 1000 scoped rows inside the
   caller's read scope (a full read notes the answer as partial), binds them to its list
   and count reads, and marks every entry it lists ended. What has ended moves with time,
@@ -3106,7 +3143,8 @@ person. Tags match as stored, case-sensitively.
   deadline that cuts it leaves the pack whole and answers no count. Runs are read through
   `agent_runs`' `session_id` bloom index, a thousand sessions a statement, each session
   under the id its rows store and lowercased; each read is cached a minute per session
-  or branch, and a read that fails ends nothing, answers no weekly count and notes
+  and read scope, or per branch, and a read that fails ends nothing, answers no weekly
+  count and notes
   `fact_scope_unverified` as partial. `context.pack`, prompt recall, `memory.for_file`,
   the default `loom_search` and `memory.ask` read no run and no pull request for it
   beyond the cached merge of the request's own branch.
