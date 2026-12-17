@@ -1804,6 +1804,7 @@ jobs:
           tests/integration/test_learnings_postgres.py
           tests/integration/test_chunk_vector_state_pg.py
           tests/integration/test_learnings_boot.py
+          tests/integration/test_vector_index_restore_pg.py
           tests/integration/test_vector_index_build.py
           tests/integration/test_vector_index_read.py
           tests/integration/test_vector_index_writes.py
