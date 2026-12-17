@@ -723,7 +723,7 @@ describe("Runs page", () => {
   // the list row holds what the run's close counted.
   it("judges whether a run wrote anything by run.get's live read", async () => {
     listRuns.mockResolvedValue([row()]);
-    getRun.mockResolvedValue(detail({ run: row(), memories_written: ["note_late"] }));
+    getRun.mockResolvedValue(detail({ run: row({ memories_written: ["note_late"] }) }));
     render(<Runs />);
     fireEvent.click(await screen.findByText("Show runs with no memory activity"));
     fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
