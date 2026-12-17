@@ -7708,7 +7708,30 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_context_restricted_resolution.py` check N's side, and the
      mixed-version gate does not check this rule.
 
-397. **A session-start pack leaves out of its sections only the memory `out_of_date`
+397. **A sender's credential and body go only to the address it was given** (no
+     migration, no stored form, no wire field): N's shared provider and source clients
+     follow a redirect only within the scheme, host and port of the request it answers,
+     and N's score post to `LOOM_LANGFUSE_URL` follows none. On N a model, embedding or
+     coverage address, `LOOM_LANGFUSE_URL`, the Forgejo host an entry's `git_remote`
+     names or the discovery document of a machine trust's issuer that answers a redirect
+     to another scheme, host or port fails as any status that is no success does. Before
+     the upgrade, set each such setting to the address it redirects to and each such
+     entry's `git_remote` to the host that answers, and give each such trust its
+     issuer's keys address (`--jwks-uri` of `loom bot create`), which both builds read
+     without discovery and which must answer directly. N's score post verifies TLS with
+     the roots the erasure and evaluation calls to that address use, the client
+     library's bundled public roots: where an authority outside them signs the address,
+     set `SSL_CERT_FILE` to a bundle that holds that authority and the public roots the
+     other calls of the process need. Each of these serves both builds, and a rollback
+     needs nothing. A process sends by its own build, so this holds for every request
+     once every process runs N.
+     `tests/unit/test_http_client_redirects.py`,
+     `tests/unit/test_server_senders_follow_no_redirect.py`,
+     `tests/unit/test_langfuse_scores.py`, `tests/unit/test_vendor_client.py` and
+     `tests/unit/test_machines.py` check N's side; the mixed-version gate does not check
+     this rule.
+
+398. **A session-start pack leaves out of its sections only the memory `out_of_date`
      lists, and a hit's code-link state is read from memory heads inside the read scope**
      (no migration, no stored form): on N a session-start `context.pack` leaves out of
      `memory_stack`, `memories` and `decisions` the memory `out_of_date` lists, by its

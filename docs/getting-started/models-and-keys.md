@@ -488,6 +488,9 @@ model ID the price table does not list is
 [unpriced](../features/observability/cost-and-usage.md#limits-and-failure-modes). Check
 [per-job overrides](#keep-every-llm-job-on-your-chosen-provider) too. Both API roots
 above must use an allowed host when the gateway is required, even for an unused provider.
+A model call never follows a redirect to another scheme, host or port: a root that
+answers one (an `http://` root that is upgraded to `https://`, for one) fails the call with
+the redirect's status, so set the root to the address that answers.
 
 Off its default, the Anthropic key is also sent as `Authorization: Bearer`, the
 scheme gateways take. With a gateway key, require the gateway, so a wrong root can
@@ -515,9 +518,10 @@ matches only if it is listed.
   defaults are the providers' own APIs): a model named per request may be
   either provider's.
 - **At call time**, a model call to any other host is refused before it
-  leaves, on every redirect hop too, whatever named it: a model named per
-  request, a `LOOM_CODE_SEARCH_VECTOR_MODELS` entry. A refused call is not
-  retried, and `/v1/health` reports the provider as failing.
+  leaves, whatever named it: a model named per request, a
+  `LOOM_CODE_SEARCH_VECTOR_MODELS` entry. A redirect to another host is not
+  followed, so no call leaves for it. A refused call is not retried, and
+  `/v1/health` reports the provider as failing.
 - **Namespaces**: `namespace.register` refuses a `classify_endpoint` that is not
   https at the default port of a listed host (422), and one stored before is
   never called: memory.set keeps the caller's type, with a warning in the log.

@@ -402,7 +402,8 @@ bot's subject there, `sa:<name>`, and each agent of a trust under its own
   land in their own org (a prefix of `sub` may be added as a further
   condition, never as the only one). `--jwks-uri`
   names where the issuer publishes its keys when its discovery document is not
-  reachable from Loom. A token that lives minutes is fine: Loom's never
+  reachable from Loom; a discovery document that answers a redirect to another
+  host is not followed. A token that lives minutes is fine: Loom's never
   outlives it, and the SDKs and the coding-agent plugins renew it before it
   runs out (below).
   Instead of the agent holding its token, a proxy in front of it can make the

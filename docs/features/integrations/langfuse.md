@@ -32,7 +32,12 @@ LOOM_LANGFUSE_ADMIN_TOKEN=pk-lf-...:sk-lf-...
 
 The token is a `public_key:secret_key` pair, sent as HTTP Basic. A single bearer token
 (no `:`) still works for erasure, but disables trace and score emission; the server logs
-one warning saying so.
+one warning saying so. Loom sends to `LOOM_LANGFUSE_URL` as set and follows no redirect:
+a score posted to an address that answers one counts as failed, so set the address that
+answers. The score post verifies TLS with the roots the erasure and evaluation calls to
+that address use, the client library's bundled public roots: where an authority outside
+them signs the address, set `SSL_CERT_FILE` to a bundle that holds that authority and the
+public roots the other calls of the process need.
 
 Check the result with `GET /v1/health?include=langfuse`: it reports local exporter state
 and, under `scores` and `retrieval_judge`, how many scores were posted, failed or dropped
