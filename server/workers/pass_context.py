@@ -32,8 +32,10 @@ log = logging.getLogger(__name__)
 
 # A pass keeps this many noted failures verbatim; the count is unbounded.
 MAX_KEPT = 8
-# A resume cursor is a key or a timestamp, not a payload.
-MAX_CURSOR = 512
+# A resume cursor is keys and timestamps, not a payload. The widest is a retention
+# worker's place in each of its sweeps, about 75 characters a sweep (`pg_sweep.encode`),
+# and the memory worker gains a sweep for each publish kind.
+MAX_CURSOR = 4096
 # A namespace label (LowCardinality(String) on the row).
 MAX_NAMESPACE = 256
 
