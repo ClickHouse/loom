@@ -17,7 +17,7 @@ BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository
 SEALED = {
     "preregistration.txt": "489014dd21dc3fa83d24547b924c9b8029d729b700ec2eea4109699b8a74de4a",
     "tasks.json": "ee3e5c5f0b9795cc5eb4b5b1ef7baa0e52a37f2d7a0d26c386e0b1433879e6d5",
-    "preregistration-errata.txt": "48a62a83a12f0eb121d617dd42586ce4d965553043475542d27eab3b354ffcdb",
+    "preregistration-errata.txt": "51c6a81a4faa5a3676f7e580e10a046f32579e91f5a81367b85dbdb597503038",
 }
 
 
@@ -33,26 +33,37 @@ def test_the_errata_cites_lines_that_hold_what_it_quotes() -> None:
     for number, words in (
         (49, "chat turns"),
         (50, "only the note stores anything"),
+        (64, "there is no"),
         (65, "warm-up: the first session"),
+        (66, "Rows a hook can hand to a later"),
         (69, "one row for each tool call"),
         (70, "the turns the session sent"),
         (80, "The two caches"),
         (81, "the server is started again between the"),
+        (82, "repetitions."),
         (87, "A dollar no"),
+        (89, "all tasks, and to no subset"),
         (95, "the server has stored what those"),
+        (96, "sessions handed over"),
         (114, "the spend stops is not valid"),
         (115, "is started again"),
         (116, "is never run again"),
         (118, "is left out of every figure"),
         (138, "started anew for each reading"),
         (160, "from the same draws"),
+        (167, "the rows a namespace held at the start"),
         (169, "the sessions' own records"),
         (170, "handed a row"),
+        (189, "The dollars counted"),
         (191, "A run is stopped when"),
+        (192, "with the spend of each arm"),
+        (193, "no verdict word is given"),
+        (209, "Of the rows a hook hands on"),
         (210, "gathers along a timeline here is the fix records"),
     ):
-        assert re.search(rf"\b{number}\b", errata), number
         assert words in lines[number - 1], number
+        # Cited as a line of the sealed text, not a number that only happens to be in a sentence.
+        assert re.search(rf"[Ll]ines? (\d+(, | to | and ))*{number}\b", errata), number
 
 
 def test_counts_are_the_stated_ones() -> None:
