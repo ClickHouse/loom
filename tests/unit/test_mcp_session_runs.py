@@ -1572,3 +1572,36 @@ def test_initialize_draws_a_slot_per_subject_and_the_orgs_bucket(monkeypatch) ->
         assert gates.initialize_rate_limit(None, "acme") is None
     finally:
         limiter.reset_all()
+
+
+def test_initialize_draws_the_buckets_of_its_tokens_traffic_class(monkeypatch) -> None:
+    """A handshake draws the buckets of the traffic class its token names, as a tool call
+    does: a `bench` token's handshakes draw the subject's bench slot and leave its base
+    slot whole, which a token that names no class draws."""
+    from server.auth.jwt import AuthInfo
+    from server.core.ratelimit import Limit, get_limiter
+    from server.settings import settings
+    from server.transport import gates
+
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(settings, "ratelimit_shared", "off")
+
+    def admitted(traffic_class: str = "") -> bool:
+        token = AuthInfo(
+            subject="alice",
+            org="acme",
+            namespaces=(),
+            roles=(),
+            is_service_account=False,
+            traffic_class=traffic_class,
+        )
+        return gates.initialize_rate_limit(token, "acme").allowed
+
+    limiter = get_limiter()
+    limiter.reset_all()
+    limiter.set_namespace_limit("mcp-initialize:alice", "default", Limit(capacity=1, rate=0.0))
+    try:
+        assert [admitted("bench"), admitted("bench")] == [True, False]
+        assert [admitted(), admitted()] == [True, False]
+    finally:
+        limiter.reset_all()

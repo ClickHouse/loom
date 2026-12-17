@@ -13,8 +13,9 @@ as the agent a server-assigned id names, else as the default agent.
 
 An `initialize` sent with a verified token draws its caller's rate limit before a session
 id is assigned or anything is kept, and one with no verified token draws nothing. A caller
-keeps the agents of at most a sixty-fourth of the cache's entries: its next session drops
-its own least recently used one, never another caller's."""
+keeps the agents of a sixty-fourth of the cache's cap, and at least one: past that share
+its next session drops its own least recently used one first. The cap over all callers
+stays."""
 
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ from server.auth.jwt import AuthInfo
 from server.core import fail_open
 from server.core.ratelimit import CallerCharge, CheckResult
 from server.identity.domain import read_scope
+from server.observability.traffic_class import DEFAULT_CLASS
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.settings import settings
@@ -370,14 +372,18 @@ _RATE_LIMITED = {
 
 class _Limiter:
     """A limiter with one answer for every check (an exception is raised), and the slot,
-    op and org each check named."""
+    op and org each check named, with the traffic classes the checks named."""
 
     def __init__(self, answer: CheckResult | Exception) -> None:
         self.answer = answer
         self.asked: list[tuple[str, str, str | None]] = []
+        self.classes: set[str] = set()
 
-    def check(self, namespace: str, op_name: str, *, org: str | None = None) -> CheckResult:
+    def check(
+        self, namespace: str, op_name: str, *, org: str | None = None, traffic_class: str
+    ) -> CheckResult:
         self.asked.append((namespace, op_name, org))
+        self.classes.add(traffic_class)
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
@@ -426,8 +432,7 @@ def test_a_refused_initialize_answers_rate_limited_and_keeps_nothing(
     """Past its caller's rate limit a handshake is answered a JSON-RPC error with
     `RATE_LIMITED`, the wait and status 429. It is assigned no session id, keeps no agent,
     renders no instructions and files no ledger event; an id the client sent is echoed, as
-    on every answer; the other entry of a batch keeps its answer. A handshake that draws
-    no charge fails this at the first of the three."""
+    on every answer; the other entry of a batch keeps its answer."""
     limiter = _drawing_from(monkeypatch, _ADMITS)
     assert sessions.initialize("alice", _CLIENT, "admitted") == "admitted"
     assert (handshakes, _kept()) == (["rendered", "alice"], 1)
@@ -456,7 +461,8 @@ def test_a_handshake_draws_once_for_each_initialize_entry_in_the_org_its_caller_
 ) -> None:
     """The slot is the subject's, whatever the token's pin, and the org bucket is that of
     the org the caller acts in: the token's own, or the sign-up org for a token of every
-    org. A batch draws once for each `initialize` entry and not for its other entries."""
+    org. A token that names no traffic class draws the class of a call that names none. A
+    batch draws once for each `initialize` entry and not for its other entries."""
     limiter = _drawing_from(monkeypatch, _ADMITS)
     for bearer in ("bob", "alice-of-every-org", "alice-of-p", _U1):
         sessions.initialize(bearer, _CLIENT)
@@ -466,6 +472,7 @@ def test_a_handshake_draws_once_for_each_initialize_entry_in_the_org_its_caller_
         ("mcp-initialize:alice", "context.pack", "p"),
         ("mcp-initialize:alice", "context.pack", "o"),
     ]
+    assert limiter.classes == {DEFAULT_CLASS}
     del limiter.asked[:]
     frame = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
 
@@ -551,10 +558,9 @@ _MANY = {
 def test_one_callers_handshakes_leave_another_callers_agent(
     sessions: _Sessions, monkeypatch: pytest.MonkeyPatch, other: str, mode: str
 ) -> None:
-    """After as many handshakes of another caller as the cache holds entries, each under
-    an id of its own, a caller's write under the id it chose still carries its client's
-    agent: the other caller keeps its share, a sixty-fourth of the entries. A cache with
-    no share for each caller fails this at that write."""
+    """After as many handshakes of another caller as the cache's cap, each under an id of
+    its own, a caller's write under the id it chose still carries its client's agent: the
+    other caller keeps its share, a sixty-fourth of the cache's cap and at least one."""
     monkeypatch.setattr(settings, "mcp_auth_mode", mode)
     cap = mcp_identity._MCP_AGENT_BY_SESSION.maxsize
     session = _started(sessions, "alice", assigned=False)
@@ -594,6 +600,32 @@ def test_a_callers_sixty_fifth_session_drops_its_own_least_recently_used(
         assert sessions.write("alice", session) == (_AGENT, _RESULT)
 
 
+def test_a_handshake_under_an_id_already_kept_lists_and_drops_nothing(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A handshake under an id its caller already keeps an agent for keeps the agent it
+    names now, with the cache's keys not listed and none dropped; one under an id not yet
+    kept lists them once."""
+    cache = mcp_identity._MCP_AGENT_BY_SESSION
+    listings: list[int] = []  # the entries the cache held at each listing
+    listed = cache.keys_where
+
+    def _counted(keep: Any) -> list[mcp_runs.CallerSession]:
+        listings.append(len(cache))
+        return listed(keep)
+
+    monkeypatch.setattr(cache, "keys_where", _counted)
+    for session in ("a", "b"):
+        assert sessions.initialize("alice", _CLIENT, session) == session
+    assert listings == [0, 1]
+    counted = cache.evicted
+
+    assert sessions.initialize("alice", _SINGLE, "a") == "a"
+
+    assert (listings, _kept(), cache.evicted) == ([0, 1], 2, counted)
+    assert (_kept_agent("alice", "a"), _kept_agent("alice", "b")) == (_SINGLE, _AGENT)
+
+
 # Two callers, by what sets the second apart from the first.
 _TWO_CALLERS = {
     **{kind: ("alice", bearer) for kind, bearer in _SECOND.items()},
@@ -621,6 +653,28 @@ def test_the_share_follows_the_caches_cap(
     assert (_kept_agent(second, "a"), _kept()) == (_SINGLE, 3)
     assert sessions.write(first, "a") == (_DEFAULT_MCP_AGENT, _RESULT)
     assert sessions.write(first, "c") == (_AGENT, _RESULT)
+
+
+def test_the_caches_cap_bounds_the_agents_kept_over_all_callers(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a cap of 2 a caller's share is one session, not none: a caller keeps the
+    agent of its most recent session, and so does a second caller. The cap over all
+    callers stays: a third caller's handshake keeps its agent and drops the least
+    recently used entry of the cache, the first caller's, counted as a drop for the cap."""
+    cache = mcp_identity._MCP_AGENT_BY_SESSION
+    monkeypatch.setattr(cache, "_maxsize", 2)
+    for session in ("a", "b"):
+        assert sessions.initialize("alice", _CLIENT, session) == session
+    assert sessions.initialize("bob", _CLIENT, "a") == "a"
+    assert _kept() == 2
+    counted = cache.evicted
+
+    assert sessions.initialize("alice-of-p", _CLIENT, "a") == "a"
+
+    assert (_kept(), cache.evicted) == (2, counted + 1)
+    sessions_of = (("alice", "a"), ("alice", "b"), ("bob", "a"), ("alice-of-p", "a"))
+    assert [_kept_agent(*kept) for kept in sessions_of] == [None, None, _AGENT, _AGENT]
 
 
 # ---------------------------------------------------------------- the reading rule

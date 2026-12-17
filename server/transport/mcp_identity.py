@@ -40,8 +40,9 @@ from server.transport.mcp_runs import CallerSession
 _MCP_AGENT_BY_SESSION: TtlCache[CallerSession, str] = TtlCache(
     math.inf, name="transport.mcp_agents", maxsize=4096
 )
-# A caller keeps the agents of one part in this many of the cache's entries: past it, its
-# handshakes drop its own least recently used sessions.
+# A caller keeps the agents of one part in this many of the cache's cap, a sixty-fourth,
+# and at least one: past that share, its handshakes drop its own least recently used
+# sessions.
 # not a setting: the cache's cap is the knob, and the share is read from it at each handshake
 _CALLERS_AT_FULL_SHARE = 64
 # The caller of a key: every field but the session id.
@@ -68,19 +69,20 @@ def _remember_client_for_session(session: CallerSession, client_name: str | None
     """Keep the slugified agent for the caller's session an `initialize` handshake
     names: the caller and its `Mcp-Session-Id` header together. A caller at its share of
     the cache (`_CALLERS_AT_FULL_SHARE`) gives up its own least recently used sessions
-    first; a session already kept is kept again and drops none."""
+    first; a session already kept is kept again, with the cache not listed and none
+    dropped."""
     if not session.session_id or not client_name:
         return
     agent = _client_name_to_agent(client_name)
     if agent == _DEFAULT_MCP_AGENT:
         return
-    share = max(1, _MCP_AGENT_BY_SESSION.maxsize // _CALLERS_AT_FULL_SHARE)
-    caller = _caller_of(session)
-    others = _MCP_AGENT_BY_SESSION.keys_where(
-        lambda kept: _caller_of(kept) == caller and kept != session
-    )
-    for kept in others[: max(0, len(others) - (share - 1))]:
-        _MCP_AGENT_BY_SESSION.evict(kept)  # counted, as a drop for the cap is
+    # The membership test reads the session as used, which the put below does anyway.
+    if session not in _MCP_AGENT_BY_SESSION:
+        share = max(1, _MCP_AGENT_BY_SESSION.maxsize // _CALLERS_AT_FULL_SHARE)
+        caller = _caller_of(session)
+        own = _MCP_AGENT_BY_SESSION.keys_where(lambda kept: _caller_of(kept) == caller)
+        for kept in own[: max(0, len(own) - (share - 1))]:
+            _MCP_AGENT_BY_SESSION.evict(kept)  # counted, as a drop for the cap is
     _MCP_AGENT_BY_SESSION.put(session, agent)
 
 
