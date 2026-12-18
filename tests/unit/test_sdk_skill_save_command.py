@@ -1078,8 +1078,9 @@ def test_saved_line_names_cause_and_remedy(
     assert reason == (
         "The draft is not served until it is published. No other administrator of team "
         "holds a grant, so it may have nobody to publish it: grant the admin role to a "
-        "second person. Until then, someone who saved no part of it can publish it as an "
-        "org administrator or with a token that carries the admin role."
+        "second person. Until then, an org administrator, or a person whose token carries "
+        "the admin role, can publish it if they saved no part of it or the namespace does "
+        "not require independent review."
     )
     assert "Nobody can publish" not in reason and WAITS not in reason
     off = cli_skill.render_saved(_saved(no_publisher="sign_in_off"), 0).splitlines()[1]

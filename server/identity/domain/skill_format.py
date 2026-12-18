@@ -341,15 +341,16 @@ def _check_content(path: str, text: str, notes: _Notes) -> None:
 
 # A namespace's name is often a word of the text too ("team"): the rule matches the word,
 # and the reader judges whether the line means the namespace.
-_NOT_THE_NAMESPACE = ". Where the word on this line is not the namespace, nothing needs to change"
 _LITERAL_NAMESPACE_RULE = (
     f"the checked namespace's own name; `{NAMESPACE_TOKEN}` in its place names "
-    f"the namespace that holds the skill, in a copy saved elsewhere too{_NOT_THE_NAMESPACE}"
+    "the namespace that holds the skill, in a copy saved elsewhere too. Where the word "
+    "on this line is not the namespace, nothing needs to change"
 )
 _ORIGINAL_NAMESPACE_RULE = (
     "the name of the namespace the skill was forked from, which a session of this "
     f"namespace would be told to use; `{NAMESPACE_TOKEN}` in its place names the "
-    f"namespace that holds the skill{_NOT_THE_NAMESPACE}"
+    "namespace that holds the skill. Where the word on this line is not the namespace "
+    "it was forked from, nothing needs to change"
 )
 
 
@@ -473,11 +474,15 @@ def _scalars(root: yaml.Node) -> Iterator[yaml.ScalarNode]:
 def _value_fault(key: str, value: Any, node: yaml.Node) -> str:
     """Why the value of an allowed key is refused, '' when it is not."""
     if key in _STRING_KEYS:
-        # A key written with nothing after it loads as None: it is empty, not mistyped.
-        if value is None or (key == "description" and isinstance(value, str) and not value.strip()):
+        # A key written with nothing after it loads as None: it holds no value, which is
+        # no mistyped one. `license: ""` is a string, and only `description` takes no
+        # blank one.
+        if value is None:
             return "is empty"
         if not isinstance(value, str):
             return "is not a string; quote the value"
+        if key == "description" and not value.strip():
+            return "is empty"
         if key == "description" and len(value) > DESCRIPTION_CHARS_MAX:
             return f"is over {DESCRIPTION_CHARS_MAX:,} characters"
         if key == "compatibility" and len(value) > COMPATIBILITY_CHARS_MAX:

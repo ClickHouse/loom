@@ -377,11 +377,34 @@ async def test_an_unread_role_still_leaves_the_caller_out_of_the_publishers(
     assert store.admins_asked[-1][0] == ("ada@example.com",)
 
 
+# The end of the next sentence for `no_other_admin`, true whether the rule is on or off.
+NO_OTHER_ADMIN_NEXT = (
+    " grant the admin role to a second person. Until then, an org administrator, or a "
+    "person whose token carries the admin role, can publish it if they saved no part of "
+    "it or the namespace does not require independent review."
+)
+
+
+async def test_a_writers_draft_where_the_rule_is_off_waits_for_an_org_administrator(
+    store: Skills,
+) -> None:
+    """Fails when, with the rule off, a writer's draft in a namespace whose only admin
+    grant is the writer's own is not answered `no_other_admin`, is answered a self-publish,
+    or is told that only someone who saved no part of it can publish it: with the rule
+    off an org administrator who saved part of it may."""
+    store.review_rule = ""
+    store.admins = ["bob@example.com"]
+    out = await _save(BOB)
+    assert (out.written, out.no_publisher, out.self_publish) == (True, NO_OTHER_ADMIN, False)
+    assert store.admins_asked[-1][0] == ("bob@example.com",)
+    assert out.next.endswith(NO_OTHER_ADMIN_NEXT)
+
+
 def test_the_next_sentence_names_up_to_three_and_says_when_there_are_more() -> None:
     """Fails when the sentence lists the names in another form, drops the hint that more
     administrators may publish, says anything but that nobody can on a server without
-    sign-in, or, with no other administrator, says an org administrator can publish
-    without saying that one who saved part of the draft cannot."""
+    sign-in, or, with no other administrator, does not say that an org administrator
+    who saved part of the draft publishes it only where the review rule is off."""
 
     def said(**hint: object) -> str:
         fields: dict[str, object] = {
@@ -403,11 +426,7 @@ def test_the_next_sentence_names_up_to_three_and_says_when_there_are_more() -> N
         "runs without sign-in, so a call without one is no person."
     )
     # The author is no publisher where the rule is on, an org administrator included.
-    assert said(code=NO_OTHER_ADMIN).endswith(
-        " grant the admin role to a second person. Until then, someone who saved no part "
-        "of it can publish it as an org administrator or with a token that carries the "
-        "admin role."
-    )
+    assert said(code=NO_OTHER_ADMIN).endswith(NO_OTHER_ADMIN_NEXT)
     assert said().endswith(
         " An administrator of team publishes it from the dashboard, "
         "the CLI or an SDK; an agent's tool connection does not publish."

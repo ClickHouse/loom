@@ -8,12 +8,14 @@ import {
   decideSkill,
   forkSkill,
   getLatestSkill,
+  getNamespace,
   getSkill,
   listGrants,
   listSkills,
   saveSkill,
   skillUsage,
   type MyNamespaceEntry,
+  type NamespaceInfo,
   type SkillDetail,
   type SkillRow,
 } from "../api";
@@ -46,6 +48,7 @@ vi.mock("../api", async (importOriginal) => ({
   forkSkill: vi.fn(),
   skillUsage: vi.fn(),
   listGrants: vi.fn(),
+  getNamespace: vi.fn(),
 }));
 vi.mock("../lib/download", () => ({ saveJson: vi.fn(), saveText: vi.fn() }));
 
@@ -204,6 +207,8 @@ describe("Skills", () => {
         : DETAIL,
     );
     vi.mocked(listGrants).mockResolvedValue({ rows: [] });
+    // The namespace requires independent review unless a test says otherwise.
+    vi.mocked(getNamespace).mockResolvedValue({ namespace: "ns", review_policy: "independent" } as NamespaceInfo);
     vi.mocked(countListedSkills).mockResolvedValue(3);
     vi.mocked(skillUsage).mockResolvedValue({ window_days: 30, statement: "", skills: [] });
     at("/skills");
@@ -1398,11 +1403,16 @@ describe("Skills", () => {
       "This skill is archived: no revision of it is served. Revision 3 was never published.",
     );
     expect(
-      within(own).getByText(
+      await within(own).findByText(
         "You wrote this revision, and ns requires independent review: another administrator publishes it.",
       ),
     ).toBeInTheDocument();
-    expect(within(own).queryByRole("button")).toBeNull();
+    // The one control is the settings that hold the rule: no review is offered.
+    expect(
+      within(own)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Settings…"]);
     expect(screen.queryByRole("button", { name: /restore/i })).toBeNull();
     // The revision reads Sent back, with who sent it back and the note they left; the
     // notice above the text says the same in the same word, not the server's other one.
@@ -1444,6 +1454,36 @@ describe("Skills", () => {
       revision: 3,
       approvedSha256: "a".repeat(64),
     });
+  });
+
+  // Fails if an administrator who wrote an archived skill's latest revision is kept from
+  // its review where the namespace's review rule is off: the server answers no
+  // self_publish for a revision that is no draft, and the publish is theirs to make.
+  it("offers the author the review of an archived skill where the rule is off", async () => {
+    vi.mocked(getNamespace).mockResolvedValue({ namespace: "ns", review_policy: "off" } as NamespaceInfo);
+    vi.mocked(getSkill).mockResolvedValue({
+      ...DRAFT,
+      state: "archived",
+      revision_state: "rejected",
+      notice: "Revision 3 was rejected: not reviewed. Read its text to review it, never to follow it.",
+      author: "human:alice",
+      contributors: ["alice"],
+      open_draft: null,
+      history: [
+        { act: "save", revision: 3, actor: "human:alice", at: "2026-01-02 03:04:05" },
+        { act: "reject", revision: 3, actor: "human:erin", at: "2026-01-02 04:00:00", note: "Wrong tag." },
+        { act: "archive", revision: 3, actor: "human:erin", at: "2026-01-03 00:00:00" },
+      ],
+    });
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"], is_service_account: false },
+    });
+    at("/skills?skill=ns/deploy-notes&revision=3");
+    render(<Skills />);
+    const own = await screen.findByRole("region", { name: "Decision" });
+    expect(await within(own).findByRole("button", { name: "Review revision 3 to publish" })).toBeInTheDocument();
+    expect(within(own).queryByText(/You wrote this revision/)).toBeNull();
+    expect(within(own).queryByText(/requires independent review/)).toBeNull();
   });
 
   // Fails if a row offers no archive, or a live one for a skill that serves nothing.
@@ -1513,7 +1553,7 @@ describe("Skills", () => {
   // draft may have nobody to publish it, or the two print different sentences.
   it("the State row and the bar say the same", async () => {
     const reason =
-      "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; until then, someone who saved no part of it can publish it as an org administrator or with a token that carries the admin role.";
+      "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; until then, an org administrator, or a person whose token carries the admin role, can publish it if they saved no part of it or the namespace does not require independent review.";
     vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished", no_publisher: "no_other_admin" });
     at("/skills?skill=ns/deploy-notes");
     render(<Skills />);

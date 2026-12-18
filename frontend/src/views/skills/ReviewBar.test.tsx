@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   decideSkill,
+  getNamespace,
   getSkill,
   isSingleUser,
   listGrants,
   skillUsage,
   type MyNamespaceEntry,
+  type NamespaceInfo,
   type SkillDetail,
   type SkillEvidenceEntry,
   type SkillOperation,
@@ -40,6 +42,7 @@ vi.mock("../../api", async (importOriginal) => ({
   listGrants: vi.fn(),
   skillUsage: vi.fn(),
   isSingleUser: vi.fn(() => false),
+  getNamespace: vi.fn(),
 }));
 
 const DRAWN = "a".repeat(64);
@@ -127,8 +130,11 @@ function reads(drawn: () => SkillDetail) {
 }
 
 const bar = () => screen.findByRole("region", { name: "Decision" });
+/** namespace.get's answer for a namespace whose review rule is `policy`. */
+const rule = (policy: string) => ({ namespace: "ns", review_policy: policy }) as NamespaceInfo;
 const publishButton = (within_: HTMLElement) => within(within_).queryByRole("button", { name: "Publish" });
 const live = (button: HTMLElement | null) => button !== null && button.getAttribute("aria-disabled") !== "true";
+const historyReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
 const RULE_ON =
   "ns requires independent review: an administrator who saved no part of a revision publishes it. Independent review is in the namespace's settings.";
 
@@ -144,6 +150,8 @@ describe("The decision bar", () => {
     });
     resetNamespaceRoleCache();
     vi.mocked(isSingleUser).mockReturnValue(false);
+    // The namespace requires independent review unless a test says otherwise.
+    vi.mocked(getNamespace).mockResolvedValue(rule("independent"));
     reads(() => DRAFT);
     vi.mocked(listGrants).mockResolvedValue({
       rows: [
@@ -341,12 +349,24 @@ describe("The decision bar", () => {
 
   // Fails if the author is kept from a publish the server answered they may make: where the
   // namespace does not require independent review, an administrator publishes their own,
-  // and the confirmation says why no second person approves it.
+  // and the confirmation and the toast say no second person approves it.
   it("lets the author publish where the server answers they may", async () => {
     const user = userEvent.setup();
     useStore.setState({ whoami: person("bob") });
     reads(() => ({ ...DRAFT, self_publish: true }));
-    render(<Skills />);
+    vi.mocked(decideSkill).mockResolvedValueOnce({
+      revision: 3,
+      state: "published",
+      revision_state: "published",
+      published_revision: 3,
+      self_published: true,
+    });
+    render(
+      <>
+        <Skills />
+        <ToastViewport />
+      </>,
+    );
     const decision = await bar();
     await waitFor(() => expect(live(publishButton(decision))).toBe(true));
     expect(within(decision).queryByText(/You wrote this revision/)).toBeNull();
@@ -356,9 +376,13 @@ describe("The decision bar", () => {
       expect(confirmAction).toHaveBeenCalledWith(
         expect.objectContaining({
           message:
-            "Sessions are served this revision from now on. A publish is not undone: a later revision replaces it. You contributed to this revision, and ns does not require independent review: the publish is recorded as yours.",
+            "Sessions are served this revision from now on. A publish is not undone: a later revision replaces it. You contributed to this revision, and ns does not require independent review: no other administrator reviews it, and the audit log marks the publish as self-published.",
         }),
       ),
+    );
+    const toasts = document.querySelector("[data-toast-viewport]") as HTMLElement;
+    expect((await within(toasts).findByText(/^Published revision 3/)).textContent).toBe(
+      "Published revision 3 of deploy-notes as your own, with no other administrator's review",
     );
   });
 
@@ -382,8 +406,58 @@ describe("The decision bar", () => {
     const decision = await bar();
     expect(await within(decision).findByText(RULE_ON)).toBeVisible();
     await user.click(within(decision).getByRole("button", { name: "Settings…" }));
-    expect(await screen.findByRole("dialog", { name: "Settings · ns" }, { timeout: 10_000 })).toBeInTheDocument();
+    const settings = await screen.findByRole("dialog", { name: "Settings · ns" }, { timeout: 10_000 });
+
+    // The rule is turned off there: closing the settings reads the skill and the rule again.
+    const skillReads = historyReads();
+    const ruleReads = vi.mocked(getNamespace).mock.calls.length;
+    vi.mocked(getNamespace).mockResolvedValue(rule("off"));
+    reads(() => ({ ...DRAFT, self_publish: true }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(settings).not.toBeInTheDocument());
+    await waitFor(() => expect(historyReads()).toBe(skillReads + 1));
+    expect(vi.mocked(getNamespace).mock.calls.length).toBeGreaterThan(ruleReads);
+    const after = await bar();
+    await waitFor(() => expect(within(after).queryByText(RULE_ON)).toBeNull());
+    await waitFor(() => expect(live(publishButton(after))).toBe(true));
   }, 20_000);
+
+  // Fails if a service account that administers the namespace and saved the draft is told
+  // that the namespace requires independent review: it publishes nothing as no person,
+  // whatever the rule, and the server answers it no self_publish for that reason. The rule,
+  // which decides nothing for it, is not read.
+  it("names no rule to a service account that saved the draft", async () => {
+    useStore.setState({ whoami: { ...person("bob"), is_service_account: true } });
+    render(<Skills />);
+    const decision = await bar();
+    const publish = publishButton(decision);
+    await waitFor(() =>
+      expect(publish).toHaveAccessibleDescription(
+        "This token is a service account's. Publishing needs an administrator signed in as a person.",
+      ),
+    );
+    expect(vi.mocked(getNamespace)).not.toHaveBeenCalled();
+    expect(within(decision).queryByText(/requires independent review/)).toBeNull();
+    expect(within(decision).queryByRole("button", { name: "Settings…" })).toBeNull();
+  });
+
+  // Fails if an administrator author is told the namespace requires independent review
+  // while the rule could not be read: the server answers no self_publish then too.
+  it("names no rule it could not read", async () => {
+    vi.mocked(getNamespace).mockRejectedValue(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "busy" }),
+    );
+    useStore.setState({ whoami: person("bob") });
+    render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(vi.mocked(getNamespace)).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(publishButton(decision)).toHaveAccessibleDescription(
+        "You wrote this revision. Another administrator publishes it.",
+      ),
+    );
+    expect(within(decision).queryByText(RULE_ON)).toBeNull();
+  });
 
   // Fails if a draft that is no longer the latest revision keeps a live Publish.
   it("says why it cannot decide: a newer revision was saved", async () => {
@@ -809,10 +883,9 @@ describe("The decision bar", () => {
   });
 
   const NO_OTHER_ADMIN =
-    "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; until then, someone who saved no part of it can publish it as an org administrator or with a token that carries the admin role.";
+    "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; until then, an org administrator, or a person whose token carries the admin role, can publish it if they saved no part of it or the namespace does not require independent review.";
   const SIGN_IN_OFF =
     "Nobody can publish this draft without a token: the server runs without sign-in, so a call without one is no person.";
-  const historyReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
 
   // Fails if the sentence or the control is absent, or if the code takes Publish or Send
   // back away: it reads grants only, and the server alone decides who publishes.

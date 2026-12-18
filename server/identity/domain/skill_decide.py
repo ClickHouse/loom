@@ -213,9 +213,10 @@ def draft_next(
     if code == NO_OTHER_ADMIN:
         return (
             f"{saved} No other administrator of {namespace} holds a grant, so it may have "
-            "nobody to publish it: grant the admin role to a second person. Until then, "
-            "someone who saved no part of it can publish it as an org administrator or "
-            "with a token that carries the admin role."
+            "nobody to publish it: grant the admin role to a second person. Until then, an "
+            "org administrator, or a person whose token carries the admin role, can "
+            "publish it if they saved no part of it or the namespace does not require "
+            "independent review."
         )
     return f"{saved} An administrator of {namespace} publishes it {_WHERE}."
 

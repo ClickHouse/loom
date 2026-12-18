@@ -1344,7 +1344,9 @@ Under it, **Decision** holds the review of a draft:
 - **Publish** serves the revision to every reader of the namespace. A publish is not
   undone, so it asks first ("Publish revision 3 of deploy-notes?"), with the focus on
   **Cancel**. When you saved part of the revision and the namespace does not require
-  independent review, the question says so: the publish is recorded as yours. It sends the content hash of the answer the page drew, so a draft that changed
+  independent review, the question says so: no other administrator reviews it, and the
+  audit log marks the publish as self-published, as the toast that follows does. It sends
+  the content hash of the answer the page drew, so a draft that changed
   after the page was read is not published. Above the button stands who can read the namespace: the grants in force on
   it, each subject with its role.
 - **Send back** rejects the draft that waits, with a note that says why. The revision
@@ -1361,7 +1363,9 @@ Under it, **Decision** holds the review of a draft:
   administers the namespace is still offered **Send back**. An administrator the review
   rule keeps from publishing their own revision reads that the namespace requires
   independent review, beside **Settings…**, which opens the namespace's settings, where
-  **Independent review** is; closing them reads the skill again.
+  **Independent review** is; closing them reads the skill and the rule again. The page
+  reads the rule from the namespace's settings for an administrator who saved part of the
+  revision; when it cannot, the reason says only that another administrator publishes it.
 - When the server says no other administrator of the namespace holds a grant, the section
   prints that sentence under its heading, as the **State** row does, with **Members…**,
   which opens the namespace's members to grant the admin role to a second person. Closing
@@ -1404,7 +1408,8 @@ an archive does not reach a folder a pull wrote. An archived skill's page says t
 and offers no restore. **Review revision N to publish** opens its latest revision with
 the same decision, so the text is read before it
 is served again, and the page says when that revision was never published. A contributor
-of that revision is shown the reason in place of the button.
+of that revision is shown the reason in place of the button, unless they administer the
+namespace as a person and its review rule is off: then they are offered the review too.
 
 **Fork to another namespace…**, in a row's menu and on a skill's page,
 [forks](skills.md#fork-a-skill-to-another-namespace) a published skill into a memory
