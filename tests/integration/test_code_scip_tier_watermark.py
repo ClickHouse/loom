@@ -1254,18 +1254,26 @@ def _history(
     ahead: bool = True,
     changes: tuple[str, ...] = ("a", "b"),
     reverted: bool = False,
+    forked: bool = False,
 ) -> tuple[str, dict, dict]:
     """A mirror whose `main` runs `base`, `a`, `b` (and `c` when `reverted`, which puts
     back `a`'s bytes), changing `paths[0]` at each commit `changes` names; the other paths
     keep their bytes from `base` on. Without `ahead` the mirror ends at `a`: `b` came from
-    a fast tier whose mirror is ahead of this one. Returns the git dir, the commits by
-    name, and each path's blob at each commit."""
+    a fast tier whose mirror is ahead of this one. With `forked`, `a` is on a branch of its
+    own off `base`, as a push that replaced it leaves it, and `main` runs `base`, `b`: a
+    batch of `a` that applies after a build of `b` is none `b` follows (`superseded_by`).
+    Returns the git dir, the commits by name, and each path's blob at each commit."""
     root = tmp_path / "mirror"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
     commits: dict[str, str] = {}
     text = "base"
     for name in ("base", "a", "b", *(["c"] if reverted else [])):
+        if forked and name == "a":
+            _git(root, "checkout", "-q", "-b", "replaced")
+        if forked and name == "b":
+            _git(root, "checkout", "-q", "main")
+            text = "base"
         text = name if name in changes else "a" if name == "c" else text
         for i, path in enumerate(paths):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -1299,10 +1307,10 @@ async def test_a_late_go_batch_of_an_older_commit_leaves_its_later_row_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, built_later: bool
 ) -> None:
     """The fast tier indexed `GO_A` at `b` before the producer's batch of `a` published:
-    the batch's edges for it are `a`'s, so it reads stale, whether its row is newer than
-    the watermark the batch found or older (a build of `b` applied it first), until a
-    build of `b` applies it again. `GO_B`, rewritten at `b` with the bytes `a` holds,
-    reads current."""
+    the batch's edges for it are `a`'s, so it reads stale until a build of `b` applies it
+    again. `GO_B`, rewritten at `b` with the bytes `a` holds, reads current. Where a build
+    of `b`, which follows `a`, applied first, the late batch applies and moves nothing
+    (`superseded_by`), and both files keep the rows of `b`."""
     git_dir, c, blobs = _history(tmp_path, [GO_A, GO_B])
     org, ns = unique_org("scip-go-late"), "code-go-late"
     _entry(monkeypatch, org, ns, git_dir)
@@ -1317,6 +1325,11 @@ async def test_a_late_go_batch_of_an_older_commit_leaves_its_later_row_stale(
         assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
     await _upload(repo, org, ns, c["a"], GO_A, GO_B)  # the late batch
     await _apply_uploads(org, monkeypatch, _ago(30))
+    if built_later:
+        assert await repo.get_state(org, ns, "scip_commit_go") == c["b"]
+        assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+        assert await repo.scip_stale_marks(org, ns, "go") == set()
+        return
     assert await repo.get_state(org, ns, "scip_commit_go") == c["a"]
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
     assert await repo.scip_stale_marks(org, ns, "go", value=f"revision:{c['a']}") == {GO_A}
@@ -1332,18 +1345,18 @@ async def test_a_restamp_between_a_batch_s_apply_and_its_move_leaves_the_rows_be
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
 ) -> None:
     """A native pass built `b`, and the fast tier then wrote `path` again at `b`. A late
-    batch of `a` lists the file, and its apply ties only the rows no newer than the
-    watermark it read: this row is newer. Before the batch moves the watermark, a pass
-    that finds the tier current at `b` moves the stamp past the row (`restamp_current`).
-    That pass read the waiting batches before this one was uploaded
-    (`pending_scip_producers`). The move reads the rows from the stamp the batch read
-    before its apply, so the row, indexed past `a` with other bytes, reads stale, marked
-    at `a`, instead of current with the edges of `a`."""
+    batch of `a`, which `b` does not follow (`_history`'s `forked`), lists the file, and its
+    apply ties only the rows no newer than the watermark it read: this row is newer. Before
+    the batch moves the watermark, a pass that finds the tier current at `b` moves the stamp
+    past the row (`restamp_current`). That pass read the waiting batches before this one was
+    uploaded (`pending_scip_producers`). The move reads the rows from the stamp the batch
+    read before its apply, so the row, indexed past `a` with other bytes, reads stale,
+    marked at `a`, instead of current with the edges of `a`."""
     from server.code.app.index.compiler_tier import restamp_current
 
     key = scip_apply.watermark_key_for(tier)
     path = GO_A if tier == "go" else TS
-    git_dir, c, blobs = _history(tmp_path, [path, "README.md"])
+    git_dir, c, blobs = _history(tmp_path, [path, "README.md"], forked=True)
     org, ns = unique_org(f"scip-{tier}-restamp-gap"), f"code-{tier}-restamp-gap"
     cfg = _entry(monkeypatch, org, ns, git_dir, scip_producer=tier)
     repo = await _repo()
@@ -1388,7 +1401,7 @@ async def test_a_restamp_while_a_batch_applies_or_waits_leaves_the_rows_it_passe
 
     key = scip_apply.watermark_key_for(tier)
     path = GO_A if tier == "go" else TS
-    git_dir, c, blobs = _history(tmp_path, [path, "README.md"])
+    git_dir, c, blobs = _history(tmp_path, [path, "README.md"], forked=True)
     org, ns = unique_org(f"scip-{tier}-restamp-held"), f"code-{tier}-restamp-held"
     cfg = _entry(monkeypatch, org, ns, git_dir, scip_producer=tier)
     repo = await _repo()
@@ -1440,23 +1453,24 @@ async def test_a_native_pass_moves_no_watermark_past_a_batch_that_waits_for_its_
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, batch: str
 ) -> None:
     """`a` and `b` change the TypeScript file, `c` the README alone. A native pass built
-    `b`, and the fast tier then wrote the file again at `b`, so it reads stale by its age.
-    A late batch of `a` applies `a`'s edges and finds the file-rows fence held for its
-    move (`_publish`): the watermark stays at `b`, the batch pending. A native pass from
-    `b` to `c` has no TypeScript change, and its move would read the row current at `c`,
-    which holds `b`'s file, under `a`'s edges. Its claim finds the batch's apply begun
-    and moves nothing (`BatchPending`), so the file stays stale. The batch's move then
-    marks the file at `a`, and the next native pass, from `a`, builds it at `c`. A batch
-    whose move fails instead marks the file at `a` before it is recorded failed, so the
-    pass from `b` moves the watermark and the file stays stale. A held batch whose retry
-    fails before its apply, at the read of its parts, stays pending as well. A batch
-    uploaded and not applied, as where the apply worker is off, holds no pass."""
+    `b`, and the fast tier then wrote the file again at `b`, so it reads stale by its age. A
+    late batch of `a`, which `b` does not follow (`_history`'s `forked`), applies `a`'s
+    edges and finds the file-rows fence held for its move (`_publish`): the watermark stays
+    at `b`, the batch pending. A native pass from `b` to `c` has no TypeScript change, and
+    its move would read the row current at `c`, which holds `b`'s file, under `a`'s edges.
+    Its claim finds the batch's apply begun and moves nothing (`BatchPending`), so the file
+    stays stale. The batch's move then marks the file at `a`, and the next native pass, from
+    `a`, builds it at `c`. A batch whose move fails instead marks the file at `a` before it
+    is recorded failed, so the pass from `b` moves the watermark and the file stays stale. A
+    held batch whose retry fails before its apply, at the read of its parts, stays pending
+    as well. A batch uploaded and not applied, as where the apply worker is off, holds no
+    pass."""
     from server.code.app.index import gitrepo
     from server.code.app.index.entry_lock import BatchPending, tier_rows
     from server.code.workers import scip_ts_delta as ts_worker
 
     key = ts_worker.WATERMARK
-    git_dir, c, blobs = _history(tmp_path, [TS, "README.md"])
+    git_dir, c, blobs = _history(tmp_path, [TS, "README.md"], forked=True)
     mirror = Path(git_dir).parent
     (mirror / "README.md").write_text("// c\n")
     _git(mirror, "commit", "-qam", "c")
@@ -1552,16 +1566,16 @@ async def test_a_native_pass_moves_no_watermark_past_a_batch_that_waits_for_its_
 async def test_a_batch_past_an_expired_one_whose_apply_began_leaves_its_files_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lost: str, change: str
 ) -> None:
-    """As above, the watermark is at `b`, the file's row newer, and a late batch of `a`
-    applies `a`'s rows to it, another symbol than `b`'s, or none, removing `b`'s, and finds
-    the fence held for its move. Its parts expire, or its record, before a native pass
-    runs, and an upload of `c` changes another file alone. No pass applies the late batch
-    again: the upload first marks, at `a`, the commit the tier's `applying_key` holds
-    beside the late batch's ID, the files with a compiler row written or removed since the
-    key named it, then moves the watermark to `c`. The file stays stale, where its row,
-    `b`'s bytes, would read current over `a`'s rows."""
+    """As above, the watermark is at `b`, the file's row newer, and a late batch of `a`,
+    which `b` does not follow, applies `a`'s rows to it, another symbol than `b`'s, or none,
+    removing `b`'s, and finds the fence held for its move. Its parts expire, or its record,
+    before a native pass runs, and an upload of `c` changes another file alone. No pass
+    applies the late batch again: the upload first marks, at `a`, the commit the tier's
+    `applying_key` holds beside the late batch's ID, the files with a compiler row written
+    or removed since the key named it, then moves the watermark to `c`. The file stays
+    stale, where its row, `b`'s bytes, would read current over `a`'s rows."""
     key, other = "scip_commit_ts", "web/other.ts"
-    git_dir, c, blobs = _history(tmp_path, [TS, "README.md"])
+    git_dir, c, blobs = _history(tmp_path, [TS, "README.md"], forked=True)
     mirror = Path(git_dir).parent
     (mirror / "README.md").write_text("// c\n")
     _git(mirror, "commit", "-qam", "c")
@@ -1597,14 +1611,14 @@ async def test_a_batch_past_an_expired_one_that_only_ended_a_mark_leaves_its_fil
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """At `a` the TypeScript file's rows call `oldTarget`. `b` changes the call, its delta
-    skips the file and marks it stale, and the fast tier then writes the file's row at
-    `b`. A late batch of `a` finds the file's rows unchanged, so it ends the mark and
-    writes no compiler row, and finds the fence held for its move. Its parts expire, and
-    an upload of `c` changes another file alone. The upload's scan of what the late batch
-    wrote finds the ended mark, so the file stays stale, where its rows, `a`'s, would
-    read current with the call `b` changed."""
+    skips the file and marks it stale, and the fast tier then writes the file's row at `b`.
+    A late batch of `a`, which `b` does not follow (`_history`'s `forked`), finds the file's
+    rows unchanged, so it ends the mark and writes no compiler row, and finds the fence held
+    for its move. Its parts expire, and an upload of `c` changes another file alone. The
+    upload's scan of what the late batch wrote finds the ended mark, so the file stays
+    stale, where its rows, `a`'s, would read current with the call `b` changed."""
     key, other = "scip_commit_ts", "web/other.ts"
-    git_dir, c, blobs = _history(tmp_path, [TS, "README.md"])
+    git_dir, c, blobs = _history(tmp_path, [TS, "README.md"], forked=True)
     mirror = Path(git_dir).parent
     (mirror / "README.md").write_text("// c\n")
     _git(mirror, "commit", "-qam", "c")
@@ -1997,3 +2011,179 @@ async def test_a_move_reads_a_file_row_whose_insert_held_the_fence_when_it_began
         await moving
     assert reads == [[path]]
     assert await repo.get_state(org, ns, key) == C2
+
+
+def _symbol_file(path: str, name: str) -> ScipFile:
+    return ScipFile(path=path, symbols=[ScipSymbol(qualified_name=name, line_start=1, line_end=2)])
+
+
+async def _stage(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    delta: ScipDelta,
+    *,
+    producer: str,
+    batch: str | None = None,
+) -> str:
+    """Stage `delta` as the one part of `batch`, a new batch when it is None, as
+    `code.scip_ingest` stages a part: a part sent again under a pending batch's ID
+    replaces the part and the batch's record. Returns the batch's id."""
+    batch = batch or uuid.uuid4().hex
+    payload = delta.model_dump_json()
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    await repo.insert_scip_part(org, ns, batch, 0, payload, digest)
+    existing = await repo.get_scip_batch(org, ns, batch)
+    await repo.upsert_scip_batch(
+        org,
+        ns,
+        batch,
+        commit_sha=delta.commit,
+        total_parts=1,
+        producer=producer,
+        created_at=existing.get("created_at") if existing else None,
+    )
+    return batch
+
+
+async def _names(repo: CodeRepo, org: str, ns: str, path: str) -> set[str]:
+    """The qualified names of the file's live compiler-tier symbols."""
+    return {
+        str(r["qualified_name"]) for r in await repo.live_symbols_for_path(org, ns, path, "scip")
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_batch_writes_retires_and_marks_only_the_files_its_tier_owns(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An upload whose producer names no tier applies for the C++ one (`tier_for`): its
+    document, its deletion and its skip of a Python file leave the Python tier's rows and
+    marks as they are, and its C++ file is applied."""
+    org, ns = unique_org("scip-tier-owner"), "code-tier-owner"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [PY, CPP], _ago(180))
+    python = ScipDelta(commit=C1, files=[_symbol_file(PY, "run")])
+    await _stage(repo, org, ns, python, producer="scip-python")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    replaced = ScipDelta(commit=C2, files=[_symbol_file(PY, "other"), _symbol_file(CPP, "core")])
+    await _stage(repo, org, ns, replaced, producer="")
+    await _apply_uploads(org, monkeypatch, _ago(100))
+    await _stage(repo, org, ns, ScipDelta(commit=C3, deleted_files=[PY]), producer="")
+    await _apply_uploads(org, monkeypatch, _ago(80))
+    await _stage(repo, org, ns, ScipDelta(commit=C3, skipped_files=[PY]), producer="")
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit") == C3
+    assert await _names(repo, org, ns, PY) == {"run"}
+    assert await _names(repo, org, ns, CPP) == {"core"}
+    assert await repo.scip_stale_marks(org, ns, "clang") == set()
+    assert await repo.scip_stale_paths(org, ns, [PY, CPP]) == set()
+
+
+@pytest.mark.asyncio
+async def test_an_attempt_of_other_parts_under_a_batch_s_id_leaves_the_first_s_files_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch's first attempt applies `web/app.ts`, and its move is held (`_publish`). The
+    uploader then sends other parts under the same ID and commit, listing only
+    `web/b.ts`, as `code.scip_ingest` takes a part of a pending batch again. Their attempt
+    moves the watermark: `web/app.ts`, whose rows the first attempt wrote, reads stale
+    against it, and `web/b.ts` current."""
+    org, ns = unique_org("scip-ts-parts"), "code-ts-parts"
+    other = "web/b.ts"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(180))
+    first = ScipDelta(commit=C1, files=[_symbol_file(TS, "app")])
+    batch = await _stage(repo, org, ns, first, producer="scip-typescript")
+
+    async def held(*_args: Any, **_kw: Any) -> bool:
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_publish", held)
+        await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await _names(repo, org, ns, TS) == {"app"}
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+    second = ScipDelta(commit=C1, files=[_symbol_file(other, "b")])
+    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
+    await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == C1
+    assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", ["applies", "deletes"])
+async def test_a_late_batch_of_a_commit_the_watermark_s_build_follows_applies_nothing(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, late: str
+) -> None:
+    """`a` and `b` hold the same bytes of `web/app.ts`, and `b` changes only the project's
+    `tsconfig.json`, which resolves the file's import elsewhere. The build of `b` applied,
+    then the late batch of `a`: its rows would read current, as the file's bytes are
+    `b`'s too, with `a`'s answers. The batch applies and moves nothing and is recorded
+    applied: the file keeps what `b`'s build wrote, whether `a`'s batch lists the file or
+    deletes it."""
+    git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
+    org, ns = unique_org("scip-ts-late"), "code-ts-late"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["b"], blobs["b"])
+    built = ScipDelta(commit=c["b"], files=[_symbol_file(TS, "b.f")])
+    await _stage(repo, org, ns, built, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    if late == "applies":
+        older = ScipDelta(commit=c["a"], files=[_symbol_file(TS, "a.f")])
+    else:
+        older = ScipDelta(commit=c["a"], deleted_files=[TS])
+    batch = await _stage(repo, org, ns, older, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+    assert await _names(repo, org, ns, TS) == {"b.f"}
+    assert await repo.scip_stale_paths(org, ns, [TS]) == set()
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_deletes_a_file_a_later_commit_restored_keeps_its_rows_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` deletes `web/app.ts` and `b` restores it, as the fast tier indexed it. The batch
+    of `a` applies after the build of `base`, which `a` follows: its deletion would leave
+    the file with no compiler row, reading current. The rows stay, marked at `a`, until
+    the build of `b` applies the file."""
+    root = tmp_path / "mirror"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    c: dict[str, str] = {}
+    for name in ("base", "a", "b"):
+        if name == "a":
+            (root / TS).unlink()
+        else:
+            (root / TS).parent.mkdir(parents=True, exist_ok=True)
+            (root / TS).write_text(f"// {name}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", name)
+        c[name] = _git(root, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-ts-restored"), "code-ts-restored"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    blob = {name: {TS: _git(root, "rev-parse", f"{c[name]}:{TS}")} for name in ("base", "b")}
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["base"], blob["base"])
+    base = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "base.f")])
+    await _stage(repo, org, ns, base, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(100), c["b"], blob["b"])
+    await _stage(
+        repo, org, ns, ScipDelta(commit=c["a"], deleted_files=[TS]), producer="scip-typescript"
+    )
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    assert await _names(repo, org, ns, TS) == {"base.f"}
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+    marks = await repo.scip_stale_marks(org, ns, "typescript", value=f"revision:{c['a']}")
+    assert marks == {TS}
+    restored = ScipDelta(commit=c["b"], files=[_symbol_file(TS, "b.f")])
+    await _stage(repo, org, ns, restored, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await _names(repo, org, ns, TS) == {"b.f"}
+    assert await repo.scip_stale_paths(org, ns, [TS]) == set()

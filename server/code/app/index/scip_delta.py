@@ -35,7 +35,12 @@ from server.code.app.index.entry_lock import (
     name_pass_apply,
 )
 from server.code.domain.extract.treesitter import symbol_id
-from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, INDEXED_AT_TIERS, TIERS
+from server.code.domain.index.compiler_tiers import (
+    CLOCK_MARGIN,
+    INDEXED_AT_TIERS,
+    TIERS,
+    owns_path,
+)
 from server.code.domain.index.state import MARKS_PAGE, REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.store.index import CodeRepo, build_row
 from server.core.ch import own_write_reads
@@ -171,6 +176,7 @@ class ScipApplyStats(BaseModel):
     edges_dropped_unresolved: int = 0  # held on the target's kind, which is not a function
     files_skipped_out_of_scope: int = 0
     files_skipped_excluded: int = 0  # the entry's path denylist
+    files_skipped_other_tier: int = 0  # a file another compiler tier owns (`owns_path`)
 
 
 def _path_refusal(org: str, ns: str) -> Any:
@@ -305,7 +311,10 @@ async def apply_delta(
     await claim_tier_rows(repo, org, ns)
     await name_pass_apply(repo, org, ns, delta.commit)
     stats = ScipApplyStats()
-    skipped_paths = set(delta.skipped_files)
+    # The tier's own files only, documents, deletions and skips alike: another tier's
+    # watermark vouches for the rest, and its runs alone write or retire their rows
+    # (`owns_path`), as an upload whose producer names no tier applies for the C++ one.
+    skipped_paths = {p for p in delta.skipped_files if owns_path(tier, p)}
     prefixes = _indexable_prefixes(org, ns)
     refused = _path_refusal(org, ns)
 
@@ -326,6 +335,9 @@ async def apply_delta(
         if refused(path):
             stats.files_skipped_excluded += 1
             return False
+        if not owns_path(tier, path):
+            stats.files_skipped_other_tier += 1
+            return False
         # Two documents of one path, one failed: this entry lacks what the failed one
         # defined, so a key diff against it would tombstone those rows. They stay.
         return path not in skipped_paths
@@ -341,6 +353,9 @@ async def apply_delta(
         async with leased():
             await _record_ctor_calls(repo, org, ns, delta.commit, "0")
         stats.ctor_calls_withdrawn = True
+    deleted = {p for p in delta.deleted_files if not out_of_scope(p) and not refused(p)}
+    restored = await _restored(repo, org, ns, tier, delta.commit, deleted - skipped_paths)
+    skipped_paths |= restored  # their rows stay, marked
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
     refreshed, applied, marked = await _apply_rounds(
         repo, org, ns, tier, delta, rounds, skipped_paths, stats, leased
@@ -348,15 +363,46 @@ async def apply_delta(
     # a skipped file the entry would not keep is never marked, and a marked one it no
     # longer keeps (its paths narrowed, an exclude added) is emptied: no apply of the
     # file would come to clear it
-    skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
+    skipped = {p for p in skipped_paths - restored if not out_of_scope(p) and not refused(p)}
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
     async with leased():
-        await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked, applied)
+        await _mark_stale(
+            repo,
+            org,
+            ns,
+            tier,
+            delta.commit,
+            skipped,
+            refreshed,
+            marked,
+            applied,
+            restored=restored,
+        )
     if claims:
         async with leased():
             await _record_ctor_calls(repo, org, ns, delta.commit, "1")
         stats.ctor_calls_recorded = True
     return stats
+
+
+async def _restored(
+    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, deleted: set[str]
+) -> set[str]:
+    """Of the files of `tier` a delta deletes (`deleted`), those whose live fast-tier row
+    holds bytes a build at `commit` did not compile (`_untied`), by the entry's mirror
+    here: a later commit restored the file, and the batch of the commit that deleted it
+    applies after that commit's build. Their compiler rows stay, marked as those of a file
+    the build did not compile (`_mark_stale`): retired, the file would read current with
+    none. Empty for a tier dated by indexed_at, and where no mirror here reads `commit`
+    or a read of it fails: the deletion retires the rows."""
+    deleted = {p for p in deleted if owns_path(tier, p)}
+    if not deleted or tier in INDEXED_AT_TIERS:
+        return set()
+    if not (git_dir := await _mirror_for(org, ns, commit)):
+        return set()
+    with own_write_reads():
+        revisions = await repo.file_revisions(org, ns, sorted(deleted))
+    return await _untied(git_dir, commit, revisions) or set()
 
 
 async def _apply_rounds(
@@ -388,8 +434,13 @@ async def _apply_rounds(
             reading = False
             if batch is None:
                 break
-            # a skipped path keeps its rows, deleted or not (the full run's rule)
-            batch = [f for f in batch if not (f.deleted and f.path in skipped_paths)]
+            # a skipped path keeps its rows, deleted or not (the full run's rule), as does
+            # another tier's file
+            batch = [
+                f
+                for f in batch
+                if not (f.deleted and (f.path in skipped_paths or not owns_path(tier, f.path)))
+            ]
             batch = await _with_rows_to_retire(repo, org, ns, batch, marked)
             if not batch:
                 continue
@@ -511,6 +562,30 @@ async def watermark_stamp(repo: CodeRepo, org: str, ns: str, tier: str) -> datet
     if not entry or not entry.get("value"):
         return _EPOCH
     return entry["updated_at"]
+
+
+async def superseded_by(repo: CodeRepo, org: str, ns: str, tier: str, commit: str) -> str:
+    """The commit `tier`'s watermark holds when a build of it is later than `commit` in the
+    entry's history: another commit, which the entry's mirror here reads `commit` an
+    ancestor of. A batch of `commit` applied then would replace the rows that build
+    wrote, and a file whose bytes the two commits share would read current with the
+    older build's answers, its imports resolved as `commit`'s configuration resolved
+    them. '' when the watermark is unset, holds `commit`, or holds a commit that is not
+    later, and when no mirror here holds both: the batch applies."""
+    from server.code.app.index import gitrepo
+
+    with own_write_reads():
+        held = str(await repo.get_state(org, ns, _WATERMARKS[tier]) or "")
+    if not held or not commit or held == commit:
+        return ""
+    if not (git_dir := await _mirror_for(org, ns, commit)):
+        return ""
+    try:
+        later = await gitrepo.is_ancestor(git_dir, commit, held)
+    except Exception as e:  # noqa: BLE001 — unread, the batch applies
+        logger.warning("compiler tier: %s: no ancestry read for %s: %s", ns, commit[:12], e)
+        return ""
+    return held if later else ""
 
 
 async def uncovered_of(
@@ -732,24 +807,27 @@ async def _mark_stale(
     refreshed: set[str],
     marked: set[str],
     applied: set[str],
+    *,
+    restored: set[str] | None = None,
 ) -> None:
     """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`): each skipped
-    file marked at `commit`, as is each file this delta applied whose fast-tier row,
-    written no later than the watermark's stamp (`watermark_stamp`, read once), holds
-    bytes the build did not compile, or that nothing here can tie to `commit` where the
-    mirror cannot be read (`uncovered_of`), and the mark of each other file in
-    `refreshed` emptied (this delta applied or deleted it, or the entry no longer keeps
-    it), as is the mark of a file the commit holds no file at once its compiler rows are
-    gone too (one the previous build deleted, which no apply of this build names again).
-    `marked` is the tier's marks read once by the caller (`apply_delta`), before the
-    rounds ran. Another tier's marks are never read or written, so tiers applying side
-    by side keep both."""
+    file marked at `commit`, as is each file this delta applied whose fast-tier row, written
+    no later than the watermark's stamp (`watermark_stamp`, read once), holds bytes the
+    build did not compile, or that nothing here can tie to `commit` where the mirror cannot
+    be read (`uncovered_of`), and each file it deleted whose row holds bytes the build did
+    not compile, its rows kept (`restored`, `_restored`); the mark of each other file in
+    `refreshed` emptied (this delta applied or deleted it, or the entry no longer keeps it),
+    as is the mark of a file the commit holds no file at once its compiler rows are gone too
+    (one the previous build deleted, which no apply of this build names again). `marked` is
+    the tier's marks read once by the caller (`apply_delta`), before the rounds ran. Another
+    tier's marks are never read or written, so tiers applying side by side keep both."""
     # the rows newer than the watermark this build moves are read when it moves
     # (`mark_uncovered`), up to the stamp it writes: past it they read stale by age. A
     # tier dated by indexed_at ties none: its stamp reads them (`INDEXED_AT_TIERS`)
     applied = set() if tier in INDEXED_AT_TIERS else applied - skipped
     held_to = await watermark_stamp(repo, org, ns, tier) if applied else None
     uncovered = await uncovered_of(repo, org, ns, commit, sorted(applied), held_to=held_to)
+    uncovered |= restored or set()
     refreshed -= skipped | uncovered
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     gone = await _gone_at(org, ns, commit, marked - refreshed - skipped - uncovered)

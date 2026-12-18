@@ -57,25 +57,34 @@ def applying_key(watermark: str) -> str:
 PASS_APPLY = "pass:"
 
 
-def named_detail(commit: str, uploaded: datetime | None) -> str:
+def named_detail(commit: str, uploaded: datetime | None, parts: str = "") -> str:
     """The detail a batch writes beside its ID under its tier's `applying_key`: the commit
-    it applies, and when its first part arrived (`created_at`, naive UTC), in nanoseconds,
+    it applies, when its first part arrived (`created_at`, naive UTC), in nanoseconds,
     which every row of every attempt of it follows, one that named itself again after a
-    later batch replaced the key included (`entry_lock.named_batch`)."""
+    later batch replaced the key included (`entry_lock.named_batch`), and the digest of
+    its parts (`scip_apply.parts_digest`), which an upload may replace while the batch is
+    pending: an attempt of other parts under the same ID is another batch's."""
     at = 0 if uploaded is None else int(uploaded.replace(tzinfo=UTC).timestamp()) * 10**9
-    return json.dumps({"commit": commit, "uploaded": at}, separators=(",", ":"))
+    held: dict[str, object] = {"commit": commit, "uploaded": at}
+    if parts:
+        held["parts"] = parts
+    return json.dumps(held, separators=(",", ":"))
 
 
-def named_detail_of(detail: object) -> tuple[str, int]:
-    """The commit and the upload's nanoseconds `named_detail` wrote; "" and 0 for a
-    detail it did not write."""
+def named_detail_of(detail: object) -> tuple[str, int, str]:
+    """The commit, the upload's nanoseconds and the parts' digest `named_detail` wrote;
+    "", 0 and "" for a detail it did not write."""
     try:
         held = json.loads(str(detail or ""))
     except ValueError:
-        return "", 0
+        return "", 0, ""
     if not isinstance(held, dict):
-        return "", 0
-    return str(held.get("commit") or ""), int(held.get("uploaded") or 0)
+        return "", 0, ""
+    return (
+        str(held.get("commit") or ""),
+        int(held.get("uploaded") or 0),
+        str(held.get("parts") or ""),
+    )
 
 
 def named_since(version: int) -> int:

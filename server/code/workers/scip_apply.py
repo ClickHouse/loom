@@ -179,10 +179,17 @@ async def _run(result: CodeScipApplyResult) -> None:
             continue  # its org is not active on this cell, or it is behind a held batch
         batch_id = str(batch["batch_id"])
         try:
-            delta = _decode(await repo.scip_parts(org, ns, batch_id), producer)
+            parts = await repo.scip_parts(org, ns, batch_id)
+            delta = _decode(parts, producer)
             stats = await _apply_held(
-                repo, batch, delta, tier=tier_for(producer), at=watermark_time(delta.indexed_at)
+                repo,
+                batch,
+                delta,
+                tier=tier_for(producer),
+                at=watermark_time(delta.indexed_at),
+                parts=parts_digest(parts),
             )
+            del parts
             if stats is None:
                 held.add(watermark)
                 result.batches_held += 1
@@ -202,6 +209,17 @@ async def _run(result: CodeScipApplyResult) -> None:
                 held.add(watermark)
             else:
                 await _record_failed(repo, batch, e)
+
+
+def parts_digest(parts: Sequence[ScipPart]) -> str:
+    """The digest of a batch's parts, in seq order, from each part's hash, or its payload's
+    where it holds none: the parts an attempt of the batch read, which an upload may
+    replace under the same ID while the batch is pending (`named_detail`)."""
+    hashes = (
+        sha_text(p.get("payload_hash")) or hashlib.sha256(str(p["payload"]).encode()).hexdigest()
+        for p in parts
+    )
+    return hashlib.sha256(" ".join(hashes).encode()).hexdigest()
 
 
 def _decode(parts: Sequence[ScipPart], producer: str) -> ScipDelta:
@@ -384,6 +402,7 @@ async def _apply_claimed(
             )
         parts.append(named[seq])
     delta = await asyncio.to_thread(_decode, parts, producer)
+    digest = parts_digest(parts)
     del parts, named
 
     @contextlib.asynccontextmanager
@@ -398,7 +417,9 @@ async def _apply_claimed(
 
     at = watermark_time(delta.indexed_at)
     tier = tier_for(producer)
-    return await _apply_held(repo, _batch_of(job), delta, tier=tier, at=at, leased=leased)
+    return await _apply_held(
+        repo, _batch_of(job), delta, tier=tier, at=at, leased=leased, parts=digest
+    )
 
 
 def _batch_of(job: jobs.Job) -> PendingScipBatch:
@@ -471,12 +492,16 @@ async def _apply_held(
     tier: str,
     at: datetime | None,
     leased: Callable[[], AbstractAsyncContextManager[Any]] = contextlib.nullcontext,
+    parts: str = "",
 ) -> ScipApplyStats | None:
     """Apply the batch's delta and move its watermark (`_publish`, no later than `at`)
     under its tier's rows lease (`batch_held`), so no native pass of the tier, of any
     process, writes the entry's compiler rows between the two. None, the batch left
     pending, when a pass holds the rows, the lease store does not answer, the lease is lost
-    before the batch is recorded applied, or the move is held. Before its first row the
+    before the batch is recorded applied, or the move is held. A batch of a commit older
+    than the one its tier's watermark holds, by the entry's mirror (`superseded_by`),
+    applies and moves nothing and is recorded applied: the later build's rows stand.
+    Before its first row the
     batch names itself under `applying_key`: a native pass that claims the rows while it
     is still pending, its apply cut or its move held, builds nothing past its rows
     (`entry_lock.BatchPending`); the key holds its commit and its upload's time beside
@@ -492,18 +517,36 @@ async def _apply_held(
     write phase runs in `leased()`, as `apply_delta`'s do: a run that holds a job renews
     it there, and one that lost it writes nothing more (`jobs.JobLost`)."""
     from server.code.app.index.entry_lock import EntryLockHeld, batch_held
-    from server.code.app.index.scip_delta import apply_delta, watermark_stamp
+    from server.code.app.index.scip_delta import (
+        ScipApplyStats,
+        apply_delta,
+        superseded_by,
+        watermark_stamp,
+    )
 
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         async with batch_held(tier, org, ns):
+            commit = sha_text(batch.get("commit_sha"))
+            if later := await superseded_by(repo, org, ns, tier, commit):
+                logger.info(
+                    "code_scip_apply: batch %s of %s applies nothing: %s's watermark holds"
+                    " %s, a later commit",
+                    batch["batch_id"],
+                    commit[:12],
+                    tier,
+                    later[:12],
+                )
+                if not pg.enabled():  # a job's end records it (`_apply_job`)
+                    async with leased():
+                        await _record_applied(repo, batch)
+                return ScipApplyStats()
             async with leased():
-                if (named := await _named_before(repo, batch, tier)) is None:
+                if (named := await _named_before(repo, batch, tier, parts)) is None:
                     return None
-                if named.batch_id != str(batch["batch_id"]):
+                if (named.batch_id, named.parts) != (str(batch["batch_id"]), parts):
                     key = applying_key(watermark_key_for(tier))
-                    commit = sha_text(batch.get("commit_sha"))
-                    detail = named_detail(commit, batch.get("created_at"))
+                    detail = named_detail(commit, batch.get("created_at"), parts)
                     await repo.set_state(org, ns, key, str(batch["batch_id"]), detail=detail)
             # the move reads the rows from this stamp, though a pass moves it before the
             # move (`watermark_stamp`); a tier dated by indexed_at reads none
@@ -539,24 +582,27 @@ async def _apply_held(
     return None
 
 
-async def _named_before(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> NamedBatch | None:
-    """The batch its tier's `applying_key` names, read under the rows lease, once this
-    one can name itself there: the key names this one, as an earlier attempt of it left
-    it, or none, or a batch whose move is not owed (`named_batch`). Before it
-    replaces one whose move is owed, it marks the files that batch may have written stale
-    (`mark_unmoved_rows`), as a native pass's claim marks an expired one: its own move
-    would read their rows current. One whose parts or record expired is applied by no
-    pass again; one pending with every part in, its move held, applies again and its
-    delta ends the marks of the files it lists, so this one waits behind no batch, whose
-    place in the poll may be past it. None, the batch left pending, when the key or the
-    marks cannot be read or written."""
+async def _named_before(
+    repo: CodeRepo, batch: PendingScipBatch, tier: str, parts: str
+) -> NamedBatch | None:
+    """The batch its tier's `applying_key` names, read under the rows lease, once this one
+    can name itself there: the key names this one, as an earlier attempt of it with the same
+    parts (`parts`, `parts_digest`) left it, or none, or a batch whose move is not owed
+    (`named_batch`). Before it replaces one whose move is owed, an attempt of other parts
+    under this ID included, it marks the files that batch may have written stale
+    (`mark_unmoved_rows`), as a native pass's claim marks an expired one: its own move would
+    read their rows current, and a delta of other parts may not list them. One whose parts
+    or record expired is applied by no pass again; one pending with every part in, its move
+    held, applies again and its delta ends the marks of the files it lists, so this one
+    waits behind no batch, whose place in the poll may be past it. None, the batch left
+    pending, when the key or the marks cannot be read or written."""
     from server.code.app.index.entry_lock import mark_unmoved_rows, named_batch
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     watermark = watermark_key_for(tier)
     try:
         named = await named_batch(repo, org, ns, watermark)
-        if named.batch_id not in ("", batch_id) and named.owed:
+        if named.batch_id and (named.batch_id, named.parts) != (batch_id, parts) and named.owed:
             await mark_unmoved_rows(repo, org, ns, watermark, named)
     except Exception as e:  # unread or unmarked, the rows could read current
         if pg.enabled():
@@ -607,16 +653,18 @@ async def _keep_stale(
     repo: CodeRepo, org: str, ns: str, delta: ScipDelta, tier: str, *, after: Exception
 ) -> None:
     """Before a batch whose apply began is recorded failed for `after`, mark stale at its
-    commit each file its delta names, `MARKS_PAGE` at a time: its apply may have written
-    their rows, which no watermark's move vouched for, and no claim waits for a failed
-    batch (`entry_lock.BatchPending`). An apply that failed before its first row marks them
-    too. A later delta of the tier that applies or deletes a file ends its mark. Once they
-    landed the tier's `applying_key` is given up, so the batch is recorded failed
-    (`_named`). `BatchUnmarked` when a mark write fails."""
+    commit each file of its tier its delta names (`owns_path`), `MARKS_PAGE` at a time: its
+    apply may have written their rows, which no watermark's move vouched for, and no claim
+    waits for a failed batch (`entry_lock.BatchPending`). An apply that failed before its
+    first row marks them too. A later delta of the tier that applies or deletes a file ends
+    its mark. Once they landed the tier's `applying_key` is given up, so the batch is
+    recorded failed (`_named`). `BatchUnmarked` when a mark write fails."""
+    from server.code.domain.index.compiler_tiers import owns_path
     from server.code.domain.index.state import SCIP_STALE_PREFIX
 
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
-    paths = sorted({f.path for f in delta.files} | set(delta.deleted_files))
+    named = {f.path for f in delta.files} | set(delta.deleted_files)
+    paths = sorted(p for p in named if owns_path(tier, p))  # another tier's are not its
     try:
         for start in range(0, len(paths), MARKS_PAGE):
             page = paths[start : start + MARKS_PAGE]
@@ -697,18 +745,7 @@ async def _publish(
                 org, ns, watermark_key_for(producer), commit, detail=batch_id, updated_at=holds_to
             )
             if not pg.enabled():  # a job's end records it (`_apply_job`)
-                await repo.upsert_scip_batch(
-                    org,
-                    ns,
-                    batch_id,
-                    commit_sha=commit,
-                    base_sha=sha_text(batch.get("base_sha")),
-                    total_parts=int(batch.get("total_parts") or 0),
-                    status="applied",
-                    producer=producer,
-                    applied_at=naive_utc_now(),
-                    created_at=batch.get("created_at"),
-                )
+                await _record_applied(repo, batch)
     except BackendUnavailableError as e:
         # the fence's deadline, or a write in it that started past its send deadline
         if e.extra.get("operation") != "leased_write" and not isinstance(e, LateSendError):
@@ -719,6 +756,22 @@ async def _publish(
         logger.warning("code_scip_apply: batch %s ran past its fence's deadline: %s", batch_id, e)
         return False
     return True
+
+
+async def _record_applied(repo: CodeRepo, batch: PendingScipBatch) -> None:
+    """Record the batch applied, under the ClickHouse authority."""
+    await repo.upsert_scip_batch(
+        str(batch["org"]),
+        str(batch["namespace"]),
+        str(batch["batch_id"]),
+        commit_sha=sha_text(batch.get("commit_sha")),
+        base_sha=sha_text(batch.get("base_sha")),
+        total_parts=int(batch.get("total_parts") or 0),
+        status="applied",
+        producer=str(batch.get("producer") or ""),
+        applied_at=naive_utc_now(),
+        created_at=batch.get("created_at"),
+    )
 
 
 async def _mark_unlisted(

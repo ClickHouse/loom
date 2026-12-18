@@ -40,6 +40,7 @@ LINKED = "src/gone.cc"  # a path a commit holds as a gitlink (mode 160000)
 DDL = (
     "SET enable_quantized_codec = 1",
     clickhouse_local.ddl("code_chunks"),
+    clickhouse_local.ddl("code_files"),
     clickhouse_local.ddl("code_index_state"),
     clickhouse_local.ddl("code_symbols"),
     clickhouse_local.ddl("code_edges"),
