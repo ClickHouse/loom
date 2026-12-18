@@ -482,7 +482,10 @@ What a client gets with and without a plugin is in
 Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
 
 - **Name.** `loom_` plus the op name with dots as underscores (`memory.set` →
-  `loom_memory_set`).
+  `loom_memory_set`), except where the op's `Operation.mcp_tool` names its tool:
+  `search.query` is `loom_search` and `knowledge.get` is `loom_fetch`. A call to
+  `loom_fetch`'s former name `loom_knowledge_get` is answered as `loom_fetch` and is
+  not listed.
 - **Description.** The curated text in `TOOL_DESCRIPTIONS`
   (`server/transport/mcp_descriptions.py`) when there is one, else a one-line
   fallback with the op's latency budget, idempotency and minimum role. The

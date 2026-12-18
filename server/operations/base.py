@@ -146,9 +146,9 @@ class Operation:
     destructive: bool = False
     session_content: bool = False
     maturity: Maturity = "stable"
-    # The MCP tool name when it is not derived from `name`: an op MCP serves
-    # through a hand-written synthetic descriptor under a name clients already
-    # hold (`search.query` is the `loom_search` tool).
+    # The MCP tool name when it is not derived from `name`: a name clients already
+    # hold (`search.query` is the `loom_search` tool), or a rename, whose former name
+    # `RENAMED_TOOLS` in `server/transport/mcp_op.py` still answers.
     mcp_tool: str = ""
     # What an `audit=True` row records, from the input and the response; None records
     # the input as `audit.input_subject` shapes it (naming fields as sent, other text

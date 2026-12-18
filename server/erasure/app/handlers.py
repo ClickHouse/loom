@@ -741,11 +741,12 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     org-wide admin from whom an org-wide read does not hide the namespace (`_reads_unnamed`).
     """
     auth = auth_context.current_auth()
-    if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
+    scope_type = str(row["scope_type"])
+    if only_reserved(scope_type, str(row["scope_value"])):
         return authz.is_platform_admin(auth)
     row_org = str(row["org"])
-    if str(row["scope_type"]) in ("namespace", "session"):
-        if str(row["scope_type"]) == "namespace":
+    if scope_type in ("namespace", "session"):
+        if scope_type == "namespace":
             namespace, role = str(row["scope_value"]), Role.VIEWER
         else:
             namespace = parse_session_scope(str(row["scope_value"])).namespace
@@ -758,7 +759,7 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
             # An org admin may erase a collection its grants do not open (a deleted
             # one's documents go no other way), so it sees that erasure's status.
             if (
-                str(row["scope_type"]) == "namespace"
+                scope_type == "namespace"
                 and auth is not None
                 and sharing.is_collection(namespace)
                 and authz.org_wide_admin(auth, row_org)
@@ -771,7 +772,7 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
             return False
     if auth is None:
         return True
-    if str(row["scope_type"]) == "speaker":
+    if scope_type == "speaker":
         try:
             namespaces: list[str] | None = sorted(
                 parse_speaker_scope(str(row["scope_value"])).namespaces
@@ -784,7 +785,7 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
             # Refused as the server's, never a 503 or 504 that would tell the id exists.
             note_answered_unverified()
             return False
-    if str(row["scope_type"]) == "user_id":
+    if scope_type == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
     # namespaces — org membership is a flat token's gate, never a scoped one's. One that

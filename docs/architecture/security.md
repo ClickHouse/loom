@@ -492,11 +492,13 @@ the org's other ops that name no namespace, such as its accounts, settings and p
 (`authz.org_admin_of`); a scoped token passes none of them, its authority being its
 namespaces, and Loom's delegation never gives a token `org_admin`. A token of `*` is the org
 admin of no org: it passes none of them, nor a handler's own check for an org admin of the
-org (the org's extraction rules, an org-scoped blacklist pattern's sweep or removal, a
-source's registration and its stored approval); on an org host, neither does a platform
-admin's token of `*`, which counts as `org_admin` there. The org-wide rollups show such a
-token what its claim and grants reach, and a token of `*` what they show a member, whatever
-its claim: the namespaces its claim names and its grants reach
+org (the org's extraction rules, the addition, sweep or removal of an org-scoped blacklist
+pattern, a global pattern's sweep, a source's registration and its stored approval); on an
+org host, neither does a platform admin's token of `*`, which counts as `org_admin` there,
+though a source it registered elsewhere keeps its approval, which is judged off any host
+(`source_registration.Approval.validate`). The org-wide rollups show a token its principal
+does not use itself what its claim and grants reach, and a token of `*` what they show a
+member, whatever its claim: the namespaces its claim names and its grants reach
 (`context.reads_every_namespace`). The reach never covers:
 
 - a restricted namespace, which is how an org keeps data from its own admins: the
@@ -697,9 +699,11 @@ which settles no conflict: that branch (`server/memory/app/definition_allow.py`)
 nothing.
 
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never exceed
-the gate. An org admin's token whose claim is `*` reads the rollups whole, but a delegated
-one reads them as a member does, through the namespaces its creator holds a live grant on,
-as the gate admits it (`context.reads_every_namespace`).
+the gate. A platform admin, an org admin's own token of the org and an unscoped org admin's
+token of the org whose claim is `*` read the rollups whole. An org admin's token of `*`
+reads them as a member does, as a platform admin's token of `*` does on an org host, where
+it counts as `org_admin` of no org, and so does a delegated token, through the namespaces
+its creator holds a live grant on, as the gate admits it (`context.reads_every_namespace`).
 
 **Why platform authority covers every namespace but a repository.** The role spans every
 org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)
