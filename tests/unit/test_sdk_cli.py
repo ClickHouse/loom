@@ -110,6 +110,26 @@ def test_an_op_is_posted_with_the_identity_filled_in(wire, capsys) -> None:
     assert json.loads(capsys.readouterr().out) == {"ok": True}
 
 
+@pytest.mark.parametrize(
+    ("verb", "fields"),
+    [
+        ("set", ["memory_key=k", "value=v"]),
+        ("get", ["memory_key=k"]),
+        ("search", ["query=deploy window"]),
+    ],
+)
+def test_loom_memory_get_set_and_search_are_loom_call(wire, capsys, verb, fields) -> None:
+    """Fails when `loom memory get|set|search` is refused as an invalid choice, or sends,
+    prints or takes options other than `loom call memory.<verb>` does."""
+    options = ["--org", "acme", "--namespace", "team"]
+    assert cli.main(["memory", verb, *fields, *options]) == 0
+    called = capsys.readouterr()
+    assert cli.main(["call", f"memory.{verb}", *fields, *options]) == 0
+    assert capsys.readouterr() == called
+    assert wire.seen[0] == wire.seen[1] and wire.seen[0][1] == f"/v1/memory.{verb}"
+    assert wire.seen[0][2]["namespace"] == "team"
+
+
 def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire, capsys) -> None:
     """Fails when `--run-id` sends no header or untrimmed text, when it adds a body
     `run_id` (which on a recall read filters to the run's own rows), when a call

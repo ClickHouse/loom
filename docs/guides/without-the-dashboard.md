@@ -85,6 +85,9 @@ $ loom call grants.approve namespace=support subject=bob@example.com decision=ap
 $ loom call /v1/me/service_accounts         # a route outside the operation registry
 ```
 
+`loom memory set`, `loom memory get` and `loom memory search` are `loom call memory.set`,
+`memory.get` and `memory.search`, with the same fields and options.
+
 Your own tokens for CI and agents have a command of their own:
 
 ```console

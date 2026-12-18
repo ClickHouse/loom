@@ -54,7 +54,9 @@ SDK_COMMANDS = {
     "sources": "Read and change one source's retention and exclusion rules, previewed and "
     "confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); "
     "adding a source or its channels is the server CLI's `loom knowledge source`.",
-    "memory": "Preview one change over a set of memories and apply a plan file; preview the "
+    "memory": "Write, read and search memories (`loom memory set|get|search`, as `loom call "
+    "memory.set|get|search`); preview one change over a set of memories and apply a plan file; "
+    "preview the "
     "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
     "memory kept for one session, branch or person apply everywhere; list, dismiss and "
     "undecline user corrections; copy a memory into another namespace (`loom memory --help`).",

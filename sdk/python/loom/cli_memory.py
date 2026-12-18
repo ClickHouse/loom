@@ -1,6 +1,16 @@
-"""`loom memory`: change many memories at once from a preview file, make a scoped memory
-apply everywhere, read and settle user corrections, read a namespace's memory health, copy
-a memory into another namespace, and print what a memory rests on.
+"""`loom memory`: write, read and search one namespace's memories, change many at once from
+a preview file, make a scoped memory apply everywhere, read and settle user corrections,
+read a namespace's memory health, copy a memory into another namespace, and print what a
+memory rests on.
+
+  loom memory set memory_key=deploy-window value="Fridays after 16:00"
+  loom memory get memory_key=deploy-window
+  loom memory search query="deploy window" top_k=5
+
+`loom memory set`, `get` and `search` are `loom call memory.set`, `memory.get` and
+`memory.search`: the same `name=value` fields and options, the namespace `--namespace`
+names or else the token's first, and the operation's answer as JSON
+(`loom memory search --help` prints the operation's reference).
 
 `loom memory apply` previews one change over a set of memories, saves the rows that
 would change as a plan file, and applies exactly that file
@@ -265,11 +275,16 @@ def _target_flags(apply: argparse.ArgumentParser) -> None:
     )
 
 
+# The operations `loom memory <verb>` calls as `loom call memory.<verb>` (`loom.cli.main`).
+CALLED = ("set", "get", "search")
+
+
 def add_parser(sub: Any) -> None:
     summary = "preview one change over a set of memories to a plan file, or apply a plan file"
     p = sub.add_parser(
         "memory",
-        help=f"{summary}; preview merges of near-duplicates, or merge the clusters named; "
+        help=f"write, read and search memories (`loom call memory.set|get|search`); {summary}; "
+        "preview merges of near-duplicates, or merge the clusters named; "
         "make a scoped memory apply everywhere; list, dismiss and undecline user corrections; "
         "print a namespace's health report, consolidation runs and extraction batches; copy "
         "a memory into another namespace; print what a memory rests on",
@@ -277,6 +292,9 @@ def add_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commands = p.add_subparsers(dest="memory_command", required=True)
+    for verb in CALLED:
+        # Listed here; `loom.cli.main` runs each as `loom call memory.<verb>`.
+        commands.add_parser(verb, help=f"`loom call memory.{verb}`", add_help=False)
     _consolidate_parser(commands)
     cli_apply_everywhere.add_parser(commands)
     cli_user_corrections.add_parser(commands)

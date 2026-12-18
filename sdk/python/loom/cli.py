@@ -1108,7 +1108,11 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
     parser = build_parser(prog)
-    args, extra = parser.parse_known_args(argv)
+    words = list(sys.argv[1:] if argv is None else argv)
+    if words[:1] == ["memory"] and words[1:2] and words[1] in cli_memory.CALLED:
+        # `loom memory get|set|search` is `loom call memory.get|set|search`, help included.
+        words[:2] = ["call", f"memory.{words[1]}"]
+    args, extra = parser.parse_known_args(words)
     _take_tokens(parser, args, extra)
     text = getattr(args, "help", None)
     target = getattr(args, "target", None) or ""
