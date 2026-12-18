@@ -217,9 +217,7 @@ def _resolve_personal(
     return payload.model_copy(update={"namespace": namespace}), {**raw_body, "namespace": namespace}
 
 
-def server_timing_header(
-    elapsed_ms: int, handler_ms: int | None = None, *, narrowed: bool = False
-) -> str:
+def server_timing_header(elapsed_ms: int, handler_ms: int | None = None, *, narrowed: bool) -> str:
     """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer;
     `handler` the handler's own part of it; `provider` its waits on model providers and
     live sources, which its budget leaves out of `app`; `ch` is the ClickHouse time the
@@ -1268,7 +1266,8 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
     elapsed_ms = request_work.ms_since(began)
     response.headers["X-Request-Id"] = request_id
     # The route recorded whether its caller reads below the whole namespace
-    # (`me_callers.remember_read_scope`); a request that recorded nothing counts as one.
+    # (`me_callers.remember_read_scope`); a request that recorded nothing is stamped as
+    # narrowed.
     narrowed = getattr(request.state, "loom_read_narrowed", True)
     _stamp_timing(response, elapsed_ms, narrowed=narrowed)
     _file_me_row(request, request_id, elapsed_ms, response.status_code)

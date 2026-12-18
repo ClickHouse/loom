@@ -11326,16 +11326,16 @@ in ClickHouse as before.
      `tests/integration/test_sent_names_bounded.py` check N's side; the mixed-version gate
      does not check this rule.
 
-481. **The `Server-Timing` header of a request that reads below the whole namespace has
-     no `ch` and no `pg` part** (no migration, no stored form, no wire field): N sends
-     `app`, `handler` and `provider` to a request whose token is pinned to a user, whose
-     read scope is `own_user` or `own_session` by its token or its body, or whose scope
-     does not resolve, on `POST /v1/{op}` and on the `/v1/me/*` routes, and sends `ch` and
-     `pg` as well to a request that reads the whole namespace. No client reads the two
-     parts: the SDKs read `app`. The ledger row carries every store figure. A rollback
-     needs no step. `tests/unit/test_server_timing.py` and
-     `tests/unit/test_me_routes_measured.py` check N's side; the mixed-version gate does
-     not check this rule.
+544. **The `Server-Timing` header of a request that reads below the whole namespace has
+     no `ch` and no `pg` part** (no migration, no stored form, no wire field): N leaves
+     the two parts out for a request whose token is pinned to a user, whose read scope is
+     `own_user` or `own_session` by its token or its body, or whose scope does not
+     resolve, on `POST /v1/{op}`, where the header carries `app`, `handler` and
+     `provider`, and on the `/v1/me/*` routes, and sends them to a request that reads the
+     whole namespace. No client reads the two parts: the SDKs read `app`. The ledger row
+     carries every store figure. A rollback needs no step.
+     `tests/unit/test_server_timing.py` and `tests/unit/test_me_routes_measured.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -142,7 +142,7 @@ def remember_read_scope(request: Request, info: AuthInfo | None) -> None:
     """Whether the caller reads below the whole namespace, for the `Server-Timing` the
     /v1/me middleware stamps: `info` is the verified token, None for a request with no
     token on a server that verifies none. These routes bind no request scope, so the
-    token alone decides. A request that records nothing is stamped as one that does."""
+    token alone decides. A request that records nothing is stamped as narrowed."""
     try:
         request.state.loom_read_narrowed = request_read_narrowed(info)
     except Exception:  # noqa: BLE001 — a bare test request may carry no state

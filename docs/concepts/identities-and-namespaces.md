@@ -408,9 +408,10 @@ than `namespace`:
   version it read, put back a removed chunk only when a row inside the scope serves it; when
   the `delete_version_check` worker finishes a `memory.delete_version`, only a row of the
   user the delete named counts.
-- The answer's `Server-Timing` header carries `app`, `handler` and `provider` and no `ch`
-  or `pg` part, on `POST /v1/{op}` and on the `/v1/me/*` routes. The request's ledger row
-  keeps the store figures ([response headers](../guides/debugging.md#1-capture-the-requests-ids)).
+- The answer's `Server-Timing` header has no `ch` and no `pg` part, on `POST /v1/{op}`,
+  where it carries `app`, `handler` and `provider`, and on the `/v1/me/*` routes. The
+  request's ledger row keeps the store figures
+  ([response headers](../guides/debugging.md#1-capture-the-requests-ids)).
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,

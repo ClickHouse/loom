@@ -25,6 +25,7 @@ from server.auth.jwt import AuthInfo, TokenError
 from server.core import request_work
 from server.identity.domain import read_scope
 from server.operations.base import Role
+from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.unit.nesting_transports import IDENT, probe, wire
 from tests.unit.principals import principal
@@ -32,21 +33,21 @@ from tests.unit.principals import principal
 
 def test_app_time_alone_when_no_work_bag_is_bound() -> None:
     request_work._current.set(None)
-    assert server_timing_header(123) == "app;dur=123"
+    assert server_timing_header(123, narrowed=False) == "app;dur=123"
 
 
 def test_the_handlers_part_follows_the_request_time() -> None:
     request_work._current.set(None)
-    assert server_timing_header(123, 40) == "app;dur=123, handler;dur=40"
+    assert server_timing_header(123, 40, narrowed=False) == "app;dur=123, handler;dur=40"
 
 
 def test_clickhouse_time_and_bytes_ride_when_statements_ran() -> None:
     bag = request_work.begin()
     bag.ch_statements, bag.ch_elapsed_ms, bag.ch_read_bytes = 3, 45.67, 12_300_000
-    h = server_timing_header(200)
+    h = server_timing_header(200, narrowed=False)
     assert h.startswith('app;dur=200, ch;dur=45.7;desc="3 statements, 12.3 MB"')
     bag.ch_statements, bag.ch_read_bytes = 1, 512_000
-    assert 'desc="1 statement, 512 kB"' in server_timing_header(7)
+    assert 'desc="1 statement, 512 kB"' in server_timing_header(7, narrowed=False)
     request_work._current.set(None)
 
 
@@ -55,34 +56,25 @@ def test_postgres_statements_ride_with_their_time() -> None:
     request_work.note_pg_wait(4.0)  # the wait is on the ledger row, not in `pg`
     request_work.note_pg_statement(2.04)
     request_work.note_pg_statement(1.0)
-    assert server_timing_header(5) == 'app;dur=5, pg;dur=3.0;desc="2 statements"'
+    assert server_timing_header(5, narrowed=False) == 'app;dur=5, pg;dur=3.0;desc="2 statements"'
     request_work.begin()
     request_work.note_pg_statement(0.5)
-    assert 'pg;dur=0.5;desc="1 statement"' in server_timing_header(5)
+    assert 'pg;dur=0.5;desc="1 statement"' in server_timing_header(5, narrowed=False)
     request_work._current.set(None)
 
 
 def test_a_bag_with_no_statements_adds_nothing() -> None:
     request_work.begin()
-    assert server_timing_header(9) == "app;dur=9"
+    assert server_timing_header(9, narrowed=False) == "app;dur=9"
     request_work._current.set(None)
 
 
 def test_the_endpoint_sets_server_timing() -> None:
-    """The success path stamps `Server-Timing`, the one timing header."""
-    import inspect
-
+    """The stamp of a successful answer sets `Server-Timing`, the one timing header."""
     from starlette.responses import Response
 
     from server.transport import http as http_mod
 
-    # The timing pair and the mentor hint share one success-headers call; the
-    # timing stamp rides the success path.
-    assert "_success_headers(response, elapsed_ms" in inspect.getsource(http_mod._make_endpoint)
-    assert (
-        "_stamp_timing(response, elapsed_ms, handler_ms, narrowed=request_narrowed())"
-        in inspect.getsource(http_mod._success_headers)
-    )
     request_work._current.set(None)
     r = Response()
     http_mod._stamp_timing(r, 42, narrowed=False)
@@ -99,7 +91,7 @@ def test_the_header_of_a_narrowed_request_keeps_the_provider_wait() -> None:
     assert server_timing_header(400, 350, narrowed=True) == (
         "app;dur=400, handler;dur=350, provider;dur=310.0"
     )
-    assert server_timing_header(400, 350) == (
+    assert server_timing_header(400, 350, narrowed=False) == (
         "app;dur=400, handler;dur=350, provider;dur=310.0, "
         'ch;dur=37.5;desc="1 statement, 48.2 MB", pg;dur=2.5;desc="1 statement"'
     )
@@ -167,7 +159,8 @@ def served(monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., Any], list[An
     """Two probe reads behind the real router and the real read scope gate, one whose
     input names a user, a session and a read scope and one whose input names none, with
     each bearer verified as its made-up token: `send(bearer, **arguments)` answers the
-    HTTP response, and the list holds the ledger rows as the transport builds them."""
+    HTTP response, with no `Authorization` header when `bearer` is None, and the list
+    holds the ledger rows as the transport builds them."""
     rows: list[Any] = []
     ops = {
         True: probe("test.timing_scoped", _Scoped, _Out, _two_stores, writes=False),
@@ -184,11 +177,11 @@ def served(monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[..., Any], list[An
     for op in ops.values():
         monkeypatch.setitem(read_scope.NARROW_SAFE_OPS, op.name, "a probe: it reads no memory")
 
-    def send(bearer: str, *, scoped: bool = True, **arguments: str) -> Any:
+    def send(bearer: str | None, *, scoped: bool = True, **arguments: str) -> Any:
         return wired.http.post(
             f"/v1/{ops[scoped].name}",
             json={**IDENT, **arguments},
-            headers={"Authorization": f"Bearer {bearer}"},
+            headers={"Authorization": f"Bearer {bearer}"} if bearer is not None else {},
         )
 
     return send, rows
@@ -247,6 +240,28 @@ def test_a_whole_namespace_requests_header_keeps_its_store_figures(
         assert timing.endswith(
             'ch;dur=37.5;desc="1 statement, 48.2 MB", pg;dur=2.5;desc="1 statement"'
         )
+
+
+def test_a_request_with_no_token_is_stamped_by_the_scope_its_body_asks(
+    served: tuple[Callable[..., Any], list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a server that verifies no token, a request sent with none reads the scope its
+    body asks: one that narrows to a user is answered with `app` and `handler` alone, and
+    the same request without the narrowing keeps `ch` and `pg`. A stamp that does not find
+    the scope bound for a request with no token fails the first."""
+    send, _rows = served
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _s: False)
+    narrowed = send(None, read_scope="own_user", user_id="u1")
+    assert narrowed.status_code == 200, narrowed.text
+    assert _metrics(narrowed.headers["Server-Timing"]) == ["app", "handler"]
+    assert "desc=" not in narrowed.headers["Server-Timing"]
+    whole = send(None, user_id="u1")
+    assert whole.status_code == 200, whole.text
+    assert _metrics(whole.headers["Server-Timing"]) == ["app", "handler", "ch", "pg"]
+    assert whole.headers["Server-Timing"].endswith(
+        'ch;dur=37.5;desc="1 statement, 48.2 MB", pg;dur=2.5;desc="1 statement"'
+    )
 
 
 @pytest.mark.parametrize("bearer", ["pinned", "whole-namespace"])
