@@ -1714,10 +1714,13 @@ async def publication(
     one no memory delivery publishes) takes no fence either: it commits a content delivery
     row before its checked transaction, sends under that row's lease, and deletes the row
     as the transaction's last statement (`content_deliveries.sending`); an erasure waits
-    until the row is gone. Every other sender, and every sender under ClickHouse alone,
-    holds the fence through its send. The three modes share the one body below."""
+    until the row is gone. Any other send raises under Postgres, where the erasure's refusal
+    step drains no fence. Under ClickHouse alone every sender holds the fence through its
+    send. The three modes share the one body below."""
     if delivered and content:
         raise ValueError("a send is a delivery's or a content send, not both")
+    if pg.enabled() and not (delivered or content):
+        raise RuntimeError("under Postgres a send is a delivery's or a content send")
     unfenced = delivered and pg.enabled()
     if unfenced and not rmt_carry.sent_under_lease():
         # Nothing would bound when its insert starts, so the capture could miss it.

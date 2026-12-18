@@ -6167,22 +6167,22 @@ before.
      such capture, so its saga would miss a row N's send lands after its refusal step. N is
      the first release after 1.4, whose upgrade is a full stop, so no N-1 process serves
      beside it, and a saga a 1.4 process started and N resumes runs the capture after
-     `pg_memory.delete`, whichever build ran that step. Every other sender keeps its fence
-     and the drain before the first capture. The decision purge (rule 311) waits out the
-     leases of the deliveries it removes in Postgres before its ClickHouse deletes, so their
-     sends have ended by then. A delivery it did not remove, of a key committed again or an
-     id its first read missed, can land between those deletes, so the purge's residue check
-     also counts the keys' Postgres heads and leaves such a key unconfirmed for its next
-     call. Under the ClickHouse authority every sender keeps its fence and the first capture
-     reads both tables, since that saga runs no second capture. A rollback is the full
-     stop's restore: N stores nothing for this rule, and N-1's sends take the fence again.
-     `tests/unit/test_delivery_sends_unfenced.py` checks the three sends, that one outside a
-     delivery lease raises and the senders that keep their fence,
+     `pg_memory.delete`, whichever build ran that step. Rule 467 drops the drain: no other
+     sender takes a refusal fence under this authority either. The decision purge (rule 311)
+     waits out the leases of the deliveries it removes in Postgres before its ClickHouse
+     deletes, so their sends have ended by then. A delivery it did not remove, of a key
+     committed again or an id its first read missed, can land between those deletes, so the
+     purge's residue check also counts the keys' Postgres heads and leaves such a key
+     unconfirmed for its next call. Under the ClickHouse authority every sender keeps its
+     fence and the first capture reads both tables, since that saga runs no second capture.
+     A rollback is the full stop's restore: N stores nothing for this rule, and N-1's sends
+     take the fence again. `tests/unit/test_delivery_sends_unfenced.py` checks the three
+     sends, that one outside a delivery lease raises and the senders that keep their fence,
      `tests/unit/test_decision_purge.py` that such a key stays unconfirmed,
      `tests/unit/test_memory_refusals.py` that under Postgres the two captures read each
      source table once and that under the ClickHouse authority the first reads every table,
      and `tests/integration/test_pg_authority.py` a send held inside its insert while the
-     refusal step drains; the mixed-version gate does not check this rule.
+     refusal step runs; the mixed-version gate does not check this rule.
 
 318. **Decision review records** (`loom.decision_reviews`, migration
      `251_decision_reviews.sql`): `memory.verify` and `stewardship.review` of a decision
@@ -6724,17 +6724,16 @@ before.
      that restore leaves alone (rule 153). A 1.4 process fences its digests, and its refusal
      step reads `loom.session_summaries` before any wait, so its saga would miss a digest N
      sends after that read. N is the first release after 1.4, whose upgrade is a full stop,
-     so no N-1 process serves beside it. Shared promotion and retirement keep their fence
-     until `shared` has a Postgres head, and `memory.refusals` keeps its drain for them and
-     the other fenced senders. Under the ClickHouse authority a digest keeps its fence and
-     the first capture reads `loom.session_summaries`. A rollback is the full stop's
-     restore: N-1 never reads the new table. `tests/unit/test_summary_deliveries.py` checks
-     the digest's send, the erasure page's read under its locks, the marker delete and the
-     step's mark after the wait, and the ClickHouse-only fence,
-     `tests/unit/test_memory_refusals.py` the captures, and
-     `tests/integration/test_pg_authority.py` a digest send held inside its insert while the
-     refusal step runs and the next send's cleanup of a failed send's row; the mixed-version
-     gate does not check this rule.
+     so no N-1 process serves beside it. Shared promotion and retirement send under the
+     shared heads' held jobs, and `memory.refusals` drains no fence (rule 467). Under the
+     ClickHouse authority a digest keeps its fence and the first capture reads
+     `loom.session_summaries`. A rollback is the full stop's restore: N-1 never reads the
+     new table. `tests/unit/test_summary_deliveries.py` checks the digest's send, the
+     erasure page's read under its locks, the marker delete and the step's mark after the
+     wait, and the ClickHouse-only fence, `tests/unit/test_memory_refusals.py` the captures,
+     and `tests/integration/test_pg_authority.py` a digest send held inside its insert while
+     the refusal step runs and the next send's cleanup of a failed send's row; the
+     mixed-version gate does not check this rule.
 
 341. **`audit.list` checks one document** (no migration): `document`, or
      `document_source` with `document_day`, keeps only the rows about one document, or
@@ -9597,6 +9596,26 @@ before.
      computed and N-1 serves a stored prefix as rule 399 says, so a rollback leaves
      nothing else behind: N-1 serves the notes it served before. The mixed-version gate
      does not check this rule.
+
+468. **The refusal step drains no fence under the Postgres authority** (no migration, no
+     setting and no gate): N's `memory.refusals` step pages its tables without first taking
+     the erased scope's gate and `memory_refusal/` stripes, since no send of N takes a
+     stripe under this authority. A delivery's send runs under its delivery lease (rule
+     317), a digest under its delivery rows (rule 340), a content send under its content
+     delivery row (rule 375), a shared promotion or retirement under its head's held job,
+     and a deferred extraction request is a job (rule 402)
+     ([content deliveries](storage-authority.md#content-deliveries)).
+     `refusals.fence_slots`, which every send's stripes go through, raises under this
+     authority before any lock or insert. A 1.4 process fences its sends and drains before
+     its first capture. N is the first release after 1.4, whose upgrade is a full stop, so
+     no N-1 process sends beside N, and a saga a 1.4 process started and N resumes runs the
+     step with no 1.4 send in flight. Under the ClickHouse authority every sender keeps its
+     fence and the step drains first. A rollback is the full stop's restore: N-1 drains
+     again. `tests/unit/test_memory_refusals.py` checks that the step takes no fence under
+     this authority and drains under ClickHouse alone,
+     `tests/unit/test_delivery_sends_unfenced.py` that a stripe raises there, and
+     `tests/unit/test_refusal_fence_census.py` the places that still take stripes; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

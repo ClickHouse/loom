@@ -1,11 +1,13 @@
 """Where `memory_refusal/` stripes are still taken, as a census.
 
-Under the Postgres authority a delivery's send runs under its delivery lease and a content
-send (evidence, chunks, a user correction, a search document no delivery owes) commits a
-content delivery row (`server/core/content_deliveries.py`); neither takes a stripe. Each
-place that still does is listed here with when it takes them, so a new one fails until it
-is listed: a call of `fence_slots`, `forget_fence` or `erasure_fence`, or of
-`refusals.publication` with neither `delivered=True` nor `content=True`.
+Under the Postgres authority no send takes them: a delivery's send runs under its delivery
+lease, a content send (evidence, chunks, a user correction, a search document no delivery
+owes) commits a content delivery row (`server/core/content_deliveries.py`), and
+`refusals.publication` raises for any other send, since the erasure's refusal step drains no
+fence there. Each place that still takes them is listed here with when it takes them, so a
+new one fails until it is listed: a call of `fence_slots`, `forget_fence` or
+`erasure_fence`, or of `refusals.publication` with neither `delivered=True` nor
+`content=True`.
 """
 
 from __future__ import annotations
@@ -19,18 +21,16 @@ _FENCES = {"fence_slots", "forget_fence", "erasure_fence"}
 
 # (file, function) -> when it takes the stripes
 FENCED = {
-    ("server/memory/store/refusals.py", "publication"): (
-        "ClickHouse alone; under Postgres a send that is neither a delivery's nor content"
-    ),
+    ("server/memory/store/refusals.py", "publication"): "ClickHouse alone",
     ("server/memory/app/extraction_queue.py", "_insert_rows"): (
-        "both modes: the first capture reads the queue's payloads after its drain"
+        "ClickHouse alone: under Postgres a deferred request is a job"
     ),
-    ("server/memory/store/refusals.py", "source_publication"): "both modes: a promotion",
-    ("server/memory/store/refusals.py", "shared_retirement"): "both modes: a shared retirement",
+    ("server/memory/store/refusals.py", "source_publication"): "ClickHouse alone: a promotion",
+    ("server/memory/store/refusals.py", "shared_retirement"): "ClickHouse alone: a retirement",
     ("server/memory/store/summary_sources.py", "_send_fenced"): "ClickHouse alone: a digest",
     ("server/memory/store/write_fence.py", "checked_write"): "ClickHouse alone",
     ("server/memory/app/decision_purge.py", "_purge_group"): "both modes: the forget fence",
-    ("server/wiring.py", "wire"): "both modes: the erasure's drain (`ConsentPolicy.fence`)",
+    ("server/wiring.py", "wire"): "ClickHouse alone: the erasure's drain (`ConsentPolicy.fence`)",
 }
 
 

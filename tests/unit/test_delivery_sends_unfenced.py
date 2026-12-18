@@ -2,9 +2,9 @@
 search documents and old vectors' retirement) take no fence: each runs under its delivery
 lease, takes the refusal locks and checks the refusals in its Postgres transaction, and
 sends its insert inside it. A content send, a search document no delivery owes among them,
-commits a content delivery row instead (`content_deliveries`). Every other sender, and
-every sender under ClickHouse alone, keeps its fence.
-docs/architecture/rolling-upgrades.md, rule 317."""
+commits a content delivery row instead (`content_deliveries`). Any other send raises there;
+under ClickHouse alone every sender keeps its fence.
+docs/architecture/rolling-upgrades.md, rules 317 and 467."""
 
 from __future__ import annotations
 
@@ -427,10 +427,8 @@ async def test_raw_content_commits_a_content_row_and_takes_no_fence(
     _commits_a_content_row(stores, opened, "loom.memory_chunks")
 
 
-async def test_an_extraction_payload_keeps_its_fence(stores: _Stores) -> None:
-    from server.memory.app import extraction_queue
-
-    raw = {
+def _queue_row() -> dict[str, Any]:
+    return {
         **{c: "-" for c in ("agent", "user_id", "session_id")},
         "org": "o",
         "namespace": "ns",
@@ -438,7 +436,28 @@ async def test_an_extraction_payload_keeps_its_fence(stores: _Stores) -> None:
         "payload": json.dumps({"messages": [{"role": "user", "content": _VALUE}]}),
         "last_error": "",
     }
-    await extraction_queue._insert_rows(stores, [raw], skip_refused=False, create=True)
+
+
+async def test_under_postgres_a_send_neither_delivered_nor_content_raises_before_any_lock(
+    stores: _Stores,
+) -> None:
+    """The erasure's refusal step drains no fence under Postgres, so nothing may send under
+    one there: the extraction queue's ClickHouse send, which a job replaces under Postgres,
+    raises if it is reached."""
+    from server.memory.app import extraction_queue
+
+    with pytest.raises(RuntimeError, match="a delivery's or a content send"):
+        await extraction_queue._insert_rows(stores, [_queue_row()], skip_refused=False, create=True)
+    assert stores.events == [] and stores.inserted == {} and stores.unfenced()
+
+
+async def test_under_clickhouse_alone_an_extraction_payload_keeps_its_fence(
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import extraction_queue
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    await extraction_queue._insert_rows(stores, [_queue_row()], skip_refused=False, create=True)
     assert stores.inserted[extraction_queue.TABLE]
     _keeps_its_fence(stores)
 

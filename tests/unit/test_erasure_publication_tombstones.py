@@ -119,11 +119,9 @@ async def test_canonical_tombstone_preserves_point_history_but_cannot_republish_
 async def test_native_committed_history_delivers_after_point_deletion_but_not_erasure(
     monkeypatch, scope
 ):
-    import json
     from contextlib import asynccontextmanager
 
     from server.core import pg
-    from server.memory.app import extraction_queue
 
     class Connection:
         async def execute(self, *args):
@@ -174,24 +172,17 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
         with pytest.raises(ValidationError, match="refused"):
             await refusals.check_postgres(conn, rows)
         with pytest.raises(ValidationError, match="refused"):
-            async with refusals.publication(CH(None), rows):
-                pytest.fail("Uncommitted content bypassed its refusal")
-        raw = {
-            **rows[0],
-            "content": "retired copper lark",
-            "payload": json.dumps(
-                {"messages": [{"role": "user", "content": "retired copper lark"}]}
-            ),
-        }
+            with pg_lease.leased(time.monotonic() + 30):
+                async with refusals.publication(CH(None), rows, delivered=True):
+                    pytest.fail("Uncommitted content bypassed its refusal")
+        raw = {**rows[0], "content": "retired copper lark"}
         # A user correction holds the refused text in its claim alone.
         event = {**rows[0], "claim": "retired copper lark"}
         tables = ("loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections")
-        for table in (*tables, "queue"):
+        for table in tables:
             ch = CH(None)
             with pytest.raises(ValidationError, match="refused"):
-                if table == "queue":
-                    await extraction_queue._insert_rows(ch, [raw], skip_refused=False, create=True)
-                elif table == "loom.memory_user_corrections":
+                if table == "loom.memory_user_corrections":
                     await refusals.insert_content_rows(ch, table, [event])
                 else:
                     await refusals.insert_content_rows(ch, table, [raw])

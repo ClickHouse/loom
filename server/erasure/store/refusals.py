@@ -172,7 +172,7 @@ async def _predicates(
 # `memory_versions_mv`), search documents, verified session digests (`summary_sources`),
 # evidence and chunks. Under Postgres the two captures split the tables: the second reads
 # these once nothing a removed delivery or a content send in flight sent can still land
-# (`steps_pg._erase`), the first reads the rest.
+# (`steps_pg._erase`), the first reads the rest, with no drain.
 _DELIVERED = (
     "loom.memory_versions",
     "loom.memory_embeddings",
@@ -183,8 +183,9 @@ _DELIVERED = (
 
 
 async def _drain(org: str, kind: str, value: str) -> None:
-    """Wait out the sends admitted under the scope's fences; the ledger already
-    blocks new intake, and a capture can outlast a send lease."""
+    """With ClickHouse alone, wait out the sends admitted under the scope's fences; the
+    ledger already blocks new intake, and a capture can outlast a send lease. Under Postgres
+    no send takes these fences (`refusals.publication`), so no capture drains."""
     policy = current_policy()
     fence = policy.fence(org, kind, value)
     async with lease_writes.fenced_many(
@@ -209,14 +210,12 @@ async def _record_sources(
 
 
 async def _capture(org: str, kind: str, value: str) -> int:
-    await _drain(org, kind, value)
-    sources = _sources()
-    if pg.enabled():
-        sources = [s for s in sources if s[0] not in _DELIVERED]
+    if not pg.enabled():
+        await _drain(org, kind, value)
+        return await _record_sources(org, kind, value, _sources(), "erasure.memory_refusals")
+    sources = [s for s in _sources() if s[0] not in _DELIVERED]
     count = await _record_sources(org, kind, value, sources, "erasure.memory_refusals")
-    if pg.enabled():
-        count += await _record_jobs(org, kind, value)
-    return count
+    return count + await _record_jobs(org, kind, value)
 
 
 # Under the Postgres authority a deferred extraction request is a job of `loom.jobs`: its

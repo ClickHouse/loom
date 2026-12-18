@@ -106,8 +106,10 @@ saga's attempts. A stripe already expired it takes over at once. No code path ta
 fences while it holds them, since a deletion holding the gate would wait on the outer block
 while refusing the inner one; such a take raises an internal error before any key is taken.
 Work the block starts and does not wait for, such as an after-write, is outside the block
-and takes fences of its own. An erasure drains before its first capture, so it waits out
-admitted sends before deleting content. Postgres stores policy beside canonical memory.
+and takes fences of its own. With ClickHouse alone an erasure drains before its first
+capture, so it waits out admitted sends before deleting content. Under Postgres no send
+takes these fences, since a publication that is neither a delivery's nor a content send
+raises, so an erasure has nothing to drain. Postgres stores policy beside canonical memory.
 Native writers try their namespaces' locks and their users' erasure locks together, then
 take their user locks, then generation and head locks. A namespace erasure takes its
 namespaces' locks exclusively. A user erasure page takes its user's erasure lock

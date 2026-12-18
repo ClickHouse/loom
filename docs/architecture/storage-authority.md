@@ -1148,8 +1148,10 @@ it would show only after the insert ended, too late to bound an insert a rolled-
 transaction left running. The decision purge reads its namespace's rows after its Postgres
 deletes commit and waits for them within half its fence's time left; while one is left, the
 group stays unconfirmed for the next call
-([decision lineage](decision-lineage.md#purge)). The extraction queue's payloads keep
-their fence: the first capture still reads that table after its drain.
+([decision lineage](decision-lineage.md#purge)). No other send takes a fence under this
+authority: a deferred extraction request is a job committed under the refusal locks, and a
+publication that is neither a delivery's nor a content send raises, so `memory.refusals`
+runs no drain ([erasure](#erasure)).
 
 ### Audit
 
@@ -2041,8 +2043,8 @@ user erasure every one of the org's), and waits, alongside the publishers, until
 gone or past its lease and the insert bound. Between the wait and those steps,
 `memory.refusals.delivered` records refusals from the scope's memory rows, search
 documents, session digests, evidence and chunks in ClickHouse, the one capture of those
-five tables: `memory.refusals` reads none of them under this authority, since no delivery's
-send, digest's send or content send takes a fence for its drain to wait out. A replay after
+five tables: `memory.refusals` reads none of them under this authority, and runs no drain,
+as no send takes any fence there ([content deliveries](#content-deliveries)). A replay after
 a restore does not run it; a resumed saga that runs `pg_memory.delete` again runs it again
 too, and an erasure requeued after a Postgres restore runs both captures again, which
 record only what ClickHouse still holds. So each capture page's refusal rows also go to
