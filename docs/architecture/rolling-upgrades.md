@@ -8616,13 +8616,17 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      - a sign-in started on N's Documents page and finished on N-1 within ten minutes
        (`SIGN_IN_TTL_MS` in `frontend/src/lib/linkToken.ts`), which lands on N-1's
        landing page: `returnToSignInStart` restores `/documents`, which N-1's router
-       does not resolve, as rule 71 says for `/help`.
+       does not resolve, as rule 71 says for `/help`;
+     - Back or Forward to a `/documents` entry after a page load in the tab, such as a
+       link to another namespace, once the browser no longer holds that page: it loads
+       `/documents`, which can reach N-1 and answer the 404.
 
      An N-1 tab's `/library` entries open Documents on N after the ReloadBar's reload.
      After a rollback every open N tab shows the ReloadBar, and any reload of a tab on
-     Documents, the stale-chunk reload among them, always reaches N-1 and answers the
+     Documents, the stale-chunk reload among them, and any Back or Forward to a
+     `/documents` entry the browser no longer holds always reaches N-1 and answers the
      404, as do the `/documents` addresses people kept; every link a server built and
-     every address the dashboard builds still opens.
+     every address the dashboard gives the browser to load still opens.
      `tests/unit/test_dashboard_routes.py`, `frontend/src/lib/state.test.ts`,
      `frontend/src/components/PageLink.test.tsx`,
      `frontend/src/components/MemoryInspector.decision.test.tsx`,
@@ -8634,7 +8638,8 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `frontend/src/views/tasks/TaskPanel.test.tsx`,
      `frontend/src/views/WorkerConnectCallback.test.tsx` and
      `frontend/e2e/library-all.spec.ts` check N's side; the mixed-version gate does not
-     check this rule, and no test checks the stale-chunk or sign-in case.
+     check this rule, and no test checks the stale-chunk, sign-in or Back and Forward
+     case.
 
 435. **Coverage watches live in Postgres under the Postgres authority**
      (`loom.code_coverage_watches`, Postgres migration `091_code_coverage_watches.sql`):

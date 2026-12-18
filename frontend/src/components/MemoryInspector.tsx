@@ -3316,7 +3316,7 @@ function CodeLinks({ links }: { links: CodeLink[] }) {
 const RESTING_COUNTED = 1000;
 
 /** The documents resting on a decision that the caller reads, up to 20, each opening in
- *  the Library, then how many more there are. */
+ *  Documents, then how many more there are. */
 function RestingDocuments({ docs, total }: { docs: readonly RestingDocument[]; total: number }) {
   const counted = (n: number) => `${fmtInt(n)}${total >= RESTING_COUNTED ? "+" : ""}`;
   const more = total - docs.length;
