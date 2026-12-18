@@ -201,6 +201,16 @@ rule to its hits. The Python and TypeScript SDKs do both sides
 ([Python](../reference/python-sdk.md#publications),
 [TypeScript](../reference/typescript-sdk.md#publications)). A changed set takes a new id.
 
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same
+way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
+operation.
+
+- `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
+  in the dashboard, a source's Privacy and retention… → Exclusion rules; `loom sources rules add`;
+  `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
+
 ## Document sources
 
 A namespace's admins register the document sources Loom pulls the namespace's documents

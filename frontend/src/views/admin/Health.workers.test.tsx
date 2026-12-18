@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
+import { EMPTY_NAMESPACE_HEALTH } from "../../test/namespaceHealth";
 import { Health, OpMixPanel, WorkersPanel, colourOf, parseOpMix } from "./Health";
 
 // Health's workers section shows the freshest report per worker from either this
@@ -868,7 +869,8 @@ describe("Health tabs", () => {
   const tab = (name: string) => screen.getByRole("tab", { name });
   const heading = (name: string) => screen.queryByRole("heading", { name, level: 2 });
   const settle = () => new Promise((r) => setTimeout(r, 20));
-  beforeEach(() => respond({ rows: [], workers: {} }));
+  const EMPTY = { rows: [], workers: {}, ...EMPTY_NAMESPACE_HEALTH };
+  beforeEach(() => respond(EMPTY));
   afterEach(() => {
     cleanup(); // unmount before identity goes null under it
     vi.unstubAllGlobals();
@@ -898,7 +900,7 @@ describe("Health tabs", () => {
     expect(paths().some((u) => u.includes("memory.health"))).toBe(false);
     cleanup();
     // list_mine read, no grant here: the role it needs.
-    respond({ rows: [], workers: {} });
+    respond(EMPTY);
     useStore.setState({ myNamespaces: [] });
     render(<Health />);
     expect(await screen.findByText("Needs viewer on team-a. An admin of it can grant that.")).toBeInTheDocument();

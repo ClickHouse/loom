@@ -44,6 +44,8 @@ class OpSpec:
     # The op's `agent` defaults to every agent's rows ("*"): `Agent.call` sends
     # "*" there, not its own name, unless the caller names an agent.
     every_agent: bool = False
+    # The op's contract number (`Operation.contract`); 0 while its schema is not pinned.
+    contract: int = 0
 
 
 OpName = Literal[
