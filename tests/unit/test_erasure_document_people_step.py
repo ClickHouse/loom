@@ -1,5 +1,5 @@
 """A user erasure's rewrite of the user's name on other writers' documents
-(`document_people.erase`) and the document writes it meets: the step rewrites the names
+(`document_people.scrub`) and the document writes it meets: the step rewrites the names
 in place, waits out the writes that held a rewritten address's claim, looks again, and
 rewrites again until a read finds no name. The saga runs it after every other Loom step
 and the external backends, and before it records its held documents and counts."""
@@ -24,7 +24,7 @@ from server.knowledge.app.source_claims import SOURCE_CLAIM_S, claim_name
 from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
-STEP = "document_people.erase"  # stored in the ledger's `steps_completed`
+STEP = "document_people.scrub"  # stored in the ledger's `steps_completed`
 A, B = ("docs", "kb://a.md"), ("team", "kb://b.md")
 WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
 
@@ -32,7 +32,9 @@ WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
 class _Stores:
     """The stores the step reads and writes, scripted: what each read of ClickHouse and
     each rewrite of the Postgres heads finds, in order (past a list, nothing), and the
-    claims live at each read of them. `log` holds what the step did, in order."""
+    claims live at each read of them. `log` holds what the step did, in order. A read
+    answers the addresses the legal-hold filter in scope does not exclude, as its
+    statement does."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.found: list[list[tuple[str, str]]] = []
@@ -44,6 +46,7 @@ class _Stores:
         self.log: list[Any] = []
         self.tags: list[str] = []  # the tag a mutation submitted by each rewrite carries
         self.sequential: list[bool] = []  # whether each rewrite ran in the sequential scope
+        self.filters: list[Any] = []  # the legal-hold filter at each read and rewrite
         self.claims_read_at: list[float] = []  # the clock at each read of the claims
         self.clock = ManualClock()
         steps = saga_steps
@@ -62,10 +65,14 @@ class _Stores:
 
         async def read(org: str, names: list[str]) -> list[tuple[str, str]]:
             self.log.append("read")
-            return self.found.pop(0) if self.found else []
+            held = mutations.current_doc_filter()
+            self.filters.append(held)
+            found = self.found.pop(0) if self.found else []
+            return [a for a in found if held is None or a not in held.docs]
 
         async def rewrite(org: str, names: list[str]) -> int:
             self.log.append("rewrite")
+            self.filters.append(mutations.current_doc_filter())
             self.tags.append(mutations.mutation_tag("loom.documents", "UPDATE", "1", {}))
             self.sequential.append(sequential_reads_active())
             self.clock.advance(self.rewrite_takes_s)
@@ -91,7 +98,7 @@ class _Stores:
         monkeypatch.setattr(steps.time, "monotonic", self.clock.monotonic)
 
     async def run(self) -> int:
-        return await saga_steps._step_erase_document_people_by_user(
+        return await saga_steps._step_scrub_document_people_by_user(
             ORG, "ana", sleep=self.clock.async_sleep
         )
 
@@ -333,7 +340,7 @@ async def test_the_documents_step_of_a_user_rewrites_no_name(
 ) -> None:
     """Fails when `documents.tombstone` of a user erasure reads or rewrites the names on
     other writers' documents: the step deletes the user's originals, ingestion rows and
-    documents, and the rewrite is `document_people.erase` alone."""
+    documents, and the rewrite is `document_people.scrub` alone."""
     stores = _Stores(monkeypatch)
     stores.found = [[A]]
     assert await saga_steps._step_delete_documents_by_user(ORG, "ana") == 0
@@ -406,22 +413,44 @@ async def test_a_name_that_stays_fails_the_saga_after_every_other_step_and_backe
 
 
 @pytest.mark.parametrize("postgres", [False, True])
-async def test_a_saga_whose_checkpoint_holds_every_other_step_runs_the_rewrite(
+async def test_with_no_name_left_the_rewrite_runs_between_the_backends_and_the_record(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
-    """Fails when the saga runs the rewrite before a backend's step, or the record of
-    held documents or the census before the rewrite: with no name left the three run in
-    that order, and the rewrite reads the names once and waits for nothing."""
+    """Fails when the saga runs the rewrite anywhere but right after the last backend's
+    step and right before the record of held documents, or when a run that finds no name
+    reads the names more than once or waits for a write."""
     stores = _Stores(monkeypatch)
     ran = _saga_over(monkeypatch, postgres=postgres)
-    completed: set[str] = set()
-    await saga._saga_user_id("o", "alice", completed=completed, row={})
-    assert ran[-5:] == [
-        "langfuse.delete_user",
-        "clickstack.delete_user",
-        STEP,
-        "erasure_hold_waits.record",
-        "verify.residue",
-    ]
+    await saga._saga_user_id("o", "alice", completed=set(), row={})
+    at = ran.index(STEP)
+    assert ran[at - 1 : at + 2] == ["clickstack.delete_user", STEP, "erasure_hold_waits.record"]
     assert stores.log == ["read"] and stores.clock.sleeps == []
-    assert STEP in completed
+
+
+async def test_the_saga_rewrites_no_name_on_a_document_a_legal_hold_covers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the saga runs the rewrite outside a user erasure's legal-hold filter:
+    with a hold on one namespace, each read of the names and the rewrite carry the
+    filter that leaves that namespace's held document out, so its name stays and no
+    write to it is waited for, while the other document's name is rewritten."""
+    from server.erasure.domain.held_scope import HeldScope
+
+    stores = _Stores(monkeypatch)
+    stores.found = [[A, B]]
+    ran = _saga_over(monkeypatch, postgres=False)
+    held = HeldScope(namespaces=(B[0],), docs=((*B, ""),), doc_keys=(7,))
+
+    async def held_namespaces(*a: Any, **kw: Any) -> list[str]:
+        return [B[0]]
+
+    async def held_scope(*a: Any, **kw: Any) -> HeldScope:
+        return held
+
+    monkeypatch.setattr(saga_steps.held_steps, "held_namespaces", held_namespaces)
+    monkeypatch.setattr(saga_steps.held_steps, "held_scope", held_scope)
+    await saga._saga_user_id(ORG, "alice", completed=set(), row={})
+    assert STEP in ran
+    assert stores.log == ["read", "rewrite", ("claims", _claims(A), False), "read"]
+    (skipped,) = set(stores.filters)  # one filter, at both reads and at the rewrite
+    assert (skipped.mode, skipped.docs, skipped.namespaces) == ("exclude", (B,), (B[0],))

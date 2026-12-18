@@ -370,7 +370,7 @@ def test_a_users_runner_asks_for_a_rebuild_by_the_users_vectors_only(
 def test_a_users_runner_rewrites_the_users_name_after_the_documents_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a user's release leg leaves out `document_people.erase`, runs it before
+    """Fails when a user's release leg leaves out `document_people.scrub`, runs it before
     `documents.tombstone`, or runs it outside the released documents' include filter: a
     released document of another writer would keep the user's name."""
     from server.erasure.app import saga_steps
@@ -410,8 +410,7 @@ def test_a_users_runner_rewrites_the_users_name_after_the_documents_step(
     asyncio.run(
         hold_waits._run_user_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[{"user_id": "ana"}])
     )
-    assert ran[-1] == "release:document_people.erase"
-    assert ran.index("release:documents.tombstone") < len(ran) - 1
+    assert ran[-1] == "release:document_people.scrub"
     released = saga_steps.DOCUMENT_STEPS.intersection(names) - {"chunk_vectors.drop"}
     assert sorted(ran) == sorted(f"release:{name}" for name in released)
 

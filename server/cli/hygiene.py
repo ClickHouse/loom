@@ -959,7 +959,7 @@ async def _document_people_left(
     its census, as the person who published them from a draft, protected them or chose
     their hidden passages (`PERSON_COLUMNS`), which an erasure run by a build with no
     rewrite for them leaves: counted, and with `resume` rewritten under the saga's
-    `document_people.erase`, in the Postgres authority's heads and owed rows first, as
+    `document_people.scrub`, in the Postgres authority's heads and owed rows first, as
     the step does: a head still naming the user would carry the name into the next
     version written from it. A document under legal hold keeps the name, as the step
     keeps it. How many are left; 0 for a namespace, whose documents are erased whole."""

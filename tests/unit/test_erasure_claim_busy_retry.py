@@ -6,11 +6,12 @@ attempt counts, so steady retraction traffic still ends the saga abandoned; anot
 failure of the same step counts too. A run that finds the claim held by another run of
 its own saga leaves the row to that run. A worker-credential pass that deleted rows and
 left more gives its attempt back as well. A user saga's rewrite of the user's name on
-other writers' documents that still finds a name counts its attempt, and every resume
-runs it. CH-free."""
+other writers' documents that still finds a name counts its attempt, and a resume runs
+it whether or not the checkpoint names it. CH-free."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -273,7 +274,7 @@ async def test_a_bounded_pass_names_whether_it_deleted_rows(
     assert failed.value.extra == {"retry_after_s": 1}
 
 
-PEOPLE = "document_people.erase"  # the rewrite of a user's name on other writers' documents
+PEOPLE = "document_people.scrub"  # the rewrite of a user's name on other writers' documents
 STILL_NAMED = f"{PEOPLE}: BACKEND_UNAVAILABLE: documents still name the user after 3 rewrites"
 
 
@@ -284,16 +285,25 @@ def _before_the_name_rewrite() -> list[str]:
     return [*names, "langfuse.delete_user", "clickstack.delete_user"]
 
 
-def _user_row(*, attempts: int) -> dict[str, Any]:
-    row = _ledger_row(attempts=attempts, requested_at=_now(), done=_before_the_name_rewrite())
+def _past_the_record() -> list[str]:
+    """A user saga's checkpoint once an attempt ran the name rewrite and the record of
+    held documents and failed its census: every step but the census."""
+    return [*_before_the_name_rewrite(), PEOPLE, "erasure_hold_waits.record"]
+
+
+def _user_row(*, attempts: int, done: list[str] | None = None) -> dict[str, Any]:
+    done = _before_the_name_rewrite() if done is None else done
+    row = _ledger_row(attempts=attempts, requested_at=_now(), done=done)
     return {**row, "scope_type": "user_id", "scope_value": "alice"}
 
 
-def _names_read(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
-    """The read of the documents that name the user: one address while `stored`."""
-    named = {"stored": True}
+def _names_read(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The read of the documents that name the user: one address while `stored`, and
+    how many `reads` were made."""
+    named: dict[str, Any] = {"stored": True, "reads": 0}
 
     async def documents_naming(org: str, spellings: Any, **kw: Any) -> list[tuple[str, str]]:
+        named["reads"] += 1
         return [("docs", "kb://a.md")] if named["stored"] else []
 
     monkeypatch.setattr(saga_steps.living_steps, "documents_naming", documents_naming)
@@ -305,12 +315,19 @@ async def test_a_name_still_stored_fails_the_name_rewrite_with_a_counted_attempt
 ) -> None:
     """A user saga whose checkpoint names every step ahead of the name rewrite, resumed
     while a read after the last rewrite still finds a name: the row is `failed` naming
-    `document_people.erase`, the attempt counts, and neither the record of held documents
-    nor the saga's census is checkpointed. The attempt that spends the budget abandons
-    the saga with that step as its last reason. Fails when a resume skips the rewrite, or
-    gives its attempt back."""
+    `document_people.scrub`, the attempt counts, neither the record of held documents
+    nor the saga's census is checkpointed, and the row's `residue` counts the version
+    that still names the user. The attempt that spends the budget abandons the saga with
+    that step as its last reason. Fails when a resume skips the rewrite, gives its
+    attempt back, or writes the failed row without the count."""
     rows, audits = _recorded(monkeypatch)
     _names_read(monkeypatch)
+
+    async def one_version_left(*a: Any, **kw: Any) -> tuple[dict[str, int], dict[str, Any]]:
+        return {"loom.documents": 1}, {}
+
+    # The census after a failed step: one version of a document still names the user.
+    monkeypatch.setattr(saga.erasure_census, "evidence_census", one_version_left)
     row = _user_row(attempts=3)
     cfg = recovery.RecoveryConfig(max_attempts=5)
     result = recovery.RecoveryResult()
@@ -318,6 +335,8 @@ async def test_a_name_still_stored_fails_the_name_rewrite_with_a_counted_attempt
     failed = rows[-1]
     assert failed["status"] == "failed" and failed["attempts"] == 4
     assert failed["failure_reason"].startswith(STILL_NAMED)
+    assert failed["residue_count"] == 1
+    assert json.loads(failed["residue"]) == {"loom.documents": 1}
     assert set(failed["steps_completed"]) == set(row["steps_completed"])
     assert not {PEOPLE, "erasure_hold_waits.record", "verify.residue"} & set(
         failed["steps_completed"]
@@ -360,3 +379,70 @@ async def test_a_resume_that_finds_no_name_completes_with_the_rewrite_checkpoint
         if set(after["steps_completed"]) - set(before["steps_completed"])
     ]
     assert ran == [PEOPLE, "erasure_hold_waits.record", "verify.residue"]
+
+
+async def test_an_erasure_abandoned_at_the_name_rewrite_does_not_list_it_as_completed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user saga whose checkpoint names the name rewrite and the record of held
+    documents, resumed with a name stored on the attempt that spends the budget: the
+    rewrite fails, and neither the abandoned row's `steps_completed` nor the
+    `erasure.abandoned` audit row's `completed_steps` lists it. The record of held
+    documents, which the run did not repeat, stays listed. Fails when the terminal row
+    is written from the checkpoint the attempt started from in place of the steps the
+    run ended with."""
+    rows, audits = _recorded(monkeypatch)
+    _names_read(monkeypatch)
+    abandonments: list[dict[str, Any]] = []
+    emit = saga.audit.emit
+
+    async def _emit(**kw: Any) -> None:
+        if kw["event_type"] == "erasure.abandoned":
+            abandonments.append(kw["subject"])
+        await emit(**kw)
+
+    monkeypatch.setattr(saga.audit, "emit", _emit)
+    row = _user_row(attempts=4, done=_past_the_record())
+    result = recovery.RecoveryResult()
+    cfg = recovery.RecoveryConfig(max_attempts=5)
+    await recovery._recover_one(row=row, cfg=cfg, result=result)  # type: ignore[arg-type]
+    assert result.failed_permanently == 1 and audits[-1] == "erasure.abandoned"
+    failed, abandoned = rows[-2:]
+    assert failed["failure_reason"].startswith(STILL_NAMED)
+    assert abandoned["failure_reason"].startswith(f"max_attempts (5) exceeded; last: {STILL_NAMED}")
+    kept = sorted([*_before_the_name_rewrite(), "erasure_hold_waits.record"])
+    assert failed["steps_completed"] == kept
+    assert abandoned["steps_completed"] == kept and abandoned["current_step"] == len(kept)
+    (subject,) = abandonments
+    assert subject["completed_steps"] == kept
+
+
+async def test_a_resume_runs_the_name_rewrite_its_checkpoint_names_and_no_record_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same checkpoint resumed once no document names the user: the rewrite runs
+    again, with one read of the names, the record of held documents does not, and the
+    census completes the saga. Fails when a resume skips a rewrite its checkpoint
+    names, or runs the record of held documents a second time."""
+    rows, audits = _recorded(monkeypatch)
+    named = _names_read(monkeypatch)
+    named["stored"] = False
+    recorded: list[str] = []
+
+    async def record_held_waits(*a: Any, **kw: Any) -> int:
+        recorded.append("erasure_hold_waits.record")
+        return 0
+
+    monkeypatch.setattr(saga, "record_held_waits", record_held_waits)
+    row = _user_row(attempts=1, done=_past_the_record())
+    result = recovery.RecoveryResult()
+    cfg = recovery.RecoveryConfig(max_attempts=5)
+    await recovery._recover_one(row=row, cfg=cfg, result=result)  # type: ignore[arg-type]
+    assert result.completed == 1 and rows[-1]["status"] == "completed"
+    assert "erasure.abandoned" not in audits
+    assert named["reads"] == 1 and recorded == []
+    # One checkpoint for each step that ran, the rewrite and the census, then the
+    # terminal row.
+    assert [r["status"] for r in rows] == ["in_progress", "in_progress", "completed"]
+    assert set(rows[0]["steps_completed"]) == set(_past_the_record())
+    assert set(rows[-1]["steps_completed"]) == {*_past_the_record(), "verify.residue"}

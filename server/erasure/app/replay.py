@@ -14,7 +14,9 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   what the user wrote after the erasure), `memory.refusals.delivered`, which
   rolling-upgrade rule 153 explains, `worker_credentials.revoke`, which would ask a
   worker about accounts written after the erasure, and `authority_copy.forget`, which
-  reaches a pre-copy, something only a ClickHouse-authority deployment has. The
+  reaches a pre-copy, something only a ClickHouse-authority deployment has. A user
+  erasure's rewrite of the user's name on other writers' documents runs whatever the
+  restored checkpoint names, as in every run of the saga: no count reopens it. The
   erasure's ClickHouse row reads `failed` with REPLAY_PENDING_REASON while they run, a
   row the recovery worker never resumes, and the saga's `completed` row and
   `erasure.completed` audit row (actor REPLAY_ACTOR) once all ran. After a Postgres restore
@@ -69,6 +71,7 @@ from server.erasure.app.saga import (
 )
 from server.erasure.app.saga_steps import (
     CH_AUTHORITY_STEPS,
+    DOCUMENT_PEOPLE_STEP,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
     ErasureStepError,
@@ -253,8 +256,8 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
     # What the restored ledger says, from a row checkpointed before the point (its steps'
     # deletes are in every table the backup copied after its start) or one an earlier
     # run of the reconcile wrote: completed, nothing runs again; still running, the
-    # steps it names as done do not (the saga was running at the point). The pending
-    # row keeps that list for a run again.
+    # steps it names as done do not (the saga was running at the point), but the name
+    # rewrite, which no checkpoint skips. The pending row keeps that list for a run again.
     trusted = await erasure_ledger.trusted_row(
         input.org, erasure_id, before=point, actor=REPLAY_ACTOR
     )
@@ -262,7 +265,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         await _promote_mark(row)
     if trusted is not None and trusted["status"] == "completed":
         return "completed"
-    done = set(trusted["done"]) if trusted is not None else set()
+    done = (set(trusted["done"]) if trusted is not None else set()) - {DOCUMENT_PEOPLE_STEP}
     await checkpoint(
         row=row,
         status="failed",

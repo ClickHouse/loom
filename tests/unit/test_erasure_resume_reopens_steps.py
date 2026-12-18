@@ -122,13 +122,13 @@ async def test_the_user_saga_runs_exactly_the_owner_steps_plus_the_documented_st
 async def test_a_run_never_skips_a_checkpointed_rewrite_of_a_users_name_on_documents(
     residue: dict[str, int] | None, skipped: set[str]
 ) -> None:
-    """Fails when a run skips a checkpointed `document_people.erase`: `loom.documents`
+    """Fails when a run skips a checkpointed `document_people.scrub`: `loom.documents`
     is owned in the census by `documents.tombstone`, which rewrites no name, so a name
     stored after the checkpoint would be counted by every later census with no step
     left to rewrite it. With or without residue the step runs again, beside the census."""
-    done = {"documents.tombstone", "document_people.erase", "verify.residue", "grants.revoke"}
+    done = {"documents.tombstone", "document_people.scrub", "verify.residue", "grants.revoke"}
     assert await h._reopen_checkpointed_steps("o", "e1", done, residue, "user_id") == skipped
-    assert erasure_census.STEP_ONLY_TABLES["document_people.erase"] == ()
+    assert erasure_census.STEP_ONLY_TABLES["document_people.scrub"] == ()
     assert "documents.tombstone" in erasure_census.steps_to_reopen({"loom.documents": 1}, "user_id")
 
 

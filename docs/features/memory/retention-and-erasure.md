@@ -552,11 +552,13 @@ flowchart TD
   R["erasure.request"] --> L["ledger row in loom.erasure_requests<br/>(in_progress)"]
   L --> S["Loom steps: memory, embeddings, versions,<br/>chunks, evidence, summaries, graph,<br/>conversations, blobs, briefs, runs, tasks, ..."]
   S --> X["external backends:<br/>Langfuse, ClickStack"]
-  X --> V["verify.residue census"]
+  X --> T["Loom steps after the backends:<br/>a user's name on other writers' documents<br/>(a user erasure), the record of held documents"]
+  T --> V["verify.residue census"]
   V -->|no live rows| C["completed<br/>(residue_count 0, verified_at)"]
   V -->|rows left| F["failed<br/>(residue per table)"]
   S -->|step error| F
   X -->|backend cannot confirm| F
+  T -->|step error| F
   F --> W["erasure_recovery worker<br/>resumes from steps_completed"]
   W --> S
   W -->|5 attempts| A["failed + erasure.abandoned audit row"]
@@ -617,7 +619,7 @@ flowchart TD
   addresses, and the erasure's step waits for the writes in flight and rewrites again
   until no version names the user
   ([living documents](../../architecture/living-documents.md#review-drafts)). The
-  rewrite is a step of its own, `document_people.erase`, which a user erasure runs after
+  rewrite is a step of its own, `document_people.scrub`, which a user erasure runs after
   every other step and the external backends and before it records its held documents
   and counts. While a document still names the user after three rewrites that step
   fails: `erasure.status` names it in `failure_reason` and counts the versions that still
@@ -803,7 +805,9 @@ The last step, `verify.residue`, counts the rows in scope, tombstoned ones too, 
 table the read paths touch. Any row left fails the saga; the terminal row carries
 `residue_count`, `residue` (per table), `verified_at` and `census` (every count, below).
 A resumed saga re-runs the step that owns any table the last census found rows in, even
-if its checkpoint says it finished, and always counts again.
+if its checkpoint says it finished, and always counts again; a resumed user erasure also
+always runs `document_people.scrub` again, its rewrite of the user's name on other
+writers' documents.
 
 ### The receipt
 
@@ -1020,9 +1024,11 @@ defaults, and the next run takes it over. The server log's
 line names the fence and the seconds until it frees.
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
-external step keeps failing). A user erasure abandoned at `document_people.erase` ran
-every other step and each external backend's; it has not rewritten every name, recorded
-its held documents or counted, and `--resume` runs those three.
+external step keeps failing). A user erasure abandoned at `document_people.scrub` has
+not rewritten every name or passed its census: `--resume` runs the steps its fresh
+count reopens (`documents.tombstone` for the documents that still name the user), then
+the name rewrite, the record of held documents if no attempt checkpointed it, and the
+census.
 `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With

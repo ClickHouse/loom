@@ -9949,7 +9949,7 @@ in ClickHouse as before.
      gate does not check this rule.
 
 483. **A user erasure rewrites the user's name on other writers' documents in a step of
-     its own** (`document_people.erase` in `steps_completed` and among the steps
+     its own** (`document_people.scrub` in `steps_completed` and among the steps
      `erasure.request` answers; no migration, no stored form): N's user erasure runs the
      step after every other step and the external backends, and at every run of the
      erasure, whatever its checkpoint names. A build without the step ignores its name
@@ -9964,9 +9964,10 @@ in ClickHouse as before.
      run once every server runs N, rewrites them. A rollback needs no step.
      `tests/unit/test_erasure_document_people_step.py`,
      `tests/unit/test_erasure_resume_reopens_steps.py`,
-     `tests/unit/test_erasure_step_order.py` and
-     `tests/unit/test_erasure_claim_busy_retry.py` check N's side; the mixed-version
-     gate does not check this rule.
+     `tests/unit/test_erasure_step_order.py`,
+     `tests/unit/test_erasure_claim_busy_retry.py` and
+     `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

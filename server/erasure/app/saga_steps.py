@@ -546,7 +546,7 @@ _Sleep = Callable[[float], Awaitable[None]]
 # The user saga's step that rewrites the user's name on other writers' documents. The
 # ledger's `steps_completed` stores the name: renaming it makes a resumed saga's
 # checkpoint name a step no build runs.
-DOCUMENT_PEOPLE_STEP = "document_people.erase"
+DOCUMENT_PEOPLE_STEP = "document_people.scrub"
 # The most rewrites of the names on other writers' documents one run of that step makes:
 # each one after the first answers a write that stored a name back.
 _PEOPLE_PASSES = 3  # not a setting: a run that still finds a name fails, and the saga retries
@@ -577,7 +577,7 @@ async def _wait_out_writes(org: str, addresses: Collection[tuple[str, str]], sle
         await sleep(_CLAIM_POLL_S)
 
 
-async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sleep) -> int:
+async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sleep) -> int:
     """ERASED in place of the user where another writer's document names them as its
     publisher from a draft, its protector or the reviewer of its hidden passages: in the
     Postgres authority's heads and owed rows first, then on ClickHouse's versions, both
@@ -629,17 +629,17 @@ async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sle
 async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
     """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
     they wrote. Their name on the documents of other writers is
-    `_step_erase_document_people_by_user`'s."""
+    `_step_scrub_document_people_by_user`'s."""
     await memory_steps.erase_blobs_by_user(org, user_id)
     await memory_steps.delete_ingestions_by_user(org, user_id)
     return await memory_steps.delete_documents_by_user(org, user_id)
 
 
-async def _step_erase_document_people_by_user(
+async def _step_scrub_document_people_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
-    """The user's name on the documents of other writers (`_erase_document_people`)."""
-    return await _erase_document_people(org, await folded_spellings(org, user_id), sleep)
+    """The user's name on the documents of other writers (`_scrub_document_people`)."""
+    return await _scrub_document_people(org, await folded_spellings(org, user_id), sleep)
 
 
 async def _step_delete_pg_document_catalog_by_user(org: str, user_id: str) -> int:
@@ -1277,7 +1277,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     # and the census stand behind it. Every run of the saga runs it, whatever the
     # checkpoint holds: a name stored after a checkpointed rewrite is counted under
     # `documents.tombstone`, which rewrites none.
-    (DOCUMENT_PEOPLE_STEP, _step_erase_document_people_by_user),
+    (DOCUMENT_PEOPLE_STEP, _step_scrub_document_people_by_user),
 )
 
 # The loom-side steps of a namespace erasure over (org, namespace or list), in

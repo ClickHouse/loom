@@ -1021,7 +1021,6 @@ async def _saga_user_id(
 
     await _marks.bump(org, _marks.ORG_WIDE, "erasure")
 
-    people: Callable[[str, str], Awaitable[int]] | None = None
     for name, fn in authority_steps(USER_STEPS):
         if name == DOCUMENT_PEOPLE_STEP:
             people = fn  # held back: run after the backends
@@ -1045,8 +1044,7 @@ async def _saga_user_id(
     # The user's name on other writers' documents, after every other step and the
     # backends: the step fails while a name is still stored, and no delete waits
     # behind it.
-    if people is not None:
-        await _step(DOCUMENT_PEOPLE_STEP, _beside_holds_by_user, people, org, user_id)
+    await _step(DOCUMENT_PEOPLE_STEP, _beside_holds_by_user, people, org, user_id)
     # The held documents the steps skipped, kept until their holds are released.
     await _step(
         "erasure_hold_waits.record",

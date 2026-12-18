@@ -754,7 +754,7 @@ def _claims(
     ]
 
 
-PEOPLE = "document_people.erase"
+PEOPLE = "document_people.scrub"
 
 
 async def test_user_saga_trace(run: Any) -> None:
@@ -775,7 +775,7 @@ async def test_user_saga_trace(run: Any) -> None:
 async def test_a_user_saga_rewrites_the_users_name_on_documents_after_every_other_step(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
-    """Fails when `document_people.erase` is not the last Loom step of a user saga under
+    """Fails when `document_people.scrub` is not the last Loom step of a user saga under
     either authority, or when the saga runs it anywhere but right after the last
     backend's step and right before the record of held documents: the step fails while
     a name is still stored, so only the two steps that must follow it stand behind it."""
@@ -798,7 +798,7 @@ async def test_a_user_saga_rewrites_the_users_name_on_documents_after_every_othe
     monkeypatch.setattr("server.core.namespace_write_marks.bump", noop)
     names = [name for name, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
     assert names[-1] == PEOPLE and names.count(PEOPLE) == 1
-    assert PEOPLE in saga_steps.DOCUMENT_STEPS  # run beside legal holds, and at a release
+    assert PEOPLE in saga_steps.DOCUMENT_STEPS  # a legal hold's release leg runs it
     assert PEOPLE not in [name for name, _ in saga_steps.NAMESPACE_STEPS]
     await saga._saga_user_id("o", "alice", completed=set(), row={})
     assert calls == [

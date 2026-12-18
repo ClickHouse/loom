@@ -2715,7 +2715,7 @@ owns stays cancelled. Under the Postgres authority nothing is copied: a cancel i
 The terminal row carries `residue_count`, `residue` (per table, and the object count),
 `verified_at` and `census` (every count, zeros included, when the census counted every
 store). A resumed saga re-runs the owning step of any table the last census found rows in,
-and always re-runs `verify.residue` and, for a user, `document_people.erase`, which
+and always re-runs `verify.residue` and, for a user, `document_people.scrub`, which
 rewrites the user's name on other writers' documents. Every step deletes, none
 tombstones: lightweight
 `DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the

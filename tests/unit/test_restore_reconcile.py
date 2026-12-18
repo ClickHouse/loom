@@ -171,8 +171,9 @@ def test_a_clickhouse_restore_runs_every_step_but_each_authoritys_own(
     assert ran == _names(steps) - PG_AUTHORITY_STEPS - CH_AUTHORITY_STEPS
     # No census: Postgres holds the user's later writes, which a census would count.
     assert "verify.residue" not in ran
-    # A user's name on other writers' documents is rewritten with the other Loom steps.
-    assert ("document_people.erase" in ran) == (scope_type == "user_id")
+    # A user saga's rewrite of the name on other writers' documents is among the steps a
+    # replay may run, before the restored checkpoint is applied to them.
+    assert ("document_people.scrub" in ran) == (scope_type == "user_id")
 
 
 @pytest.mark.parametrize(
@@ -199,8 +200,9 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
     # user wrote after the erasure, which would be refused.
     assert "memory.refusals.delivered" not in ran
-    # Nor the rewrite of a user's name on documents, which is a ClickHouse step.
-    assert "document_people.erase" not in ran
+    # Nor the rewrite of a user's name on other writers' documents: it is not one of the
+    # Postgres authority's own steps, so a Postgres restore's replay does not run it.
+    assert "document_people.scrub" not in ran
 
 
 @pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
@@ -1961,6 +1963,23 @@ def test_a_clickhouse_replay_is_pending_until_every_step_ran(
     assert order[0] == "checkpoint:failed" and order[-1] == "checkpoint:completed"
     ((audit,),) = [audits]
     assert audit["event_type"] == "erasure.completed" and audit["actor"] == "loom-reconcile"
+
+
+def test_a_clickhouse_replay_runs_the_name_rewrite_its_restored_checkpoint_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a replay leaves out a user's name rewrite because the restored
+    checkpoint names it: no count of that checkpoint reopens the step, so a replay runs
+    it whatever the checkpoint names, as a saga does, and its pending row does not list
+    it. Another step the checkpoint names is left out."""
+    done = ["documents.tombstone", "document_people.scrub"]
+    order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
+    pending = checkpoints[0]
+    assert pending["status"] == "failed"
+    assert pending["steps_completed"] == ["documents.tombstone"]
+    assert pending["current_step"] == 1
+    assert "document_people.scrub" in order and "documents.tombstone" not in order
+    assert "document_people.scrub" in checkpoints[-1]["steps_completed"]
 
 
 def test_a_clickhouse_replay_whose_step_fails_stays_pending_and_names_the_step(
