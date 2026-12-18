@@ -331,6 +331,7 @@ def test_the_journal_files() -> None:
         "268_issuer_conditions_gate.sql",
         "269_upstream_budgets_km.sql",
         "270_tracker_source_removed_passwords.sql",
+        "271_vector_state_class.sql",
     ]
 
 

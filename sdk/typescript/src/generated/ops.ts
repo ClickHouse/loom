@@ -11337,6 +11337,12 @@ export interface VectorSearchReference {
   p95_brute_force_ms: number;
 }
 
+export interface VectorClassDefault {
+  vector_class: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
+  method: "exact" | "codes_first" | "hnsw" | "ivf";
+  exact_tables?: string[];
+}
+
 export interface KnowledgeVectorSearchSetOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
@@ -11358,6 +11364,7 @@ export interface KnowledgeVectorSearchSetOutput {
   reference?: VectorSearchReference | null;
   eligible: boolean;
   refusal?: string;
+  class_defaults?: VectorClassDefault[];
   changed?: boolean;
 }
 
@@ -11387,6 +11394,7 @@ export interface KnowledgeVectorSearchStatusOutput {
   reference?: VectorSearchReference | null;
   eligible: boolean;
   refusal?: string;
+  class_defaults?: VectorClassDefault[];
 }
 
 export interface LearningsListInput {

@@ -54490,6 +54490,47 @@ pub struct VectorSearchReference {
     pub p95_brute_force_ms: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorClassDefaultVectorClass {
+    #[serde(rename = "documents")]
+    Documents,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "entities")]
+    Entities,
+    #[serde(rename = "tracker")]
+    Tracker,
+    #[serde(rename = "other")]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorClassDefaultMethod {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorClassDefault {
+    pub vector_class: VectorClassDefaultVectorClass,
+    pub method: VectorClassDefaultMethod,
+    #[serde(default = "default_vector_class_default_exact_tables")]
+    pub exact_tables: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchSetOutput {
@@ -54525,6 +54566,8 @@ pub struct VectorSearchSetOutput {
     pub eligible: bool,
     #[serde(default = "default_vector_search_set_output_refusal")]
     pub refusal: String,
+    #[serde(default = "default_vector_search_set_output_class_defaults")]
+    pub class_defaults: Vec<VectorClassDefault>,
     #[serde(default = "default_vector_search_set_output_changed")]
     pub changed: bool,
 }
@@ -54677,6 +54720,8 @@ pub struct VectorSearchStatusOutput {
     pub eligible: bool,
     #[serde(default = "default_vector_search_status_output_refusal")]
     pub refusal: String,
+    #[serde(default = "default_vector_search_status_output_class_defaults")]
+    pub class_defaults: Vec<VectorClassDefault>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110952,6 +110997,12 @@ fn default_vector_search_set_output_reference() -> Option<VectorSearchReference>
 fn default_vector_search_set_output_refusal() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_vector_class_default_exact_tables() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_set_output_class_defaults() -> Vec<VectorClassDefault> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_vector_search_set_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -110990,6 +111041,9 @@ fn default_vector_search_status_output_reference() -> Option<VectorSearchReferen
 }
 fn default_vector_search_status_output_refusal() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_status_output_class_defaults() -> Vec<VectorClassDefault> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_learning_entry_supporter_sessions() -> Integer {
     serde_json::from_str("0").expect("schema default")

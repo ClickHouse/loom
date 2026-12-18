@@ -22969,6 +22969,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
     refusal: NotRequired[str]
+    class_defaults: NotRequired[list["VectorClassDefault"]]
     changed: NotRequired[bool]
 
 
@@ -22989,6 +22990,16 @@ class VectorSearchReference(TypedDict, total=False):
     recall_brute_force: Required[float]
     p95_hnsw_ms: Required[float]
     p95_brute_force_ms: Required[float]
+
+
+class VectorClassDefault(TypedDict, total=False):
+    "One vector class and the method its scopes take when their namespace sets none."
+
+    vector_class: Required[
+        Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+    ]
+    method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    exact_tables: NotRequired[list[str]]
 
 
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
@@ -23040,6 +23051,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
     refusal: NotRequired[str]
+    class_defaults: NotRequired[list["VectorClassDefault"]]
 
 
 class LearningsListInput(TypedDict, total=False):

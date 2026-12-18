@@ -9850,6 +9850,32 @@ in ClickHouse as before.
      `frontend/src/flows/NamespaceSettingsDialog.roles.test.tsx` check N's side; the
      mixed-version gate does not check this rule.
 
+480. **Vector classes and method slots** (`vector_class` in `loom.chunk_vector_state`,
+     ClickHouse migration `271_vector_state_class.sql` and Postgres migration
+     `108_chunk_vector_state_class.sql`; the live settings `vector_method_default_<class>`):
+     N names a vector class (`documents`, `memory`, `code`, `conversations`, `entities`,
+     `tracker` or `other`) for every vector column, and reads a method per class and
+     scope ([vector classes](clickhouse.md#vector-classes)). The namespace-wide scope of
+     documents and of memory keeps the slot names both builds read (`method`, `build`,
+     ...), and every other class or scope is `<kind>/<class>/<scope>`. N writes no such
+     slot and no method N-1 does not know: every row either build writes is a documents
+     row, which the column's default names, and both insert their rows by named columns.
+     The boot copy into Postgres carries the column. No search reads the class defaults:
+     both builds read a `method` row that says `hnsw` as the index and any other value as
+     brute force, `ivf`, a word neither knows and a row of another class's slot included,
+     so both rank the same rows. N's `knowledge.vector_search_status` adds
+     `class_defaults`, which N-1 answers without. N's `knowledge.vector_search_set`
+     compares a `brute_force` request with the stored value, so over a `method` row a
+     later release wrote (`ivf`, say) it writes `brute_force` where N-1 answers no change.
+     A later release that writes a slot of another class or scope, or a method other than
+     `hnsw` and `brute_force`, waits for `machines.fleet_at(ch, METHOD_SLOTS_MIGRATION)`,
+     so it serves only beside builds that read every slot and method as N does. A
+     rollback needs no step: N-1 ignores the column and the settings, and reads every row
+     N wrote. `tests/unit/test_vector_methods.py` and
+     `tests/unit/test_vector_search_option.py` check N's reads and the set, and the
+     mixed-version gate checks the searches, the status and the set across both builds
+     (`vector_methods_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -9927,6 +9953,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   override of `knowledge_source_worker_copy_withhold_seconds` (`withheld_copy_across`,
   rule 148). The check prints which reads of the base build served the copy and does not
   judge them: a base build without the bound serves it;
+- a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
+  later release writes them, is searched by each build as a search that asks for brute
+  force is; each build answers its status, this build with a default method for every
+  vector class; and a `brute_force` set through this build writes its row over the
+  `ivf` one (`vector_methods_across`, rule 480; the base build's checks skipped where it
+  has no vector search method);
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
   provenance fields, and the base build records a decision into it after them. N serves

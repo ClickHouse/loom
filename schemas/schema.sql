@@ -550,6 +550,7 @@ CREATE TABLE IF NOT EXISTS loom.chunk_vector_state
 (
     `org` LowCardinality(String),
     `namespace` String,
+    `vector_class` LowCardinality(String) DEFAULT 'documents',
     `slot` LowCardinality(String),
     `value` String DEFAULT '',
     `detail` String DEFAULT '{}',

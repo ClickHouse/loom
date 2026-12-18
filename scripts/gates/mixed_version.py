@@ -90,6 +90,12 @@ Then it writes from each build and reads from the other, and checks:
 - a lexical `knowledge.search` on N over a namespace whose one document N-1
   added answers that document as a hit: the chunk length N ranks with is
   computed by ClickHouse for the insert of a build that does not name it;
+- a namespace whose `method` row says `ivf`, and that holds an `ivf` row of another
+  class's slot, as a later build that serves `ivf` writes them, is searched by each
+  build as a search that asks for brute force is; each build answers its status, N
+  with a default method for every vector class; and a `brute_force` set through N
+  writes its row over the `ivf` one (the base build's checks skipped where it has no
+  vector search method);
 - a row link of a pair of entities that N-1 inserts, and then deletes by
   making its row `high` over one of them, enters and leaves the `by_fact`
   projection N's migration put on `loom.entity_edge_rows`;
@@ -589,6 +595,7 @@ class Scenario:
         self.guarded_writes_across()
         self.publication_across()
         self.stored_length_across()
+        self.vector_methods_across()
         self.decision_schema_across()
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
@@ -1720,6 +1727,87 @@ class Scenario:
             out = {}
         served = [hit.get("source_uri") for hit in out.get("results") or []]
         self.check(served == [uri], "N ranks a lexical search over a document N-1 added")
+
+    def vector_methods_across(self) -> None:
+        """A namespace's `method` row of `ivf`, and an `ivf` row of a code slot in it, as
+        a later build that serves `ivf` writes them, in an org of its own so that no
+        build holds its state from before the rows. Each build reads a method it does
+        not serve as the scan: a search returns what one that asks for brute force
+        returns. Each answers the namespace's status, N with a default method for every
+        vector class (a base build that predates them answers without them). A
+        `brute_force` set through N writes its row over `ivf`, which a base build that
+        compares the request with `hnsw` alone would answer as no change. A base build
+        with no vector search method is checked for nothing here."""
+        from server.core.vectors.index.classes import VECTOR_CLASSES
+
+        org = f"mixed-methods-{uuid.uuid4().hex[:8]}"
+        scope = {"org": org, "namespace": "mixed-methods"}
+        token = mint(org, scope["namespace"])
+        for slot, cls in (("method", "documents"), ("method/code/repo@main", "code")):
+            sql(
+                self.ch_port,
+                "INSERT INTO loom.chunk_vector_state "
+                "(org, namespace, vector_class, slot, value, actor) VALUES "
+                "({org:String}, {ns:String}, {cls:String}, {slot:String}, 'ivf', 'gate')",
+                {"org": org, "ns": scope["namespace"], "cls": cls, "slot": slot},
+            )
+        texts = (
+            "The ferry to the island leaves at dawn from the north pier.",
+            "Lighthouse keepers log the weather every four hours.",
+            "The harbour crane lifts containers onto the freight train.",
+            "Fishing boats return to the harbour before the evening tide.",
+        )
+        entries = [{"source_uri": f"gate://methods/{i}", "content": t} for i, t in enumerate(texts)]
+        search = {**scope, "query": "when do boats come back to the harbour", "top_k": 3}
+
+        def answered(label: str, op: str, body: dict[str, Any]) -> dict[str, Any] | None:
+            """The answer; None from a build with no such op."""
+            try:
+                return self.call(label, op, body, token)
+            except AssertionError as e:
+                if not _no_such_op(e, op):
+                    print(f"  {e}")
+                    return {}
+                return None
+
+        def hits(answer: dict[str, Any] | None) -> list[tuple[Any, Any]]:
+            return [
+                (h.get("source_uri"), h.get("distance"))
+                for h in (answer or {}).get("results") or []
+            ]
+
+        added = answered("N", "knowledge.bulk_add", {**scope, "entries": entries}) or {}
+        self.check(len(added.get("written") or []) == len(texts), "N adds the documents")
+        for label in self.builds:
+            status = answered(label, "knowledge.vector_search_status", scope)
+            if status is None and label == "N-1":
+                print("  skipped: N-1 has no vector search method")
+                continue
+            defaults = [d.get("vector_class") for d in (status or {}).get("class_defaults") or []]
+            self.check(
+                (status or {}).get("method") == "brute_force"
+                and (defaults == list(VECTOR_CLASSES) or (label == "N-1" and not defaults)),
+                f"{label} answers the status of a namespace whose stored method is ivf",
+            )
+            served = answered(label, "knowledge.search", search)
+            exact = answered(label, "knowledge.search", {**search, "brute_force": True})
+            self.check(
+                bool(hits(served))
+                and hits(served) == hits(exact)
+                and (served or {}).get("vector_methods") == ["brute_force"],
+                f"{label} searches a namespace whose stored method is ivf by the scan",
+            )
+        changed = answered("N", "knowledge.vector_search_set", {**scope, "method": "brute_force"})
+        stored = sql(
+            self.ch_port,
+            "SELECT argMax(value, written_at) FROM loom.chunk_vector_state "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND slot = 'method'",
+            {"org": org, "ns": scope["namespace"]},
+        )
+        self.check(
+            (changed or {}).get("changed") is True and stored == "brute_force",
+            "N writes a brute_force set over a stored ivf",
+        )
 
     def decision_schema_across(self) -> None:
         """A namespace whose `decision` schema N-1 registered with the fields it knows:

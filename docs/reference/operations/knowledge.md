@@ -2555,6 +2555,7 @@ Set a namespace's document vector search method.
 | `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
+| `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
 
 ## `knowledge.vector_search_status`
@@ -2590,5 +2591,6 @@ Read a namespace's document vector search method and the status of its index.
 | `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
+| `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
 
 <!-- prettier-ignore-end -->

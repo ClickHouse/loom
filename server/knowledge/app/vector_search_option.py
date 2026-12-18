@@ -14,6 +14,12 @@ A fact that cannot be read refuses it. `brute_force` is never refused.
 
 The status says whether a search of the namespace that sets only its query reads the
 index now by asking the read path's own plan (`vector_index_read.default_search_skip`).
+It also reports the default method of every vector class (`class_defaults`), which no
+namespace's rows enter.
+
+A set compares the request with the method the row stores, whatever it says: a
+`brute_force` set over a row that holds another value (a method a newer build wrote)
+writes `brute_force`.
 """
 
 from __future__ import annotations
@@ -31,11 +37,13 @@ from server.core.errors import PreconditionFailedError
 from server.core.naming import is_reserved_name
 from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import build as index_build
+from server.core.vectors.index import classes, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.identity.app.registration import namespace_retention_days
 from server.knowledge.api.models_vector_search import (
+    VectorClassDefault,
     VectorSearchEstimate,
     VectorSearchReference,
     VectorSearchSetInput,
@@ -136,6 +144,18 @@ async def _index(
     }
 
 
+def _class_defaults() -> list[VectorClassDefault]:
+    """Every vector class's default method. A `codes_first` default names the class's
+    tables it reads exactly: their vector column carries no Quantized codec."""
+    out = []
+    for cls in classes.VECTOR_CLASSES:
+        method = methods.class_default(cls)
+        exact = {t for t, col in classes.columns_of(cls) if methods.scan_method(t, col) == "exact"}
+        listed = sorted(exact) if method == "codes_first" else []
+        out.append(VectorClassDefault(vector_class=cls, method=method, exact_tables=listed))
+    return out
+
+
 async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, Any]:
     """The status object of a namespace whose state rows are `index`."""
     embedder = get_embedder()
@@ -162,6 +182,7 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
         "reference": None if row is None else VectorSearchReference(**row._asdict()),
         "eligible": not refusal,
         "refusal": refusal,
+        "class_defaults": _class_defaults(),
     }
     if indexed:
         status.update(
@@ -194,7 +215,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     org, namespace = input.org, input.namespace
     index = await _held(org, namespace)
     status = await _status(org, namespace, index)
-    held = vi.HNSW if index.method == vi.HNSW else vi.BRUTE_FORCE
+    held = index.method or vi.BRUTE_FORCE
     again = input.method == held == vi.HNSW and status["state"] == vi.FAILED
     if input.dry_run or (input.method == held and not again):
         return VectorSearchSetOutput(**status, changed=False)
