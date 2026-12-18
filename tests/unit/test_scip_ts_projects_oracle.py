@@ -2044,3 +2044,179 @@ def test_an_out_of_scope_umbrella_child_does_not_flip_coverage(
     entry = tree.entry("tsconfig.json")
     assert entry is not None
     assert set(entry["fileNames"]) == {"src/root.ts", "packages/shared/s.ts"}
+
+
+def test_the_base_tree_reads_a_read_only_git_directory(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"compilerOptions": {"composite": True}}),
+            "a/local.ts": "export const a = 1;\n",
+            "a/shared.ts": "export const s = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "b/local.ts": "export const b = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(
+        tmp_path,
+        "a/tsconfig.json",
+        json.dumps({"compilerOptions": {"composite": True}, "files": ["local.ts"]}),
+    )
+    _commit(tmp_path, "first files list")
+    work = tmp_path.parent / f"{tmp_path.name}-readonly"
+    work.mkdir()
+    changed = work / "changed.txt"
+    changed.write_bytes(b"a/tsconfig.json\0")
+    deleted = work / "deleted.txt"
+    deleted.write_bytes(b"")
+    dropped = work / "dropped.txt"
+    saved: list[tuple[Path, int]] = []
+    paths = [tmp_path / ".git", *(tmp_path / ".git").rglob("*")]
+    for path in sorted(paths, key=lambda item: len(item.parts), reverse=True):
+        if path.is_symlink():
+            continue
+        mode = path.stat().st_mode
+        saved.append((path, mode))
+        os.chmod(path, mode & ~0o222)
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(_SCRIPT),
+                "filter",
+                "--changed-file-list",
+                str(changed),
+                "--deleted-file-list",
+                str(deleted),
+                "--base-rev",
+                base,
+                "--checkout",
+                str(tmp_path),
+                "--dropped-file-list",
+                str(dropped),
+                "--",
+                "a",
+                "b",
+            ],
+            capture_output=True,
+            check=True,
+        )
+    finally:
+        for path, mode in reversed(saved):
+            os.chmod(path, mode)
+    assert [name for name in proc.stdout.split(b"\0") if name] == [b"a"]
+    assert dropped.read_bytes() == b"a/shared.ts\0"
+
+
+def test_a_base_tree_that_cannot_be_built_keeps_the_full_selection(
+    tmp_path: Path, compiler: str, capsys: Any
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps(
+                {"include": ["*.ts"], "compilerOptions": {"strict": True}}
+            ),
+            "a/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "b/b.ts": "export const b = 1;\n",
+        },
+    )
+    _MOD.discover_umbrella_projects(tmp_path)
+    _write(
+        tmp_path,
+        "a/tsconfig.json",
+        json.dumps({"include": ["*.ts"], "compilerOptions": {"strict": False}}),
+    )
+    _commit(tmp_path, "change a")
+    tree = _MOD.load_tree(tmp_path)
+    members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
+    expanded = _MOD.expanded_config_paths(tmp_path, tree=tree)
+    base_tree = _MOD.build_base_tree(tmp_path, "deadbeefdeadbeef")
+    assert base_tree.fallback
+    assert "could not be built" in capsys.readouterr().err
+    dropped: list[str] = []
+    selected = _MOD.select_projects_for_delta(
+        members, ["a/tsconfig.json"], None, expanded, None, tree, tmp_path, base_tree, dropped
+    )
+    assert selected == ["a", "b"]
+    assert dropped == []
+    assert "BASE tree is unavailable" in capsys.readouterr().err
+
+
+def test_a_config_with_a_diagnostic_does_not_win_ownership(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps(
+                {"include": ["src", "../shared"], "compilerOptions": {"bogusOption": True}}
+            ),
+            "a/src/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src", "../shared"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+            "shared/s.ts": "export const s = 1;\n",
+        },
+    )
+    tree = _MOD.load_tree(tmp_path)
+    assert tree.entry("a/tsconfig.json")["errors"]
+    members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
+    owners = _MOD.ownership_of(tree, tmp_path, members) or {}
+    assert owners["shared/s.ts"] == "b"
+    assert owners["a/src/a.ts"] == "a"
+    full = _merged(tmp_path, members, tree=tree)
+    assert full["kept"]["shared/s.ts"] == "b"
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "shared/s.ts", "export const s = 2;\n")
+    _commit(tmp_path, "touch shared")
+    _members, selected, _dropped, head_tree, _base_tree = _selection(
+        tmp_path, base, ["shared/s.ts"]
+    )
+    assert selected == ["b"]
+    delta = _merged(tmp_path, selected, members, head_tree)
+    assert delta["kept"]["shared/s.ts"] == "b"
+
+
+def test_typescript_is_resolved_from_the_emitter_binary_first(
+    tmp_path: Path, compiler: str, monkeypatch: Any
+) -> None:
+    layout = tmp_path / "node_modules"
+    top = layout / "typescript"
+    top.mkdir(parents=True)
+    (top / "package.json").write_text(
+        json.dumps({"name": "typescript", "version": "7.0.2", "main": "index.js"})
+    )
+    (top / "index.js").write_text("module.exports = {version: '7.0.2'};\n")
+    package = layout / "@sourcegraph" / "scip-typescript"
+    binary = package / "dist" / "src" / "main.js"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("module.exports = {};\n")
+    (package / "package.json").write_text(
+        json.dumps({"name": "@sourcegraph/scip-typescript", "version": "0.4.0"})
+    )
+    nested = package / "node_modules"
+    nested.mkdir()
+    os.symlink(Path(compiler, "typescript"), nested / "typescript")
+    repo = tmp_path / "repo"
+    _repo(
+        repo,
+        {
+            "tsconfig.json": json.dumps({"include": ["src"]}),
+            "src/a.ts": "export const a = 1;\n",
+        },
+    )
+    monkeypatch.setenv("SCIP_TYPESCRIPT", str(binary))
+    monkeypatch.delenv("SCIP_TS_ORACLE_TYPESCRIPT", raising=False)
+    payload = _oracle(repo, None, "tsconfig.json")
+    assert payload["fallback"] is None
+    assert payload["typescript"] != "7.0.2"
+    assert payload["configs"][0]["fileNames"] == ["src/a.ts"]

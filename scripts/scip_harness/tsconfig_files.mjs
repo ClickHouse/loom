@@ -50,17 +50,12 @@ function isCompiler(ts) {
 }
 
 function loadTypeScript(typescriptDir) {
-  // The compiler tier installs scip-typescript and its bundled typescript in
-  // one node_modules; the scip-typescript nested copy is the emitter's reading.
-  // The global install beside the running node binary is the last place it
-  // lives. The checkout's own node_modules is deliberately not probed.
-  const dirs = [];
-  if (typescriptDir) dirs.push(typescriptDir);
-  if (process.env.SCIP_TS_ORACLE_TYPESCRIPT) dirs.push(process.env.SCIP_TS_ORACLE_TYPESCRIPT);
-  const prefix = process.env.LOOM_CODE_TOOLCHAIN_PREFIX;
-  if (prefix) dirs.push(join(prefix, "lib", "loom-node-tools", "node_modules"));
-  dirs.push(dirname(fileURLToPath(import.meta.url)));
-  dirs.push(resolve(dirname(realpathSync(process.execPath)), "..", "lib"));
+  // The emitter's own binary is the first source: the worker exports
+  // SCIP_TYPESCRIPT (`.../@sourcegraph/scip-typescript/dist/src/main.js` or
+  // its bin link), so resolving `typescript` from its realpath reads the copy
+  // the emitter loads wherever it is installed. The compiler tier's
+  // node_modules, the script dir and the global install beside node stay as
+  // fallbacks. The checkout's own node_modules is deliberately not probed.
   let lastError = null;
   let sawNoApi = null;
   const requireFrom = (from) => createRequire(pathToFileURL(join(from, "probe.js")));
@@ -72,6 +67,25 @@ function loadTypeScript(typescriptDir) {
     }
     return ts;
   };
+  const scipBinary = process.env.SCIP_TYPESCRIPT;
+  if (scipBinary) {
+    try {
+      const resolvedBinary = realpathSync(scipBinary);
+      const require = createRequire(resolvedBinary);
+      const resolved = require.resolve("typescript");
+      const ts = tryModule(resolved);
+      if (ts) return { ts, error: null };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  const dirs = [];
+  if (typescriptDir) dirs.push(typescriptDir);
+  if (process.env.SCIP_TS_ORACLE_TYPESCRIPT) dirs.push(process.env.SCIP_TS_ORACLE_TYPESCRIPT);
+  const prefix = process.env.LOOM_CODE_TOOLCHAIN_PREFIX;
+  if (prefix) dirs.push(join(prefix, "lib", "loom-node-tools", "node_modules"));
+  dirs.push(dirname(fileURLToPath(import.meta.url)));
+  dirs.push(resolve(dirname(realpathSync(process.execPath)), "..", "lib"));
   for (const dir of dirs) {
     const probes = [
       join(dir, "@sourcegraph", "scip-typescript", "node_modules", "typescript"),

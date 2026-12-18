@@ -39,6 +39,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
@@ -439,23 +440,103 @@ def load_or_build_tree(
     return tree
 
 
+def _base_archive_paths(checkout: Path, base_rev: str) -> list[str] | None:
+    """Archive pathspecs for what the BASE reading needs: only suffixes the
+    current tree actually tracks (git archive fails on a matching-less
+    pattern), plus tracked symlinks so includes through a link resolve as they
+    did in the checkout. Reads objects only; writes nothing in `.git`."""
+    try:
+        out = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.quotePath=false",
+                "-C",
+                str(checkout),
+                "ls-tree",
+                "-r",
+                "-z",
+                base_rev,
+            ],
+            capture_output=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    patterns: set[str] = set()
+    for record in out.split(b"\0"):
+        if not record or b"\t" not in record:
+            continue
+        meta, _, name = record.partition(b"\t")
+        mode = meta.split(b" ", 1)[0]
+        decoded = os.fsdecode(name)
+        if mode == b"120000":
+            patterns.add(decoded)
+            continue
+        if decoded.endswith(".json"):
+            patterns.add("*.json")
+        for suffix in TS_SUFFIXES:
+            if decoded.endswith(suffix):
+                patterns.add(f"*{suffix}")
+        if PurePosixPath(decoded).name == "pnpm-workspace.yaml":
+            patterns.add("pnpm-workspace.yaml")
+    return sorted(patterns)
+
+
+def _extract_base_archive(checkout: Path, base_rev: str, temp: Path) -> tuple[bool, str]:
+    """`git archive <base>` piped through Python's tar reader into `temp`: reads
+    git objects only, never creates worktrees or index files under `.git`."""
+    patterns = _base_archive_paths(checkout, base_rev)
+    if patterns is None:
+        return False, "git ls-tree failed"
+    if not patterns:
+        return True, ""
+    argv = [
+        "git",
+        "-C",
+        str(checkout),
+        "archive",
+        "--format=tar",
+        base_rev,
+        "--",
+        *patterns,
+    ]
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as err:
+        return False, str(err)
+    try:
+        assert proc.stdout is not None
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+            archive.extractall(path=temp, filter="data")
+    except (tarfile.TarError, OSError, EOFError, ValueError) as err:
+        if proc.stdout is not None:
+            proc.stdout.close()
+        stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
+        proc.wait()
+        return False, str(err) if not stderr.strip() else stderr.strip()
+    if proc.stdout is not None:
+        proc.stdout.close()
+    stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
+    rc = proc.wait()
+    if rc != 0:
+        return False, stderr.strip() or f"git archive exited {rc}"
+    return True, ""
+
+
 def build_base_tree(checkout: Path, base_rev: str, typescript: str | None = None) -> _Tree:
-    """Parse the BASE revision of the checkout through a detached worktree, so
-    the delta reads the compiler's own BASE file sets with no directory-listing
-    reimplementation. The worktree is removed before returning."""
+    """Parse the BASE revision of the checkout from a `git archive` extraction,
+    so the delta reads the compiler's own BASE file sets without writing `.git`
+    (production mounts it read-only). The temp tree is removed before
+    returning; a failure is logged and returns a fallback tree so a config
+    change fails closed to the full selection."""
     checkout = checkout.resolve()
     temp = tempfile.mkdtemp(prefix="scip-ts-base-")
-    os.rmdir(temp)
-    added = False
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(checkout), "worktree", "add", "--detach", "--quiet", temp, base_rev],
-            capture_output=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            return _Tree(configs={}, fallback="the BASE worktree could not be created")
-        added = True
+        ok, detail = _extract_base_archive(checkout, base_rev, Path(temp))
+        if not ok:
+            _log(f"the BASE tree could not be built from {base_rev}: {detail}")
+            return _Tree(configs={}, fallback="the BASE tree could not be built")
         base_checkout = Path(temp)
         tree = load_tree(base_checkout, typescript)
         if not tree.fallback:
@@ -465,12 +546,6 @@ def build_base_tree(checkout: Path, base_rev: str, typescript: str | None = None
             tree.expanded = expanded
         return tree
     finally:
-        if added:
-            subprocess.run(
-                ["git", "-C", str(checkout), "worktree", "remove", "--force", temp],
-                capture_output=True,
-                check=False,
-            )
         shutil.rmtree(temp, ignore_errors=True)
 
 
@@ -523,7 +598,7 @@ def _referrers(
                 continue
             seen.add(config)
             entry = tree.entry(config)
-            if entry is None:
+            if entry is None or not entry["parsed"]:
                 continue
             for ref in entry["projectReferences"]:
                 ref_project = _reference_project(config, ref)
@@ -738,6 +813,9 @@ def _is_base_config(tree: _Tree, rel: str, extended: set[str] | None = None) -> 
 
 
 def _project_name_to_config(tree: _Tree, checkout: Path | None = None) -> dict[str, str]:
+    """Test helper only: production ownership uses `_ownership_pool` (member
+    names + reachable `projectReferences` closure). Kept for the guard test
+    that a referenced config extended by another is not a shared base."""
     extended = _extended_config_paths(tree)
     out: dict[str, str] = {}
     for path, entry in tree.configs.items():
@@ -811,10 +889,13 @@ def _owners_for_pool(tree: _Tree, checkout: Path | None, names: dict[str, str]) 
     if cached is not None:
         return cached
     holders: dict[str, list[str]] = {}
+    errored: set[str] = set()
     for name, config in names.items():
         entry = tree.entry(config)
         if entry is None or not entry["parsed"]:
             continue
+        if entry["errors"]:
+            errored.add(name)
         seen: set[str] = set()
         for rel in entry["fileNames"]:
             if rel in seen:
@@ -837,8 +918,13 @@ def _owners_for_pool(tree: _Tree, checkout: Path | None, names: dict[str, str]) 
         for _rel, name in entries:
             if name not in order:
                 order.append(name)
-        in_scope = [name for name in order if project_owns(name, key)]
-        pool = in_scope or order
+        # scip-typescript refuses a config with any non-18003 diagnostic and
+        # indexes nothing; a clean co-emitter must own the file, and an errored
+        # config keeps ownership only when no clean holder exists.
+        clean = [name for name in order if name not in errored]
+        pool = clean or order
+        in_scope = [name for name in pool if project_owns(name, key)]
+        pool = in_scope or pool
         chosen = min(pool, key=lambda name: (-scope_specificity(name), posix_path(name)))
         for rel, _name in entries:
             owners[rel] = chosen
@@ -1533,6 +1619,11 @@ def select_projects_for_delta(
         member_set_moved = False
 
     for path in paths:
+        if (path in config_paths or is_project_config_change(path)) and (
+            base_tree is None or base_tree.fallback
+        ):
+            _log(f"the BASE tree is unavailable — keeping the full project set for {path}")
+            return list(projects)
         if path in config_paths:
             saw_config = True
             if member_set_moved:
@@ -1759,35 +1850,6 @@ def _select_fallback(
     ):
         return list(projects)
     return [project for project in projects if project in selected]
-
-
-def _referrers(
-    tree: _Tree, projects: list[str], target: str, checkout: Path | None = None
-) -> list[str]:
-    wanted = posix_path(target)
-    out: list[str] = []
-    for project in projects:
-        seen: set[str] = set()
-        stack = [_member_config(project, checkout)]
-        while stack:
-            config = stack.pop()
-            if config in seen:
-                continue
-            seen.add(config)
-            entry = tree.entry(config)
-            if entry is None or not entry["parsed"]:
-                continue
-            for ref in entry["projectReferences"]:
-                ref_project = _reference_project(config, ref)
-                if (
-                    posix_path(ref_project) == wanted
-                    or _member_config(ref_project, checkout) == wanted
-                ):
-                    out.append(project)
-                    stack.clear()
-                    break
-                stack.append(_member_config(ref_project, checkout))
-    return out
 
 
 # ---------------------------------------------------------------------------

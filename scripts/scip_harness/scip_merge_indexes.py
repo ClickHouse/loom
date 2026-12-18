@@ -3,24 +3,32 @@
 
 Each input is a complete Index (scip-typescript --output). Documents are
 keyed by relative_path so a file emitted by more than one isolated run
-appears once. When --project is given for each input, a document is taken
-from the member that uniquely owns it (the longest matching project
-scope); that drops copies a dependent emitted by following TypeScript
-project references. A document outside every member's directory is kept
-from the project that emitted it; if more than one project emitted it, the
-first by member path wins, so a delta and a full pass keep the same copy.
-The emitting project is kept separate from the member whose reference walk
-followed it (`--emitter`): a referenced project's part enters the merge
-under the member's `--project`, but its outside documents still carry the
-emitting project's name. Sibling tsconfigs in the same directory share a
-scope, so each keeps the documents it emitted and a path present in more
-than one of those indexes keeps the last copy. Metadata is taken from
-the first non-empty input, every metadata record in it, as the parser
-merges them. External
-symbols are deduped on the raw payload, keyed the way documents are keyed by
-relative_path: every member's part names the same external package, and the
-merged index keeps one copy of each. An all-empty input list, or only empty
-files, writes a zero-byte output so the converter treats it as an empty index.
+appears once. When a compiler tree was read (the production path), a
+document is kept from a part iff the part's emitter — `--emitter`, defaulting
+to its `--project`, normalised to a project identity — equals `owner(file)`
+from the ownership function: the selected/known member projects plus the
+transitive `projectReferences` closure of their configs, preferring an
+in-scope holder, then an error-free holder (scip-typescript refuses a config
+with a non-TS18003 diagnostic and indexes nothing), with symlinked spellings
+grouped by canonical path. A part whose emitter is not the owner is dropped.
+A document no candidate project holds is kept from the emitting project first
+by path, independent of merge order, so a delta and a full pass keep the same
+copy. The emitting project is kept separate from the member whose reference
+walk followed it (`--emitter`): a referenced project's part enters the merge
+under the member's `--project`, but its documents still carry the emitting
+project's name. `--known-project` carries the full member set to a partial
+merge so it computes the same owner map as a full pass.
+
+Only in the no-oracle fallback (no tree was read) does ownership fall back to
+the directory-scope model: the longest matching project scope owns a document,
+and sibling tsconfigs in the same directory share a scope, so each keeps the
+documents it emitted and a path present in more than one of those indexes
+keeps the last copy. Metadata is taken from the first non-empty input, every
+metadata record in it, as the parser merges them. External symbols are deduped
+on the raw payload, keyed the way documents are keyed by relative_path: every
+member's part names the same external package, and the merged index keeps one
+copy of each. An all-empty input list, or only empty files, writes a zero-byte
+output so the converter treats it as an empty index.
 
 The merge reads only the top-level records and each document's
 relative_path, and copies the records it keeps byte for byte. Documents
