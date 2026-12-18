@@ -4,9 +4,11 @@ A memory row carries `sensitivity` in {'' , 'low', 'medium', 'high'}. The
 caller can set it; when it does not, the value is classified here with
 deterministic regexes — no LLM, no network:
 
-  high    credential shapes: API keys with a known prefix, AWS access key
-          ids, private-key blocks, JWTs, `password=` / `secret:` assignments
-          followed by a long token. Also payment and identity numbers: a card
+  high    credential shapes: API keys and tokens with a known prefix, cloud
+          access key ids, private-key blocks, JWTs, `password=` / `secret:`
+          assignments followed by a long token, URLs that carry a password, a
+          signature, a token or a webhook's secret path, and a database client's
+          password on its command line. Also payment and identity numbers: a card
           number that passes the Luhn check, a US Social Security number, and
           a PIN, passcode, CVV or security code stated with its value. A
           'high' row is never embedded and is readable by key only, with an
@@ -17,13 +19,15 @@ deterministic regexes — no LLM, no network:
   ''      everything else (unset). Rows are not labelled 'low' by the
           detector; 'low' is a caller's explicit statement.
 
-The key and token patterns are the same family `scripts/gates/check_no_secrets.py`
-uses to keep credentials out of the repo; the card, SSN and PIN patterns are not
-repo secrets and live here only. A memory row holding a live key or a card number
-must never be pulled into a prompt by similarity, which is what embedding it would
-do. Every pattern is a linear regex pass; the Luhn check runs on each 15- or 16-digit
-group and on at most sixteen grouped windows per run, and the mod-97 check on at most 55
-runs per match, so the work stays linear in the text.
+The credential kinds (`HIGH_KINDS`) are one pattern set with the committed-secret gate
+(`scripts/gates/check_no_secrets.py`) and the client redactors (the CLI's, the SDKs'
+and the coding-agent plugins'): `sdk/testdata/secret_vectors.json` holds the cases each
+of them is tested on. The card, SSN and PIN patterns are not repo secrets and live here
+only. A memory row holding a live key or a card number must never be pulled into a
+prompt by similarity, which is what embedding it would do. Every pattern is a linear
+regex pass; the Luhn check runs on each 15- or 16-digit group and on at most sixteen
+grouped windows per run, and the mod-97 check on at most 55 runs per match, so the work
+stays linear in the text.
 
 The detector is a deterministic lower bound: it reads the label forms and shapes that
 docs/architecture/security.md lists, not every way a person can phrase a secret. The
@@ -95,19 +99,116 @@ _JWT = re.compile(
 # 1,017 characters (`SHAPE_SPAN`).
 _JWT_START = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,1000}\.eyJ[A-Za-z0-9_-]{10}")
 
-_HIGH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bsk-(?:proj-|ant-|lf-)?[A-Za-z0-9_-]{20,}"),  # OpenAI / Anthropic / Langfuse
-    re.compile(r"\bpk-lf-[0-9a-fA-F-]{16,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),  # AWS access key id
-    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b"),  # GitHub tokens
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),  # Slack
-    _PRIVATE_KEY_BLOCK,
-    _JWT,
-    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),  # Google API key
+
+def _token(chars: str, low: int, high: int) -> str:
+    """A run of `low` to `high` characters of the class body `chars` that holds a digit
+    and a letter. Each lookahead reads only the run's own class, so it stops where the
+    run does, and a start reads at most `high` characters."""
+    run = f"[{chars}]"
+    return (
+        rf"(?={run}{{0,{high - 1}}}?[0-9])(?={run}{{0,{high - 1}}}?[A-Za-z])"
+        rf"{run}{{{low},{high}}}"
+    )
+
+
+# The characters of a URL's password: a template marker (`{`, `$`, `%`) ends it, so
+# `postgres://app:{password}@db` and `https://u:${TOKEN}@h` hold no value.
+_URL_SECRET_CHARS = r"^\s/?#@\"'<>\[\]{}$%"
+_CREDENTIALED_URL = re.compile(
+    r"\b[a-z][a-z0-9+.-]{0,31}://[^\s/?#@:\"'<>]{1,128}:"
+    rf"(?P<secret>{_token(_URL_SECRET_CHARS, 8, 256)})@(?=[A-Za-z0-9\[])",
+    re.I | re.A,
+)
+# The database clients whose `-p<value>`, `--password <value>` or `--pass=<value>` is a
+# password on the command line; `redis-cli` also reads one after `-a`.
+PASSWORD_CLIENTS: tuple[str, ...] = (
+    "mysql",
+    "mysqldump",
+    "mysqladmin",
+    "mariadb",
+    "psql",
+    "pg_dump",
+    "pg_restore",
+    "redis-cli",
+    "clickhouse-client",
+    "mongosh",
+)
+_PASSWORD_ARGUMENT = re.compile(
+    rf"(?:\b(?:{'|'.join(map(re.escape, PASSWORD_CLIENTS))})\b[^\n]{{0,256}}?"
+    r"\s(?:-p|--password[= ]|--pass[= ])"
+    r"|\bredis-cli\b[^\n]{0,256}?\s-a[ \t]{1,8}"
+    # `DB_PASSWORD=…`, `PGPASSWORD=…`, `MYSQL_PWD=…`: an environment name that ends in
+    # one of these, which the assignment shape's `\b` misses inside a longer name
+    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=[\"']?)"
+    # a value that starts with a template marker or another flag is not a password
+    r"(?![$<{%-])(?P<secret>[^\s\"']{6,128})",
+    re.A,
+)
+# A signature in a link's query: `signature=`, `sig=`, or a name that ends in
+# `-signature` (`X-Request-Signature=`).
+_SIGNED_LINK = re.compile(
+    r"[?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)="
+    rf"(?P<secret>{_token(r'A-Za-z0-9%/+=_.-', 16, 512)})",
+    re.I | re.A,
+)
+# A webhook URL: a `hooks.` or `webhook.` host, or a `/hooks/` or `/webhooks/` path, then
+# up to four segments and a token-shaped last one.
+_WEBHOOK_TOKEN = _token("A-Za-z0-9_-", 16, 128)
+_WEBHOOK_URL = re.compile(
+    r"https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}"
+    r"/(?:[A-Za-z0-9._~@-]{1,64}/){0,4}"
+    + _WEBHOOK_TOKEN
+    + r"|https://[A-Za-z0-9.-]{1,253}/(?:[A-Za-z0-9._~-]{1,64}/){0,4}(?:webhooks?|hooks)"
+    r"/(?:[A-Za-z0-9._~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN,
+    re.I | re.A,
+)
+# A link that grants access by itself: a token or key in its query.
+_CAPABILITY_URL = re.compile(
+    r"[?&](?:access_token|private_token|token|api_key|apikey|key|auth)="
+    rf"(?P<secret>{_token('A-Za-z0-9%_.~-', 20, 256)})",
+    re.I | re.A,
+)
+
+# The credential kinds a span names, as a mask states them.
+HighKind = Literal[
+    "provider_key",
+    "cloud_key",
+    "code_host_token",
+    "chat_token",
+    "private_key",
+    "signed_token",
+    "cloud_api_key",
+    "secret_assignment",
+    "credentialed_url",
+    "password_argument",
+    "signed_link",
+    "webhook_url",
+    "capability_url",
+]
+HIGH_KINDS: tuple[tuple[HighKind, re.Pattern[str]], ...] = (
+    ("provider_key", re.compile(r"\bsk-(?:proj-|ant-|lf-)?[A-Za-z0-9_-]{20,}")),
+    ("provider_key", re.compile(r"\bpk-lf-[0-9a-fA-F-]{16,}")),
+    ("cloud_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("code_host_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b")),
+    ("code_host_token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b")),
+    # bot, user, app-level, refresh and configuration tokens
+    ("chat_token", re.compile(r"\b(?:xox[abeoprs]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9-]{10,}")),
+    ("private_key", _PRIVATE_KEY_BLOCK),
+    ("signed_token", _JWT),
+    ("cloud_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     # `password=…`, `api_key: …`, `secret := …`, `access_token = …` followed by a token-shaped
     # value of 8+ characters; a space, quote, comma or semicolon ends it.
-    re.compile(rf"(?i)\b(?:{ASSIGNMENT_WORDS})\b\s*[:=]\s*[\"']?{_ASSIGNMENT_VALUE_CHAR}{{8,}}"),
+    (
+        "secret_assignment",
+        re.compile(
+            rf"(?i)\b(?:{ASSIGNMENT_WORDS})\b\s*[:=]\s*[\"']?{_ASSIGNMENT_VALUE_CHAR}{{8,}}"
+        ),
+    ),
+    ("credentialed_url", _CREDENTIALED_URL),
+    ("password_argument", _PASSWORD_ARGUMENT),
+    ("signed_link", _SIGNED_LINK),
+    ("webhook_url", _WEBHOOK_URL),
+    ("capability_url", _CAPABILITY_URL),
 )
 
 # An email is `<local>@<domain>`, its parts bounded by RFC 5321's lengths: a local part of
@@ -209,8 +310,17 @@ _STATED_PIN = re.compile(
 # not) with a short last group; 15-34 characters once the spaces are gone. One group more
 # than the longest IBAN needs leaves room for an IBAN-shaped token before it.
 _IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,8}(?: ?[A-Z0-9]{1,3})?\b", re.ASCII)
-# Every regex shape that reads as high; a card number is checked apart (`_has_card`).
-_HIGH_SHAPES = (*_HIGH_PATTERNS, _SSN, _STATED_PIN)
+# What a span of high text names: a credential kind, or the number or stated secret it
+# holds (`keyed_secret` is a `"key": value` pair that states one).
+SpanKind = HighKind | Literal["ssn", "pin", "card", "keyed_secret"]
+# Every regex shape that reads as high, with its kind; a card number is checked apart
+# (`_has_card`).
+_HIGH_SHAPE_KINDS: tuple[tuple[SpanKind, re.Pattern[str]], ...] = (
+    *HIGH_KINDS,
+    ("ssn", _SSN),
+    ("pin", _STATED_PIN),
+)
+_HIGH_SHAPES = tuple(pattern for _, pattern in _HIGH_SHAPE_KINDS)
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -623,43 +733,57 @@ def reads_high(text: str) -> bool:
     )
 
 
-def _high_text_spans(text: str) -> list[tuple[int, int]]:
-    """The [start, end) ranges of `text` that `_reads_high_text` reads as high, with each
-    `"key": value` pair that states a secret (`{"badge_pin": "4471"}`)."""
-    spans = [m.span() for pat in _HIGH_SHAPES for m in pat.finditer(text)]
-    spans += _card_spans(text)
+def _written_spans(text: str) -> list[tuple[int, int, SpanKind]]:
+    """The [start, end) ranges of `text` as written that `_reads_high_text` reads as high,
+    each with its kind: every shape's match, each card number, and each `"key": value`
+    pair that states a secret (`{"badge_pin": "4471"}`). A shape that names a `secret`
+    group (a URL's password, the value after `-p`) spans that group alone, so a mask keeps
+    the link or the command around it."""
+    spans: list[tuple[int, int, SpanKind]] = [
+        (*m.span("secret" if "secret" in pattern.groupindex else 0), kind)
+        for kind, pattern in _HIGH_SHAPE_KINDS
+        for m in pattern.finditer(text)
+    ]
+    spans += [(start, end, "card") for start, end in _card_spans(text)]
     spans += [
-        m.span()
+        (*m.span(), "keyed_secret")
         for m in _KEYED_PAIR.finditer(text)
         if _reads_high_text(_pair_secret(m.group(1), m.group(2), m.group(3)))
     ]
     return spans
 
 
-def high_spans(text: str) -> list[tuple[int, int]]:
-    """The [start, end) character ranges of `text` that read as high, by the rule
-    `reads_high` applies: as written, and with JSON string escapes undone."""
-    spans = _high_text_spans(text)
+def high_kind_spans(text: str) -> list[tuple[int, int, SpanKind]]:
+    """The [start, end) character ranges of `text` that read as high, each with its kind,
+    sorted, by the rule `reads_high` applies: as written, and with JSON string escapes
+    undone."""
+    spans = _written_spans(text)
     escapes = list(_JSON_ESCAPE.finditer(text))
-    if not escapes:
-        return spans
-    unescaped = _JSON_ESCAPE.sub(_json_unescape, text)
-    # Each escape decodes to one character: where that character sits in `unescaped`, and
-    # how much shorter the text is once that escape and every one before it are decoded.
-    decoded_at: list[int] = []
-    shortened: list[int] = []
-    removed = 0
-    for m in escapes:
-        decoded_at.append(m.start() - removed)
-        removed += len(m.group()) - 1
-        shortened.append(removed)
+    if escapes:
+        unescaped = _JSON_ESCAPE.sub(_json_unescape, text)
+        # Each escape decodes to one character: where that character sits in `unescaped`,
+        # and how much shorter the text is once that escape and every one before it are
+        # decoded.
+        decoded_at: list[int] = []
+        shortened: list[int] = []
+        removed = 0
+        for m in escapes:
+            decoded_at.append(m.start() - removed)
+            removed += len(m.group()) - 1
+            shortened.append(removed)
 
-    def in_text(pos: int) -> int:
-        before = bisect.bisect_left(decoded_at, pos)
-        return pos + (shortened[before - 1] if before else 0)
+        def in_text(pos: int) -> int:
+            before = bisect.bisect_left(decoded_at, pos)
+            return pos + (shortened[before - 1] if before else 0)
 
-    spans += [(in_text(start), in_text(end)) for start, end in _high_text_spans(unescaped)]
+        spans += [(in_text(s), in_text(e), kind) for s, e, kind in _written_spans(unescaped)]
+    spans.sort()
     return spans
+
+
+def high_spans(text: str) -> list[tuple[int, int]]:
+    """The ranges of `high_kind_spans`, without their kinds."""
+    return [(start, end) for start, end, _ in high_kind_spans(text)]
 
 
 _MASK = "[redacted]"
@@ -827,12 +951,13 @@ def caller_level(requested: str | None) -> Sensitivity | None:
 
 # The longest text a shape is read over, so a window of a long value holds each shape
 # whole: an email is at most 64 + 1 + 253 + 1 + 24 = 343 characters, a JWT in a window
-# is found from its first 1,017 (`_JWT_START`), and a key, a private key block, a card,
-# an SSN, a phone number or an IBAN from fewer. Three are not: a stated PIN with about
-# 1,000 characters of whitespace or qualifier words before its value, a `password=`
-# assignment with about 1,000 characters of whitespace around its `=`, and a JWT whose
-# header passes 1,000 characters. Across a window's edge, those read lower than the
-# whole value.
+# is found from its first 1,017 (`_JWT_START`), a webhook URL is at most 919, a signed
+# link 574, a credentialed URL 421, a password argument 413 and a capability URL 271,
+# and a key, a private key block, a card, an SSN, a phone number or an IBAN from fewer.
+# Three are not: a stated PIN with about 1,000 characters of whitespace or qualifier
+# words before its value, a `password=` assignment with about 1,000 characters of
+# whitespace around its `=`, and a JWT whose header passes 1,000 characters. Across a
+# window's edge, those read lower than the whole value.
 SHAPE_SPAN = 1024
 # Where a window ends and the next begins: after whitespace that no digit or dash touches,
 # so no digit run (a card, a phone number, an SSN) is split, and each edge reads as the

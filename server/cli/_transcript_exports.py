@@ -16,11 +16,43 @@ from typing import Any
 _PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
 )
+# The redaction below is the Python spelling of the coding-agent plugins' `redactSecrets`
+# patterns (`integrations/claude-code-plugin/lib/loom-client.mjs`), held to the same cases
+# (`sdk/testdata/secret_vectors.json`).
 _TOKEN_SHAPES_RE = re.compile(
     r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}"
-    r"|github_pat_\w{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}"
-    r"|glpat-[\w-]{20,})\b",
+    r"|github_pat_\w{20,}|(?:xox[abeoprs]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9-]{10,}"
+    r"|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b",
     re.ASCII,
+)
+# A database client's password on its command line (`mysql -p…`, `redis-cli -a …`) or in
+# its environment (`PGPASSWORD=…`): the flag or name stays, the value goes.
+_PASSWORD_ARGUMENT_RE = re.compile(
+    r"(\b(?:mysql|mysqldump|mysqladmin|mariadb|psql|pg_dump|pg_restore|redis-cli"
+    r"|clickhouse-client|mongosh)\b[^\n]{0,256}?\s(?:-p|--password[= ]|--pass[= ])"
+    r"|\bredis-cli\b[^\n]{0,256}?\s-a[ \t]{1,8}"
+    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=[\"']?)(?![$<{%-])[^\s\"']{6,128}",
+    re.ASCII,
+)
+# A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
+# itself (`?token=…`, `&key=…`): the parameter stays, the value goes.
+_SIGNED_LINK_RE = re.compile(
+    r"([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)[A-Za-z0-9%/+=_.-]{16,512}",
+    re.ASCII | re.I,
+)
+_CAPABILITY_URL_RE = re.compile(
+    r"([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)[A-Za-z0-9%_.~-]{20,256}",
+    re.ASCII | re.I,
+)
+# A webhook URL (a `hooks.` or `webhook.` host, or a `/hooks/` or `/webhooks/` path) up
+# to a last segment of 16 or more characters with a digit and a letter: the scheme and
+# host stay, the path goes.
+_WEBHOOK_TOKEN = r"(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,128}"
+_WEBHOOK_URL_RE = re.compile(
+    r"(https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}/)"
+    r"(?:[\w.~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN + r"|(https://[A-Za-z0-9.-]{1,253}/)"
+    r"(?:[\w.~-]{1,64}/){0,4}(?:webhooks?|hooks)/(?:[\w.~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN,
+    re.ASCII | re.I,
 )
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
@@ -43,8 +75,9 @@ _BASIC_AUTH_RE = re.compile(
     r"(?:[^\S\r\n]|\ufeff)+[^\s\ufeff\"'\\]+",
     re.I,
 )
+# `https://user:pass@host`, its slashes escaped or not (`https:\/\/` in JSON text)
 _URL_CREDENTIALS_RE = re.compile(
-    r"(?a:\b)([a-z][a-z0-9+.-]{0,31}://)[^\s\ufeff/@\"']{1,256}:[^\s\ufeff/@\"']{0,256}@",
+    r"(?a:\b)([a-z][a-z0-9+.-]{0,31}:(?:\\?/){2})[^\s\ufeff/@\"']{1,256}:[^\s\ufeff/@\"']{0,256}@",
     re.I,
 )
 
@@ -152,8 +185,9 @@ def _redact_secret_assignments(s: str) -> str:
 
 def redact_secrets(text: str, token: str | None = None) -> str:
     """Redact what the JS plugins' `redactSecrets` does: private keys, common
-    provider tokens, secret assignments, JWTs, bearer/basic auth, URL credentials,
-    and the caller's own token. Unlike the JS version, a quoted assignment honours
+    provider tokens, secret assignments, database client passwords, signed,
+    capability and webhook links, JWTs, bearer/basic auth, URL credentials, and the
+    caller's own token. Unlike the JS version, a quoted assignment honours
     backslash escapes and spans at most one continuation line, a single token."""
     s = str(text or "")
     if token and len(token) >= 8:
@@ -161,6 +195,10 @@ def redact_secrets(text: str, token: str | None = None) -> str:
     s = _PRIVATE_KEY_RE.sub("[redacted private key]", s)
     s = _TOKEN_SHAPES_RE.sub("[redacted]", s)
     s = _redact_secret_assignments(s)
+    s = _PASSWORD_ARGUMENT_RE.sub(r"\1[redacted]", s)
+    s = _SIGNED_LINK_RE.sub(r"\1[redacted]", s)
+    s = _CAPABILITY_URL_RE.sub(r"\1[redacted]", s)
+    s = _WEBHOOK_URL_RE.sub(lambda m: f"{m[1] or m[2]}[redacted]", s)
     s = _JWT_RE.sub("[redacted]", s)
     s = _BEARER_RE.sub(r"\1 [redacted]", s)
     s = _BASIC_AUTH_RE.sub(r"\1 [redacted]", s)

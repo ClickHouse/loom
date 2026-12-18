@@ -7,6 +7,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -54,6 +55,14 @@ _FAKE_CREDENTIALS = [
     "client_secret = " + "9f8e7d6c5b4a3210ffee",
     "github token " + "ghp_" + "Ab1" * 12,
     "slack " + "xoxb-" + "1234567890-" + "abcdefghij",
+    "app token " + "xa" + "pp-1-" + "A0B1C2D3E4F-" + "Ab3" * 12,
+    "psql postgres://app:" + "Zq8wV3nT5kLm" + "@db.internal/app",
+    "mysql -h db.internal -u app -p" + "W7xq2Lr9Tz",
+    "PGPASS" + "WORD=" + "Vn3Kq8Lz5Wt2" + " psql",
+    "https://files.example/o?sig=" + "Qm9Lp2Xr8Tz4Vw6Yb3Nc5Df7",
+    "https://hooks.chat.example/services/T0/B0/" + "Xq7Lm2Np9Rt4Vw8Yz3Bc6Df1",
+    "https://chat.example/api/webhooks/123456/" + "Ab3dEf" * 8,
+    "https://files.example/d/1?token=" + "Rk4Wn8Qz2Lm6Tv9Xb3Pc7Ys5",
 ]
 
 
@@ -370,7 +379,7 @@ def test_an_ordinary_object_never_reads_as_sensitive(value: object) -> None:
         {"password": 'ab"cd12345'},
         {"password": "config/db/pass1"},  # a relative path is not a reference
         {"db_pwd": "hunter2xyz9"},
-        {"db_password": "postgres://app:s3cretPw@db/main"},
+        {"db_password": "postgres://app:" + "s3cretPw@db/main"},
         {"webhook_secret": "https://hooks.example/services/T000/B000/XXXXabc123"},
         # a URL that only names where the secret lives reads high too: a known false positive
         {"db_password": "https://vault.example/v1/secret/db1"},
@@ -736,6 +745,18 @@ def _read_long_runs(n: int) -> None:
     assert detect_sensitivity("a-" * (n // 2)) == ""
     assert detect_sensitivity("a@" + "b." * (n // 2)) == ""
     assert detect_sensitivity("eyJ-" * (n // 4)) == ""
+    # each URL, link and command-line shape reads a bounded run from each start
+    assert detect_sensitivity("a://a:" * (n // 6)) == ""
+    assert detect_sensitivity("x://" + "a1:" * (n // 3)) == ""
+    assert detect_sensitivity("?sig=" + "a" * n) == ""
+    assert detect_sensitivity("&sig=a1" * (n // 7)) == ""
+    assert detect_sensitivity("https://x.example/webhooks/" + "a1/" * (n // 3)) == ""
+    assert detect_sensitivity("https://hooks.x/" * (n // 16)) == ""
+    assert detect_sensitivity("?key=" + "a-" * (n // 2)) == ""
+    assert detect_sensitivity("mysql " + "x" * n) == ""
+    assert detect_sensitivity("mysql -p " * (n // 9)) == ""
+    assert detect_sensitivity("redis-cli -a" + " " * n) == ""
+    assert detect_sensitivity("A_" * (n // 2) + "PASSWORD") == ""
 
 
 # The email shape as one regex: a local part of 1-64 characters from a word boundary.
@@ -834,6 +855,18 @@ def test_the_sweeps_coarse_filter_needs_a_value_after_a_pin_label() -> None:
     stored = json.dumps({"note": "PIN:\b4471"})
     assert detect_sensitivity(detector_text(stored)) == ""
     assert not re.search(coarse_shape_re(set()), stored)
+
+
+@pytest.mark.parametrize(
+    "text", ["psql against the my-project database", "see https://example.com:8443/users/@acme"]
+)
+def test_the_sweeps_coarse_filter_needs_a_flag_after_a_space_and_a_password_before_the_host(
+    text: str,
+) -> None:
+    # A selected row the detector rejects is selected again on every pass.
+    assert detect_sensitivity(text) == ""
+    assert not re.search(coarse_shape_re(set()), text)
+    assert not re.search(coarse_shape_re(set()), json.dumps(text))
 
 
 @pytest.mark.parametrize(
@@ -965,6 +998,21 @@ _PREFILTER_TEXTS = [
     "番号4111 1111 1111 1111",
     "\u00a04111111111111111",
     "\u30004111111111111111",
+    # the shared secret vectors' texts: each URL, link and command-line credential, and
+    # the placeholders, templates and mentions the detector leaves (a chat token prefix
+    # mentioned alone is selected, as every key prefix is)
+    *(
+        "".join(case["parts"])
+        for case in json.loads(
+            (Path(__file__).parents[2] / "sdk/testdata/secret_vectors.json").read_text()
+        )["cases"]
+        if case["id"] != "prefix_mention"
+    ),
+    # a client's password flag on the line after the client
+    "psql -h db.example.com\n-p" + "Zq8wV3nT5kLm",
+    # a hyphenated word after a client and a port before an `@` in a path, both left
+    "psql against the my-project database",
+    "see https://example.com:8443/users/@acme",
 ]
 
 
@@ -1176,6 +1224,35 @@ def test_shapes_past_the_window_overlap(text: str, whole: str, windowed: str) ->
     assert len(windows) > 1
     assert detect_sensitivity(text) == whole
     assert max_sensitivity(detect_window_sensitivity(w) for w in windows) == windowed
+
+
+# The longest text each URL, link and command-line shape matches: every bounded run at
+# its bound.
+_LONGEST_SHAPES = {
+    "credentialed_url": "s" * 32 + "://" + "u" * 128 + ":" + "Zq8" * 85 + "Z" + "@db",
+    "password_argument": "clickhouse-client" + " -x" * 85 + " " + "--password " + "W7x" * 42 + "Lr",
+    "signed_link": "?" + "abcdefghijklmnop-" * 3 + "signature=" + "Qm9" * 170 + "Lp",
+    "webhook_url": (
+        "https://" + ("h" * 63 + ".") * 3 + "webhooks." + "e" * 200 + "/" + ("s" * 64 + "/") * 4
+    )
+    + "Xq7" * 42
+    + "Lm",
+    "capability_url": "?private_token=" + "Rk4" * 85 + "W",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_LONGEST_SHAPES))
+def test_a_window_holds_each_shape_whole(kind: str) -> None:
+    from server.memory.domain.sensitivity import (
+        SHAPE_SPAN,
+        detect_window_sensitivity,
+        high_kind_spans,
+    )
+
+    text = _LONGEST_SHAPES[kind]
+    assert len(text) <= SHAPE_SPAN
+    assert {k for _, _, k in high_kind_spans(text)} == {kind}
+    assert detect_window_sensitivity(text) == "high"
 
 
 def test_a_jwt_reads_whole_with_its_signature_and_in_a_window_from_its_start() -> None:

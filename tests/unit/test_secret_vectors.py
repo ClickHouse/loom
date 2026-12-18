@@ -1,0 +1,154 @@
+"""One secret pattern set: the server detector, the CLI and Python SDK redactors and the
+committed-secret gate each read every case of `sdk/testdata/secret_vectors.json` as it
+says. The TypeScript SDK (`sdk/typescript/src/secret-vectors.test.ts`) and the plugin
+(`integrations/claude-code-plugin/tests/secret-vectors.test.mjs`) run the same cases.
+
+A case's text is its parts joined, so the fixture holds no credential a scan would find;
+the joined texts exist only while a test runs.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, get_args
+
+import pytest
+from loom.pointers import redact_secrets as sdk_redact
+
+from scripts.gates import check_no_secrets as gate
+from server.cli._transcript_exports import redact_secrets as cli_redact
+from server.memory.domain import sensitivity
+
+ROOT = Path(__file__).resolve().parents[2]
+CASES: list[dict[str, Any]] = json.loads(
+    (ROOT / "sdk/testdata/secret_vectors.json").read_text(encoding="utf-8")
+)["cases"]
+HIGH_KINDS = set(get_args(sensitivity.HighKind))
+# The kinds of the URL, command-line and link shapes, and the chat token's prefixes.
+LINK_AND_COMMAND_KINDS = {
+    "chat_token",
+    "credentialed_url",
+    "password_argument",
+    "signed_link",
+    "webhook_url",
+    "capability_url",
+}
+
+
+REDACTORS: list[Callable[[str], str]] = [cli_redact, sdk_redact]
+REDACTOR_IDS = ["cli", "python_sdk"]
+
+
+def _text(case: dict[str, Any]) -> str:
+    return "".join(case["parts"])
+
+
+def _id(case: dict[str, Any]) -> str:
+    return str(case["id"])
+
+
+def _gate_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> list[Any]:
+    (tmp_path / "v.txt").write_text(text, encoding="utf-8")
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    return gate._scan("v.txt")
+
+
+@pytest.mark.parametrize("case", CASES, ids=_id)
+def test_the_server_detector_names_each_kind_and_masks_each_secret(case: dict[str, Any]) -> None:
+    text = _text(case)
+    spans = sensitivity.high_kind_spans(text)
+    assert {kind for _, _, kind in spans} == set(case["kinds"])
+    assert [(start, end) for start, end, _ in spans] == sensitivity.high_spans(text)
+    assert sensitivity.reads_high(text) == bool(case["kinds"])
+    masked = sensitivity.mask_high(text)
+    assert not [s for s in case["secret"] if s in masked], masked
+    assert [k for k in case["keep"] if k not in masked] == [], masked
+
+
+@pytest.mark.parametrize("redact", REDACTORS, ids=REDACTOR_IDS)
+@pytest.mark.parametrize("case", CASES, ids=_id)
+def test_a_client_redactor_removes_each_secret_and_keeps_the_rest(
+    redact: Callable[[str], str], case: dict[str, Any]
+) -> None:
+    out = redact(_text(case))
+    assert not [s for s in case["secret"] if s in out], out
+    assert [k for k in case["keep"] if k not in out] == [], out
+
+
+@pytest.mark.parametrize("case", CASES, ids=_id)
+def test_the_gate_catches_and_passes_as_the_case_says(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = _gate_findings(tmp_path, monkeypatch, _text(case))
+    assert bool(found) == (case["gate"] == "catch"), [str(f) for f in found]
+    # a finding names the place and the rule, never any part of the value
+    assert not [f for f in found if f.value[:4] in str(f) or f.value[-4:] in str(f)]
+
+
+def test_no_part_of_a_case_is_a_secret_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parts = [part for case in CASES for part in case["parts"]]
+    assert not _gate_findings(tmp_path, monkeypatch, "\n".join(parts))
+    caught = [part for case in CASES if case["gate"] == "catch" for part in case["parts"]]
+    assert not [part for part in caught if sensitivity.reads_high(part)]
+
+
+def test_each_link_and_command_kind_has_a_caught_case_and_a_passed_case() -> None:
+    caught = {k for case in CASES if case["gate"] == "catch" for k in case["kinds"]}
+    passed = {
+        case["looks_like"] for case in CASES if case["gate"] == "pass" and "looks_like" in case
+    }
+    assert LINK_AND_COMMAND_KINDS <= caught
+    assert LINK_AND_COMMAND_KINDS <= passed
+
+
+def test_the_cases_are_well_formed() -> None:
+    assert len({case["id"] for case in CASES}) == len(CASES)
+    for case in CASES:
+        assert case["gate"] in ("catch", "pass"), case["id"]
+        assert set(case["kinds"]) <= HIGH_KINDS, case["id"]
+        # a case that looks like a kind is a placeholder, a template, a fake word or a
+        # mention: the gate passes it, and no consumer must remove anything from it
+        if "looks_like" in case:
+            assert case["gate"] == "pass" and not case["secret"], case["id"]
+
+
+# Runs that each URL, link and command-line shape starts on and never completes.
+_LONG_RUNS: dict[str, Callable[[int], str]] = {
+    "url": lambda n: "a://a:" * (n // 6),
+    "client": lambda n: "mysql -p " * (n // 9),
+    "cache_cli": lambda n: "redis-cli -a" + " " * n,
+    "env": lambda n: "A_" * (n // 2) + "PASSWORD",
+    "signed_link": lambda n: "&sig=a1" * (n // 7),
+    "capability": lambda n: "?key=" + "a-" * (n // 2),
+    "webhook": lambda n: "https://x.example/webhooks/" + "a1/" * (n // 3),
+    "webhook_host": lambda n: "https://hooks.x/" * (n // 16),
+}
+
+
+def _fastest_seconds(read: Callable[[str], object], text: str) -> float:
+    """The fastest of three reads in CPU time: another process holding the CPU does not count."""
+    times = []
+    for _ in range(3):
+        started = time.process_time()
+        read(text)
+        times.append(time.process_time() - started)
+    return min(times)
+
+
+@pytest.mark.parametrize("redact", REDACTORS, ids=REDACTOR_IDS)
+@pytest.mark.parametrize("shape", sorted(_LONG_RUNS))
+def test_a_client_redactor_reads_each_long_run_in_linear_time(
+    redact: Callable[[str], str], shape: str
+) -> None:
+    # From n to 4n, a linear read takes about 4 times as long and a quadratic one 16 times.
+    make = _LONG_RUNS[shape]
+    assert _fastest_seconds(redact, make(80_000)) < 8 * _fastest_seconds(redact, make(20_000))
+
+
+def test_the_gate_reads_the_detectors_database_clients() -> None:
+    assert gate.PASSWORD_CLIENTS == sensitivity.PASSWORD_CLIENTS

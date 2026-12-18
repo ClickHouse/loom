@@ -307,8 +307,8 @@ _PRIVATE_KEY = re.compile(
 )
 _TOKEN_SHAPES = _js(
     r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}"
-    r"|github_pat_\w{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}"
-    r"|glpat-[\w-]{20,})\b"
+    r"|github_pat_\w{20,}|(?:xox[abeoprs]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9-]{10,}"
+    r"|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b"
 )
 # `password=…`, `"api_key": "…"`, `AWS_SECRET_ACCESS_KEY=…`: the name stays, the value goes.
 _SECRET_ASSIGNMENT = _js(
@@ -317,11 +317,41 @@ _SECRET_ASSIGNMENT = _js(
     r"(\"[^\"]*\"|'[^']*'|[^\s\"'\\,;}]+)",
     re.I,
 )
+# A database client's password on its command line (`mysql -p…`, `redis-cli -a …`) or in
+# its environment (`PGPASSWORD=…`): the flag or name stays, the value goes.
+_PASSWORD_ARGUMENT = _js(
+    r"(\b(?:mysql|mysqldump|mysqladmin|mariadb|psql|pg_dump|pg_restore|redis-cli"
+    r"|clickhouse-client|mongosh)\b[^\n]{0,256}?\s(?:-p|--password[= ]|--pass[= ])"
+    r"|\bredis-cli\b[^\n]{0,256}?\s-a[ \t]{1,8}"
+    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=[\"']?)(?![$<{%-])[^\s\"']{6,128}"
+)
+# A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
+# itself (`?token=…`, `&key=…`): the parameter stays, the value goes.
+_SIGNED_LINK = _js(
+    r"([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)[A-Za-z0-9%/+=_.-]{16,512}", re.I
+)
+_CAPABILITY_URL = _js(
+    r"([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)[A-Za-z0-9%_.~-]{20,256}",
+    re.I,
+)
+# A webhook URL (a `hooks.` or `webhook.` host, or a `/hooks/` or `/webhooks/` path) up
+# to a last segment of 16 or more characters with a digit and a letter: the scheme and
+# host stay, the path goes.
+_WEBHOOK_TOKEN = r"(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,128}"
+_WEBHOOK_URL = _js(
+    r"(https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}/)"
+    r"(?:[\w.~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN + r"|(https://[A-Za-z0-9.-]{1,253}/)"
+    r"(?:[\w.~-]{1,64}/){0,4}(?:webhooks?|hooks)/(?:[\w.~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN,
+    re.I,
+)
 _JWT = _js(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}")
 _BEARER = _js(r"\b(Bearer)\s+[^\s\"'\\]+", re.I)
 _BASIC_AUTH = _js(r"(\bAuthorization[\"']?\s*[:=]\s*[\"']?Basic)\s+[^\s\"'\\]+", re.I)
-# `https://user:pass@host`: the scheme and host stay, the credentials go.
-_URL_CREDENTIALS = _js(r"\b([a-z][a-z0-9+.-]{0,31}://)[^\s/@\"']{1,256}:[^\s/@\"']{0,256}@", re.I)
+# `https://user:pass@host`, its slashes escaped or not (`https:\/\/` in JSON text): the
+# scheme and host stay, the credentials go.
+_URL_CREDENTIALS = _js(
+    r"\b([a-z][a-z0-9+.-]{0,31}:(?:\\?/){2})[^\s/@\"']{1,256}:[^\s/@\"']{0,256}@", re.I
+)
 # Room past a cut for the longest bounded pattern, so a credential that straddles the
 # cut is still matched whole.
 _REDACT_MARGIN = 16 * 1024
@@ -335,11 +365,17 @@ def _quoted(found: re.Match[str]) -> str:
 
 
 def redact_secrets(text: str) -> str:
-    """`text` with private keys, cloud, code-host and chat tokens, secret assignments,
-    signed tokens, bearer and basic credentials and URL passwords replaced."""
+    """`text` with private keys, cloud, code-host, chat and model-provider tokens, secret
+    assignments, database client passwords, signed, capability and webhook links, signed
+    tokens, bearer and basic credentials and URL passwords replaced, as the coding-agent
+    plugins' `redactSecrets` does. sdk/testdata/secret_vectors.json holds the cases."""
     text = _PRIVATE_KEY.sub("[redacted private key]", text)
     text = _TOKEN_SHAPES.sub("[redacted]", text)
     text = _SECRET_ASSIGNMENT.sub(_quoted, text)
+    text = _PASSWORD_ARGUMENT.sub(r"\1[redacted]", text)
+    text = _SIGNED_LINK.sub(r"\1[redacted]", text)
+    text = _CAPABILITY_URL.sub(r"\1[redacted]", text)
+    text = _WEBHOOK_URL.sub(lambda m: f"{m[1] or m[2]}[redacted]", text)
     text = _JWT.sub("[redacted]", text)
     text = _BEARER.sub(lambda m: f"{m[1]} [redacted]", text)
     text = _BASIC_AUTH.sub(lambda m: f"{m[1]} [redacted]", text)

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -65,6 +66,7 @@ from server.memory.domain.sensitivity import (
     HIGH,
     KEYED_SECRET_WORDS,
     MEDIUM,
+    PASSWORD_CLIENTS,
     PIN_CODE_LABEL,
     PIN_LABEL,
     POSTCODE_LIKE_PIN_LABEL,
@@ -148,6 +150,27 @@ _COARSE_ASSIGNMENT = (
     r"""(?:\\?"|')?[^\s"',;]{8})"""
 )
 
+# The detector's URL, command-line and link credentials, each by what starts it and the
+# first characters of its value. A `/` may be stored escaped (`\/`).
+_COARSE_LINKS = (
+    # a credentialed URL: `://user:`, then a value with a digit before an `@`, neither
+    # holding a `/`, so a port and an `@` later in the path are not one
+    r":\\?/\\?/[^\s/@]+:[^\s/@]*[0-9][^\s/@]*@"
+    # a password argument: a client name, then on its line a password flag after a space
+    # and 6 characters of a value that starts with no template marker or flag
+    rf"|{_JSON_BOUNDARY}(?:{'|'.join(map(re.escape, PASSWORD_CLIENTS))})[^\n]*{_JSON_SPACE}"
+    r"""(?:-p|--pass(?:word)?[= ]|-a(?:[ \t]|\\t){1,8})[^\s"'$<{%-][^\s"']{5}"""
+    # or an environment name that ends in a password word, then such a value
+    r"""|(?:PASSWORD|PASSWD|_PWD)=(?:\\?"|')?[^\s"'$<{%-][^\s"']{5}"""
+    # a signed link and a capability URL: the query parameter, then its value
+    r"|(?i:[?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=(?:[A-Za-z0-9%+=_.-]|\\?/){16})"
+    r"|(?i:[?&](?:access_token|private_token|token|api_key|apikey|key|auth)=[A-Za-z0-9%_.~-]{20})"
+    # a webhook URL: a `hooks.` or `webhook.` host, or a `/hooks/` or `/webhooks/` path,
+    # then a digit (its last segment holds one)
+    r"|(?i:https:\\?/\\?/(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[^\s\"]*[0-9]"
+    r'|https:\\?/\\?/[^\s"]*\\?/(?:webhooks?|hooks)\\?/[^\s"]*[0-9])'
+)
+
 # RE2, for ClickHouse `match()`: a superset of the shapes in
 # `memory/domain/sensitivity.py`'s high and medium patterns, by the shape `_shapes` gives
 # the row. Anything this misses the detector would miss too; anything it over-selects the
@@ -155,8 +178,10 @@ _COARSE_ASSIGNMENT = (
 _COARSE_BY_SHAPE = {
     "credential": (
         # the detector reads these prefixes at a word boundary, so `task-` and `disk-` are not
-        rf"{_JSON_BOUNDARY}(?:sk-|pk-lf-|AKIA|gh[opusr]_|github_pat_|xox[abprs]-|eyJ|AIza)"
+        rf"{_JSON_BOUNDARY}(?:sk-|pk-lf-|AKIA|ASIA|gh[opusr]_|github_pat_|xox[abeoprs]-|xapp-"
+        r"|xoxe\.|eyJ|AIza)"
         r"|PRIVATE KEY"
+        rf"|{_COARSE_LINKS}"
         rf"|{_COARSE_ASSIGNMENT}"
         # A card number, as `_has_card` reads one: a lone 15- or 16-digit group, or a
         # printed grouping that starts with a 4-digit group, each with a network's leading
