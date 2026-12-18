@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.input_bounds import ClosedModel
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator

@@ -2989,7 +2989,7 @@ fn memory_changes() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::MemoryChangesOutput = serde_json::from_str("{\"since\":\"sample\",\"until\":\"sample\",\"changes\":[],\"counts\":{},\"coverage\":{\"clock\":\"record\",\"known_as_of\":\"sample\",\"record_defaulted\":false,\"as_of\":\"sample\",\"namespace\":\"sample\",\"complete\":false,\"kinds\":[],\"gaps\":[],\"todays\":[],\"precision\":{\"settle_s\":1.0,\"settled\":false},\"retention_days\":1,\"summary\":\"sample\"}}").unwrap();
+    let value: clickhouse_loom::MemoryChangesOutput = serde_json::from_str("{\"since\":\"sample\",\"until\":\"sample\",\"changes\":[],\"counts\":{},\"coverage\":{\"complete\":false,\"summary\":\"sample\"}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
@@ -10291,7 +10291,8 @@ fn namespace_history_coverage() {
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::NamespaceHistoryCoverageOutput = serde_json::from_str("{\"coverage\":{\"clock\":\"record\",\"known_as_of\":\"sample\",\"record_defaulted\":false,\"as_of\":\"sample\",\"namespace\":\"sample\",\"complete\":false,\"kinds\":[],\"gaps\":[],\"todays\":[],\"precision\":{\"settle_s\":1.0,\"settled\":false},\"retention_days\":1,\"summary\":\"sample\"}}").unwrap();
+    let value: clickhouse_loom::NamespaceHistoryCoverageOutput =
+        serde_json::from_str("{\"coverage\":{\"complete\":false,\"summary\":\"sample\"}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(

@@ -211,8 +211,11 @@ instructions.
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
 `LOOM_ALLOW_INSECURE=1`. A deployment with auth off (`LOOM_AUTH_REQUIRED=false`)
 behaves as `open`. A missing or invalid bearer on a gated method is HTTP `401` with
-`WWW-Authenticate: Bearer realm="loom"` (plus `error="invalid_token"` when a
-token was sent). A token that cannot be checked yet, because the revocation
+`WWW-Authenticate: Bearer realm="loom"` (plus `error="invalid_token"` and an
+`error_description` that starts with the reason when a token was sent). The JSON-RPC error
+frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`,
+`expired`, `revoked`, `invalid`, or `authorized_party` for a token that misses a required
+claim condition of its end-user issuer. A token that cannot be checked yet, because the revocation
 list has not loaded, is HTTP `503` with `Retry-After` instead, so the client
 keeps the token and retries. **Why a 401 and not a JSON-RPC error:** clients key their
 "needs authentication" flow, and their OAuth discovery, on the HTTP status; a

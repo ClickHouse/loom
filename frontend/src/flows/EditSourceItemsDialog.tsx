@@ -8,7 +8,9 @@ import {
   parseKnowledgeSourceLinks,
   updateKnowledgeSource,
   type KnowledgeSourceParsedLink,
+  type KnowledgeSourceUpdateChanges,
 } from "../api/knowledgeSources";
+import { docsText } from "../lib/docsText";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useMounted } from "../lib/hooks";
@@ -19,21 +21,22 @@ import {
   channelName,
   detailsHidden,
   hasMiningSwitch,
-  MEMBERS_NOTIFIED_NOT_APPLIED,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   okChannelNames,
   slackChannelsOf,
   slackRefusalLines,
+  SOURCE_FIELD_LABELS,
   sourceItemText,
   sourceLinkProblems,
   sourceLinks,
   type KnowledgeSource,
   type KnowledgeSourceChannel,
 } from "../lib/knowledgeSources";
-import { notApplied } from "../lib/notApplied";
+import { notApplied, notAppliedLine } from "../lib/notApplied";
 import { NoticeChanged, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { useStore } from "../lib/state";
+import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 
@@ -66,6 +69,15 @@ function heldLinkProblems(parsed: KnowledgeSourceParsedLink[], channels: Knowled
     const c = held.get(String(row.item.id ?? ""));
     return c ? [`${row.link}: ${channelName(c)} is already a channel of this source; remove this link.`] : [];
   });
+}
+
+/** The line of a save an older server answered without `missed`. One that `stored` the
+ *  rest says so, and offers a retry only for a field the form still holds: the members'
+ *  statement left with the links it was given for, and no control gives it alone. */
+function unappliedLine(missed: string[], stored: boolean): string {
+  if (!stored) return notAppliedLine(missed, { labels: SOURCE_FIELD_LABELS });
+  const then = missed.some((f) => f !== "members_notified") ? docsText("ui.not_applied.then") : "";
+  return notAppliedLine(missed, { stored: "Saved", labels: SOURCE_FIELD_LABELS, then });
 }
 
 export function EditSourceItemsDialog(props: Props) {
@@ -109,6 +121,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     null,
   );
   const [error, setError] = useState<string | null>(null);
+  // A save an older server answered without a field it sent: that field stays as edited.
+  const [unapplied, setUnapplied] = useState<string | null>(null);
   // A refused slack check or save, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
   // A slack update's check that answered the notice for the channels it adds, and the
@@ -146,6 +160,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     running.current = true;
     setBusy(save ? "save" : "preview");
     setError(null);
+    setUnapplied(null);
     setRefusal(null);
     try {
       if (!save) {
@@ -164,7 +179,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           await checkChannels(controller.signal);
         }
       } else {
-        const out = await updateKnowledgeSource({ org, namespace }, source.name, {
+        const body: KnowledgeSourceUpdateChanges = {
           ...(links.length ? { add_links: links } : {}),
           ...(selected.length ? { remove_items: selected } : {}),
           // A channel is removed by its id alone: its `read_from` is the server's.
@@ -173,11 +188,28 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             : {}),
           ...switched,
           ...(slack && links.length ? { members_notified: true } : {}),
-        });
+        };
+        const sent = Object.keys(body);
+        const out = await updateKnowledgeSource({ org, namespace }, source.name, body);
         if (!current()) return;
-        if (slack && links.length && notApplied(out, ["members_notified"]).length) {
-          // An older build served the call without the statement: the dialog stays.
-          setError(MEMBERS_NOTIFIED_NOT_APPLIED);
+        const missed = notApplied(out, sent);
+        if (missed.length) {
+          // An older build served the call without these fields and stored the rest. What
+          // it stored leaves the form, which takes the items as the answer holds them: the
+          // links and the switch it missed stay as edited, so Save sends only those again,
+          // while the members' statement leaves with the links it was given for and the
+          // removals with the rows they picked. No success is said: the page reads the
+          // source again when the dialog closes.
+          const stored = missed.length < sent.length;
+          if (stored) {
+            setItems(out.items);
+            setChannels(slackChannelsOf(out));
+            setRemoved([]);
+            if (!missed.includes("add_links")) setLinksText("");
+            if (!missed.includes("mine_decisions")) setStoredMining(mining);
+            setReview(null);
+          }
+          setUnapplied(unappliedLine(missed, stored));
           return;
         }
         onUpdated();
@@ -442,6 +474,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         />
       )}
       {refusal && <SlackRefusal lines={refusal} />}
+      {unapplied && <Alert role="status" state="warning" text={unapplied} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

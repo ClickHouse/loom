@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.memory.api.models_common import IdentityName, MemoryType, _Identity
 from server.memory.api.models_decision import RestingDocumentOut
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity

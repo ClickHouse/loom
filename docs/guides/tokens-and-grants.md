@@ -1058,6 +1058,21 @@ loom call org.issuers.set org=acme issuer=https://chat.acme.example \
   jwks_url=https://chat.acme.example/.well-known/jwks.json audiences:='["chat"]'
 ```
 
+When the issuer also signs tokens for other applications, name the claims each of its
+tokens must carry with `required_claims`: a claim name and its exact value, or a prefix
+ending in `*`, at most 16. A token that misses one, such as a token the service issued to
+another application, is refused 401 with `reason: authorized_party`. A later set that
+leaves the field out keeps the conditions, and `required_claims:='{}'` clears them. A
+platform issuer takes the same `required_claims` key in its
+`LOOM_JWT_END_USER_ISSUERS_JSON` entry.
+
+```bash
+loom call org.issuers.set org=acme issuer=https://chat.acme.example required_claims.azp=chat-app
+```
+
+Until every replica runs a build that enforces them, a set that names conditions answers
+503 `rollout_incomplete`; retry once the upgrade has finished.
+
 An issuer the deployment already accepts (`LOOM_JWT_ISSUER`, `LOOM_JWT_TRUSTED_ISSUERS` or
 an entry of `LOOM_JWT_END_USER_ISSUERS_JSON`) is refused, and so is a `jwks_url` that is not
 https at a public address; each key fetch is vetted again. With ClickHouse alone the ops

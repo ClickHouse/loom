@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
 # where the answer names no revision.

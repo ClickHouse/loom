@@ -335,9 +335,10 @@ its own machine reaches, who owns its rules as `you`. A service account that adm
 namespace can list and delete rules. Another writer cannot replace or delete a rule they
 do not own, and a namespace holds at most 100 rules.
 
-`memory.copy_rule.list` shows each rule's source name, conditions and owner to every
-viewer of the destination namespace, including viewers who cannot read the source.
-Choose a source name and conditions you are willing to show them.
+`memory.copy_rule.list` shows each rule's conditions and owner to every viewer of the
+destination namespace, and its source name only to a viewer who can read the source:
+anyone else reads `from_namespace` as `""`, and cannot enable, pause or revise the rule.
+Choose conditions you are willing to show every viewer.
 
 `loom copy-rule save` reads the rule from a file that holds one JSON object, here
 `{"rule_id": "runbooks", "from_namespace": "alice-notes", "conditions": {"tags_all": ["runbook"], "verified": true}}`.
@@ -585,7 +586,7 @@ from its row: the dialog shows the counts, each listed memory's outcome in words
 reads a proposal before it is decided, which is everyone who can read the destination,
 with a way to see who that is. The rule's owner runs the previewed revision from the same
 dialog, or schedules it with the row's **Run on a schedule** switch. Each row shows the rule's
-schedule, what its last scheduled run did and when the next is due, and **Past runs** lists
+schedule, what its last run did and when the next is due, and **Past runs** lists
 the namespace's previews and runs of the last 90 days. A proposal is decided in the Review
 queue, not on this page.
 

@@ -488,17 +488,17 @@ async def test_a_report_is_resolved_only_after_its_correction_is_promoted(
     await handle_memory_promote(MemoryPromoteInput(**key))
     # The reads of the target one resolve sends: the head, and the shared copy at its key.
     reads: list[str] = []
-    send = CHClient._query_fail_open
+    send = CHClient._select
 
     async def counted(self: Any, op_name: str, sql: str, *args: Any, **kwargs: Any) -> Any:
         reads.append(sql)
         return await send(self, op_name, sql, *args, **kwargs)
 
-    monkeypatch.setattr(CHClient, "_query_fail_open", counted)
+    monkeypatch.setattr(CHClient, "_select", counted)
     out = await reports_app.handle_knowledge_reports_update(
         KnowledgeReportsUpdateInput(**upd, resolution_revision=head)
     )
-    monkeypatch.setattr(CHClient, "_query_fail_open", send)
+    monkeypatch.setattr(CHClient, "_select", send)
     assert (out.state, out.version) == ("resolved", 2)
     assert len([sql for sql in reads if "FROM loom.shared " in sql]) == 1
     assert len([sql for sql in reads if "FROM loom.memory " in sql]) == 1
@@ -642,7 +642,7 @@ async def test_a_missing_report_is_resolved_by_the_fact_that_answers_it(
     # before the mark is set, so its statements are not counted.
     reads: list[str] = []
     resolving: ContextVar[bool] = ContextVar("resolving", default=False)
-    send = CHClient._query_fail_open
+    send = CHClient._select
 
     async def counted(self: Any, op_name: str, sql: str, *args: Any, **kwargs: Any) -> Any:
         if resolving.get():
@@ -662,7 +662,7 @@ async def test_a_missing_report_is_resolved_by_the_fact_that_answers_it(
     def read_from(table: str) -> int:
         return len([sql for sql in reads if f"FROM {table} " in sql])
 
-    monkeypatch.setattr(CHClient, "_query_fail_open", counted)
+    monkeypatch.setattr(CHClient, "_select", counted)
     out = await resolve(first, resolution_kind="memory", resolution_agent="cli")
     assert (out.state, out.version) == ("resolved", 2)
     # The reads one resolve by reference sends: the report's head, the memory row at its
@@ -677,7 +677,7 @@ async def test_a_missing_report_is_resolved_by_the_fact_that_answers_it(
     assert out.state == "resolved"
     # The shared copy alone is read: no memory row stands in for it.
     assert [read_from(t) for t in tables] == [1, 0, 1, 0], reads
-    monkeypatch.setattr(CHClient, "_query_fail_open", send)
+    monkeypatch.setattr(CHClient, "_select", send)
     copy = await get_client().query_one(
         "SELECT version FROM loom.shared FINAL WHERE org = {org:String}"
         " AND namespace = {ns:String} AND memory_key = {k:String}",
@@ -1018,7 +1018,7 @@ async def test_many_reports_with_hits_each_make_one_bounded_match(
     # The pairs of each match statement one call of the handler sent.
     sending: ContextVar[list[int] | None] = ContextVar("sending", default=None)
     calls: dict[int, list[list[int]]] = {i: [] for i in reports}
-    send = CHClient._query_fail_open
+    send = CHClient._select
 
     async def counted(self: Any, op_name: str, sql: str, params: Any, *a: Any, **kw: Any) -> Any:
         sent = sending.get()
@@ -1027,7 +1027,7 @@ async def test_many_reports_with_hits_each_make_one_bounded_match(
             sent.append(len(params["items"]))
         return await send(self, op_name, sql, params, *a, **kw)
 
-    monkeypatch.setattr(CHClient, "_query_fail_open", counted)
+    monkeypatch.setattr(CHClient, "_select", counted)
 
     async def file(i: int) -> str:
         """One report, sent again while the org's report writers are busy, as a client
@@ -1057,7 +1057,7 @@ async def test_many_reports_with_hits_each_make_one_bounded_match(
         raise AssertionError(f"report {i} was not filed")
 
     filed = await asyncio.gather(*(file(i) for i in reports))
-    monkeypatch.setattr(CHClient, "_query_fail_open", send)
+    monkeypatch.setattr(CHClient, "_select", send)
     assert len(set(filed)) == 32
     for sent_by_call in calls.values():
         # One statement of twenty pairs for a call that reached the mark; none for a call
@@ -1104,18 +1104,18 @@ async def test_a_fold_over_many_reports_is_one_bounded_statement(
 
     await get_client().insert(reports_store.TABLE, [report(i) for i in range(REPORTS)])
     sent: list[str] = []
-    send = CHClient._query_fail_open
+    send = CHClient._select
 
     async def counted(self: Any, op_name: str, sql: str, params: Any, *a: Any, **kw: Any) -> Any:
         if f"FROM {reports_store.TABLE}" in sql and params.get("org") == org:
             sent.append(sql)
         return await send(self, op_name, sql, params, *a, **kw)
 
-    monkeypatch.setattr(CHClient, "_query_fail_open", counted)
+    monkeypatch.setattr(CHClient, "_select", counted)
     out = await reports_app.handle_knowledge_reports_list(
         KnowledgeReportsListInput(org=org, namespace=NS, group_by=["target"], limit=PAGE)
     )
-    monkeypatch.setattr(CHClient, "_query_fail_open", send)
+    monkeypatch.setattr(CHClient, "_select", send)
 
     assert len(sent) == 1, sent
     assert " GROUP BY " in sent[0] and " LIMIT {n:UInt32}" in sent[0]
