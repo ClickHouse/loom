@@ -1,8 +1,9 @@
 """`code.coverage.watch` / `code.coverage.unwatch` — a push instead of a poll.
 
 A watch names a commit of a code namespace and one of the caller's task
-inboxes. Once the fast tier and every compiler tier with a watermark cover
-the commit (`code.index_status`'s `commit_coverage.ready`), one
+inboxes. Once the fast tier and every compiler tier the entry runs cover the
+commit (`code.index_status`'s `commit_coverage.ready`, which waits on a first
+run only while a worker of the tier or code_scip_apply can run it), one
 `code.coverage.ready` event lands on the inbox: `/v1/task/watch`,
 `task.updates` and the inbox's signed webhook carry it. The transport
 authorizes viewer on the code namespace; the handler also requires writer on
@@ -40,11 +41,13 @@ class CodeCoverageWatchOutput(BaseModel):
     commit: str  # the full SHA
     # The inbox the event is posted to, as sent.
     inbox: str
-    # True once every tier covers the commit; the event is then on the inbox.
+    # True once the fast tier and every compiler tier the entry runs cover the commit, a
+    # tier before its first run only while code_scip_apply or a worker that runs this
+    # entry here can give it that run; the event is then on the inbox.
     ready: bool = False
     # True when this call posted the event (an already-covered commit).
     emitted: bool = False
-    # When the ready event was posted to the inbox; None while the commit is not covered.
+    # When the ready event was posted to the inbox; None until it is.
     delivered_at: datetime | None = None
     # The event's task_id on the inbox, fixed per (namespace, commit, inbox).
     event_id: str

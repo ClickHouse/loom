@@ -34,6 +34,7 @@ from server.core.datetimes import utc_now
 from server.core.errors import caller_text
 
 if TYPE_CHECKING:
+    from server.code.domain.index.repos import RepoConfig
     from server.code.domain.index.state import IndexState
     from server.code.store.index import CodeRepo
 
@@ -216,6 +217,48 @@ def switched_off_tiers() -> frozenset[str]:
     if not runs_nowhere_else():
         return frozenset()
     return frozenset({*tier_health.COMPILER_TIERS, "clang_full"} - enabled_tiers())
+
+
+# Record tiers whose worker only moves a watermark another worker set: the clang delta
+# skips an entry until code_scip_full seeds `scip_commit` (`scip_delta._run_repo`)
+_ADVANCES_ONLY = frozenset({"clang"})
+
+
+def unfed_producers(cfg: RepoConfig | None = None) -> frozenset[str]:
+    """The compiler tiers nothing here can give `cfg` a first run while code_scip_apply,
+    which applies an uploaded index for any tier, is off: every worker of the tier that can
+    run it first is switched off on Loom Lite (`switched_off_tiers`; the clang delta only
+    moves a watermark code_scip_full set) or skips this entry without the sandbox
+    (`compiler_tier.unsandboxed_reason`, as this process's probe answered; web and workers
+    pods share one image and security context, and before a probe no worker is taken to
+    skip). A readiness check waits on such a tier only once it has a watermark. The status
+    names the switch of a tier switched off; one whose only worker on is the clang delta
+    gets the generic warning that it has not run, which lists its workers."""
+    from server.code.app.index.compiler_tier import BUILDS_REPO_CODE, unsandboxed_reason
+    from server.code.app.index.sandbox import sandbox_state
+    from server.code.domain.index.compiler_tiers import TIERS
+    from server.workers.registry import enabled_worker_names
+
+    if "code_scip_apply" in enabled_worker_names():
+        return frozenset()
+    off = switched_off_tiers()
+    sandbox = sandbox_state() is not False
+
+    def skips(worker: str) -> bool:
+        return cfg is not None and bool(
+            unsandboxed_reason(cfg, runs_repo_code=worker in BUILDS_REPO_CODE, sandbox=sandbox)
+        )
+
+    out = set()
+    for spec in TIERS:
+        seeds = {
+            tier: worker
+            for tier, worker in RECORDED_BY.items()
+            if worker in spec.workers and tier not in _ADVANCES_ONLY
+        }
+        if seeds and all(tier in off or skips(worker) for tier, worker in seeds.items()):
+            out.add(spec.producer)
+    return frozenset(out)
 
 
 # The failing tiers of every entry, as this process last read them: the health probe

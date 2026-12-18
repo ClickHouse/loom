@@ -59,7 +59,11 @@ def _repo(state: dict[tuple[str, str], str]) -> AsyncMock:
     async def set_state(org, ns, key, value, detail=""):
         state[(ns, key)] = value
 
+    async def get_states(org, ns, keys):
+        return {k: state[(ns, k)] for k in keys if (ns, k) in state}
+
     repo.get_state.side_effect = get_state
+    repo.get_states.side_effect = get_states
     repo.set_state.side_effect = set_state
     return repo
 
@@ -161,6 +165,75 @@ async def test_crossref_runs_once_per_git_head(tmp_path, monkeypatch):
         second = await crossref.run_pass()
     assert first.passes_run == 1 and second.passes_run == 0
     assert state[("code-a", "crossref_commit")] == "a" * 40
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ownership_read_fails_only_its_crossref_entry(tmp_path, monkeypatch):
+    """Crossref reads the head and tree of an entry that names Go, and the read fails. That
+    is the entry's error, and the next entry, which names clang, still gets its pass."""
+    from server.code.domain.extract import crossref as extract
+
+    state = {("code-b", "git_head"): "b" * 40}
+    monkeypatch.setattr(
+        extract, "run_crossref_pass", AsyncMock(return_value=extract.CrossrefResult())
+    )
+    repo = _repo(state)
+
+    async def states(org, ns, keys):
+        if ns == "code-a":
+            raise RuntimeError("manifest read timed out")
+        return {k: state[(ns, k)] for k in keys if (ns, k) in state}
+
+    repo.get_states.side_effect = states
+    go_entry = repo_config(org="o", namespace="code-a", scip_producer="go")
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch(
+            "server.code.domain.index.repos.configured_repos",
+            return_value=[go_entry, _cfg(tmp_path, "code-b")],
+        ),
+    ):
+        result = await crossref.run_pass()
+    assert result.passes_run == 1 and state[("code-b", "crossref_commit")] == "b" * 40
+    assert result.errors == ["code-a: RuntimeError: manifest read timed out"]
+
+
+@pytest.mark.asyncio
+async def test_crossref_judges_and_records_the_head_it_reads_with_its_tree(tmp_path, monkeypatch):
+    """Go is the entry's tier. Head a's tree calls for Go and clang; the head then moves to
+    b, whose tree calls for Go alone, right after the first read. Crossref judges clang on
+    one read of the head, its tree and its watermark, so it runs for a and records a."""
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from server.code.domain.extract import crossref as extract
+
+    a, b = "a" * 40, "b" * 40
+    cfg = repo_config(
+        org="o", namespace="code-a", scip_producer="go", git_dir=str(tmp_path / "bare.git")
+    )
+    scope = tree_scope(cfg)
+    before = {"git_head": a, TREE_KEY: f"{a}:{scope}:go,clang"}
+    after = {"git_head": b, TREE_KEY: f"{b}:{scope}:go;{a}:{scope}:go,clang"}
+    reads: list[dict[str, str]] = []
+    written: dict[str, str] = {}
+
+    def now() -> dict[str, str]:
+        reads.append({})
+        return before if len(reads) == 1 else after
+
+    repo = AsyncMock()
+    repo.get_state.side_effect = lambda _o, _n, key: now().get(key, "")
+    repo.get_states.side_effect = lambda _o, _n, keys: {k: v for k, v in now().items() if k in keys}
+    repo.set_state.side_effect = lambda _o, _n, key, value, detail="": written.__setitem__(
+        key, value
+    )
+    run = AsyncMock(return_value=extract.CrossrefResult())
+    monkeypatch.setattr(extract, "run_crossref_pass", run)
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
+    ):
+        result = await crossref.run_pass()
+    assert (result.passes_run, written.get("crossref_commit")) == (1, a)
 
 
 @pytest.mark.asyncio

@@ -27,6 +27,9 @@ docker exec loom-workers loom code stats --namespace code-myrepo
 
 `--org` / `--namespace` default to `LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`. Pass both
 when the deployment indexes more than one repository.
+When `LOOM_CODE_NAMESPACE` names no entry, `loom code backfill` and `loom code scip-full`
+without `--namespace` exit and name the entry to pass, since their writes and their lock
+would otherwise land under two namespaces.
 
 ## Prerequisites
 
@@ -145,8 +148,9 @@ LOOM_CODE_REPOS_JSON='[
 | `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)                                                                                                                            |
 | `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                                                                                                                                |
 | `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                                                                                                                                        |
-| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`, [`jvm`](#jvm-tier); unset, the tree's build files pick) and its working tree                                                                                                |
+| `scip_producer`, `scip_checkout_dir` | the primary compiler tier (`clang`, `typescript`, `python`, `go`, [`jvm`](#jvm-tier); unset, the tree's build files pick) and its working tree; a tool name such as `scip-typescript` names the same tier                                     |
 | `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout                                                                                                                 |
+| `scip_excluded_producers`            | compiler-tier producers never run although the tree has their build file (a `pyproject.toml` that only serves test tooling)                                                                                                                   |
 | `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                                                                                                                                 |
 | `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                                                                                                                                |
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API; `git` for a server whose `#N` names a pull request, read from the mirror ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers)) |
@@ -652,27 +656,98 @@ index does.
 An upload from the JVM harness run elsewhere moves the Java, Kotlin and Scala tier too, and yields
 to the worker where the worker runs ([JVM tier](#jvm-tier)).
 
-An entry that names no `scip_producer` gets every tier whose build file its tree carries:
+An entry runs the tiers it names and every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
 root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
 `requirements.txt` at the root for Python; a root `pom.xml`, `settings.gradle`,
 `settings.gradle.kts`, `build.gradle`, `build.gradle.kts` or `build.sbt` for Java, Kotlin
-and Scala.
-`code.index_status` lists them as
-`compiler_candidates`. Name the producer where a build file is incidental, such as a C++
-repository whose `pyproject.toml` only serves its test tooling. Add tiers beside a named
-producer with `scip_extra_producers`. A tier the tree's build files identify, that the entry
-does not select and that has no watermark, is noted in `quality_warnings` with how to select
-it, and keeps that note when it is left out on purpose. A repository added from the
-dashboard keeps the producer it was added with and has no `scip_extra_producers`, so its
-note says that selecting the tiers means removing the repository, which purges its index,
-and adding it again with no producer. Each tier works in its own tree: the named producer
-(C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
-`<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that is
-switched off is noted with the variable that turns it on, with or without a watermark. While
-`code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
-switched-off tier with a watermark gets no note, and one without is noted as having no
-applied upload, with `code.scip_status` named for a batch already sent.
+and Scala. `scip_producer` names the primary tier and its checkout, and
+`scip_extra_producers` adds a tier the tree has no build file for, such as TypeScript with
+no root `package.json`. Where
+a build file is incidental, such as a C++ repository whose `pyproject.toml` only serves
+its test tooling, list that tier in `scip_excluded_producers`. A tier the entry names runs
+even when it is also excluded. A `scip_producer` that names no tier, such as `none`, runs
+no tier the tree calls for, as before: only the tiers `scip_extra_producers` names run. An
+entry added through `code.repo.add` takes `scip_producer` only, so it runs every tier its
+tree has a build file for. A branch added with `code.repo.add_branch` keeps the
+`scip_excluded_producers` of the index it is added from.
+
+`code.index_status` lists the tiers the tree calls for as `compiler_candidates` and
+names the rule behind each tier in `compiler_tier_rules`: `scip_producer`,
+`scip_extra_producers`, `tree` (the build file is in the tree and the entry does not
+exclude it), `scip_excluded_producers` (the tier does not run) or `scip_producer_none`
+(the tree calls for the tier and `scip_producer` names no tier, so it does not run). An
+excluded tier with no watermark is noted in `quality_warnings` with how to select it. An
+excluded tier gets no note about its worker's switch. A
+tier `scip_producer_none` turns off is not noted. An entry another Loom
+instance indexes runs no tier here, so it has no rules and no such notes. A tier that stops
+running, because the entry excludes it or the tree loses its last build file for it,
+keeps its watermark. `compiler_tiers` shows no card for it, and neither
+`commit_coverage` nor a coverage watch waits for it. `run_python_delta.sh` runs a
+Python tier only when the entry runs it at `git_head`, the commit the script builds. A
+Python build file only the branch tip has waits until the parser lands that commit, unless
+the Python worker is on and runs it. For an entry whose `scip_producer` is `go`,
+`typescript` or `jvm`, that tier's worker moves the entry's checkout without the entry
+lock, so the script indexes Python's own checkout beside it (`<checkout>.python`), the one the Python worker uses. A first run
+starts it empty, with the mode the compiler worker gives a checkout: 0700, or 2770 when its
+group is `code_repos_shared_gid`. Run the script under `loom code entry-lock`, which also
+sets the server's umask, so what git writes in a shared checkout stays writable by the
+group. It fetches the head from the mirror. When the mirror cannot be read or
+lacks the commit, it fetches from the entry's checkout if that holds the commit, then from
+an `origin`, its own or the one the entry's checkout names. With none of them the script
+stops before it checks anything out. The script stops before it fetches when the folder
+it would check out is not a standalone Git checkout with a `.git` directory of its own, as
+the compiler worker requires. A folder that already holds files inside another checkout, a
+`.git` file or symlink and a linked worktree all stop it. Empty that folder or clone the
+repository into it.
+
+Every writer of `git_head` (the commit walk, a bootstrap's last slice, a watermark reset,
+`loom code backfill` and `code.reindex`) publishes the tiers the new head's tree calls for
+in the `tree_producers` row of `code_index_state` before it moves the head. The row keeps
+the entry of the head it replaces, so a reader between the two writes finds the tree of
+the head it reads. The tiers come from the commit's own tree in the mirror, under the
+entry's prefixes and less what its denylist refuses, so a build file the index has not
+reached yet counts too. A failed read of the ignore file or `.gitattributes` publishes no
+row, and the next pass reads them again. So does a file the tree lists whose blob the
+mirror cannot read. A `code.reindex` served by a host that holds no mirror publishes no
+row either, and its answer lists the degradation.
+`code.index_status`, `commit_coverage`, coverage watches and the crossref pass read that
+row, never the live file rows, which the next commit's ingest may already have changed.
+A compiler tier's worker runs every tier that row calls for, so a watch never waits on a
+tier no worker runs. While the parser is behind the branch, the worker also runs a tier
+the branch tip calls for, read from that commit's own tree in the mirror, because the
+tier indexes the tip. The run judges the commit it reads to build, so a tip that dropped
+the tier's build file after the pass took the entry builds nothing and moves no
+watermark. The row also records a digest of the entry's prefixes, ignore file
+name and denylist settings (`exclude`, the contrib options, the built-in rules). While
+no entry names the head under that digest they wait on every tier the entry may run, and
+each of those tiers' workers runs the entry. That lasts until the next pass after a
+publish that failed, a head an older build moved or a change to those settings. An entry
+another Loom instance indexes has no row here, so its answers wait on the tiers its index
+carries a watermark for. When its index carries none for the tier the entry names, the
+first tier it does carry leads the status.
+
+When a tree gains a build file, the tier runs the entry when its pass next reaches it,
+within one sweep of its other entries (tier scheduling below), even while the parser is
+still behind the commit that added it. A tier that never ran indexes its modules in full,
+as a first run does. That costs build time and memory, about 4 GB for each Go
+module job (`LOOM_CODE_SCIP_GO_JOBS`). A tier that ran before resumes from its old
+watermark, or indexes in full when that commit has left the history, and a commit waits
+on it until it catches up. Each tier works in its own tree: the named producer (C/C++
+when the entry names none) in `scip_checkout_dir`, every other one in
+`<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that
+is switched off is noted with the variable that turns it on, with or without a
+watermark. While `code_scip_apply` runs, each upload it applies moves the watermark of
+the tier it names: a switched-off tier with a watermark gets no note, and one without is
+noted as having no applied upload, with `code.scip_status` named for a batch already
+sent. `commit_coverage` and coverage watches wait on a tier before its first run only
+while `code_scip_apply` or one of its workers can run it here for that entry. On Loom
+Lite with both off, a commit the fast tier and every tier with a watermark cover is
+ready. So is one whose remaining tiers' workers all skip the entry without the sandbox:
+an entry added through `code.repo.add` on a host where the sandbox cannot run gets no
+`code_scip_full` or JVM run, and with a network remote no compiler tier at all. For C/C++
+the worker that gives a first run is `code_scip_full`: the delta worker only moves the
+watermark a full run set.
 
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left
@@ -2167,7 +2242,8 @@ Each serving process runs `git gc --no-prune` on its host's mirrors every
 `LOOM_CODE_MIRROR_GC_INTERVAL_H` (low CPU and IO priority, only with room for a second
 copy plus `LOOM_CODE_MIRROR_GC_MARGIN_GB`, 5 GB by default; without it the gc waits
 another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the mirrors,
-`checkout-*` trees and mirror lock files no active entry names, so a removed repository leaves
+`checkout-*` trees and mirror lock files no active entry names (an active entry names its
+`scip_checkout_dir` and the checkout of each tier it may run), so a removed repository leaves
 every host, not only the one `code.repo.remove` reached, and then the compiler tiers'
 cache roots ([tier cache directories](#tier-cache-directories)). A workers pod under the Postgres
 authority also sweeps those of the entries another pod owns ([entry shards](#entry-shards)).
@@ -2669,6 +2745,7 @@ the output to read.
 | a compiler-tier delta is a link, not a regular file, or oversize, or the Go harness writes more deltas than modules     | the delta is refused (`FileRefused`, or `Go harness wrote more deltas than its N module(s)`) and the entry's pass fails; the watermark stays; a `FileRefused` delta holds the tier (no harness runs) until an input of its run changes (above), extra deltas rerun every pass                                                                                                                                                                                                                                                                                                          | oversize: raise `LOOM_CODE_SCIP_DELTA_FILE_MAX_MB` and `LOOM_CODE_SCIP_DELTA_MAX_NODES` (they bound work and the path text kept); for a file entry over the round budget raise `LOOM_CODE_SCIP_DELTA_ROUND_MAX_NODES`, within the worker's memory; a file entry over the fixed character cap is named, and no setting changes that cap: the file it indexes is what to split; a link, a non-regular file or extra deltas keep the failure until the repository changes or the entry is removed |
 | GitHub rate limit                                                                                                       | the pass ends, cursor unmoved                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | the next pass                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | branch force-pushed (watermark no longer an ancestor)                                                                   | watermark reset to the new head, logged                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `loom code backfill` to re-derive                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| a commit partly ingested leaves the branch (a rewind, an amended commit, a reset)                                       | its cursor moves to `abandoned_slice`; prose discovery and branch comparisons wait until the next pass at the head reads again each path it left a wrong row for; a pass that cannot read the ignore file or `.gitattributes` at the head keeps the row                                                                                                                                                                                                                                                                                                                                | a full `loom code backfill` when the mirror no longer holds it; only a run that reads and retires every file without a failure, from the first file, clears the row                                                                                                                                                                                                                                                                                                                            |
 | weekly graph stats fail                                                                                                 | last week's ranks keep serving                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | the next weekly pass                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 The code index's fleet gauges (`loom.code.tiers_behind`, `loom.code.tiers_failing`,

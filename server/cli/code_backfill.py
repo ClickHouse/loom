@@ -21,7 +21,14 @@ from server.cli import code_backfill_workers
 from server.cli._ch import connect_code_plane
 from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
-from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
+from server.cli.code_run import (
+    _entry_identity,
+    _identity,
+    _local_entry,
+    _note,
+    _repo_cfg,
+    code_command,
+)
 from server.code.store.index.repair_evidence import capture_repair
 from server.core.background import gather_or_cancel
 from server.llm import customer
@@ -316,8 +323,8 @@ async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
     from server.embedding.embedder import get_embedder
 
     cfg = _local_entry(_repo_cfg(args))
+    org, ns = _entry_identity(args, cfg)
     await connect_code_plane(get_client(), args)
-    org, ns = _identity(args)
     embedder = get_embedder() if args.embed else None
     _share_cpus(embedder, started)  # not `--workers`: a run starts no more than it has batches
     return await _Run.open(CodeRepo(), cfg, args, head, org=org, ns=ns, embedder=embedder)
@@ -455,10 +462,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if (worker := getattr(args, "backfill_worker", None)) is not None:
         run = await worker_run(args, worker.head, worker.started)
         return await code_backfill_workers.serve(run, worker)
-    # Before declaring the org: an unconfigured entry records nothing.
+    # Before declaring the org: an unconfigured entry, or a default namespace that is
+    # another entry's, records nothing.
     cfg = _local_entry(_repo_cfg(args))
+    org, ns = _entry_identity(args, cfg)
     await connect_code_plane(get_client(), args)
-    org, ns = _identity(args)
     repo = CodeRepo()
 
     git_dir = cfg.git_dir
@@ -545,6 +553,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # Before the edge pass, so that it binds against this commit's files only: a
         # call to a function that moved out of a gone file otherwise keeps no edge.
         await _retire_gone(run, tree, counters)
+    # Why this run cannot vouch that no row an abandoned commit left is live ('' when it can)
+    unread = _unread(start_idx, counters["errors"])
     if getattr(args, "contract_facets", False) and not held:
         await _retire_orphan_contracts(run, counters)
     if owed and not held:
@@ -594,6 +604,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             record_backfill_stamps,
             settle_embedding_stage,
         )
+        from server.code.app.index.producer_inference import publish_tree
 
         # A full run publishes the stage before the watermark: that is the evidence a
         # `queued` entry's watermark is not a sample's, and a run that ends in between
@@ -602,7 +613,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         embedding = not sample and await enter_embedding(
             repo, org, ns, configured=cfg.source == "config"
         )
+        # The tree before the head: no reader sees the new head without its tree
+        await publish_tree(repo, cfg, head)
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
+        if not sample:
+            await _clear_abandoned(repo, org, ns, head, unread)
         await record_backfill_stamps(repo, org, ns)
         if embedding:
             await settle_embedding_stage(repo, org, ns)
@@ -673,7 +688,8 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
     run's commit, does not have, with the ingest worker's rule for a deleted file
     (`tombstone_file`); each is counted as `retired`. A file outside the entry's path
     prefixes that the commit still has is kept. A file whose tombstones fail is named
-    on stderr and counted in `errors`, and the next full run retires it."""
+    on stderr and counted in `errors`, and the next full run retires it. Until a run
+    retires every one, the run keeps `abandoned_slice` (`_clear_abandoned`)."""
     from server.code.app.index.ingest import tombstone_file
 
     live = await run.repo.file_identities(run.org, run.ns)
@@ -693,6 +709,27 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
             f"retired {counters.get('retired', 0)} of {len(gone)} indexed files "
             f"that {run.head[:12]} does not have"
         )
+
+
+def _unread(start: int, errors: int) -> str:
+    """Why a full run cannot vouch that it read every file at its head and retired every
+    gone one: it resumed past files an earlier run read, or files failed. '' when it can."""
+    if start:
+        return f"the run resumed at file {start}"
+    return f"{errors} files failed to read or retire" if errors else ""
+
+
+async def _clear_abandoned(repo: Any, org: str, ns: str, head: str, unread: str) -> None:
+    """Clear `abandoned_slice` after a full run that read every file at `head` and retired
+    every gone one (`unread` empty): no row a commit that left the branch wrote is live.
+    Otherwise the row stays, said on stderr, until the ingest pass at `head` reads those
+    commits' paths again (`ingest_pass._settle_abandoned`) or such a run."""
+    from server.code.app.index.pass_stream import ABANDONED_KEY
+
+    if not unread:
+        await repo.set_state(org, ns, ABANDONED_KEY, "")
+    elif await repo.get_state(org, ns, ABANDONED_KEY):
+        print(f"abandoned_slice kept at {head[:12]}: {unread}", file=sys.stderr)
 
 
 def lane_languages(text: str) -> tuple[str, ...]:

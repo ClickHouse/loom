@@ -63,7 +63,30 @@ describe("tierCards", () => {
     expect(cards[1].icon).toBe("python");
   });
 
-  it("the configured tier is shown unset before its first run", () => {
+  it("a tier the entry runs that has not run yet awaits its first run, not also indexed", () => {
+    const cards = tierCards({
+      compiler_tiers: [
+        tier({ producer: "clang", tool: "scip-clang", label: "C++", watermark_key: "scip_commit" }),
+        tier({
+          producer: "go",
+          tool: "scip-go",
+          label: "Go",
+          watermark_key: "scip_commit_go",
+          primary: false,
+          commit: "",
+          lag: -1,
+          updated_at: "",
+        }),
+      ],
+    });
+    expect(cards.map((c) => c.title)).toEqual([
+      "Compiler tier · C++ (scip-clang)",
+      "Compiler tier · Go (scip-go) · awaiting its first run",
+    ]);
+    expect(cards.map((c) => c.firstRunPending)).toEqual([false, true]);
+  });
+
+  it("the configured tier before its first run has no watermark and awaits that run", () => {
     const cards = tierCards({
       compiler_tiers: [
         tier({
@@ -79,6 +102,7 @@ describe("tierCards", () => {
     });
     expect(cards[0].watermark).toBe("");
     expect(cards[0].updatedAt).toBeUndefined();
+    expect(cards[0].firstRunPending).toBe(true);
   });
 
   it("an entry with no compiler tier gets one not-configured card", () => {

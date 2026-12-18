@@ -37,7 +37,7 @@ from server.code.app.index.pass_budget import (
     rotate_to,
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
-from server.code.app.index.pass_stream import ingest_round_robin
+from server.code.app.index.pass_stream import ABANDONED_KEY, ingest_round_robin, settle_slice
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import leases, org_registry, pg, pg_registry
@@ -556,6 +556,7 @@ async def _run_repo(
     import os
 
     from server.code.app.index import gitrepo
+    from server.code.app.index.producer_inference import publish_tree
     from server.code.store.index import CodeRepo
 
     org, ns = cfg.org, cfg.namespace
@@ -626,6 +627,10 @@ async def _run_repo(
         result.note = "no git_head watermark — run `loom code backfill` first"
         return None
     if watermark == head:
+        # No commit is in flight: a cursor that names the head landed; any other may have left rows
+        await settle_slice(repo, org, ns, head)
+        # A head an older build moved, a publish that failed or a scope that changed
+        await publish_tree(repo, cfg, head, only_if_missing=True)
         return plan  # nothing new; the walk is still owed
 
     commits = await gitrepo.commits_between(
@@ -640,7 +645,10 @@ async def _run_repo(
             watermark[:12],
             head[:12],
         )
+        # The tree before the head: no reader sees the new head without its tree
+        await publish_tree(repo, cfg, head)
         await repo.set_state(org, ns, "git_head", head, detail="watermark reset")
+        await settle_slice(repo, org, ns, head)  # the cursor named a commit of the old line
         result.note = "watermark reset (non-ancestor)"
         return plan
     plan.pending = commits  # Ingested round-robin across entries
@@ -655,12 +663,12 @@ async def _steady_state(
     *,
     budget: PassBudget | None = None,
 ) -> None:
-    """The walk every pass owes an entry whose first index exists: retiring the
-    paths its rules refuse, the queued dependents while reconciliation is off
-    (`_drain_pending_unscheduled`), the reconcile heal, then the extractor re-chunk,
-    each in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
-    runs after the cursors, in `_post_steps`."""
-    for step in (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile):
+    """The walk every pass owes an entry whose first index exists: settling the commits
+    that left the branch (`_settle_abandoned`), retiring the paths its rules refuse, the
+    queued dependents while reconciliation is off (`_drain_pending_unscheduled`), the
+    reconcile heal, then the extractor re-chunk, each in rounds that stop starting at the
+    pass budget. The `embedding` → `ready` flip runs after the cursors, in `_post_steps`."""
+    for step in (_settle_abandoned, _retire_refused, _drain_pending_unscheduled, _maybe_reconcile):
         await step(repo, cfg, head, result, budget=budget)
         if budget is not None and budget.exhausted():
             result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
@@ -668,19 +676,121 @@ async def _steady_state(
     await _maybe_rechunk(repo, cfg, head, result, budget=budget)
 
 
+async def _settle_abandoned(
+    repo: Any, cfg: Any, head: str, result: CodeIngestResult, *, budget: PassBudget | None = None
+) -> None:
+    """Read again at the head each path an abandoned commit (`pass_stream.ABANDONED_KEY`)
+    may have left a wrong row for, then clear the row, so prose discovery and branch
+    comparisons stop waiting. Only once `git_head` is the head; while a commit is in flight
+    the next pass does it. The paths are each commit's diff from its base under the entry's
+    prefixes: a live row whose blob is not the head's, or a tombstone of a path the head
+    has, is read again (`heal`); a live row of a path the head lacks or the entry's rules
+    refuse is tombstoned. A heal the budget cuts leaves the row, and the next pass finds
+    only what is still wrong. A failed read of the head's ignore file or `.gitattributes`
+    keeps the row too, as the paths they refuse would stay live; the next pass reads them
+    again. A commit the mirror lacks stays in the row until a full `loom code backfill` run
+    from the first file with no failed file."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.denylist import under_prefixes
+    from server.core.ch import own_write_reads
+
+    org, ns = cfg.org, cfg.namespace
+    try:
+        with own_write_reads():  # this pass may have just written the row (settle_slice)
+            state = await repo.get_states(org, ns, ["git_head", ABANDONED_KEY])
+        cursors = [c for c in str(state.get(ABANDONED_KEY) or "").split(";") if c]
+        if not cursors or state.get("git_head") != head:
+            return
+        left: list[str] = []
+        changed: set[str] = set()
+        for cursor in cursors:
+            base, _, sha = cursor.rpartition(":")[0].partition("..")
+            try:
+                changed.update(e.path for e in await gitrepo.diff_files(cfg.git_dir, base, sha))
+            except gitrepo.GitError as e:
+                left.append(cursor)
+                logger.warning(
+                    "code_ingest: %s abandoned commit %s unreadable: %s", cfg.label, sha[:12], e
+                )
+                result.note = (
+                    f"a commit that left the branch ({sha[:12]}) is not in the mirror: "
+                    "run a full `loom code backfill` with no failed file to settle the index"
+                )
+        paths = sorted(p for p in changed if under_prefixes(cfg.path_prefixes, p))
+        if paths and not await _settle_paths(repo, cfg, head, paths, result, budget):
+            return
+        if left != cursors:
+            await repo.set_state(org, ns, ABANDONED_KEY, ";".join(left))
+    except customer.HOLDS:
+        raise  # the heal re-ingests through the embedder: the repository waits
+    except Exception as e:
+        result.errors.append(f"{cfg.label}: settle: {type(e).__name__}: {caller_text(e)}")
+        logger.exception("code_ingest: settle failed for %s", cfg.label)
+        result.tier_failed(cfg, "ingest", f"settle: {caller_text(e)}")
+
+
+async def _settle_paths(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    paths: list[str],
+    result: CodeIngestResult,
+    budget: PassBudget | None,
+) -> bool:
+    """Make the rows of `paths` the head's: read again each one whose row is wrong, and
+    tombstone each live one the head lacks or refuses, their dependents owed first
+    (`reconcile.owe_dependents`). False when any is left wrong."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.dependents import read_owed
+    from server.code.app.index.reconcile import heal, owe_dependents
+    from server.embedding.embedder import get_embedder
+
+    org, ns = cfg.org, cfg.namespace
+    tree = await gitrepo.ls_tree_blobs(cfg.git_dir, head)
+    # Read as empty, a failed ignore file would keep the paths it refuses live
+    in_scope = await _scope_of(cfg, head, strict=True)
+    live = await repo.file_manifest(org, ns, paths=paths)
+    dead = await repo.file_manifest(org, ns, paths=paths, deleted=True)
+    present = [
+        p
+        for p in paths
+        if p in tree and in_scope(p) and (p in dead or (p in live and live[p][0] != tree[p]))
+    ]
+    gone = [p for p in paths if p in live and (p not in tree or not in_scope(p))]
+    if present or gone:
+        # Recorded before the write as every reconcile writer does; `_retire_refused` settles it
+        await owe_dependents(repo, cfg, await read_owed(repo, org, ns), [*present, *gone])
+    if present:
+        result.files_planned += len(present)
+        healed = await heal(
+            repo,
+            cfg,
+            head,
+            present,
+            embedder=get_embedder(),
+            stop_after=budget.stop_after if budget is not None else None,
+        )
+        result.files_done += int(getattr(healed, "attempted", healed.files) or 0)
+        if healed.partial or healed.errors:
+            return False
+    return len(await _tombstone_gone(repo, cfg, head, gone)) == len(gone)
+
+
 # (path, blob) pairs a backfill found unindexable, kept in the reconcile state so the
 # next measure skips them; the newest win when a namespace has more.
 _UNINDEXABLE_KEPT = 2000
 
 
-async def _scope_of(cfg: Any, head: str) -> Any:
+async def _scope_of(cfg: Any, head: str, *, strict: bool = False) -> Any:
     """The entry's scope as a path predicate: under a configured prefix and not
     refused by the path layers of its denylist (content rules need the bytes). A path
-    refused only as generated is in scope, as ingest keeps its declarations."""
+    refused only as generated is in scope, as ingest keeps its declarations. With `strict`
+    a failed read of the ignore file or `.gitattributes` raises (`load_denylist`)."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import load_denylist, takes_path
 
-    denylist = await load_denylist(cfg, head, gitrepo.show_file)
+    read = gitrepo.file_at if strict else gitrepo.show_file
+    denylist = await load_denylist(cfg, head, read, strict=strict)
     return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
 
 

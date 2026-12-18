@@ -145,6 +145,23 @@ def test_a_limited_first_backfill_writes_no_watermark_and_leaves_queued(
     assert store.state[STAGE_KEY] == "queued"
 
 
+@pytest.mark.parametrize("limit", [0, 1], ids=["full", "sample"])
+def test_only_a_full_backfill_clears_the_commits_that_left_the_branch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, limit: int
+) -> None:
+    """A full run reads every file at the head again, so no row an abandoned commit left
+    stays and `abandoned_slice` clears. A `--limit` sample leaves files out and keeps it."""
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    _sample_of_two_files(monkeypatch)
+    abandoned = f"{'e' * 40}..{'d' * 40}:3"
+    store.state["git_head"] = "e" * 40
+    store.state["abandoned_slice"] = abandoned
+    _coverage(store, embeddable=0, embedded=0)
+    assert _backfill(limit=limit) == 0
+    assert store.state["git_head"] == "f" * 40
+    assert store.state["abandoned_slice"] == ("" if not limit else abandoned)
+
+
 def test_a_limited_backfill_of_an_indexed_entry_keeps_its_stage(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -352,3 +369,102 @@ def test_a_full_backfill_publishes_the_stage_before_the_watermark(
     _coverage(store, embeddable=10, embedded=10)
     assert _backfill() == 0
     assert seen == ["embedding"]
+
+
+def test_a_full_backfill_publishes_the_tree_before_the_watermark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The watermark write finds the head's tree already published, so the first
+    compiler-tier pass after a backfill judges that tree and not every tier."""
+    from server.code.app.index import producer_inference as pi
+    from tests.unit.code_fixtures import repo_config
+
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+
+    async def _tree(_cfg: Any, _sha: str) -> list[str]:
+        return ["python"]
+
+    monkeypatch.setattr(pi, "commit_producers", _tree)
+    seen: list[str] = []
+    write = store.set_state
+
+    async def _set_state(org: str, ns: str, key: str, value: str, **k: Any) -> None:
+        if key == "git_head":
+            seen.append(store.state.get(pi.TREE_KEY, ""))
+        await write(org, ns, key, value, **k)
+
+    store.set_state = _set_state
+    _coverage(store, embeddable=10, embedded=10)
+    assert _backfill() == 0
+    cfg = repo_config(org="acme", namespace="code-x", git_dir=str(tmp_path))
+    assert seen == [f"{'f' * 40}:{pi.tree_scope(cfg)}:python"]
+
+
+def test_a_backfill_whose_default_namespace_is_another_entry_s_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """No --namespace, and the default namespace code-scalar has no entry, so `_repo_cfg`
+    takes the first one, code-x. The run would publish the tree under code-x and move
+    git_head under code-scalar, so neither namespace would hold the pair. It exits before
+    it writes and names the entry to pass."""
+    from server.code.app.index import producer_inference
+    from server.settings import settings
+
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    writes: list[tuple[str, str]] = []
+    kept = store.set_state
+
+    async def set_state(org: str, ns: str, key: str, value: str, **k: Any) -> None:
+        writes.append((ns, key))
+        await kept(org, ns, key, value, **k)
+
+    async def publish_tree(_repo: Any, cfg: Any, _sha: str, **_k: Any) -> None:
+        writes.append((cfg.namespace, "tree_producers"))
+
+    monkeypatch.setattr(store, "set_state", set_state)
+    monkeypatch.setattr(producer_inference, "publish_tree", publish_tree)
+    monkeypatch.setattr(settings, "code_namespace", "code-scalar")
+    exits: list[str] = []
+    try:
+        _backfill(namespace=None)
+    except SystemExit as e:
+        exits.append(str(e))
+    assert writes == []
+    assert len(exits) == 1 and "pass --namespace code-x" in exits[0]
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["retirement-fails", "run-resumed"])
+def test_a_full_backfill_keeps_the_abandoned_commits_until_one_run_reads_and_retires_all(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, resumed: bool
+) -> None:
+    """After a rewind new.py, a file only the abandoned commit had, is still live. A run of
+    100 files whose retirement of new.py fails, or a run that resumed past files an
+    earlier run read, exits 0 and keeps `abandoned_slice`. The rerun that reads every
+    file and retires new.py clears it."""
+    from server.code.app.index import ingest
+
+    paths = [f"f{i}.py" for i in range(100)]
+    store, _plan = _harness(monkeypatch, tmp_path, paths)
+    abandoned = f"{'e' * 40}..{'d' * 40}:3"
+    store.live = [*paths, "new.py"]
+    store.state.update({"git_head": "e" * 40, "abandoned_slice": abandoned})
+    if resumed:
+        store.state["backfill_cursor:index"] = "50"
+    _coverage(store, embeddable=0, embedded=0)
+    failing = [not resumed]
+
+    async def tombstone(
+        _repo: Any, _org: str, _ns: str, *, path: str, embedding_model: str
+    ) -> None:
+        if failing[0]:
+            raise TimeoutError("insert timed out")
+        store.live.remove(path)
+
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone)
+    assert _backfill() == 0
+    assert store.state["abandoned_slice"] == abandoned
+    assert ("new.py" in store.live) is not resumed
+    failing[0] = False
+    assert _backfill() == 0
+    assert "new.py" not in store.live
+    assert store.state["abandoned_slice"] == ""

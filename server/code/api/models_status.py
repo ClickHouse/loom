@@ -16,13 +16,15 @@ from server.code.domain.event_coverage import EventCoverage
 
 class CodeIndexStatusInput(_CodeIdentity):
     # A merge commit (7–40 hex) to check against every tier. The answer rides
-    # `commit_coverage`: `ready` once the fast tier and every compiler tier with a
-    # watermark have reached it. A reviewer polls this before analysing a merged PR.
+    # `commit_coverage`: `ready` once the fast tier and every compiler tier the entry
+    # runs have reached it; a tier before its first run counts only while this entry can
+    # get it here. A reviewer polls this before analysing a merged PR.
     # Until the fast tier reaches the commit it answers as one the mirror does not hold.
     commit: str = Field(
         "",
-        description="Optional merge commit SHA: report whether every index tier covers it "
-        "(commit_coverage.ready).",
+        description="Optional merge commit SHA: whether every index tier covers it "
+        "(commit_coverage.ready); a tier before its first run counts only while this entry "
+        "can get it here.",
     )
     # The reviewer's changed files; `commit_coverage` then names which of them a later
     # merge changed (`paths_changed_overlap`).
@@ -59,9 +61,11 @@ class CodeCommitTierCoverage(BaseModel):
 
 class CodeCommitCoverage(BaseModel):
     """Whether every index tier has reached one commit. `ready` is true only when the
-    fast tier and every compiler tier with a watermark have reached it; `waiting_on`
-    names the ones that have not. A commit the fast tier has not reached answers as a
-    commit the mirror does not hold (`in_mirror` false, every `covered` null)."""
+    fast tier and every compiler tier the entry runs, one before its first run only while
+    code_scip_apply or a worker that runs this entry here can give it that run, have
+    reached it; `waiting_on` names the ones that have not. A commit the fast tier has not
+    reached answers as a commit the mirror does not hold (`in_mirror` false, every
+    `covered` null)."""
 
     commit: str = ""
     in_mirror: bool = False
@@ -96,8 +100,9 @@ class CodeWorkerStatus(BaseModel):
 class CodeCompilerTier(BaseModel):
     """One compiler tier of a repository: the producer, the watermark it advances and
     where that watermark stands against the tip. `primary` marks the tier the entry is
-    configured for; the others are tiers whose watermark is set (a C++ tree with a
-    Python tier)."""
+    configured for; the others are the tiers it runs over its tree, one before its first
+    run with no `commit`. Cards come in tier order, so a caller reads `primary` to find the
+    entry's tier."""
 
     producer: str  # clang | typescript | go | python | jvm
     tool: str  # scip-clang | scip-typescript | scip-go | scip-python | scip-java
@@ -158,6 +163,9 @@ class CodeIndexStatusOutput(BaseModel):
     # Compiler tiers inferred from the indexed tree, even before a compiler
     # worker has produced its first watermark.
     compiler_candidates: list[str] = Field(default_factory=list)
+    # Why each tier runs or is off, by producer: `scip_producer`, `scip_extra_producers`, `tree`
+    # (a build file), `scip_excluded_producers` (dropped) or `scip_producer_none` (opted out).
+    compiler_tier_rules: dict[str, str] = Field(default_factory=dict)
     # Actionable readiness gaps. Empty means the indexed fast/vector tiers are healthy;
     # compiler candidates remain optional precision upgrades.
     quality_warnings: list[str] = Field(default_factory=list)
@@ -165,15 +173,16 @@ class CodeIndexStatusOutput(BaseModel):
     git_head: str = ""
     # `scip_commit` / `scip_lag` are the ENTRY'S compiler tier — the one `scip_producer`
     # names — not the C++ key by name; a TypeScript repository reports its
-    # scip-typescript watermark here. `compiler_tiers` carries every tier, the primary
-    # first.
+    # scip-typescript watermark here. `compiler_tiers` carries every tier; its `primary`
+    # flag marks this one.
     scip_commit: str = ""
     # The scip-python watermark by name, whatever the entry's primary tier; '' when unset.
     scip_commit_py: str = ""
     # The primary compiler tier's producer (clang | typescript | go | python | jvm); '' when
     # no tier has a watermark.
     scip_producer: str = ""
-    # Every compiler tier with a watermark or configured for the entry, the primary first.
+    # Every tier the entry runs over its current tree, in tier order (C++, TypeScript, Go, Python,
+    # JVM); `primary` marks the entry's own, and a tier before its first run has no commit.
     compiler_tiers: list[CodeCompilerTier] = Field(default_factory=list)
     # The last recorded outcome of each tier that has one (fetch, ingest, the compiler
     # tiers and the weekly C++ full run): a failing tier names its error kind, since

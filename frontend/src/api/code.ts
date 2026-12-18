@@ -421,7 +421,7 @@ export interface CodeCompilerTier {
 export interface CodeIndexStatus extends Omit<CodeRepoSummary, "indexed_at"> {
   scip_commit: string;
   scip_commit_py: string;
-  /** Every compiler tier, the primary first; [] renders as "not configured" on the Health tab. */
+  /** Every compiler tier the entry runs, in tier order (`primary` marks the entry's own); [] renders as "not configured" on the Health tab. */
   compiler_tiers: CodeCompilerTier[];
   pr_cursor: string;
   last_refresh_detail: string;

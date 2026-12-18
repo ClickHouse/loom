@@ -245,6 +245,38 @@ describe("HealthTab: compiler-tier cards", () => {
     ).toBeVisible();
     expect((await card("Compiler tier · C++ (scip-clang)")).getByText(/· advanced /)).toBeVisible();
   });
+
+  it("says a tier the entry runs awaits its first run instead of also indexed and Unset", async () => {
+    const ran = { commit: "abc123def456", lag: 0, updated_at: "2026-09-18 20:54:08", note: "", workers: [] };
+    sharedIndexStatus.mockResolvedValueOnce({
+      ...ST,
+      compiler_tiers: [
+        { ...ran, producer: "clang", tool: "scip-clang", label: "C++", watermark_key: "scip_commit", primary: true },
+        {
+          ...ran,
+          commit: "",
+          lag: -1,
+          updated_at: "",
+          producer: "go",
+          tool: "scip-go",
+          label: "Go",
+          watermark_key: "scip_commit_go",
+          primary: false,
+        },
+      ],
+    } as unknown as typeof ST);
+    codeCoverage.mockRejectedValue(new Error("boom"));
+    codeIndexErrors.mockRejectedValue(new Error("boom"));
+    render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
+    const go = within(
+      (await screen.findByText("Compiler tier · Go (scip-go) · awaiting its first run")).closest(
+        ".rounded-xl",
+      ) as HTMLElement,
+    );
+    expect(go.getByText("First run pending")).toBeVisible();
+    expect(go.queryByText("Unset")).toBeNull();
+    expect(screen.queryByText(/Go \(scip-go\) · also indexed/)).toBeNull();
+  });
 });
 
 describe("HealthTab: a failed poll", () => {

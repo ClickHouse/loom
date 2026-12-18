@@ -50,7 +50,7 @@ BASELINE = {
     "server/code/app/draft_targets.py": 1,
     "server/code/app/grep.py": 1,
     "server/code/app/index/compaction.py": 1,
-    "server/code/app/index/compiler_tier.py": 1,
+    "server/code/app/index/compiler_tier.py": 2,
     "server/code/app/index/coverage_import.py": 1,
     "server/code/app/index/egress_relay.py": 1,
     "server/code/app/index/entry_lock.py": 1,

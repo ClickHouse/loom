@@ -61,6 +61,10 @@ async def handle_code_reindex(input: CodeReindexInput) -> CodeReindexOutput:
         )
     repo = CodeRepo()
     previous = await repo.get_state(org, ns, "git_head")
+    from server.code.app.index.producer_inference import publish_tree
+
+    # The tree before the head: no reader sees the new head without its tree
+    await publish_tree(repo, cfg, input.git_head)
     await repo.set_state(
         org,
         ns,

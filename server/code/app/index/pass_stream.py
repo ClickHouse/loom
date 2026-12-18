@@ -17,6 +17,7 @@ from server.code.app.index.pass_budget import (
     git_text_source,
 )
 from server.code.app.index.pass_commit import _ingest_commit
+from server.code.app.index.producer_inference import publish_tree
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -47,6 +48,32 @@ async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int | Non
         return None
     key, _, n = str(raw or "").rpartition(":")
     return int(n) if key == slice_key and n.isdigit() else 0
+
+
+# Cursors of commits the pass will not resume, newest first, joined by ';': their rows may
+# differ from the head's until `ingest_pass` reads those paths again and clears the row
+ABANDONED_KEY = "abandoned_slice"
+
+
+async def settle_slice(repo: Any, org: str, ns: str, head: str, *, keep: str = "") -> None:
+    """Settle a cursor left set where no commit is in flight past `head`, the watermark the
+    pass keeps. One that names `head` landed, and only its clear was lost: it is cleared.
+    One that names any other commit, but `keep` (the commit the pass resumes), may have
+    left rows of the files it made durable: it joins `ABANDONED_KEY` first, which keeps the
+    index unsettled until those paths are read again, then the cursor is cleared."""
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        raw = str(await repo.get_state(org, ns, SLICE_KEY) or "")
+    key = raw.rpartition(":")[0]
+    if not raw or (keep and key == keep):
+        return
+    if key.partition("..")[2] != head:
+        with own_write_reads():
+            prior = str(await repo.get_state(org, ns, ABANDONED_KEY) or "")
+        cursors = dict.fromkeys([raw, *(c for c in prior.split(";") if c)])
+        await repo.set_state(org, ns, ABANDONED_KEY, ";".join(cursors))
+    await repo.set_state(org, ns, SLICE_KEY, "")
 
 
 _fake_llm_warned = False
@@ -184,6 +211,7 @@ class CommitStream:
             return False
         skip = done_files
         if done_files == 0:  # in progress before its first row, one round or many
+            await settle_slice(self.repo, org, ns, self.base, keep=slice_key)
             await self.repo.set_state(org, ns, SLICE_KEY, f"{slice_key}:0")
         commit_started = time.monotonic()
         cost_accumulator.begin_op()
@@ -233,7 +261,9 @@ class CommitStream:
                 done,
             )
             return None
-        # `git_head` first: a reader sees the cursor or the new head, never neither.
+        # The tree before the head: no reader sees the new head without its tree
+        await publish_tree(self.repo, cfg, sha, base=self.base)
+        # `git_head` before the cursor: a reader sees the cursor or the new head, never neither.
         await self.repo.set_state(org, ns, "git_head", sha, detail=f"base {self.base[:12]}")
         await self.repo.set_state(org, ns, SLICE_KEY, "")
         self.result.commits += 1

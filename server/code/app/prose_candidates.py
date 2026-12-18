@@ -14,7 +14,7 @@ from server.code.app.common import (
     require_code_intel,
     resolve_code_thresholds,
 )
-from server.code.app.index.pass_stream import SLICE_KEY
+from server.code.app.index.pass_stream import ABANDONED_KEY, SLICE_KEY
 from server.code.app.index_status import published_clone_head
 from server.code.domain.index.repos import RepoConfig, repo_for_namespace
 from server.code.domain.index.state import STAGE_KEY, IndexState
@@ -147,6 +147,7 @@ def _settled_head(state: IndexState, cfg: RepoConfig) -> str:
     if (
         published_clone_head(state, cfg.git_branch) != head
         or (state.get(SLICE_KEY) or {}).get("value")
+        or (state.get(ABANDONED_KEY) or {}).get("value")
         or (state.get(STAGE_KEY) or {}).get("value", "") not in ("", "ready")
         or mirror_fetch_overdue(clone.get("updated_at"))
         or failing_tiers(state, cfg, ingest_lag=0)

@@ -46,11 +46,20 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
+from server.code.domain.index.compiler_tiers import TIER_PRODUCERS, normalize_producer
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import Settings, settings
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
 logger = logging.getLogger("loom.code_index.repos")
+
+
+def tier_name(name: str) -> str:
+    """`name` as the compiler tier it names (`scip-typescript`, `TypeScript` and
+    `typescript` are one tier), or as written when it names none, such as the opt out
+    `none`."""
+    tier = normalize_producer(name)
+    return tier if tier in TIER_PRODUCERS else name
 
 
 @dataclass(frozen=True)
@@ -72,12 +81,16 @@ class RepoConfig:
     scip_checkout_dir: str = ""
     # Which compiler-tier producer indexes this entry's checkout: "clang", "typescript",
     # "go", "python" or "jvm". One per entry, like the checkout. '' reads it from the
-    # tree's build manifests (producer_inference).
+    # tree's build manifests (producer_inference). A tool name (`scip-go`) or another case
+    # is read as the tier.
     scip_producer: str = ""
     # Further compiler tiers over the same tree, each in its own checkout
     # (`checkout_for`) so two producers never move one working tree under each other:
     # a Python repository with a TypeScript frontend runs both.
     scip_extra_producers: tuple[str, ...] = ()
+    # Tiers the entry never runs although its tree calls for them (a build file that only
+    # serves tooling). Every other tier the tree calls for runs beside the named ones.
+    scip_excluded_producers: tuple[str, ...] = ()
     # The scip-typescript projects when the root is not one (no root tsconfig or
     # workspace): directories, each with its own tsconfig or indexed through one the
     # harness writes for its JavaScript. '' = the harness's own inference at the root.
@@ -152,6 +165,12 @@ class RepoConfig:
     # index it) or "external" (another Loom instance ships the index, and this deployment
     # starts no git for the entry).
     indexer: str = "local"
+
+    def __post_init__(self) -> None:
+        # every source of an entry (the JSON, a registry row, a branch) names a tier one way
+        object.__setattr__(self, "scip_producer", tier_name(self.scip_producer))
+        for field in ("scip_extra_producers", "scip_excluded_producers"):
+            object.__setattr__(self, field, tuple(tier_name(p) for p in getattr(self, field)))
 
     @property
     def label(self) -> str:
@@ -245,13 +264,19 @@ def _scalar_repo(config: Settings) -> RepoConfig:
     )
 
 
+def entry_checkout(cfg: RepoConfig) -> str:
+    """The checkout the entry configures: its `scip_checkout_dir`, else the scalar one. The
+    tier it names works there (scip-clang for an entry that names none)."""
+    return cfg.scip_checkout_dir or settings.code_scip_checkout_dir
+
+
 def checkout_for(cfg: RepoConfig, producer: str) -> str:
     """The working tree `producer` indexes for this entry: the entry's checkout for the
     producer it names, a sibling `<checkout>.<producer>` for any other, so two tiers
     never move one tree. An entry that names none keeps its checkout for scip-clang,
     which needs it to be a configured build tree. The dot keeps a sibling from being
     another entry's `checkout-<namespace>`: an entry's namespace has no dots."""
-    base = cfg.scip_checkout_dir or settings.code_scip_checkout_dir
+    base = entry_checkout(cfg)
     if producer == (cfg.scip_producer or "clang"):
         return base
     return sibling_checkout(base, producer)
@@ -708,6 +733,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 ),
                 scip_producer=str(e.get("scip_producer") or base.scip_producer),
                 scip_extra_producers=_globs(e.get("scip_extra_producers")),
+                scip_excluded_producers=_globs(e.get("scip_excluded_producers")),
                 scip_ts_projects=_globs(e.get("scip_ts_projects")),
                 embed_reuse_from=str(e.get("embed_reuse_from") or ""),
                 git_extra_branches=(

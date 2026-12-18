@@ -177,7 +177,6 @@ async def run_pass() -> CodeScipJvmDeltaResult:
         WATERMARK,
         CodeScipJvmDeltaResult(),
         _run_repo,
-        runs_repo_code=True,
         extras=_extras,
     )
 

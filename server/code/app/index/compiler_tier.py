@@ -20,6 +20,7 @@ import os
 import subprocess
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
@@ -36,7 +37,7 @@ from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
-from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
+from server.code.app.index.repo_modes import make_repo_dir, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
@@ -80,6 +81,19 @@ class BaseUnknown(RuntimeError):
     """The window's base commit is gone: the next run must index in full."""
 
 
+class TierNotCalledFor(RuntimeError):
+    """The commit a tier's run read to build calls for no run of the tier: neither its
+    tree nor the tree published with the head does. The run builds nothing and moves no
+    watermark, and the next pass judges the tip it reads then."""
+
+
+# The tier and entry a `run_tier` run builds: `compiler_target` judges the commit it reads
+# for them, so a run builds only a commit the tier runs at
+_BUILDING: ContextVar[tuple[str, str, str] | None] = ContextVar(
+    "compiler_tier_building", default=None
+)
+
+
 class TierDegraded(tier_health.ToolOutputError):
     """The entry's run finished and moved its watermark, but part of it failed (a Go
     module that would not build): the tier's record says failing, the pass is no error.
@@ -103,7 +117,6 @@ async def run_tier[R: TierResult](
     run_repo: Callable[[CodeRepo, RepoConfig, R], Awaitable[bool | None]],
     *,
     entry_locked: bool = False,
-    runs_repo_code: bool = False,
     gc_checkout: bool = False,
     extras: Callable[[R], dict[str, Any]] | None = None,
     health_tier: str = "",
@@ -117,26 +130,29 @@ async def run_tier[R: TierResult](
     sweep of the others, however long they run. An entry that applied a delta or failed
     records how long it ran (`_note_run`).
 
-    `run_repo(repo, cfg, result)` does one entry's work. A `BaseUnknown` clears the
-    tier's `watermark` so the next run indexes in full; any other failure is isolated
-    to its entry, recorded in `result.errors` and noted on the pass. With
-    `entry_locked` the entry's lock is taken without waiting: a full re-index moving
-    the checkout makes the entry a skip, not an error. Without it, in Postgres mode, the
-    entry's `code_tier:` lease is taken the same way, so two processes never run one
-    entry's tier at once; ClickHouse-only takes none. `runs_repo_code` marks a tier
-    that executes the repository's own build (C++ CMake configure): a self-registered
-    entry gets it only inside the sandbox. Without the sandbox a self-registered
-    entry with a network remote gets no tier at all (`unsandboxed_skip`). With
-    `gc_checkout` each entry's checkout is repacked when due (`gc_if_due`) after its
-    work, under the entry lock where the tier takes it; only this tier's worker moves
-    that tree. A failed gc (a checkout this user cannot search) is logged, not recorded:
-    a later pass with nothing due could not clear it. Each entry's outcome is its
-    `health_tier` record (default: `producer`; `tier_health.record`): a failure, or a
-    success unless `run_repo` added a skip; when it returned False (it attempted nothing:
-    the entry was not due) the entry gets an ok record only if it holds none
-    (`tier_health.owned`), so the tier's records count the entries it owns. An entry
-    the tier does not own, or one another Loom instance indexes (no tier of this
-    deployment runs it), drops its record (`tier_health.forget`)."""
+    `run_repo(repo, cfg, result)` does one entry's work. The commit it reads to build
+    (`compiler_target`) is judged as it is read: one whose tree does not call for the tier,
+    while the tree published with the head does not either, builds nothing and is a skip
+    (`TierNotCalledFor`). A `BaseUnknown` clears the tier's `watermark` so the next run
+    indexes in full; any other failure is isolated to its entry, recorded in
+    `result.errors` and noted on the pass. With `entry_locked`
+    the entry's lock is taken without waiting: a full re-index moving the checkout makes
+    the entry a skip, not an error. Without it, in Postgres mode, the entry's
+    `code_tier:` lease is taken the same way, so two processes never run one entry's
+    tier at once; ClickHouse-only takes none. A worker in `BUILDS_REPO_CODE` runs the
+    repository's own build: a self-registered entry gets it only inside the sandbox.
+    Without the sandbox a self-registered entry with a network remote gets no tier at
+    all (`unsandboxed_skip`). With `gc_checkout` each entry's checkout is repacked when
+    due (`gc_if_due`) after its work, under the entry lock where the tier takes it; only
+    this tier's worker moves that tree. A failed gc (a checkout this user cannot search)
+    is logged, not recorded: a later pass with nothing due could not clear it. Each
+    entry's outcome is its `health_tier` record (default: `producer`;
+    `tier_health.record`): a failure, or a success unless `run_repo` added a skip; when
+    it returned False (it attempted nothing: the entry was not due) the entry gets an ok
+    record only if it holds none (`tier_health.owned`), so the tier's records count the
+    entries it owns. An entry the tier does not own, or one another Loom instance
+    indexes (no tier of this deployment runs it), drops its record
+    (`tier_health.forget`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
 
@@ -148,7 +164,11 @@ async def run_tier[R: TierResult](
         # The watermark reset is one of the entry's writes: under its lock too.
         skips = len(result.skipped)
         try:
-            ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
+            # False: leave the record
+            ran = await _built(producer, run_repo, repo, cfg, result) is not False
+        except TierNotCalledFor as e:
+            # The tip moved after the pass took the entry: nothing built, no record moves
+            result.skipped.append(f"{cfg.namespace}: {e}")
         except BaseUnknown as e:
             # Not a failure to report: the next run indexes in full.
             await restart_full(repo, cfg, watermark, e, result.errors)
@@ -175,15 +195,13 @@ async def run_tier[R: TierResult](
         entries = rotate_to(entries, pass_context.resume_cursor(), key=cut_key)
         started_one = False
         for cfg in entries:
-            if externally_indexed(cfg) or not await worker_owns(repo, cfg, producer):
-                await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
-                _last_runs.pop((tier, cfg.org, cfg.namespace), None)
+            if not await _owned(repo, cfg, producer, tier, not_run, worker, result):
                 continue
             erased = await erasing.being_erased(cfg.org, cfg.namespace)
             if (
                 skip := "being erased"
                 if erased
-                else unsandboxed_skip(cfg, worker, runs_repo_code=runs_repo_code)
+                else unsandboxed_skip(cfg, worker, runs_repo_code=worker in BUILDS_REPO_CODE)
             ):
                 result.skipped.append(f"{cfg.namespace}: {skip}")
                 continue
@@ -207,6 +225,31 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
+
+
+async def _owned(
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    producer: str,
+    tier: str,
+    not_run: tuple[str, ...],
+    worker: str,
+    result: TierResult,
+) -> bool:
+    """Whether the tier runs the entry, which another Loom instance does not index. One it
+    does not own drops the `not_run` health records and its last run. A failed read of its
+    tree is the entry's error and leaves both as they are."""
+    try:
+        owns = not externally_indexed(cfg) and await worker_owns(repo, cfg, producer)
+    except Exception as e:  # one entry's tree read must not stop the pass
+        logger.exception("%s: %s ownership read failed", worker, cfg.namespace)
+        result.errors.append(f"{cfg.namespace}: tree read failed: {type(e).__name__}")
+        pass_context.note_failure(e, cfg.namespace)
+        return False
+    if not owns:
+        await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
+        _last_runs.pop((tier, cfg.org, cfg.namespace), None)
+    return owns
 
 
 def _will_not_fit(tier: str, cfg: RepoConfig) -> str:
@@ -296,6 +339,22 @@ def _publish_sweep(tier: str) -> None:
     )
 
 
+async def _built[R: TierResult](
+    producer: str,
+    run_repo: Callable[[CodeRepo, RepoConfig, R], Awaitable[bool | None]],
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    result: R,
+) -> bool | None:
+    """`run_repo(repo, cfg, result)` with `compiler_target` judging the commit it reads
+    for the `producer` tier (`_BUILDING`)."""
+    building = _BUILDING.set((producer, cfg.org, cfg.namespace))
+    try:
+        return await run_repo(repo, cfg, result)
+    finally:
+        _BUILDING.reset(building)
+
+
 async def _record_success(
     repo: CodeRepo, cfg: RepoConfig, tier: str, *, ran: bool, skipped: bool
 ) -> None:
@@ -340,10 +399,33 @@ UNSANDBOXED_TIER_SKIP = (
 SANDBOX_REQUIRED_SKIP = (
     "LOOM_CODE_SANDBOX_REQUIRED is set and the sandbox cannot run here: no clone, fetch or tier"
 )
+# Workers whose tier runs the repository's own build (CMake configure, Maven, Gradle, sbt):
+# an entry added through `code.repo.add` gets them only inside the sandbox
+BUILDS_REPO_CODE = frozenset({"code_scip_delta", "code_scip_full", "code_scip_jvm_delta"})
 # (worker, org, namespace) whose skip was logged.
 _unsandboxed_logged: TtlCache[tuple[str, str, str], bool] = TtlCache(
     math.inf, name="code.unsandboxed_logged", maxsize=10_000
 )
+
+
+def unsandboxed_reason(
+    cfg: RepoConfig, *, runs_repo_code: bool = False, git_only: bool = False, sandbox: bool
+) -> str:
+    """`unsandboxed_skip`'s rule for a host where the sandbox does (`sandbox`) or does not
+    run: why the entry's job must not run there, '' when it may. No probe and no log, so
+    a status can ask it."""
+    required = settings.code_sandbox_required
+    if (cfg.source != "registry" and not required) or sandbox:
+        return ""
+    if required:
+        return SANDBOX_REQUIRED_SKIP
+    if runs_repo_code:
+        return UNSANDBOXED_SKIP
+    if is_local_remote(cfg.git_remote):
+        return ""
+    if not settings.code_self_service_git_unsandboxed:
+        return UNSANDBOXED_NETWORK_SKIP
+    return "" if git_only else UNSANDBOXED_TIER_SKIP
 
 
 def unsandboxed_skip(
@@ -361,25 +443,16 @@ def unsandboxed_skip(
     as plain processes. Every other caller keeps the skip, so no compiler tier of
     that entry (dependency installs, module downloads, submodules) runs.
     Logged once per entry and worker."""
-    required = settings.code_sandbox_required
-    if (cfg.source != "registry" and not required) or sandbox_available():
-        return ""
-    if required:
-        reason = SANDBOX_REQUIRED_SKIP
-    elif runs_repo_code:
-        reason = UNSANDBOXED_SKIP
-    elif is_local_remote(cfg.git_remote):
-        return ""
-    elif not settings.code_self_service_git_unsandboxed:
-        reason = UNSANDBOXED_NETWORK_SKIP
-    elif git_only:
-        return ""
-    else:
-        reason = UNSANDBOXED_TIER_SKIP
-    key = (worker, cfg.org, cfg.namespace)
-    if key not in _unsandboxed_logged:
-        _unsandboxed_logged.put(key, True)
-        logger.warning("%s: %s/%s skipped: %s", worker, cfg.org, cfg.namespace, reason)
+    if cfg.source != "registry" and not settings.code_sandbox_required:
+        return ""  # no probe for an operator's entry
+    reason = unsandboxed_reason(
+        cfg, runs_repo_code=runs_repo_code, git_only=git_only, sandbox=sandbox_available()
+    )
+    if reason:
+        key = (worker, cfg.org, cfg.namespace)
+        if key not in _unsandboxed_logged:
+            _unsandboxed_logged.put(key, True)
+            logger.warning("%s: %s/%s skipped: %s", worker, cfg.org, cfg.namespace, reason)
     return reason
 
 
@@ -555,8 +628,7 @@ def _prepare_checkout(checkout: Path, bare: Path) -> str | None:
 
     if not checkout.exists():
         try:
-            os.makedirs(checkout, mode=PRIVATE_DIR_MODE, exist_ok=True)
-            set_repo_dir_mode(str(checkout))
+            make_repo_dir(str(checkout))
         except OSError as e:
             logger.warning("compiler tier: could not create %s: %s", checkout, e)
             return "mkdir failed"
@@ -739,20 +811,34 @@ async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:
     fetches every pass: a compiler tier follows the branch, not the parser
     tier's `git_head` watermark, so a parser backlog does not hold it back.
     Before the first index (no `git_head`) it waits. When the mirror cannot
-    answer it falls back to `git_head`."""
+    answer it falls back to `git_head`. Inside a `run_tier` run it also judges that
+    commit for the run's tier (`_judged`): `TierNotCalledFor` when the tier does not
+    run there."""
     from server.code.app.index import gitrepo
 
     watermark = str(await repo.get_state(cfg.org, cfg.namespace, "git_head") or "")
     if not watermark or not cfg.git_branch:
-        return watermark
+        return await _judged(repo, cfg, watermark)
     try:
         head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
     except (gitrepo.GitError, OSError) as e:
         logger.warning(
             "compiler_target: %s mirror head unreadable (%s); using git_head", cfg.namespace, e
         )
-        return watermark
-    return head or watermark
+        return await _judged(repo, cfg, watermark)
+    return await _judged(repo, cfg, head or watermark)
+
+
+async def _judged(repo: CodeRepo, cfg: RepoConfig, target: str) -> str:
+    """`target`, once the tier a `run_tier` run builds for `cfg` (`_BUILDING`) runs there:
+    `worker_owns` with it as the tip, so the run builds the commit it was judged at."""
+    building = _BUILDING.get()
+    if target and building is not None and building[1:] == (cfg.org, cfg.namespace):
+        if not await worker_owns(repo, cfg, building[0], target=target):
+            raise TierNotCalledFor(
+                f"the tree at {target[:12]} does not call for the {building[0]} tier"
+            )
+    return target
 
 
 def gone_documents(live: set[str], delta: DeltaFile, producer: str) -> list[str]:

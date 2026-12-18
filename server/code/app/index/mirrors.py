@@ -51,6 +51,7 @@ from server.code.app.index.bootstrap import (
     restrict_if_restricted,
 )
 from server.code.app.index.mirror_locks import fetch_lock_path, partial_mirror, try_lock
+from server.code.app.index.producer_inference import runnable_producers
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import repos
 from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
@@ -631,17 +632,11 @@ async def _named_paths() -> tuple[set[str], set[str]] | None:
         return None
     cfgs, rows = active
     mirrors = {c.git_dir for c in cfgs} | {repo_registry.git_dir_for(str(r["repo"])) for r in rows}
-    # An entry naming no producer runs whichever tiers its tree calls for, so every
-    # tier's tree is named; one naming its producer runs that tier and its extras.
-    checkouts = {
-        repos.checkout_for(c, p)
-        for c in cfgs
-        for p in (
-            (c.scip_producer, *c.scip_extra_producers)
-            if c.scip_producer
-            else (*TIER_PRODUCERS, *c.scip_extra_producers)
-        )
-    }
+    # An entry runs the tiers it names and whichever others its tree calls for, so each
+    # tier's tree is named but a tier the entry excludes; the checkout the entry configures
+    # is named too, whichever tier works there
+    checkouts = {repos.entry_checkout(c) for c in cfgs}
+    checkouts |= {repos.checkout_for(c, p) for c in cfgs for p in runnable_producers(c)}
     for r in rows:
         base = repo_registry.checkout_dir_for(str(r["namespace"]))
         checkouts |= {base, *(repos.sibling_checkout(base, p) for p in TIER_PRODUCERS)}
