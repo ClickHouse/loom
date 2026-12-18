@@ -222,8 +222,8 @@ export interface WhoAmI {
   /** The token carries a `creator` and acts within that account's live grants; absent from
    *  an older replica. */
   delegated?: boolean;
-  /** A token scoped per namespace: its role on each, as minted (the gate caps each at a live
-   *  grant the subject holds there); absent for a flat token and from an older replica. */
+  /** A token scoped per namespace: its role on each, as minted (the gate caps each at a grant
+   *  the subject holds there); absent for a flat token and from an older replica. */
   ns_roles?: Record<string, string>;
   /** Where a call that names no namespace saves, when the token records one. */
   saves_to?: string;

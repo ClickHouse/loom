@@ -93,8 +93,8 @@ async def whoami(request: Request) -> dict[str, object]:
     flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
     with a `platform_admin` the token does not wield counted as `writer`. A
     token with `ns_roles` acts by those instead, and the answer lists them as
-    minted (namespace -> role; the gate caps each at a live grant the subject
-    holds there). `saves_to`: where a call that names no namespace saves, when the
+    minted (namespace -> role; the gate caps each at a grant the subject holds
+    there). `saves_to`: where a call that names no namespace saves, when the
     token records one. `delegated`: the token carries a `creator`, so it acts
     within that account's live grants.
     When no token is present (auth_required=False dev mode), returns

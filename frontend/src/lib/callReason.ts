@@ -1,6 +1,6 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
-import { hasAdminClaim, wieldedRoles } from "./role";
+import { adminEverywhere, wieldedRoles } from "./role";
 import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
 
 // Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
@@ -270,9 +270,10 @@ function minOf(op: GatedNamespaceOp): MinRole {
     : OP_MIN_ROLE[op as GatedOp].min;
 }
 
-/** `canCall` for a control that needs `min`: an admin claim, or a known role reaching it. */
+/** `canCall` for a control that needs `min`: an admin claim that reaches every namespace, or a
+ *  known role reaching it. */
 function allows(min: MinRole, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
-  if (hasAdminClaim(whoami)) return true;
+  if (adminEverywhere(whoami)) return true;
   return role !== null && RANK[role] >= RANK[min];
 }
 

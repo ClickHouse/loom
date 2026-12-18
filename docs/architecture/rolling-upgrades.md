@@ -9442,12 +9442,17 @@ before.
      whoami adds `ns_roles` (namespace → role as minted) for a token scoped per namespace
      and `saves_to` where the token records one. N's list_mine answers `token_role` on
      every active row of a token with `ns_roles` or a `creator`, where N-1 answers it on a
-     `jwt` row alone, and N's dashboard takes a row's `token_role` over its grant's role
-     and over the flat claim. While both builds serve, a tab on N's bundle whose list_mine
-     an N-1 replica answered reads a grant row of such a token at the grant's role, as
-     N-1's dashboard does: it may offer a control the token's own role does not reach, and
-     that call answers 403 as before. A `jwt` row reads the same on both builds. N-1's
-     dashboard ignores the new fields, and the command line prints whatever whoami answers.
+     `jwt` row alone. N's dashboard takes a row's `token_role` over its grant's role and
+     over the flat claim; for a token whose whoami lists `ns_roles` or `delegated`, it
+     reads an active row without one as no role, and it reads a delegated token's admin
+     claim per namespace rather than as admin everywhere. While both builds serve, a tab on
+     N's bundle whose list_mine an N-1 replica answered reads such a token's grant rows as
+     no role: it offers no control gated there and says the server decides. A tab whose
+     whoami an N-1 replica answered sees no `ns_roles`, so it reads a scoped token's grant
+     row without `token_role` at the grant's role, as N-1's dashboard does: it may offer a
+     control the token's own role does not reach, and that call answers 403 as before. A
+     `jwt` row reads the same on both builds. N-1's dashboard ignores the new fields, and
+     the command line prints whatever whoami answers.
      The dashboard's gating only chooses what it offers: the server checks every call on
      both builds. A rollback leaves nothing behind. `tests/unit/test_auth_routes.py`,
      `tests/unit/test_list_mine_inherited.py`, `frontend/src/lib/namespaceRole.test.ts`

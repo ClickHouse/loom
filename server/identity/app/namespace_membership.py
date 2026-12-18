@@ -928,7 +928,7 @@ async def _say_token_roles(auth: Any, org: str, rows: list[_MineEntry]) -> None:
     or none. Every other row keeps None."""
     own = bool(auth.has_ns_roles() or auth.creator)
     asked = [r for r in rows if r.role == "jwt" or (own and r.status != "pending")]
-    held = await _held_roles(auth, org, list(dict.fromkeys(r.namespace for r in asked)))
+    held = await _held_roles(auth, org, [r.namespace for r in asked])
     for r in asked:
         r.token_role = held.get(r.namespace)
 

@@ -354,11 +354,9 @@ blacklist pattern of `org` or `global` scope. The checks that read the token's o
 read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search
 `top_k` ceiling, the restricted gate's own-role factor and a collection's claim limit.
 `/v1/whoami` lists the roles as minted in `roles` and the flat roles the checks count
-in `wielded_roles` (a token with `ns_roles` acts by those, which it lists in `ns_roles`),
-which the dashboard's role checks read, so a token that holds `platform_admin` without
-wielding it is offered no platform page. The dashboard reads a token's role on one
-namespace from `namespace.list_mine`'s `token_role` where it is answered: the gate's own
-answer, capped as every call is. A refusal that turns on the role says it counts as `writer` and why. One
+in `wielded_roles` (a token with `ns_roles` acts by those), which the dashboard's role
+checks read, so a token that holds `platform_admin` without wielding it is offered no
+platform page. A refusal that turns on the role says it counts as `writer` and why. One
 rule decides where (`authz.wielding_admits`): the token
 holds the role without wielding it, and the role wielded would admit the call; a token
 that wields the role or never held it gets no note. Where no namespace binds the check

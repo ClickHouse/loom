@@ -85,10 +85,19 @@ describe("roleOnNamespace", () => {
     expect(roleOnNamespace(scoped, mine, "gated")).toBe("admin");
     // The person admins team; this token holds viewer there.
     expect(roleOnNamespace(scoped, mine, "team")).toBe("viewer");
-    // A row the gate was not asked about keeps the grant's role.
-    expect(roleOnNamespace(scoped, mine, "notes")).toBe("writer");
-    // A token_role the gate could not read leaves the flat claim.
+    // A grant row without one (from a replica that does not answer it) is the server's to
+    // decide: the person's writer grant is the most this token holds there, not what it holds.
+    expect(roleOnNamespace(scoped, mine, "notes")).toBeNull();
+    // A flat token's claim-only row the gate could not read takes the flat claim.
     expect(roleOnNamespace(user(["WRITER"]), [{ ...row("x", "jwt"), token_role: null }], "x")).toBe("writer");
+  });
+
+  it("reads a delegated token's admin claim per namespace, as its creator's grants cap it", () => {
+    const delegated: WhoAmI = { ...user(["ADMIN"]), delegated: true };
+    const mine = [{ ...row("team", "admin"), token_role: "viewer" as const }, row("ops", "admin")];
+    expect(roleOnNamespace(delegated, mine, "team")).toBe("viewer");
+    expect(roleOnNamespace(delegated, mine, "ops")).toBeNull();
+    expect(roleOnNamespace(delegated, mine, "elsewhere")).toBeNull();
   });
 
   it("a pending join or a namespace not in the list is unknown, not viewer", () => {

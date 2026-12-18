@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
-import { hasAdminClaim, wieldedRoles } from "./role";
+import { adminEverywhere, rowRole, wieldedRoles } from "./role";
 import { isPersonalCollection } from "./namespace";
 
 /**
@@ -13,10 +13,12 @@ import { isPersonalCollection } from "./namespace";
  * - auth off (`authenticated: false` for the server's single user, `authOffWhoami`):
  *   the operator is the user — admin everywhere;
  * - an ADMIN / ORG_ADMIN / PLATFORM_ADMIN claim the token wields (`wieldedRoles`):
- *   admin everywhere (the server honours the claim before any grant row);
+ *   admin everywhere (the server honours the claim before any grant row), except on a
+ *   delegated token, whose claim the gate caps at its creator's grants (`adminEverywhere`);
  * - the role the server's gate gives the token on the row's namespace (list_mine's
- *   `token_role`): answered on a claim-only row, and on every row of a token scoped per
- *   namespace (`ns_roles`) or delegated, whose own role can be below the grant's;
+ *   `token_role`): answered on a claim-only row, and on every active row of a token scoped
+ *   per namespace (`ns_roles`) or delegated, whose own role can be below the grant's. Such a
+ *   token's row without one is a namespace the gate admits it at no role (`rowRole`);
  * - an active grant row from `namespace.list_mine`: its role;
  * - a claim-only row (`role: "jwt"`, no grant to join through) the gate was not asked
  *   about: the token's flat VIEWER / WRITER claim, which the server honours there
@@ -42,7 +44,7 @@ export function needsRole(role: NamespaceRole, namespace: string): string {
 export const NO_NAMESPACE_PICKED = "No namespace selected. Pick one from the namespace picker in the header.";
 
 /** The token's flat VIEWER / WRITER claim, as the server counts it (`wieldedRoles`); admin
- * claims go through `hasAdminClaim` so both gates read the same list. */
+ * claims go through `adminEverywhere` so both gates read the same list. */
 function flatClaim(whoami: WhoAmI): NamespaceRole | null {
   const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
   if (roles.includes("writer")) return "writer";
@@ -56,14 +58,11 @@ export function roleOnNamespace(
   namespace: string,
 ): NamespaceRole | null {
   if (!whoami || !namespace) return null;
-  if (hasAdminClaim(whoami)) return "admin";
-  const claim = flatClaim(whoami);
+  if (adminEverywhere(whoami)) return "admin";
   if (mine === null) return null;
   const row = mine.find((m) => m.namespace === namespace);
-  if (!row || row.status === "pending") return null;
-  if (row.token_role) return row.token_role;
-  if (row.role === "jwt") return claim;
-  return row.role;
+  const role = row ? rowRole(whoami, row) : null;
+  return role === "jwt" ? flatClaim(whoami) : role;
 }
 
 /** True unless the role is known to be viewer: an unknown role never locks a button. */
@@ -108,7 +107,7 @@ export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRo
   const [fetched, setFetched] = useState<{ org: string; rows: MyNamespaceEntry[] | null } | null>(null);
   // list_mine is only needed when the claim alone doesn't settle the role
   // and the store doesn't already hold the rows.
-  const needsFetch = !!whoami && !hasAdminClaim(whoami) && stored === null;
+  const needsFetch = !!whoami && !adminEverywhere(whoami) && stored === null;
   useEffect(() => {
     if (!org || !needsFetch) return;
     let cancelled = false;
