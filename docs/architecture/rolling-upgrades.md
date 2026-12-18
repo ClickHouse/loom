@@ -9784,10 +9784,10 @@ in ClickHouse as before.
      `from_namespace` (and a cross-promotion's `from_memory_id`) of the
      `memory.copy_rule.run`, `memory.copy_rule.set`, `memory.copy_to` and
      `memory.cross_promote` audit rows that `audit.list`, `erasure.export` and a
-     snapshot's audit tail answer, the `from_namespace` argument of those calls' ledger
-     rows that `erasure.export` answers, and the lineage of a `namespace.snapshot` row; a
-     refused preview or run says that the caller cannot read the rule's source and does
-     not name it. N-1 names each of them. While both builds serve, such a caller is told
+     snapshot's audit tail answer, the source those calls' ledger rows keep
+     (`from_namespace`, and a run's `out_from_namespace`) that `erasure.export` answers,
+     and the lineage of a `namespace.snapshot` row; a refused preview or run says that
+     the caller cannot read the rule's source and does not name it. N-1 names each of them. While both builds serve, such a caller is told
      the source by an N-1 replica and not by an N one. A snapshot taken on N carries no
      lineage for a source its caller does not read, and a restore on either build stores
      such a row as an uncopied one. Nothing else is stored, so a rollback leaves nothing
