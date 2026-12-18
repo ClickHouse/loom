@@ -16,6 +16,7 @@ from server.memory.app.ask.result import _keys_of
 from server.memory.domain import served_label
 from server.memory.domain.ask_definitions import WindowClaims, window_claims
 from server.memory.domain.excerpt import readable_excerpt
+from server.memory.domain.recheck import WINDOW_LABEL
 from server.memory.domain.search_types import is_computed_row
 
 logger = logging.getLogger(__name__)
@@ -112,7 +113,6 @@ _TIMELINE_HEAD = (
 
 
 _UNDECIDED_MARK = "undecided, not a rule"
-_RECHECK_LABEL = " (past the recheck time its writer set: it may be out of date)"
 _UPSTREAM_MARK = "rests on a memory that changed after this one was written or last confirmed"
 
 
@@ -156,7 +156,7 @@ def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
     marks = [x for x in (mark, undecided, upstream) if x]
     kind = "; ".join([getattr(m, "memory_type", "") or "memory", *marks])
     # A row past the recheck time its writer set may be out of date: the reader says so.
-    due = _RECHECK_LABEL if getattr(m, "recheck_due", False) else ""
+    due = WINDOW_LABEL if getattr(m, "recheck_due", False) else ""
     return f"[{_recorded_date(m)}] [{m.memory_key}] ({kind}){whose}{old}{due} {body}"
 
 

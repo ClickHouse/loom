@@ -137,6 +137,9 @@ class OtherClaim(BaseModel):
     # when the response already carries `RESPONSE_BODIES` bodies, or when the search
     # keeps reviewed rows only and no person other than the writer attested the text.
     body: str | None
+    # Whether the claim's head is past its recheck time, as a read of the head serves it
+    # (`recheck.read_fields`). Not on the wire: memory.ask labels the claim's line by it.
+    _recheck_due: bool = False
 
 
 class DefinitionDisputeDetail(BaseModel):

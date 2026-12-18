@@ -190,8 +190,10 @@ def _keys_of(memories: list[Any]) -> list[str]:
 
 
 def due_keys(memories: list[Any], keys: list[str]) -> list[str]:
-    """Of `keys`, in order, those whose row among `memories` is past its recheck time."""
+    """Of `keys`, in order, those whose row among `memories` is past its recheck time, and
+    those a definition among them carries as another claim past it (`other_claims`)."""
     due = {getattr(m, "memory_key", "") for m in memories if getattr(m, "recheck_due", False)}
+    due |= {o.memory_key for m in memories for o in other_claims(m) if o._recheck_due}
     return [k for k in dict.fromkeys(keys) if k in due]
 
 

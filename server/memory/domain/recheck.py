@@ -35,6 +35,8 @@ MIGRATION = 267
 MAX_RECHECK_SECONDS = 10 * 365 * 86_400
 # What a text line of a due row says beside its key.
 RECHECK_NOTE = " (recheck due)"
+# What memory.ask's window says beside a due row's type, and its token estimate counts.
+WINDOW_LABEL = " (past the recheck time its writer set: it may be out of date)"
 # The statuses of a row a read still serves as current: only such a row is due.
 DUE_STATUSES = frozenset(SERVED_STATUSES)
 # What `current` checks, as SQL over loom.memory's live rows (the worklist's `recheck_due`
