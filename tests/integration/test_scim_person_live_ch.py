@@ -33,10 +33,20 @@ class People:
         return email
 
     async def account(
-        self, owner: str, email: str, *, password: bool = False, org: str = "", active: bool = True
+        self,
+        owner: str,
+        email: str,
+        *,
+        password: bool = False,
+        org: str = "",
+        active: bool = True,
+        namespace: str = "",
+        at: datetime | None = None,
     ) -> str:
-        namespace = "account-" + uuid.uuid4().hex[:12]
-        now = datetime.now(UTC)
+        """One account row, written at `at` (now by default). Naming a `namespace`
+        written before writes that account again, as its newer version."""
+        namespace = namespace or "account-" + uuid.uuid4().hex[:12]
+        now = at or datetime.now(UTC)
         await register_rows(
             self.client,
             [
@@ -230,6 +240,10 @@ async def test_another_org_admits_through_the_one_owner_that_holds_the_address_v
     await people.account("unlinked", address, password=True, org=asked)
     await people.account("inactive", address, org=asked, active=False)
     await people.account("pat", address, org=third, active=False)
+    # An account that held the address and is inactive at its newest version holds none.
+    earlier = datetime.now(UTC) - timedelta(minutes=1)
+    left = await people.account("left", address, org=asked, at=earlier)
+    await people.account("left", address, org=asked, active=False, namespace=left)
     assert await holder() is None
     assert await refused(asked)
 
@@ -259,7 +273,7 @@ async def test_another_org_admits_through_the_one_owner_that_holds_the_address_v
     await people.account("pat", other, org=third)
     assert await refused(third)
 
-    await people.account("second", address, org=asked)
+    await people.account("second", address.upper(), org=asked)
     with pytest.raises(scim_people._Refused):
         await holder()
     assert await refused(asked)
