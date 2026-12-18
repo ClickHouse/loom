@@ -96,7 +96,7 @@ def test_the_gate_catches_and_passes_as_the_case_says(
     # a finding names the place and the rule, never any part of the value
     assert not [f for f in found if f.value[:4] in str(f) or f.value[-4:] in str(f)]
     # the gate reads a file only for the patterns whose text it holds, and drops no finding
-    monkeypatch.setattr(gate, "_NEEDLES", {})
+    monkeypatch.setattr(gate, "_NEEDLES", dict.fromkeys(gate._NEEDLES, ("",)))
     assert gate._scan("v.txt") == found
 
 
@@ -152,6 +152,7 @@ _LONG_RUNS: dict[str, Callable[[int], str]] = {
     "client": lambda n: "mysql -p " * (n // 9),
     "cache_cli": lambda n: "redis-cli -a" + " " * n,
     "env": lambda n: "A_" * (n // 2) + "PASSWORD",
+    "env_values": lambda n: "=A_PASSWORD" * (n // 11),
     "signed_link": lambda n: "&sig=a1" * (n // 7),
     "capability": lambda n: "?key=" + "a-" * (n // 2),
     "webhook": lambda n: "https://x.example/webhooks/" + "a1/" * (n // 3),

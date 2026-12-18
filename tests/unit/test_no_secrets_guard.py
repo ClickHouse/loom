@@ -194,7 +194,7 @@ def test_reading_only_the_patterns_a_file_holds_drops_no_finding(
     # a file is read only for the patterns whose text it holds (`_NEEDLES`); read for every
     # pattern, each row has the same findings
     found = _findings(tmp_path, name, content, monkeypatch)
-    monkeypatch.setattr(mod, "_NEEDLES", {})
+    monkeypatch.setattr(mod, "_NEEDLES", dict.fromkeys(mod._NEEDLES, ("",)))
     assert _scan(name) == found
 
 

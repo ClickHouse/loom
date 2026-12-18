@@ -300,8 +300,9 @@ def _is_searched(prompt: str) -> bool:
 
 # ---------------------------------------------------------------- what is sent
 
-# Best effort, not a guarantee: common credential shapes only. Every open-ended run is
-# bounded, so a long text is scanned in linear time.
+# Best effort, not a guarantee: common credential shapes only. A long text is scanned in
+# linear time: every open-ended run is bounded, or ends its pattern, where once entered it
+# reads to its end and the next search starts past it.
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?s:.)*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
 )
@@ -319,25 +320,34 @@ _SECRET_ASSIGNMENT = _js(
 )
 # A database client's password on its command line (`mysql -p…`, `mongosh -p …`,
 # `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
-# stay, the value goes.
+# stay, the value goes, to its end.
 _PASSWORD_ARGUMENT = _js(
     r"((?:\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,256}?[ \t](?:-p|--pass(?:word)?=)"
     r"|\b(?:clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t]--password(?:=|[ \t]{1,8})"
     r"|\bmongosh\b[^\n]{0,256}?[ \t]-p[ \t]{0,8}"
     r"|\bredis-cli\b[^\n]{0,256}?[ \t](?:-a|--pass)[ \t]{1,8}"
-    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)[\"']?)(?![$<{%\[-])[^\s\"']{6,128}"
+    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)[\"']?)(?![$<{%\[-])[^\s\"']{6,}"
 )
 # A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
-# itself (`?token=…`, `&key=…`), to its end: the parameter stays, the value goes.
-_SIGNED_LINK = _js(r"([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)[A-Za-z0-9%/+=_.-]{16,}", re.I)
+# itself (`?token=…`, `&key=…`), a value with a digit and a letter, to its end: the
+# parameter stays, the value goes.
+_SIGNED_LINK = _js(
+    r"([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)"
+    r"(?=[A-Za-z0-9%/+=_.-]{0,511}?\d)(?=[A-Za-z0-9%/+=_.-]{0,511}?[A-Za-z])"
+    r"[A-Za-z0-9%/+=_.-]{16,}",
+    re.I,
+)
 _CAPABILITY_URL = _js(
-    r"([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)[A-Za-z0-9%_.~-]{20,}",
+    r"([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)"
+    r"(?=[A-Za-z0-9%_.~-]{0,255}?\d)(?=[A-Za-z0-9%_.~-]{0,255}?[A-Za-z])"
+    r"[A-Za-z0-9%_.~-]{20,}",
     re.I,
 )
 # A webhook URL (a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path) up
-# to a last segment of 16 or more characters with a digit and a letter: the scheme and
-# host stay, the path goes.
-_WEBHOOK_TOKEN = r"(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,128}"
+# to a segment that is a token of 16 or more characters with a digit and a letter, to its
+# end: the scheme and host stay, the path goes. A name that a `.`, `~` or `@` goes on from
+# (`check-v2.sh`, a file in a `hooks/` directory) is not a token.
+_WEBHOOK_TOKEN = r"(?![\w-]{0,128}[.~@])(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,}"
 _WEBHOOK_URL = _js(
     r"(https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}/)"
     r"(?:[\w.~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN + r"|(https://[A-Za-z0-9.-]{1,253}/)"

@@ -122,7 +122,9 @@ def _up_to_flag(*clients: str) -> str:
     return rf"\b(?:{'|'.join(map(re.escape, clients))})\b[^\n]{{0,256}}?[ \t]"
 
 
-_WEBHOOK_TOKEN = r"([A-Za-z0-9_-]{16,128})"
+# A webhook URL's token is a whole path segment: a name that a `.`, `~` or `@` goes on
+# from (`check-v2.sh`, a file in a `hooks/` directory) is not one.
+_WEBHOOK_TOKEN = r"(?![A-Za-z0-9_-]{0,128}[.~@])([A-Za-z0-9_-]{16,128})"
 # The credentials a URL or a command line carries. Each value must also have the shape
 # of a password (`_looks_like_a_password`). Each pattern is ASCII (`re.A`), as the
 # detector's are, so a letter matches only its own ASCII case.
@@ -201,8 +203,8 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 # What a file's lowercased text must hold for each pattern to match in it: a file is
 # read line by line only for the patterns it can match, since most files hold the text of
-# none. A pattern with no entry is always read; `test_no_secrets_guard.py` and
-# `test_secret_vectors.py` read every case with and without this table.
+# none. `test_no_secrets_guard.py` and `test_secret_vectors.py` read every case with
+# these needles and with an empty one for every pattern, and expect the same findings.
 _NEEDLES: dict[str, tuple[str, ...]] = {
     "OpenAI API key": ("sk-",),
     "Anthropic API key": ("sk-ant-",),
@@ -302,7 +304,7 @@ def _scan(path: str) -> list[Finding]:
     patterns = [
         (label, pattern)
         for label, pattern in SECRET_PATTERNS
-        if any(needle in lowered for needle in _NEEDLES.get(label, ("",)))
+        if any(needle in lowered for needle in _NEEDLES[label])
     ]
     hits: list[Finding] = []
     for lineno, line in enumerate(text.splitlines(), start=1):

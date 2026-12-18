@@ -41,7 +41,7 @@ import json
 import re
 import string
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
-from typing import Any, Final, Literal, TypeGuard, get_args
+from typing import Any, Final, Literal, TypeGuard, cast, get_args
 
 from server.memory.domain import chunk_shape
 
@@ -110,6 +110,12 @@ def _token(char: str, low: int, high: int) -> str:
     )
 
 
+# The characters of a password argument, a link's signature, a webhook URL's token and a
+# token in a link's query.
+_PASSWORD_CHAR = r"[^\s\"']"
+_SIGNATURE_CHAR = r"[A-Za-z0-9%/+=_.-]"
+_WEBHOOK_CHAR = r"[A-Za-z0-9_-]"
+_QUERY_TOKEN_CHAR = r"[A-Za-z0-9%_.~-]"
 # A character of a URL's password: a percent-encoded byte (`%2F`) is part of it, and a
 # template marker (`{`, `$`, a bare `%`) ends it, so `postgres://app:{password}@db`,
 # `https://u:${TOKEN}@h` and `mysql://u:%s@h` hold no value.
@@ -147,19 +153,20 @@ _PASSWORD_ARGUMENT = re.compile(
     r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)"
     # a value, quoted or not, that starts with a template marker, a mask (`[redacted]`)
     # or another flag is not a password
-    r"[\"']?(?![$<{%\[-])(?P<secret>[^\s\"']{6,128})",
+    rf"[\"']?(?![$<{{%\[-])(?P<secret>{_PASSWORD_CHAR}{{6,128}})",
     re.A,
 )
 # A signature in a link's query: `signature=`, `sig=`, or a name that ends in
 # `-signature` (`X-Request-Signature=`).
 _SIGNED_LINK = re.compile(
     r"[?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)="
-    rf"(?P<secret>{_token(r'[A-Za-z0-9%/+=_.-]', 16, 512)})",
+    rf"(?P<secret>{_token(_SIGNATURE_CHAR, 16, 512)})",
     re.I | re.A,
 )
 # A webhook URL: a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path, then
-# up to four segments and a token-shaped last one.
-_WEBHOOK_TOKEN = _token("[A-Za-z0-9_-]", 16, 128)
+# up to four segments and a token-shaped one. The token is a whole segment: a name that a
+# `.`, `~` or `@` goes on from (`check-v2.sh`, a file in a `hooks/` directory) is not one.
+_WEBHOOK_TOKEN = rf"(?!{_WEBHOOK_CHAR}{{0,128}}[.~@])" + _token(_WEBHOOK_CHAR, 16, 128)
 _WEBHOOK_URL = re.compile(
     r"https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}"
     r"/(?:[A-Za-z0-9._~@-]{1,64}/){0,4}"
@@ -171,9 +178,17 @@ _WEBHOOK_URL = re.compile(
 # A link that grants access by itself: a token or key in its query.
 _CAPABILITY_URL = re.compile(
     r"[?&](?:access_token|private_token|token|api_key|apikey|key|auth)="
-    rf"(?P<secret>{_token('[A-Za-z0-9%_.~-]', 20, 256)})",
+    rf"(?P<secret>{_token(_QUERY_TOKEN_CHAR, 20, 256)})",
     re.I | re.A,
 )
+# Each value's characters, by its kind. A value can run on past its pattern's bound; a
+# span of its kind takes it to its end (`_written_spans`), so a mask leaves no tail of it.
+_VALUE_RUNS: dict[str, re.Pattern[str]] = {
+    "password_argument": re.compile(f"{_PASSWORD_CHAR}*", re.A),
+    "signed_link": re.compile(f"{_SIGNATURE_CHAR}*"),
+    "webhook_url": re.compile(f"{_WEBHOOK_CHAR}*"),
+    "capability_url": re.compile(f"{_QUERY_TOKEN_CHAR}*"),
+}
 
 # The credential kinds a span names, as a mask states them.
 HighKind = Literal[
@@ -744,12 +759,23 @@ def _written_spans(text: str) -> list[tuple[int, int, SpanKind]]:
     each with its kind: every shape's match, each card number, and each `"key": value`
     pair that states a secret (`{"badge_pin": "4471"}`). A shape that names a `secret`
     group (a URL's password, the value after `-p`) spans that group alone, so a mask keeps
-    the link or the command around it."""
-    spans: list[tuple[int, int, SpanKind]] = [
-        (*m.span("secret" if "secret" in pattern.groupindex else 0), kind)
-        for kind, pattern in _HIGH_SHAPE_KINDS
-        for m in pattern.finditer(text)
-    ]
+    the link or the command around it; a value that runs on past its pattern's bound is
+    spanned to its end (`_VALUE_RUNS`)."""
+    spans: list[tuple[int, int, SpanKind]] = []
+    for kind, pattern in _HIGH_SHAPE_KINDS:
+        group = "secret" if "secret" in pattern.groupindex else 0
+        run = _VALUE_RUNS.get(kind)
+        run_end = 0
+        for m in pattern.finditer(text):
+            start, end = m.span(group)
+            if run is not None:
+                # Each match ends at or after the last one, so a value that ends inside the
+                # run read last ends where that run does: a run is read once, however many
+                # matches start in it.
+                if end > run_end:
+                    run_end = cast("re.Match[str]", run.match(text, end)).end()
+                end = run_end
+            spans.append((start, end, kind))
     spans += [(start, end, "card") for start, end in _card_spans(text)]
     spans += [
         (*m.span(), "keyed_secret")
@@ -957,9 +983,11 @@ def caller_level(requested: str | None) -> Sensitivity | None:
 
 # The longest text a shape is read over, so a window of a long value holds each shape
 # whole: an email is at most 64 + 1 + 253 + 1 + 24 = 343 characters, a JWT in a window
-# is found from its first 1,017 (`_JWT_START`), a webhook URL is at most 919, a signed
-# link 574, a credentialed URL 421, a password argument 413 and a capability URL 271,
-# and a key, a private key block, a card, an SSN, a phone number or an IBAN from fewer.
+# is found from its first 1,017 (`_JWT_START`), a webhook URL is at most 919 and the
+# character after it, a signed link 574, a credentialed URL and a password argument 421
+# and a capability URL 271, and a key, a private key block, a card, an SSN, a phone number
+# or an IBAN from fewer. A value longer than its pattern's bound is found from its start,
+# and its mask takes the rest (`_VALUE_RUNS`).
 # Three are not: a stated PIN with about 1,000 characters of whitespace or qualifier
 # words before its value, a `password=` assignment with about 1,000 characters of
 # whitespace around its `=`, and a JWT whose header passes 1,000 characters. Across a

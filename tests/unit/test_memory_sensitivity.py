@@ -25,7 +25,9 @@ from server.memory.domain.sensitivity import (
     detect_sensitivity,
     detector_text,
     has_email,
+    high_kind_spans,
     high_spans,
+    mask_high,
     reads_high,
     resolve_sensitivity,
     value_reads_high,
@@ -772,6 +774,8 @@ def _read_long_runs(n: int) -> None:
     assert detect_sensitivity("mysql -p " * (n // 9)) == ""
     assert detect_sensitivity("redis-cli -a" + " " * n) == ""
     assert detect_sensitivity("A_" * (n // 2) + "PASSWORD") == ""
+    # a mask reads a value's run once, however many values start in it
+    assert mask_high("=A_PASSWORD" * (n // 11)) == "=A_PASSWORD=[redacted]"
 
 
 # The email shape as one regex: a local part of 1-64 characters from a word boundary.
@@ -993,6 +997,15 @@ _PREFILTER_OBJECTS = [
     {"note": "call 415\n555\n0123"},  # written `415\n555\n0123`
     {"note": "415\u00a0555\u00a00123"},  # written `415\u00a0555\u00a00123`
 ]
+# The shared vectors' cases the coarse filter selects and the detector leaves: a chat token
+# prefix mentioned alone, as every key prefix is, a query value with no digit and a file
+# in a `hooks/` directory.
+_SELECTED_PASS_CASES = {
+    "prefix_mention",
+    "signed_link_word_value",
+    "capability_url_word_value",
+    "webhook_url_file_link",
+}
 _PREFILTER_TEXTS = [
     "PIN is 4471",
     "CARD_CVV=123",
@@ -1019,12 +1032,11 @@ _PREFILTER_TEXTS = [
     "\u00a04111111111111111",
     "\u30004111111111111111",
     # the shared secret vectors' texts: each URL, link and command-line credential, and
-    # the placeholders, templates and mentions the detector leaves (a chat token prefix
-    # mentioned alone is selected, as every key prefix is)
+    # the placeholders, templates and mentions the detector leaves
     *(
         "".join(case["parts"])
         for case in _SECRET_VECTORS["cases"]
-        if case["id"] != "prefix_mention"
+        if case["id"] not in _SELECTED_PASS_CASES
     ),
     # a password flag on the line after its client, a hyphenated word after a client and a
     # port before an `@` in a path, each left
@@ -1278,7 +1290,7 @@ _LONGEST_SHAPES = [
     ),
     pytest.param(
         "password_argument",
-        "clickhouse-client" + " -x" * 85 + " " + "--password " + "W7x" * 42 + "Lr",
+        "clickhouse-client" + " -x" * 85 + "y" + " --password" + " " * 8 + "'" + "W7x" * 42 + "Lr",
         id="password_argument",
     ),
     pytest.param(
@@ -1311,6 +1323,25 @@ def test_a_window_holds_each_shape_whole(kind: str, text: str) -> None:
     assert len(text) <= SHAPE_SPAN
     assert {k for _, _, k in high_kind_spans(text)} == {kind}
     assert detect_window_sensitivity(text) == "high"
+
+
+# A value longer than its pattern's bound, in each shape that bounds its value: the
+# pattern reads its start, and its span and mask take it to its end.
+_PAST_THE_BOUND = {
+    "password_argument": ("redis-cli -a ", "Pk7Rw2Xm9Qd4" * 20, " ping"),
+    "signed_link": ("https://f.example/o?sig=", "Qm9Lp2Xr8Tz4" * 50, "&sp=r"),
+    "webhook_url": ("https://c.example/webhooks/", "Rk4Wn8Qz2Lm6" * 20, " ok"),
+    "capability_url": ("https://f.example/d?key=", "Tq7Wm2Xr9Lp4" * 30, "&x"),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_PAST_THE_BOUND))
+def test_a_mask_takes_a_value_longer_than_its_patterns_bound_whole(kind: str) -> None:
+    before, value, after = _PAST_THE_BOUND[kind]
+    text = before + value + after
+    spans = high_kind_spans(text)
+    assert [(k, end) for _, end, k in spans] == [(kind, len(before + value))]
+    assert mask_high(text).endswith("[redacted]" + after)
 
 
 def test_a_jwt_reads_whole_with_its_signature_and_in_a_window_from_its_start() -> None:
