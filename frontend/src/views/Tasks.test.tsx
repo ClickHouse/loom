@@ -900,6 +900,25 @@ describe("Tasks page", () => {
     expect(running).not.toHaveAttribute("data-drop");
   });
 
+  it("counts triage and waiting tasks, so an inbox holding an open question never reads empty", async () => {
+    vi.mocked(taskCounts).mockImplementation(async () =>
+      counted([
+        // An open question waits blocked on a person.
+        { inbox: "private-bot", status: "blocked", blocked_on: "human", n: 1, oldest: null },
+        { inbox: "private-bot", status: "triage", blocked_on: "", n: 2, oldest: null },
+        { inbox: "private-bot", status: "done", blocked_on: "", n: 5, oldest: null },
+      ]),
+    );
+    seed(admin, [row("admin")]);
+    render(<Tasks />);
+    await screen.findByRole("row", { name: "Task urgent" });
+    const rail = screen.getByRole("navigation", { name: "Inboxes" });
+    expect(
+      await within(rail).findByRole("button", { name: /private-bot.*2 in triage · 1 waiting$/ }),
+    ).toBeInTheDocument();
+    expect(within(rail).queryByText("empty")).toBeNull();
+  });
+
   it("a failed first task.counts leaves the rail's counts unknown, never 'empty'", async () => {
     vi.mocked(taskCounts).mockRejectedValueOnce(new Error("down"));
     seed(admin, [row("admin")]);

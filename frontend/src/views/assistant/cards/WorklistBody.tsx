@@ -11,6 +11,7 @@ import {
   type WorklistNotListed,
 } from "../../../api";
 import { reviewQuery as reviewDraftQuery } from "../../../api/documentDrafts";
+import { getTask } from "../../../api/tasks";
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
 import { SectionHeading, Unavailable } from "../../../components/ui";
 import { BusyButton } from "../../../components/ui/BusyButton";
@@ -84,7 +85,8 @@ interface EntryLink {
 
 /** A kind the card knows: its section's heading, where a memory row's key opens, where
  *  an entry opens (null for an entry with no address), an entry's name when it is not
- *  its label, with the label then shown after the state, an entry's label in words when
+ *  its label, with the label then shown after the state, or by the title of the task its
+ *  ref names (`taskTitle`, read when the row shows), an entry's label in words when
  *  the label is a wire word, its state in words and a fact shown before the state. A
  *  kind added later shows by its words, with rows that open nothing, until it is named
  *  here. `namespace` is the one the worklist was read in. */
@@ -93,6 +95,7 @@ interface KindSpec {
   opens?: "drawer" | "proposal" | "duplicate";
   link?: (entry: WorklistEntry, namespace: string) => EntryLink | null;
   name?: (entry: WorklistEntry) => string;
+  taskTitle?: boolean;
   labelWords?: (label: string) => string;
   stateWords?: (state: string) => string;
   fact?: (entry: WorklistEntry) => string | null;
@@ -199,6 +202,8 @@ const KINDS: Record<string, KindSpec> = {
   // answers it.
   question: {
     label: "Questions",
+    // Named by its text, which the entry does not carry, with its inbox after the state.
+    taskTitle: true,
     link: (e) =>
       e.ref
         ? { view: "tasks", query: { inbox: e.label, task: e.ref }, name: `Open the question in ${e.label} on Tasks` }
@@ -846,6 +851,26 @@ function Facts({ facts }: { facts: ReactNode[] }) {
  *  it waits. A kind that names its entries otherwise shows that name, and the label, when
  *  it holds one, after the state. It shows no count and no value, and a revision number
  *  only for a kind that names one. */
+/** The title of the task `taskId` in `namespace`, read once its row shows: a question's
+ *  text, which the worklist does not carry. Undefined until it lands, and when the read
+ *  fails or finds no task: the row keeps its label. */
+function useTaskTitle(org: string, namespace: string, taskId: string): string | undefined {
+  const [read, setRead] = useState<{ id: string; title: string } | null>(null);
+  useEffect(() => {
+    if (!taskId) return;
+    let live = true;
+    getTask({ org, namespace }, taskId)
+      .then((task) => {
+        if (live && task?.title) setRead({ id: taskId, title: task.title });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [org, namespace, taskId]);
+  return read?.id === taskId ? read.title : undefined;
+}
+
 function EntryRow({
   rowKey,
   entry,
@@ -865,7 +890,8 @@ function EntryRow({
     entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry, answer) : null;
   const link = spec?.link?.(entry, namespace) ?? null;
   const fact = spec?.fact?.(entry) ?? null;
-  const named = spec?.name?.(entry);
+  const title = useTaskTitle(answer.org, namespace, spec?.taskTitle ? entry.ref : "");
+  const named = title ?? spec?.name?.(entry);
   const label = named ?? spec?.labelWords?.(entry.label) ?? entry.label;
   return (
     <li className="text-sm" data-row={rowKey} tabIndex={-1}>
@@ -877,17 +903,20 @@ function EntryRow({
             size="sm"
             className="min-h-9 max-w-full pointer-coarse:min-h-11"
             onClick={() => openLink(link)}
-            aria-label={link.name}
+            // The name holds the visible text, a title too.
+            aria-label={title ? `${link.name}: ${title}` : link.name}
           >
-            <span className="break-all text-left">{label}</span>
+            <span className={`${title ? "break-words" : "break-all"} text-left`}>{label}</span>
           </Link>
         ) : (
-          <span className="break-all text-text">{label}</span>
+          <span className={`${title ? "break-words" : "break-all"} text-text`}>{label}</span>
         )}
         {/* A label that holds the key, as a dispute's names hold the first, says it already.
-            A label that is a wire word, as a report's kind is, is never the key. */}
+            A label that is a wire word, as a report's kind is, is never the key. A task's id
+            tells a person nothing. */}
         {!!entry.target_key &&
           named === undefined &&
+          !spec?.taskTitle &&
           (!!spec?.labelWords || !entry.label.includes(entry.target_key)) && (
             <span className="font-mono text-xs break-all text-text-muted">{entry.target_key}</span>
           )}

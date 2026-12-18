@@ -260,8 +260,11 @@ vi.mock("../../../api", async (importOriginal) => {
   };
 });
 vi.mock("../../../api/corrections", () => ({ listCorrections: vi.fn(async () => ({ items: [] })) }));
+// A question's text, which the worklist entry does not carry.
+vi.mock("../../../api/tasks", () => ({ getTask: vi.fn(async () => null) }));
 import { getRevisionRuns, listMine, namespaceWorklist } from "../../../api";
 import { listCorrections } from "../../../api/corrections";
+import { getTask } from "../../../api/tasks";
 import { ServedRevisions } from "../../../flows/ServedRevisions";
 
 const GRADED_COVERS =
@@ -1423,6 +1426,49 @@ describe("Assistant: the worklist card", () => {
     // A report that names no target is opened by its kind alone.
     await userEvent.click(within(bare).getByRole("button", { name: "Open the missing report in the Review queue" }));
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "reports", report: "r-42" } });
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when a question's row shows its inbox and task id in place of its text, or its
+  // link's name leaves out the text it shows.
+  it("names an open question by its text, with its inbox after its state", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const TASK = "b198b144-dfe6-4e0c-a793-8f989da0f547";
+    const QUESTION = "Should I bump the pool size to 40 for the new replica count?";
+    vi.mocked(getTask).mockImplementation(async (_id, taskId) =>
+      taskId === TASK ? ({ task_id: TASK, title: QUESTION } as Awaited<ReturnType<typeof getTask>>) : null,
+    );
+    const asked = (ref: string): WorklistEntry =>
+      entry({
+        kind: "question",
+        target_kind: "task",
+        target_key: ref,
+        agent: "agent-1",
+        ref,
+        revision: null,
+        state: "for_anyone",
+        label: "questions-team",
+      });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("question", 2, { settle_op: "question.answer", listing_role: "viewer" })],
+      entries: [asked(TASK), asked("gone-task")],
+    });
+    const [named, unread] = rowsOf(card, "Questions");
+    await within(named).findByText(QUESTION);
+    expect(vi.mocked(getTask)).toHaveBeenCalledWith({ org: "dev", namespace: "team-alerts" }, TASK);
+    expect(linesOf(named)[0]).toMatch(/^For anyone · questions-team · waiting since/);
+    expect(named).not.toHaveTextContent(TASK);
+    await userEvent.click(
+      within(named).getByRole("button", { name: `Open the question in questions-team on Tasks: ${QUESTION}` }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("tasks", { query: { inbox: "questions-team", task: TASK } });
+    // A task the read does not find keeps the inbox as its name, never its id.
+    expect(
+      within(unread).getByRole("button", { name: "Open the question in questions-team on Tasks" }),
+    ).toHaveTextContent("questions-team");
+    expect(unread).not.toHaveTextContent("gone-task");
     expect(await axeViolations(card)).toEqual([]);
   });
 
