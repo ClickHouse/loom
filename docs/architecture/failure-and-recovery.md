@@ -982,8 +982,10 @@ The metrics are described in [monitoring](../operations/monitoring.md).
   namespace, an OAuth code or refresh token, an idempotency key in flight) runs under a
   deployment-wide claim, a strict KeeperMap key in `loom._migration_lock` (a
   `loom.leases` row under the Postgres authority), with the check read sequentially. A
-  second contender gets a 409; a claim store that cannot answer is a 503 (an idempotency
-  key then runs as a plain miss).
+  second contender gets a 409, except for an idempotency key: a duplicate while the first
+  runs is answered `503 IDEMPOTENT_IN_PROGRESS` with `Retry-After: 1` (over MCP the same
+  code in a tool result with `retry_after_s: 1`). A claim store that cannot answer is a
+  503 (an idempotency key then runs as a plain miss).
 - **Events-stream telemetry** (budget violations) is drained on `SIGTERM`; a `SIGKILL` or
   OOM loses at most one flush interval of it, never audit or memory rows.
 - **Namespace size drives read latency**, because vector reads scan the namespace's rows
