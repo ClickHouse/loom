@@ -1,5 +1,5 @@
 """Conversation message heads under the Postgres authority (`loom.conversation_states`,
-schemas/pg_migrations/095_conversation_states.sql), published to ClickHouse's projection
+schemas/pg_migrations/096_conversation_states.sql), published to ClickHouse's projection
 of the same name. The rules: docs/architecture/storage-layout.md, "Conversation state".
 
 Each write enqueues its publication in its own transaction (`publish`), one job per thread
