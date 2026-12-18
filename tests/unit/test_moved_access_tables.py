@@ -172,6 +172,7 @@ SITES = {
     "server/insights/store/adoption_telemetry.py::_reading": "builder: domain_snapshot, window_report",
     "server/insights/store/adoption_telemetry.py::_registered_users": "builder: window_report",
     "server/insights/store/adoption_telemetry.py::domain_snapshot": "patch: the pass runs again",
+    "server/insights/store/adoption_telemetry.py::pairs": "builder: window_report",
     "server/insights/store/adoption_telemetry.py::window_report": "patch: the pass runs again",
     "server/insights/store/analytics_export.py::_hashed": "builder: parquet",
     "server/insights/store/analytics_export.py::parquet": "patch: the pass runs again",

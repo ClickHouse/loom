@@ -742,6 +742,43 @@ async def test_the_export_reads_revoked_subjects_from_postgres_folded(
     ]
 
 
+@pytest.mark.parametrize(
+    ("authority", "expected"),
+    [
+        ("clickhouse", ["ch accounts", "ch sessions", "ch services"]),
+        ("postgres", ["head accounts", "pg sessions", "pg services"]),
+    ],
+)
+async def test_the_scim_census_reads_sessions_where_the_grants_live(
+    monkeypatch: pytest.MonkeyPatch, authority: str, expected: list[str]
+) -> None:
+    from server.cli import cell_scim
+
+    monkeypatch.setattr(settings, "storage_authority", authority)
+    read: list[str] = []
+
+    async def pg_page(kind: str, after: Any, deadline: float) -> str:
+        assert after == ("", "fam")
+        read.append(f"pg {kind}")
+        return "page"
+
+    async def head_page(params: dict[str, Any], deadline: float) -> str:
+        read.append("head accounts")
+        return "page"
+
+    async def query(client: Any, sql: str, params: dict[str, Any], deadline: float) -> str:
+        read.append(next(f"ch {k}" for k in cell_scim._SOURCES if sql == cell_scim._page_sql(k)))
+        return "page"
+
+    monkeypatch.setattr(cell_scim, "_pg_page", pg_page)
+    monkeypatch.setattr(cell_scim, "_head_accounts_page", head_page)
+    monkeypatch.setattr(cell_scim, "_query", query)
+    params = {"started": 1, "after0": "", "after1": "fam", "bytes": 1}
+    for kind in ("accounts", "sessions", "services"):
+        assert await cell_scim._page(None, kind, params, 0.0) == "page"
+    assert read == expected
+
+
 def test_the_sweep_cursor_moves_past_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _Postgres()
     fake.install(monkeypatch)

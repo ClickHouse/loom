@@ -245,7 +245,6 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
 async def revoked_among(ch: Any, lowered: Sequence[str]) -> list[dict[str, Any]]:
     """`REVOKED` over `lowered`, in parts one form field carries (`ch_params.chunks`); from
     Postgres under the Postgres authority, `PG_PAGE` subjects a statement."""
-    from server.core import pg
     from server.core.ch_params import chunks
 
     if pg.enabled():
