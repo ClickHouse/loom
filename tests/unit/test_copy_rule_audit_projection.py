@@ -273,18 +273,27 @@ async def test_a_copys_ledger_row_names_its_source_only_to_a_reader_of_it(
         for op in ("memory.copy_to", "memory.cross_promote", "memory.copy_rule.set")
         for source in ("notes", "hidden")
     ]
+    # A run's answer names the source in the ledger as `out_from_namespace`.
+    runs = [
+        {"operation": RUN_EVENT, "args": {"out_from_namespace": source, "rule_id": "r"}}
+        for source in ("notes", "hidden")
+    ]
     others = [
         {"operation": "memory.set", "args": {"from_namespace": "hidden"}},
+        {"operation": "memory.set", "args": {"out_from_namespace": "hidden"}},
         {"operation": "memory.copy_to", "args": {"memory_key": "k"}},
         {"operation": "memory.copy_to", "args": {}},
     ]
     readable = await copy_rule_audit.readable_sources(
-        "acme", [_run("hidden")], op="erasure.export", ledger_rows=[*copies, *others]
+        "acme", [_run("hidden")], op="erasure.export", ledger_rows=[*copies, *runs, *others]
     )
     assert readable == frozenset({"notes"}) and checks.asked == ["hidden", "notes"]
-    answered = [copy_rule_audit.scoped_ledger_row(row, readable) for row in copies]
+    answered = [copy_rule_audit.scoped_ledger_row(row, readable) for row in [*copies, *runs]]
     assert [row["args"] for row in answered] == [
         {"from_namespace": "notes", "memory_key": "k"},
         {"from_namespace": "", "memory_key": "k"},
-    ] * 3
+    ] * 3 + [
+        {"out_from_namespace": "notes", "rule_id": "r"},
+        {"out_from_namespace": "", "rule_id": "r"},
+    ]
     assert [copy_rule_audit.scoped_ledger_row(row, readable) for row in others] == others

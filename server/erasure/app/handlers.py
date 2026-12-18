@@ -541,7 +541,8 @@ async def _as_the_caller_reads(
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_sources(org, events, op="erasure.export", ledger_rows=evt_rows)
     listed = await listed_members(org, events)
-    return [scoped_ledger_row(r, readable) for r in evt_rows], [
+    ledger = [scoped_ledger_row(r, readable) for r in evt_rows]
+    audited = [
         {
             **r,
             "subject": caller_audit_subject(
@@ -550,6 +551,7 @@ async def _as_the_caller_reads(
         }
         for r, (event, subject) in zip(aud_rows, events, strict=True)
     ]
+    return ledger, audited
 
 
 async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutput:

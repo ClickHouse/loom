@@ -62,6 +62,9 @@ SOURCE_NAMING_EVENTS = frozenset(
 # The fields of such a row that name the source: its namespace, and the id of the source
 # row a cross-namespace promotion copied.
 SOURCE_FIELDS = ("from_namespace", "from_memory_id")
+# The arguments of such a call's ledger row that name the source: the request's
+# `from_namespace`, and a run answer's, which the ledger keeps as `out_from_namespace`.
+LEDGER_SOURCE_FIELDS = ("from_namespace", "out_from_namespace")
 # The fields of a run's subject that record a write into the destination, and who and
 # what made the run: every reader of the destination reads them, but the source's name,
 # which `unnamed_source` blanks for a caller who does not read the source.
@@ -101,9 +104,11 @@ def scoped_run_subject(subject: Mapping[str, Any]) -> dict[str, Any]:
     return {**kept, "source_counts": "withheld"}
 
 
-def unnamed_source(fields: Mapping[str, Any]) -> dict[str, Any]:
-    """`fields` with each of `SOURCE_FIELDS` it holds blanked."""
-    return {**fields, **{name: "" for name in SOURCE_FIELDS if name in fields}}
+def unnamed_source(
+    fields: Mapping[str, Any], names: tuple[str, ...] = SOURCE_FIELDS
+) -> dict[str, Any]:
+    """`fields` with each of `names` it holds blanked."""
+    return {**fields, **{name: "" for name in names if name in fields}}
 
 
 _Text = Annotated[str, Field(min_length=1, max_length=256)]

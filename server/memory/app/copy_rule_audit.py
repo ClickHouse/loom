@@ -3,9 +3,10 @@
 The audit row of `memory.copy_rule.run` is written in the destination namespace and
 counts memories of the rule's source namespace, and it, the rows of
 `memory.copy_rule.set`, `memory.copy_to` and `memory.cross_promote`, and the ledger
-rows of those calls (`loom.agent_events.args`) name that source. A reader gets the
-counts and the name only with the viewer role on the source (`caller_audit_subject`,
-`scoped_ledger_row`, which take this module's answer).
+rows of those calls (`loom.agent_events.args`, which keeps a run's answer as
+`out_from_namespace`) name that source. A reader gets the counts and the name only with
+the viewer role on the source (`caller_audit_subject`, `scoped_ledger_row`, which take
+this module's answer).
 """
 
 from __future__ import annotations
@@ -15,7 +16,11 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from server.identity.app.restricted_access import named_namespaces
-from server.memory.domain.copy_rules import SOURCE_NAMING_EVENTS, unnamed_source
+from server.memory.domain.copy_rules import (
+    LEDGER_SOURCE_FIELDS,
+    SOURCE_NAMING_EVENTS,
+    unnamed_source,
+)
 
 
 def audit_source(event_type: str, subject: str) -> str:
@@ -26,18 +31,16 @@ def audit_source(event_type: str, subject: str) -> str:
         parsed = json.loads(subject)
     except ValueError:
         return ""
-    return _named(parsed)
-
-
-def _ledger_source(row: Mapping[str, Any]) -> str:
-    if row.get("operation") not in SOURCE_NAMING_EVENTS:
-        return ""
-    return _named(row.get("args"))
-
-
-def _named(fields: Any) -> str:
-    source = fields.get("from_namespace") if isinstance(fields, Mapping) else None
+    source = parsed.get("from_namespace") if isinstance(parsed, dict) else None
     return source if isinstance(source, str) else ""
+
+
+def _ledger_sources(row: Mapping[str, Any]) -> list[str]:
+    args = row.get("args")
+    if row.get("operation") not in SOURCE_NAMING_EVENTS or not isinstance(args, Mapping):
+        return []
+    named = (args.get(name) for name in LEDGER_SOURCE_FIELDS)
+    return [source for source in named if isinstance(source, str) and source]
 
 
 async def readable_sources(
@@ -58,15 +61,14 @@ async def readable_sources(
     Rows of other events cost no check."""
     sources = [
         *(audit_source(event_type, subject) for event_type, subject in rows),
-        *(_ledger_source(row) for row in ledger_rows),
+        *(source for row in ledger_rows for source in _ledger_sources(row)),
     ]
     return await named_namespaces(org, sources, op=op, transport="op")
 
 
 def scoped_ledger_row(row: dict[str, Any], readable: frozenset[str]) -> dict[str, Any]:
     """An agent_events row as a caller reads it: a copy's names its source in its
-    arguments only when the source is in `readable` (`readable_sources`)."""
-    source = _ledger_source(row)
-    if not source or source in readable:
+    arguments and its answer only when the source is in `readable` (`readable_sources`)."""
+    if set(_ledger_sources(row)) <= readable:
         return row
-    return {**row, "args": unnamed_source(row["args"])}
+    return {**row, "args": unnamed_source(row["args"], LEDGER_SOURCE_FIELDS)}

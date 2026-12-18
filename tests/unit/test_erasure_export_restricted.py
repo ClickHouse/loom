@@ -201,6 +201,45 @@ async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
 
 
 @pytest.mark.asyncio
+async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, monkeypatch) -> None:
+    """An admin of the destination who does not read `vault` exports the ledger and audit
+    rows of copies made from it. Fails when either section names `vault`, in a copy's
+    arguments, a run's answer or an audit subject, or blanks a source the caller reads."""
+    import json
+
+    def ledger(op, **args):
+        return {"operation": op, "namespace": STD, "args": args}
+
+    copied = ledger("memory.copy_to", from_namespace="vault", memory_key="k")
+    ran = ledger("memory.copy_rule.run", out_from_namespace="vault", rule_id="r")
+    own = ledger("memory.copy_to", from_namespace=STD, memory_key="k")
+
+    async def _events(org, scope_type, scope_value, *, limit, shown):
+        return [copied, ran, own], 3, False
+
+    subject = {"from_namespace": "vault", "to_namespace": STD, "memory_key": "k"}
+
+    async def _audit(org, scope_type, scope_value, *, limit, shown):
+        rows = [{"event_type": "memory.copy_to", "subject": json.dumps(subject)}]
+        return rows, 1, False
+
+    monkeypatch.setattr(h, "_export_agent_events", _events)
+    monkeypatch.setattr(h, "_export_audit_log", _audit)
+    set_current_auth(_admin(STD))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
+    )
+    assert [r["args"] for r in out.agent_events.rows] == [
+        {"from_namespace": "", "memory_key": "k"},
+        {"out_from_namespace": "", "rule_id": "r"},
+        {"from_namespace": STD, "memory_key": "k"},
+    ]
+    [audited] = out.audit_log.rows
+    assert json.loads(str(audited["subject"])) == {**subject, "from_namespace": ""}
+    assert "vault" not in out.model_dump_json()
+
+
+@pytest.mark.asyncio
 async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> None:
     """erasure.request refuses a user_id erasure to a namespace ADMIN; exporting everything
     held about that user across the org is refused to the same caller."""
