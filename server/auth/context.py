@@ -425,8 +425,8 @@ async def org_wide_read_hidden(org: str) -> list[str]:
     """What an org-wide read by the current caller leaves out by name: the restricted
     namespaces hidden from it (`restricted_namespaces_hidden_from`) and the repositories
     its reach does not cover (`repositories_hidden`), sorted; `["*"]` when either cannot be
-    told. An erasure's own check keeps the repositories: deleting a user's rows reads
-    none of them."""
+    told. A user or speaker erasure's own check keeps the repositories: deleting a
+    person's rows reads none of them."""
     hidden = await restricted_namespaces_hidden_from(org)
     auth = current_auth()
     if hidden == ["*"] or auth is None:

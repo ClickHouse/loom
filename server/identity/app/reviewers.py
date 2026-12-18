@@ -9,9 +9,9 @@ person's own call (`Reviewer.own_call`: their own token over the HTTP op transpo
 an agent's tool connection or a token made for one) may also decide what they wrote
 (`reviews_own`), as their own write there is served without review. Where the rule is
 `independent`, nobody publishes a skill revision they contributed to or accepts a
-proposal they made; a writer keeps its own captures under either rule. A skill publish
-and a proposal accept ask it; the calling op records such a decision as the author's
-own.
+proposal they made; in a namespace that is its own, a writer keeps its own captures
+under either rule. A skill publish and a proposal accept ask it; the calling op records
+such a decision as the author's own.
 
 On a single-user server only this machine reaches, the one user decides from the HTTP
 op transport (`server.auth.single_user.single_user_person`). There is no second person,
