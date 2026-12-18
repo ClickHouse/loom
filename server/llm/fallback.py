@@ -40,7 +40,7 @@ from typing import Any
 
 import httpx
 
-from server.clients._retry import call_budget, last_failure, remaining_s
+from server.clients._retry import call_budget, last_failure, spent
 from server.core.errors import ProviderUnavailableError
 from server.llm.client import LLMClient, LLMResult
 from server.observability import degradations
@@ -98,7 +98,7 @@ class FallbackLLMClient:
         from server.settings import settings
 
         total_s = settings.llm_retry_total_s
-        with call_budget(total_s):
+        with call_budget(total_s) as deadline:
             try:
                 with call_budget(total_s * PRIMARY_SHARE):
                     return await self.primary.complete(
@@ -107,8 +107,8 @@ class FallbackLLMClient:
             except BaseException as exc:
                 if not hands_over(exc):
                     raise
-                if (remaining_s() or 0.0) <= 0:
-                    raise  # the budget is spent: no time left for the secondary
+                if spent(deadline):
+                    raise  # no time left for the secondary
                 self.fallbacks += 1
                 reason = _reason(exc)
                 log.warning(

@@ -539,7 +539,8 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
   Anthropic clients apply HTTP request timeouts; Bedrock and Vertex AI also bound request
   and retry work with an elapsed deadline. Slow inference or long outputs can hit these
   limits. Callers that need less wrap the call (HyDE on `memory.search` waits
-  `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S`, 6 s).
+  `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S`, 6 s); a retry such a timeout cancels during its
+  wait was never sent, so it leaves the retry share as it was.
 - **Fallback model.** `LOOM_LLM_FALLBACK_MODEL` wraps the client in `FallbackLLMClient`
   (`server/llm/fallback.py`). It hands the call to the second model on an outage the
   client's retries could not clear (`PROVIDER_UNAVAILABLE` or `RETRY_BUDGET_EXHAUSTED`: a

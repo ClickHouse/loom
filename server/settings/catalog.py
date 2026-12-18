@@ -5838,7 +5838,8 @@ class ProviderSettings(ModelSettings):
         default=0, ge=0
     )
     # Seconds an embedding call and its retries may take before it fails
-    # PROVIDER_UNAVAILABLE; an attempt in flight keeps llm_request_timeout_s.
+    # PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout
+    # (http_client_timeout_s, or llm_request_timeout_s on Bedrock).
     embedding_retry_total_s: Annotated[float, LIVE] = Field(default=60.0, ge=1, le=3600)
     # OpenAI's API root, for the Responses API (<root>/responses) and embeddings:
     # point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).

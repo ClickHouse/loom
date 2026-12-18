@@ -81,10 +81,9 @@ def call_budget(total_s: float) -> Iterator[float]:
         _DEADLINE.reset(token)
 
 
-def remaining_s() -> float | None:
-    """Seconds left of the enclosing budget; None outside one."""
-    deadline = _DEADLINE.get()
-    return None if deadline is None else deadline - _now()
+def spent(deadline: float) -> bool:
+    """Whether a `call_budget`'s deadline has passed."""
+    return _now() >= deadline
 
 
 def retrying(*, total_s: float, upstream: str) -> AsyncRetrying:
@@ -94,10 +93,14 @@ def retrying(*, total_s: float, upstream: str) -> AsyncRetrying:
     Retry-After; a wait that does not fit the deadline ends the call at once, the last
     failure re-raised. After an httpx.ReadTimeout the call is resent once. A retry the
     upstream's share refuses (`take_retry`) raises RetryBudgetExhaustedError from the
-    last failure, and no retry is sent."""
+    last failure, and no retry is sent. A ratio of 0 turns retries off: the first
+    failure ends the call."""
+    from server.settings import settings
+
     deadline = _deadline_in(total_s)
     cap = total_s / BACKOFF_CAP_SHARE
     read_timeouts = 0
+    counted_in = 0  # the share second the retry about to be sent is counted in
 
     def before(rs: RetryCallState) -> None:
         # Every call counts toward the share, the ones that succeed first time included.
@@ -106,9 +109,11 @@ def retrying(*, total_s: float, upstream: str) -> AsyncRetrying:
 
     def retry(rs: RetryCallState) -> bool:
         nonlocal read_timeouts
-        exc = rs.outcome.exception() if rs.outcome is not None else None
+        exc = _failure(rs)
         if exc is None or not is_retryable(exc):
             return False
+        if settings.upstream_retry_budget_ratio <= 0:
+            return False  # retries off: the failure ends the call as PROVIDER_UNAVAILABLE
         if isinstance(exc, httpx.ReadTimeout):
             read_timeouts += 1
             return read_timeouts <= READ_TIMEOUT_RESENDS
@@ -119,19 +124,31 @@ def retrying(*, total_s: float, upstream: str) -> AsyncRetrying:
         return max(backoff, _retry_after_s(_failure(rs)) or 0.0)
 
     def stop(rs: RetryCallState) -> bool:
+        nonlocal counted_in
         if _now() + rs.upcoming_sleep >= deadline:
             _record(upstream, "budget_spent")
             return True  # reraise: the last failure
-        if not take_retry(upstream):
+        counted = take_retry(upstream)
+        if counted is None:
             _record(upstream, "share_exhausted")
             raise RetryBudgetExhaustedError(
                 upstream, retry_after_s=retry_wait_s(upstream)
             ) from _failure(rs)
-        _record(upstream, "sent")
+        counted_in = counted
         return False
 
+    async def sleep(seconds: float) -> None:
+        # The retry is counted before its wait, so calls failing together cannot all pass
+        # the share; one a caller's own timeout cancels during the wait is never sent.
+        try:
+            await _sleep(seconds)
+        except asyncio.CancelledError:
+            give_back(upstream, counted_in)
+            raise
+        _record(upstream, "sent")
+
     return AsyncRetrying(
-        sleep=_sleep, before=before, retry=retry, wait=wait, stop=stop, reraise=True
+        sleep=sleep, before=before, retry=retry, wait=wait, stop=stop, reraise=True
     )
 
 
@@ -179,6 +196,12 @@ class _Share:
     def sums(self) -> tuple[int, int]:
         return sum(b[1] for b in self.buckets), sum(b[2] for b in self.buckets)
 
+    def give_back(self, second: int) -> None:
+        for bucket in self.buckets:
+            if bucket[0] == second:
+                bucket[2] -= 1
+                return
+
 
 _SHARES: OrderedDict[str, _Share] = OrderedDict()
 _LOCK = threading.Lock()
@@ -204,10 +227,10 @@ def note_first(upstream: str) -> None:
         _share(upstream, second).add(second, firsts=1)
 
 
-def take_retry(upstream: str) -> bool:
-    """Whether one more retry to `upstream` fits its share: with it, the retries of the
-    last `SHARE_WINDOW_S` seconds stay within max(`RETRY_FLOOR`, ratio × first
-    attempts). Counts the retry when it answers True; a ratio of 0 refuses every one."""
+def take_retry(upstream: str) -> int | None:
+    """Counts one more retry to `upstream` when it fits its share: with it, the retries
+    of the last `SHARE_WINDOW_S` seconds stay within max(`RETRY_FLOOR`, ratio × first
+    attempts). Returns the second it is counted in, None when it does not fit."""
     from server.settings import settings
 
     ratio = settings.upstream_retry_budget_ratio
@@ -216,9 +239,9 @@ def take_retry(upstream: str) -> bool:
     with _LOCK:
         share = _share(upstream, second)
         firsts, retries = share.sums()
-        if ratio > 0 and retries + 1 <= max(RETRY_FLOOR, ratio * firsts):
+        if retries + 1 <= max(RETRY_FLOOR, ratio * firsts):
             share.add(second, retries=1)
-            return True
+            return second
         warn = now - share.warned_at >= SHARE_WINDOW_S
         if warn:
             share.warned_at = now
@@ -230,7 +253,16 @@ def take_retry(upstream: str) -> bool:
             firsts,
             SHARE_WINDOW_S,
         )
-    return False
+    return None
+
+
+def give_back(upstream: str, second: int) -> None:
+    """Uncounts a retry `take_retry` counted in `second` that was never sent; nothing once
+    that second has left the window."""
+    with _LOCK:
+        share = _SHARES.get(upstream)
+        if share is not None:
+            share.give_back(second)
 
 
 def retry_wait_s(upstream: str) -> int:

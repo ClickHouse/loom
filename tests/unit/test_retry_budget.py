@@ -192,9 +192,10 @@ def test_an_inner_budget_never_outlasts_the_outer(clock: ManualClock) -> None:
             assert inner == outer == 1010.0
         with _retry.call_budget(4.0) as inner:
             assert inner == 1004.0
-            assert _retry.remaining_s() == 4.0
-        assert _retry.remaining_s() == 10.0
-    assert _retry.remaining_s() is None
+        assert _retry._DEADLINE.get() == outer  # the inner budget ends with its block
+        clock.t = 1004.0
+        assert _retry.spent(inner) and not _retry.spent(outer)
+    assert _retry._DEADLINE.get() is None
 
 
 async def test_attempt_in_flight_not_cut(clock: ManualClock) -> None:

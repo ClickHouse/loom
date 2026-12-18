@@ -5,6 +5,7 @@ a manual clock; the provider is an httpx.MockTransport. No network."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -81,6 +82,20 @@ async def _calls_at(provider: _FailsOnce, times: list[float], clock: ManualClock
     return raised
 
 
+class _Recorder:
+    """The provider retries counter: the attributes of each count, or an exporter that
+    fails."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.fail = fail
+
+    def add(self, value: float, attributes: dict[str, Any] | None = None) -> None:
+        if self.fail:
+            raise RuntimeError("exporter down")
+        self.calls.append(dict(attributes or {}))
+
+
 async def test_share_bounds_retries_per_window(clock: ManualClock) -> None:
     provider = _FailsOnce()
     raised = await _calls_at(provider, [1000.0 + i * 0.3 for i in range(200)], clock)
@@ -111,9 +126,14 @@ async def test_refusal_says_when(clock: ManualClock) -> None:
     assert error_class(refused.code, refused.status_code) == ("dependency", True)
 
 
+def _takes(upstream: str, n: int) -> list[bool]:
+    """Whether each of `n` retries to `upstream` in a row fits its share."""
+    return [_retry.take_retry(upstream) is not None for _ in range(n)]
+
+
 def test_the_wait_is_at_least_a_second_and_at_most_the_window(clock: ManualClock) -> None:
     assert _retry.retry_wait_s("acme") == 1  # no retry counted
-    assert _retry.take_retry("acme")
+    assert _retry.take_retry("acme") == 1000
     clock.t = 1059.9
     assert _retry.retry_wait_s("acme") == 1
     clock.t = 1000.0
@@ -123,25 +143,53 @@ def test_the_wait_is_at_least_a_second_and_at_most_the_window(clock: ManualClock
 def test_share_window_slides(clock: ManualClock) -> None:
     for _ in range(100):
         _retry.note_first("acme")
-    assert [_retry.take_retry("acme") for _ in range(11)] == [True] * 10 + [False]
+    assert _takes("acme", 11) == [True] * 10 + [False]
     clock.t = 1059.9
-    assert not _retry.take_retry("acme")
+    assert _takes("acme", 1) == [False]
     clock.t = 1061.0  # the first attempts and the retries of t=1000 have left
-    assert [_retry.take_retry("acme") for _ in range(4)] == [True] * 3 + [False]
+    assert _takes("acme", 4) == [True] * 3 + [False]
 
 
 def test_share_per_upstream(clock: ManualClock) -> None:
-    assert [_retry.take_retry("provider-a") for _ in range(4)] == [True] * 3 + [False]
-    assert [_retry.take_retry("provider-b") for _ in range(3)] == [True] * 3
+    assert _takes("provider-a", 4) == [True] * 3 + [False]
+    assert _takes("provider-b", 3) == [True] * 3
 
 
 async def test_ratio_zero_never_retries(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Retries off: the failure itself ends the call, so a provider client raises
+    PROVIDER_UNAVAILABLE, with no Retry-After to resend by and no share warning."""
+    monkeypatch.setattr(settings, "upstream_retry_budget_ratio", 0.0)
+    recorder = _Recorder()
+    monkeypatch.setattr(metrics, "_provider_retries", recorder)
+    provider = _FailsOnce()
+    with caplog.at_level(logging.WARNING, logger="server.clients._retry"):
+        for _ in range(5):
+            with pytest.raises(httpx.HTTPStatusError):
+                await _call(provider)
+    assert provider.requests == 5 and clock.sleeps == []
+    assert recorder.calls == []
+    assert not [r for r in caplog.records if r.name == "server.clients._retry"]
+
+
+async def test_a_retry_cancelled_in_its_wait_is_given_back(
     monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    monkeypatch.setattr(settings, "upstream_retry_budget_ratio", 0.0)
+    """A caller's own timeout that ends the call during a retry's wait leaves the share
+    and the metric as they were: that retry was never sent."""
+    recorder = _Recorder()
+    monkeypatch.setattr(metrics, "_provider_retries", recorder)
+
+    async def never_ends(seconds: float) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(_retry, "_sleep", never_ends)
     provider = _FailsOnce()
-    (refused,) = await _calls_at(provider, [1000.0], clock)
-    assert isinstance(refused, RetryBudgetExhaustedError) and provider.requests == 1
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(_call(provider), timeout=0.05)
+    assert provider.requests == 1
+    assert _retry._SHARES["acme"].sums() == (1, 0) and recorder.calls == []
 
 
 @pytest.mark.parametrize(
@@ -184,29 +232,17 @@ def test_share_table_bounded(clock: ManualClock) -> None:
 def test_a_refusal_warns_once_a_minute(
     clock: ManualClock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    for _ in range(3):
-        assert _retry.take_retry("acme")
+    assert _takes("acme", 3) == [True] * 3
     with caplog.at_level(logging.WARNING, logger="server.clients._retry"):
-        assert not _retry.take_retry("acme") and not _retry.take_retry("acme")
+        assert _takes("acme", 2) == [False] * 2
         clock.t = 1059.0
-        assert not _retry.take_retry("acme")
+        assert _takes("acme", 1) == [False]
         clock.t = 1060.0
-        assert _retry.take_retry("acme")  # the window slid past the first three
+        assert _takes("acme", 1) == [True]  # the window slid past the first three
     warned = [r.getMessage() for r in caplog.records]
     assert warned == [
         "provider retries: acme past its retry share (3 retries, 0 first attempts in 60 s)"
     ]
-
-
-class _Recorder:
-    def __init__(self, *, fail: bool = False) -> None:
-        self.calls: list[dict[str, Any]] = []
-        self.fail = fail
-
-    def add(self, value: float, attributes: dict[str, Any] | None = None) -> None:
-        if self.fail:
-            raise RuntimeError("exporter down")
-        self.calls.append(dict(attributes or {}))
 
 
 async def test_retry_metric_labels_closed(

@@ -3219,7 +3219,7 @@
           "maximum": 3600,
           "minimum": 1,
           "type": "number",
-          "description": "Seconds an embedding call and its retries may take before it fails PROVIDER_UNAVAILABLE; an attempt in flight keeps llm_request_timeout_s."
+          "description": "Seconds an embedding call and its retries may take before it fails PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout (http_client_timeout_s, or llm_request_timeout_s on Bedrock)."
         },
         "embedding_send_dimensions": {
           "default": false,

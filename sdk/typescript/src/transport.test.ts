@@ -159,6 +159,24 @@ describe("Transport", () => {
     }
   });
 
+  it("never resends a provider past the server's retry share: a resend adds to the load it sheds", async () => {
+    sleeps.length = 0;
+    const detail = {
+      code: "RETRY_BUDGET_EXHAUSTED",
+      message: "provider failing",
+      category: "dependency",
+      retryable: true,
+      retry_after_s: 57,
+    };
+    const { t, calls } = transport([
+      { status: 503, body: { detail } },
+      { status: 200, body: {} },
+    ]);
+    await expect(t.post("memory.set", {})).rejects.toMatchObject({ code: detail.code, retryable: true });
+    expect(calls.length).toBe(1);
+    expect(sleeps.length).toBe(0);
+  });
+
   it("names the unreachable base URL and sets code NETWORK when fetch itself fails", async () => {
     const cause = new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
     const { t, calls } = transport([{ status: 0, throw: cause }], { retry: { retryConnectionErrors: false } });
