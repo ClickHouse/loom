@@ -1675,7 +1675,8 @@ export async function runHooksTogether(
   await alongside;
   // An exit value boundMs ignores (0, or not a number) is no override.
   const exitOverridden = boundMs({ envValue: process.env.LOOM_HOOK_EXIT_MS }).source === "env";
-  const grace = detached && !exitOverridden ? Math.max(exitGraceMs(), writeMs) : exitGraceMs();
+  // Without an override exitGraceMs() is the request bound, which writeMs never falls below.
+  const grace = detached && !exitOverridden ? writeMs : exitGraceMs();
   scheduleExit(0, grace); // the grace each hook gives its last fire-and-forget post
   return answers;
 }
