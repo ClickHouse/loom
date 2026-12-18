@@ -778,6 +778,7 @@ OPERATIONS: list[Operation] = [
         idempotent=True,  # the same part again changes nothing
         required_role=Role.WRITER,
         audit=True,
+        criticality="batch",
     ),
     Operation(
         name="code.paths_status",
