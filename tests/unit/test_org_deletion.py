@@ -1139,14 +1139,15 @@ async def test_objects_and_parts_left_in_the_bucket_send_the_org_back_until_it_i
     job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
     """Fails when the count leaves out a prefix the bucket's object count names, or the
-    compiler-tier parts, or reads them only while a pre-copy exists or only while none
-    does, or only while no table holds a row, or closes an org whose bucket still holds
-    some: acme keeps a row in a table, its documents, offloads and parts and goes round
-    until it is stuck with each named, while beta, whose last offload goes after one round,
-    closes. With a pre-copy that holds nothing of either org, and on a cell (no local
+    compiler-tier parts, or reads them only while a pre-copy exists or only while none does,
+    only while something else is left or only while nothing is, or only after the first
+    round, or closes an org whose bucket still holds some: acme keeps a row in a table, its
+    documents, offloads and parts and goes round until it is stuck with each named, while
+    beta, whose last offload goes after one round, and gamma, whose last parts go after one
+    round, close. With a pre-copy that holds nothing of the orgs, and on a cell (no local
     admins, the Postgres batches and their publish before the count), the same."""
     store, chs = job
-    store.states = {"acme": "deleting", "beta": "deleting"}
+    store.states = {"acme": "deleting", "beta": "deleting", "gamma": "deleting"}
     chs.rows["loom.chunks"] = {"acme": 1}
     chs.after_delete = {"acme": 1}  # a row of acme lands after every delete
     if where == "a pre-copy":
@@ -1171,13 +1172,20 @@ async def test_objects_and_parts_left_in_the_bucket_send_the_org_back_until_it_i
             posted.append(org)  # a cell closes an org at the router
 
         monkeypatch.setattr(org_delete.tenancy, "ask_router", ask_router)
-    objects = {"acme": [{"acme/": 2, "acme-offloads/": 1}] * 9, "beta": [{"beta-offloads/": 1}]}
+    objects = {
+        "acme": [{"acme/": 2, "acme-offloads/": 1}] * 9,
+        "beta": [{"beta-offloads/": 1}],
+        "gamma": [],
+    }
+    parts_left = {"gamma": [2]}
 
     async def object_residue(org: str) -> dict[str, int]:
         return objects[org].pop(0) if objects[org] else {}
 
     async def part_residue(org: str) -> int:
-        return 3 if org == "acme" else 0
+        if org == "acme":
+            return 3
+        return parts_left[org].pop(0) if parts_left.get(org) else 0
 
     monkeypatch.setattr(org_scope, "object_residue", object_residue)
     monkeypatch.setattr(org_scope, "part_residue", part_residue)
@@ -1188,7 +1196,8 @@ async def test_objects_and_parts_left_in_the_bucket_send_the_org_back_until_it_i
     left = {"loom.chunks": 1, "acme/": 2, "acme-offloads/": 1, parts: 3}
     assert record.cursor == {"left": left}
     closed = posted if where == "a cell" else store.closed
-    assert store.records["beta"].rounds == 1 and closed == ["beta"]
+    assert store.records["beta"].rounds == store.records["gamma"].rounds == 1
+    assert sorted(closed) == ["beta", "gamma"]
 
 
 class _Accounts:

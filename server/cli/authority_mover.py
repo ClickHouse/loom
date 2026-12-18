@@ -1415,9 +1415,10 @@ async def _insert(
         then = (
             "to keep the document, add it first at another address with a key that fits, as "
             "another user where its user id is named; then change or remove a source that "
-            "writes it at the refused address, or leave its path out of the documents of a "
-            "repository that writes it (`code.repo.set_documents`), and delete it there under "
-            "the ClickHouse authority once no legal hold keeps it"
+            "writes it at the refused address, or leave its path out of a repository that "
+            "writes it (a line of its ignore file, `.loomignore` by default, or its documents "
+            "globs: `code.repo.set_documents`), and delete it there under the ClickHouse "
+            "authority once no legal hold keeps it"
         )
         raise _too_long(where, e, "a document's key", overlong(scope, rows), then) from None
     return sum(digest(r) for r in rows)
