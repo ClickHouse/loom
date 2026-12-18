@@ -66,6 +66,13 @@ describe("readDecision", () => {
     expect(sent()).toHaveLength(2);
   });
 
+  // The second send reaches this release for a key with no live row: a missing decision.
+  it("a bare 404 then NOT_FOUND gives null", async () => {
+    const sent = wire(NOT_SERVED, MISSING);
+    expect(await readDecision(SCOPE, "decision:gone")).toBeNull();
+    expect(sent()).toHaveLength(2);
+  });
+
   // Only the bare 404 an older replica answers is sent again: a coded refusal is the server's.
   it("a 404 with another code is an error, sent once", async () => {
     const sent = wire(() => Response.json({ detail: { code: "ORG_NOT_FOUND", message: "no org" } }, { status: 404 }));

@@ -405,10 +405,12 @@ superseded in the record plane and does not keep the record.
   not-found for it.
 - **A record with no decision row**: `memory.record.write` on the `decision` schema writes the record alone.
   `decision.outcome` answers not-found for it; record decisions with `decision.record`.
-- **`memory.chain`**: serves an active record as `seed_decision` only while a live row of type `decision` stands at its
-  key. With no live row there, as after `memory.clear`, `namespace.rollback` or the expiry sweep, or for a record
-  written alone, it answers 404 `NOT_FOUND`; with only rows of another type, as after a `memory.set` that rewrites the
-  key with another `memory_type`, `seed_decision` is null.
+- **`memory.chain`**: serves an active record as `seed_decision` only while a served row of type `decision` (active or
+  conflicted, not expired, within its validity) stands at its key. When the key holds no served row, it answers 404
+  `NOT_FOUND`: after `memory.clear` or `namespace.rollback`, after a `memory.move` with `keep_redirect=true` (its
+  redirect row is a `duplicate`), after a supersession of the writer's row, once the writer's row expires, and for a
+  record written alone. When it holds only rows of another type, as after a `memory.set` that rewrites the key with
+  another `memory_type`, `seed_decision` is null.
 - **`decision.outcome`**: writes under the record's writer, keeping a pinned row's pin, and answers not-found when
   the writer's row is not live. Its row write is conditional on the row it read: it answers 409 `PRECONDITION_FAILED`
   when the decision changes during the call or another conditional write holds the key, and, under the ClickHouse
