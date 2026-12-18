@@ -931,6 +931,24 @@ def test_the_body_validator_accepts_string_keyed_json_and_names_nested_paths() -
     assert "$.a['b-c'][0][2]" in str(err.value)
 
 
+async def test_a_dict_or_list_subclass_body_is_validated_and_canonicalized() -> None:
+    class _Map(dict):
+        pass
+
+    class _Seq(list):
+        pass
+
+    ch = _Ch()
+    state = cs.KeeperControlState(ch)
+    body = _Map({"n": _Map({"x": 1e20}), "xs": _Seq([-0.0, 1.0])})
+    assert await state.create("f:k", body) == 1
+    written = json.loads(ch.sent[-1][1]["body"])
+    assert written == {"n": {"x": 100000000000000000000}, "xs": [0.0, 1.0]}
+    assert [type(v) for v in written["xs"]] == [float, float]
+    with pytest.raises(ValueError, match="must be a string"):
+        await state.create("f:k2", _Map({"bad": _Map({1: "a"})}))
+
+
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e309])
 async def test_a_non_finite_number_is_refused_with_the_validators_own_message(
     monkeypatch: pytest.MonkeyPatch, value: float
@@ -1070,6 +1088,235 @@ async def test_a_budget_smaller_than_the_key_count_defers_without_starving(
         await cs.sweep_dead(max_docs=100, budget_s=30)
     assert deleted == keys[4:], "every dead key behind the budget was judged on a later sweep"
     assert cs._sweep_cursor == (0, None)
+
+
+async def test_a_forever_deferring_key_yields_to_later_keys_and_prefixes(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 3)
+    p_keys = [f"p:k{i}" for i in range(6)]
+    q_key = "q:k0"
+    docs = [cs.Versioned(k, 1, f"g{i}", "x", {"dead": True}) for i, k in enumerate(p_keys)]
+    docs.append(cs.Versioned(q_key, 1, "gq", "x", {"dead": True}))
+    deleted: list[str] = []
+    judged: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [
+                d
+                for d in docs
+                if d.key.startswith(prefix)
+                and d.key not in deleted
+                and (after_key is None or d.key > after_key)
+            ]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def p_dead(doc: cs.Versioned) -> bool:
+        judged.append(doc.key)
+        if doc.key == p_keys[0]:
+            raise cs.SweepDeferred("budget spent")
+        return True
+
+    async def q_dead(doc: cs.Versioned) -> bool:
+        judged.append(doc.key)
+        return True
+
+    cs.register_dead("p:", p_dead)
+    cs.register_dead("q:", q_dead)
+    with caplog.at_level("WARNING"):
+        assert await cs.sweep_dead(max_docs=100, budget_s=30) == 1
+        assert deleted == [q_key], "the later prefix was starved by the deferring one"
+        assert judged == [p_keys[0], q_key]
+        assert cs._sweep_defer == {0: (p_keys[0], 1)}
+        assert await cs.sweep_dead(max_docs=100, budget_s=30) == 0
+        assert judged.count(p_keys[0]) == 2
+        assert cs._sweep_defer == {0: (p_keys[0], 2)}
+        assert await cs.sweep_dead(max_docs=100, budget_s=30) == 5
+        assert deleted == [q_key, *p_keys[1:]], "later keys were starved forever"
+        assert p_keys[0] not in deleted, "the deferring key was deleted"
+        assert judged.count(p_keys[0]) == 3
+        assert await cs.sweep_dead(max_docs=100, budget_s=30) == 0
+        assert judged.count(p_keys[0]) == 4, "the stepped-past key was not retried on wrap"
+        assert p_keys[0] not in deleted
+    warnings = [r.getMessage() for r in caplog.records if "stepping past" in r.getMessage()]
+    assert len(warnings) == 1, "the step-past was not logged exactly once"
+    assert p_keys[0] in warnings[0] and "p:" in warnings[0]
+
+
+async def test_a_deferral_on_a_different_key_resets_the_consecutive_count(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 2)
+    keys = ["p:k0", "p:k1"]
+    docs = [cs.Versioned(k, 1, f"g{i}", "x", {"dead": True}) for i, k in enumerate(keys)]
+    judged: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [d for d in docs if d.key.startswith(prefix)]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            raise AssertionError("a deferring predicate never deletes")
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def always_defers(doc: cs.Versioned) -> bool:
+        judged.append(doc.key)
+        raise cs.SweepDeferred("budget spent")
+
+    cs.register_dead("p:", always_defers)
+    with caplog.at_level("WARNING"):
+        await cs.sweep_dead(max_docs=10, budget_s=30)
+        assert cs._sweep_defer == {0: ("p:k0", 1)}
+        await cs.sweep_dead(max_docs=10, budget_s=30)
+    assert judged == ["p:k0", "p:k0", "p:k1"]
+    assert cs._sweep_defer == {0: ("p:k1", 1)}, (
+        "a deferral on another key of the prefix did not reset the count"
+    )
+    warnings = [r for r in caplog.records if "stepping past" in r.getMessage()]
+    assert len(warnings) == 1 and "p:k0" in warnings[0].getMessage()
+
+
+async def test_two_prefixes_each_with_a_stuck_key_still_progress(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 3)
+    p_keys = [f"p:k{i}" for i in range(4)]
+    q_keys = [f"q:k{i}" for i in range(4)]
+    docs = [
+        cs.Versioned(k, 1, f"g{i}", "x", {"dead": True}) for i, k in enumerate([*p_keys, *q_keys])
+    ]
+    deleted: list[str] = []
+    stuck = {p_keys[0], q_keys[0]}
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [
+                d
+                for d in docs
+                if d.key.startswith(prefix)
+                and d.key not in deleted
+                and (after_key is None or d.key > after_key)
+            ]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if doc.key in stuck:
+            raise cs.SweepDeferred("budget spent")
+        return True
+
+    cs.register_dead("p:", is_dead)
+    cs.register_dead("q:", is_dead)
+    with caplog.at_level("WARNING"):
+        for _ in range(12):
+            await cs.sweep_dead(max_docs=100, budget_s=30)
+    assert sorted(deleted) == sorted([*p_keys[1:], *q_keys[1:]])
+    assert p_keys[0] not in deleted and q_keys[0] not in deleted
+    warnings = [r for r in caplog.records if "stepping past" in r.getMessage()]
+    assert len(warnings) == 2
+
+
+async def test_a_live_verdict_clears_the_deferral_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 3)
+    keys = ["f:k0", "f:k1", "f:k2"]
+    docs = [cs.Versioned(k, 1, f"g{i}", "x", {"dead": False}) for i, k in enumerate(keys)]
+    script = iter(["defer", "defer", "live", "defer"])
+    mode = {"k0": "live"}
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [d for d in docs if d.key.startswith(prefix)]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            raise AssertionError("a live key is never deleted")
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if doc.key == keys[0]:
+            if mode["k0"] == "defer":
+                raise cs.SweepDeferred("budget spent")
+            return False
+        return False
+
+    cs.register_dead("f:", is_dead)
+    states = []
+    for step in script:
+        mode["k0"] = step
+        cs._sweep_cursor = (0, None)
+        cs._sweep_retry.clear()
+        await cs.sweep_dead(max_docs=10, budget_s=30)
+        states.append(dict(cs._sweep_defer))
+    assert states == [{0: (keys[0], 1)}, {0: (keys[0], 2)}, {}, {0: (keys[0], 1)}], (
+        f"a deferral after a live verdict counted as consecutive: {states}"
+    )
+
+
+async def test_a_key_stepping_past_at_max_deferrals_one_moves_on_in_one_sweep(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 1)
+    keys = ["f:k0", "f:k1"]
+    docs = [cs.Versioned(k, 1, f"g{i}", "x", {"dead": True}) for i, k in enumerate(keys)]
+    deleted: list[str] = []
+    judged: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [d for d in docs if d.key not in deleted]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        judged.append(doc.key)
+        if doc.key == keys[0]:
+            raise cs.SweepDeferred("budget spent")
+        return True
+
+    cs.register_dead("f:", is_dead)
+    with caplog.at_level("WARNING"):
+        assert await cs.sweep_dead(max_docs=10, budget_s=30) == 1
+    assert judged == keys, "the setting was not read: the later key waited a sweep"
+    assert deleted == [keys[1]] and keys[0] not in deleted
+    warnings = [r.getMessage() for r in caplog.records if "stepping past" in r.getMessage()]
+    assert len(warnings) == 1 and keys[0] in warnings[0]
 
 
 async def test_a_raising_is_dead_does_not_pin_the_sweep_cursor(

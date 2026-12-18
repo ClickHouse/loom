@@ -28,21 +28,22 @@ from server.core import election_fence, pg, write_deadline
 from server.core.control_state import (
     TOMBSTONE_BODY,
     Versioned,
-    _validate_body,
+    _body_jsonb_text,
     is_tombstone,
 )
 
 READ = "SELECT key, rev, by, gen, body FROM loom.control_state"
 INSERT = (
-    "INSERT INTO loom.control_state (key, rev, by, gen, body) VALUES ($1, 1, $2, $3, $4) "
+    "INSERT INTO loom.control_state (key, rev, by, gen, body) "
+    "VALUES ($1, 1, $2, $3, $4::text::jsonb) "
     "ON CONFLICT (key) DO NOTHING RETURNING rev"
 )
 UPDATE = (
-    "UPDATE loom.control_state SET rev = rev + 1, by = $4, body = $5 "
+    "UPDATE loom.control_state SET rev = rev + 1, by = $4, body = $5::text::jsonb "
     "WHERE key = $1 AND rev = $2 AND gen = $3 AND body <> $6::jsonb RETURNING rev"
 )
 REVIVE = (
-    "UPDATE loom.control_state SET rev = rev + 1, by = $4, gen = $5, body = $6 "
+    "UPDATE loom.control_state SET rev = rev + 1, by = $4, gen = $5, body = $6::text::jsonb "
     "WHERE key = $1 AND rev = $2 AND gen = $3 AND body = $7::jsonb RETURNING rev"
 )
 # delete_if writes the tombstone at rev + 1 with the same generation; never over a tombstone.
@@ -109,11 +110,11 @@ class PgControlState:
         """As the contract: False when a live key is there, and also when a revive this call
         sent was superseded by another incarnation before the read-back."""
         _reject_tombstone_body(body)
-        _validate_body(body)
+        body_text = _body_jsonb_text(body)
         by = secrets.token_hex(8)
         gen = secrets.token_hex(8)
         with pg.send_check(lambda: write_deadline.check("a control-state create")):
-            row = await pg.fetchrow(INSERT, key, by, gen, body)
+            row = await pg.fetchrow(INSERT, key, by, gen, body_text)
         if row is not None:
             return int(row["rev"])
         current = await self._read_raw(key)
@@ -128,11 +129,11 @@ class PgControlState:
     async def _revive(
         self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
     ) -> int | Literal[False]:
-        _validate_body(body)
+        body_text = _body_jsonb_text(body)
         write_deadline.check("a control-state revive")
         with pg.send_check(lambda: write_deadline.check("a control-state revive")):
             row = await pg.fetchrow(
-                REVIVE, key, tombstone.rev, tombstone.gen, by, gen, body, TOMBSTONE_BODY
+                REVIVE, key, tombstone.rev, tombstone.gen, by, gen, body_text, TOMBSTONE_BODY
             )
         if row is not None:
             return int(row["rev"])
@@ -141,11 +142,13 @@ class PgControlState:
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         _reject_tombstone_body(body)
-        _validate_body(body)
+        body_text = _body_jsonb_text(body)
         write_deadline.check("a control-state write")
         with pg.send_check(lambda: write_deadline.check("a control-state write")):
             return (
-                await pg.fetchrow(UPDATE, key, rev, gen, secrets.token_hex(8), body, TOMBSTONE_BODY)
+                await pg.fetchrow(
+                    UPDATE, key, rev, gen, secrets.token_hex(8), body_text, TOMBSTONE_BODY
+                )
                 is not None
             )
 
