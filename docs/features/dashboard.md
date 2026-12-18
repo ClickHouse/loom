@@ -2023,8 +2023,8 @@ dashboard](living-documents.md#documents-page)).
 
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for
-it **Not checked for hidden text**, and **Holds hidden text**, in the toolbar's
-**Filters** menu (which counts the filters in force; on a phone, the **View** menu),
+it **Not checked for hidden text**, and **Holds hidden text**, in the **Filters** menu
+at the end of the line under the title (which counts the filters in force; on a phone, the **View** menu),
 lists only those holding it (`knowledge.list holds_hidden_text`; a server a release behind lists
 every document, and the page drops the filter and says so). Its preview reads the
 passages (`knowledge.get include_hidden`): a banner above the text lists each
@@ -2204,7 +2204,7 @@ prefix another admin set since the dialog opened stays.
 On the Documents page, a lock on a row says the document is protected (its words name who
 protected it and when, or the prefix that covers it), and the preview says the same with
 **Remove protection** for a document protected one by one. **Protected only**, in the
-toolbar's **Filters** menu beside **Holds hidden text** (on a phone, the **View** menu),
+same **Filters** menu as **Holds hidden text** (on a phone, the **View** menu),
 lists only protected documents (`knowledge.list` `protected`); a server that ignores it
 drops the filter and says why. With documents selected, **Protect…** protects each one
 (`knowledge.update_metadata` `protected`), skipping a repository's documents (protected in
