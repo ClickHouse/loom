@@ -192,14 +192,13 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _seq("knowledge.app.conversations.handle_conversation_get", "org_retention"),
         _SETTINGS,
     ),
-    # Reads a process caches: retention stamps, capture consent and a caller's aliases.
+    # Reads a process caches: retention stamps and capture consent.
     *_allowed(
         ANY,
         [
             *_seq("identity.app.retention_stamp._read", "org_retention"),
             # The namespace registry's mirror reads, behind its barrier.
             *_seq("observability.capture_consent._read", "namespaces"),
-            *_seq("auth.aliases._rows", "namespaces", "sso_links"),
         ],
         _SETTINGS,
         sent_by="some_request",

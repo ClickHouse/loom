@@ -20,6 +20,7 @@ import server.auth.fanout as fanout
 import server.auth.service_accounts as service_accounts
 import server.core.grant_cache as grant_cache
 import server.core.pg as pg
+import server.core.pg_registry as pg_registry
 from server.auth.context import resolve_my_namespaces, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
@@ -123,7 +124,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 @pytest.fixture
 def postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _no_rows(*_: Any, **__: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    # The registry head the gate reads under Postgres holds no row, as ClickHouse here.
+    monkeypatch.setattr(pg_registry, "select", _no_rows)
 
 
 @pytest.fixture

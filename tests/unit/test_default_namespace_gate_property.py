@@ -168,6 +168,9 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
             raise ClassificationUnavailable("down")
         return WORLD.restricted
 
+    async def _restricted_in_head(org: str, namespace: str | None) -> frozenset[str]:
+        return await _restricted_set(org)  # the same rows, read from the registry head
+
     async def _kinds(org: str) -> dict[str, str]:
         return dict(WORLD.kinds)
 
@@ -219,6 +222,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inheriting)
     monkeypatch.setattr(delegation, "creator_account_active", _active)
     monkeypatch.setattr(nc, "restricted_set", _restricted_set)
+    monkeypatch.setattr(nc, "_restricted_in_head", _restricted_in_head)
     monkeypatch.setattr(nk, "kind_map", _kinds)
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
     monkeypatch.setattr(caller_defaults, "saved_default", _saved)

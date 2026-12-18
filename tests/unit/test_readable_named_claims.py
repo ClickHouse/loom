@@ -56,11 +56,15 @@ def _grants(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _restricted_set(org: str) -> frozenset[str]:
         return RESTRICTED
 
+    async def _restricted_in_head(org: str, namespace: str | None) -> frozenset[str]:
+        return RESTRICTED  # the same rows, read from the registry head under Postgres
+
     monkeypatch.setattr(grant_cache, "_read", _read)
     monkeypatch.setattr(authz, "grant_role_for", _grant_role_for)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inheriting_creator)
     monkeypatch.setattr(delegation, "creator_account_active", _active)
     monkeypatch.setattr(nc, "restricted_set", _restricted_set)
+    monkeypatch.setattr(nc, "_restricted_in_head", _restricted_in_head)
 
 
 class _NoRows:
