@@ -21,6 +21,7 @@ from server.cli._apply import APPLY_HINT
 from server.erasure.store import ledger as erasure_ledger
 from server.memory.domain.provenance import cli_actor, pipeline_actor
 from server.storage.audit_retention import LANDED, SEEN
+from server.storage.retention_state import CLOCK_MARGIN_S
 from tests.unit.ch_fake import Answer, RecordingCH
 
 DEPLOYMENT = "d-1"
@@ -900,7 +901,9 @@ def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(
     ((_, kwargs),) = copy.issued
     assert kwargs["previously_completed"] == {"memory.tombstone"} | restore_carry._not_restored()
     (read, *_) = copy.ch.statements("AND (last_checkpoint_at < {before:DateTime}")
-    assert read.params["before"] == POINT
+    # A step's checkpoint is stamped on its process's clock, which may lag the backup's by
+    # the clocks' skew: one that landed in the backup can read up to that much before it.
+    assert read.params["before"] == POINT - timedelta(seconds=CLOCK_MARGIN_S)
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
 
 
@@ -2954,7 +2957,6 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     saga again."""
     from server.erasure.app import saga
     from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     ledger = _ledger("in_progress", [n for n, _ in authority_steps(SESSION_STEPS)]) | {
         "saga_scope": "session"
@@ -3043,7 +3045,6 @@ def test_a_session_census_before_the_point_the_copy_s_ledger_does_not_prove_is_n
     and the apply exits 3. A copy that holds no row of the session runs every step, which
     finds nothing to delete."""
     from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     census = POINT - timedelta(seconds=10)
     assert census < POINT - timedelta(seconds=CLOCK_MARGIN_S)
@@ -3086,7 +3087,6 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     when its completed row names the last census; in one that holds none every step runs
     and finds nothing to delete. The apply's own completed row stands for the run, so the
     record applied again issues nothing."""
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     completed = [_ledger("completed", []) | {"saga_scope": "session"}]
 
@@ -3164,7 +3164,6 @@ def test_a_session_erasure_within_the_skew_runs_again_whatever_the_write_limit(
     run again; a session's within the clocks' skew of the point's second is, so its census
     is read against the copy (`_census_near_point`) even under a write limit that short."""
     from server.core import ch
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     monkeypatch.setattr(ch, "write_limit_s", lambda: 2)
     point = POINT + timedelta(milliseconds=400)
@@ -3187,7 +3186,6 @@ def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(
     second, as the ledger stores it."""
     from server.erasure.app import saga
     from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     names = [n for n, _ in authority_steps(SESSION_STEPS)]  # a ClickHouse saga's
     census = {"verified_at": _iso(POINT - timedelta(seconds=10))}

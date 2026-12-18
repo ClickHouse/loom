@@ -1055,7 +1055,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   user wrote after it. With `--point` the backup's start time, a checkpoint at or before
   the backup's end (`end_time` in `system.backup_log`) is one the backup copied after a
   saga's later steps: pass `--checkpoints-after-point`, and each runs again from the
-  steps done before the point. A session's saga runs every step again: it fences no
+  steps done before the point. A step's checkpoint is stamped on the clock of the
+  process that ran it, so the steps an erasure other than a session's skips are those a
+  checkpoint shows done more than 5 seconds, the bound on two clocks' skew, before
+  `--point`'s whole second: one that landed while the backup ran may read up to that much
+  earlier. A session's saga runs every step again: it fences no
   write, so the copy holds the turns written after a step ran, which its last run
   deleted. One whose latest census, the file's `verified_at`, found the session empty
   more than 5 seconds, the bound on two clocks' skew, before `--point`'s whole second
@@ -1147,9 +1151,11 @@ store's audit row of the version or of the version on its key
 whose call gave it the same mark, else by its time; or when a failed apply's call marked
 it. The apply also writes each refusal fingerprint the copy does not hold for the
 identity that recorded it, adds a pattern the copy does not hold under its own id and
-author, and revokes a grant the copy holds live. The erasure runs past the steps the
-copy's ledger shows done before the point, and leaves out the external backends and a
-pre-copy of `loom authority migrate`, which the restore did not bring back. An erasure
+author, and revokes a grant the copy holds live, skipping one an earlier entry's revoke
+of the same account took. The erasure runs past the steps the copy's ledger shows done
+more than the clocks' skew before the point, with the counts they saved, and leaves out
+the external backends and a pre-copy of `loom authority migrate`, which the restore did
+not bring back. An erasure
 the copy holds unfinished and the file does not carry is named: one requested before the
 file's erasures, which no command runs again. A carried delete in its scope fails until
 the ledger's TTL drops it, 90 days after its request, unless it was abandoned, which the

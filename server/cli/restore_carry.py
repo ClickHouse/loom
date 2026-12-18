@@ -2407,8 +2407,9 @@ async def _blacklist(run: _Apply, e: dict[str, Any], held: Any) -> str:
 
 async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     """The erasure run again under its own id and request time. It skips the steps the
-    copy's ledger shows done in a row checkpointed before the point or written by an
-    earlier apply of this record (`ledger.trusted_row`), and no others: a table the backup
+    copy's ledger shows done in a row checkpointed before the point less the clocks' skew
+    (`_trusted_before`) or written by an earlier apply of this record
+    (`ledger.trusted_row`), and no others: a table the backup
     copied before it reached the ledger may lack a later step's deletes. A session saga's
     run skips none: it fences no write, so the turns written after a step ran are in the
     copy, and its last run deleted them. The copy's ledger row then reads completed, with
@@ -2431,7 +2432,9 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     from server.erasure.store.ledger import trusted_row
 
     org, erasure_id = str(e["org"]), str(e["id"])
-    trusted = await trusted_row(org, erasure_id, before=run.point, actor=run.actor, ch=run.ch)
+    trusted = await trusted_row(
+        org, erasure_id, before=_trusted_before(run, e), actor=run.actor, ch=run.ch
+    )
     completed = trusted is not None and trusted["status"] == "completed"
     near = _census_near_point(run, e)
     if completed and _last_run_in_copy(run, e):
@@ -2482,6 +2485,21 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if out.status != "completed":
         return f"failed: the saga ended {out.status}: {out.failure_reason[:160]}"
     return f"{ISSUED}, residue {out.residue_count}"
+
+
+def _trusted_before(run: _Apply, e: dict[str, Any]) -> datetime:
+    """The time before which a checkpoint of erasure `e` in the copy's ledger is trusted
+    (`ledger.trusted_row`). A step's checkpoint is stamped on its process's clock, which
+    may lag the backup's by the clocks' skew, so one that landed while the backup ran can
+    read up to that much before the point: every saga's but a session's is trusted only
+    before the point less the skew. A session saga runs every step again whatever its
+    checkpoints show done, and its census, read with the skew, tells whether the copy
+    holds its deletes (`_census_before_point`, `_last_run_in_copy`)."""
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    if e["scope_type"] == "session":
+        return run.point
+    return run.point - timedelta(seconds=CLOCK_MARGIN_S)
 
 
 def _census_before_point(run: _Apply, e: dict[str, Any]) -> datetime | None:
