@@ -1103,8 +1103,10 @@ export function OpMixPanel() {
       )}
     </div>
   );
+  // Busy only over content a read refreshes: a screen reader holds back a busy region's
+  // announcements, the loading skeleton's among them.
   const withScope = (shown: typeof scope, body: ReactNode) => (
-    <div className="space-y-4" aria-busy={refreshing || undefined}>
+    <div className="space-y-4" aria-busy={(refreshing && op !== undefined) || undefined}>
       {scopeRow(shown)}
       {body}
     </div>

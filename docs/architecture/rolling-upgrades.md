@@ -6553,7 +6553,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these twenty-two steps:
+     the start runs them first. N names these twenty-three steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6572,10 +6572,12 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
-     the invitations the ClickHouse TTL still keeps, `heads_copied:conflict_allowlist`,
-     which copies the live conflict allowlist pairs and keeps the ClickHouse table (rule
-     440), `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
-     document catalog's and upload records' copies (rule 417),
+     the invitations the ClickHouse TTL still keeps, `head_copied:namespaces`, which copies
+     the namespace registry into its Postgres head and keeps the ClickHouse table as the
+     head's mirror (rule 445), `heads_copied:conflict_allowlist`, which copies the live
+     conflict allowlist pairs and keeps the ClickHouse table (rule 440),
+     `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the document
+     catalog's and upload records' copies (rule 417),
      `queue_carried:memory_projection_failures`, which copies the active and abandoned
      projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which copies the
      webhook events of the last 3 days not yet delivered (rule 432), and
@@ -8939,7 +8941,21 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_capacity_observations.py` check N's side. The mixed-version
      gate does not check this rule.
 
-445. **A narrowed call is told a per-call hint only when its scope completes on every
+445. **The namespace registry's Postgres head** (`loom.namespaces`, Postgres migration
+     `095_namespaces.sql`): under the Postgres authority N writes every registry row to the
+     head and owes its ClickHouse row to the mirror sender (rule 404), refuses any other
+     ClickHouse write to `loom.namespaces`, and answers an explicit registry write 503
+     `PUBLICATION_PENDING` with `committed: true` once the call's other steps ran and its
+     row has waited `LOOM_PG_MIRROR_WAIT_S` for the sender (an autoregistration does not
+     wait). The first boot of N copies ClickHouse's rows into the head once
+     (`server/core/mode_steps.py`), and reads behind the mirror's barrier from then on. N-1
+     writes `loom.namespaces` in ClickHouse directly, which N's guard and sender would
+     overwrite; N is part of the full stop after 1.4, so no N-1 process serves beside it.
+     Under the ClickHouse authority N reads and writes the table as N-1. A rollback is the
+     full stop's restore; N-1 does not read the head. The mixed-version gate does not check
+     this rule.
+
+446. **A narrowed call is told a per-call hint only when its scope completes on every
      operation the hint points at, and a brief names a key only while a live row holds
      it** (no migration, no stored form): on N a call narrowed to one user or session is
      told a per-call mentor hint only when its own read scope completes on every
