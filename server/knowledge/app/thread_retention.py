@@ -34,7 +34,8 @@ from server.workers import pass_context
 # The walk's key in the retention worker's cursor.
 KEY = "thread_heads"
 # The most the walk's entry may take of the worker's cursor, as JSON with its key: the
-# sweeps' entries at their widest take the rest of `pass_context.MAX_CURSOR`.
+# sweeps' entries and the message heads' round (`state_retention`) at their widest take
+# the rest of `pass_context.MAX_CURSOR`.
 ROOM = 300
 
 # Seams for the tests: the budget's clock and the wall clock.
@@ -61,10 +62,9 @@ class _Walk:
     began: int
 
 
-def _load(cursor: str) -> _Walk | None:
-    """The walk the cursor holds; None for none, or one this build cannot read."""
+def _load(saved: Any) -> _Walk | None:
+    """The walk the cursor's entry holds; None for none, or one this build cannot read."""
     try:
-        saved = json.loads(cursor or "{}")[KEY]
         ns = None if saved["ns"] is None else (str(saved["ns"][0]), str(saved["ns"][1]))
         after = None
         if saved["after"] is not None:
@@ -92,22 +92,15 @@ def _entry(position: _Walk) -> dict[str, Any] | None:
 
 
 def _save(position: _Walk) -> None:
-    """Leave the walk under its key, keeping the cursor's other keys: the sweeps'. A walk
-    in a namespace too long to name keeps the place it saved last."""
+    """Leave the walk under its key, keeping the cursor's other keys: the sweeps' and the
+    message heads' round. A walk in a namespace too long to name keeps the place it saved
+    last."""
     entry = _entry(position)
-    if entry is None:
-        return
-    try:
-        cursor = json.loads(pass_context.current_cursor() or "{}")
-    except ValueError:
-        cursor = {}
-    if not isinstance(cursor, dict):
-        cursor = {}
-    cursor[KEY] = entry
-    pass_context.set_cursor(json.dumps(cursor, separators=(",", ":")))
+    if entry is not None:
+        pass_context.set_cursor_key(KEY, entry)
 
 
-async def _windows(ch: Any) -> Callable[[str, str], int] | None:
+async def windows(ch: Any) -> Callable[[str, str], int] | None:
     """(org, namespace) -> the conversation window in days, 0 for none; None when no
     namespace, org or setting has one."""
     namespaces = {
@@ -125,7 +118,7 @@ async def walk(ch: Any, *, batch: int, until: float) -> Expired:
     """Delete the heads past their window whose thread holds no live turn, a page of
     `batch` at a time, from where the last pass stopped until the clock passes `until`."""
     now = int(_now())
-    position = _load(pass_context.resume_cursor())
+    position = _load(pass_context.resume_key(KEY))
     if position is not None and position.ns is None:
         if now - position.began < settings.pg_sweep_rescan_seconds:
             return Expired()  # it went over every namespace, and starts again later
@@ -135,7 +128,7 @@ async def walk(ch: Any, *, batch: int, until: float) -> Expired:
         _save(position)
     if position.ns is None:
         return Expired()  # no head
-    window = await _windows(ch)
+    window = await windows(ch)
     if window is None:
         # Every head is kept: the walk ends without reading one.
         _save(_Walk(None, None, now))

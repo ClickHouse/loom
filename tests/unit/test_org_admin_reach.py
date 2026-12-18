@@ -287,29 +287,118 @@ async def test_an_org_admin_erases_no_namespace_an_org_wide_read_hides_from_it(e
                 await erase(scope_type, named)
 
 
-async def test_an_org_admin_erasure_that_cannot_tell_what_is_hidden_is_refused(erase, monkeypatch):
-    """An unread restricted set or repository registry refuses with a 403 and an unread
-    grant with a retryable 503, before any saga; a platform admin reads neither."""
-    from server.core.errors import AuthInsufficientError, BackendUnavailableError
+async def test_an_unread_restricted_set_refuses_an_org_admin_erasure_as_retryable(
+    erase, monkeypatch
+):
+    """An unread restricted set is a 403 the caller may resend, as the gate answers an
+    unread classification; a platform admin reads none of it."""
+    from server.auth.directory import ClassificationUnavailable
+    from server.core.errors import AuthInsufficientError
     from tests.unit.principals import acting_as
 
-    unread = AsyncMock(return_value=(["*"], False))
-    monkeypatch.setattr(context, "restricted_hidden", unread)
+    restricted = AsyncMock(side_effect=ClassificationUnavailable("down"))
+    monkeypatch.setattr(classification, "restricted_set", restricted)
     with acting_as(_org_admin()):
         for scope_type, named in [("namespace", SECRET), ("namespace_list", [STANDARD])]:
-            with pytest.raises(AuthInsufficientError, match="could not tell"):
+            with pytest.raises(AuthInsufficientError, match="could not tell") as refused:
                 await erase(scope_type, named)
-    unread.return_value = ([SECRET], True)
-    with acting_as(_org_admin()):
-        with pytest.raises(BackendUnavailableError):
-            await erase("namespace", SECRET)
-        with pytest.raises(_Admitted):  # its reach admits a standard namespace first
-            await erase("namespace", STANDARD)
-    unread.reset_mock()
+            assert refused.value.extra == {"category": "dependency", "retryable": True}
+    restricted.reset_mock()
     with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
         with pytest.raises(_Admitted):
-            await erase("namespace", SECRET)
-    unread.assert_not_awaited()
+            await erase("namespace_list", [SECRET, STANDARD])
+    restricted.assert_not_awaited()
+
+
+async def test_an_unread_grant_elsewhere_leaves_a_sure_refusal_a_404(erase, monkeypatch):
+    """Only the names sent are read, and a name refused for sure (a restricted one, or a
+    repository hidden by reach) is a 404 whatever else could not be read, before it or
+    after it. An unread grant alone is the retryable 403 an unread restricted set gives,
+    which names no classification."""
+    from server.core.errors import AuthInsufficientError, NamespaceNotFoundError
+    from tests.unit.principals import acting_as
+
+    restricted = AsyncMock(return_value=frozenset({SECRET, "vault"}))
+    monkeypatch.setattr(classification, "restricted_set", restricted)
+
+    async def verdict(auth, role, org, namespace, **_):
+        return None if namespace == "vault" else False
+
+    monkeypatch.setattr(authz, "restricted_verdict", verdict)
+    with acting_as(_org_admin()):
+        for named in ([SECRET, "vault"], ["vault", SECRET], [REPO, "vault"], ["vault", REPO]):
+            with pytest.raises(NamespaceNotFoundError):
+                await erase("namespace_list", named)
+        with pytest.raises(AuthInsufficientError, match="could not tell") as unread:
+            await erase("namespace_list", ["vault", STANDARD])
+        assert unread.value.extra == {"category": "dependency", "retryable": True}
+        assert "restricted" not in str(unread.value)
+
+
+async def test_an_unread_grant_map_leaves_a_sure_refusal_after_it_a_404(erase, monkeypatch):
+    """A repository whose grant map could not be read answers the gate's 503 alone, and a
+    name refused for sure after it is still a 404."""
+    from server.core import grant_cache
+    from server.core.errors import BackendUnavailableError, NamespaceNotFoundError
+    from tests.unit.principals import acting_as
+
+    unread = AsyncMock(side_effect=BackendUnavailableError("grants could not be read"))
+    monkeypatch.setattr(grant_cache, "grant_map", unread)
+    with acting_as(_org_admin()):
+        with pytest.raises(NamespaceNotFoundError):
+            await erase("namespace_list", [REPO, SECRET])
+        with pytest.raises(BackendUnavailableError, match="grants"):
+            await erase("namespace_list", [REPO, STANDARD])
+    unread.assert_awaited()
+
+
+async def test_a_refused_session_erasure_names_its_namespace(erase):
+    """A session erasure refused for want of admin names the namespace, quoted, not the
+    scope's JSON."""
+    from server.core.errors import AuthInsufficientError
+    from tests.unit.principals import acting_as
+
+    member = principal(Role.WRITER, org=ORG, namespaces=("personal",), service_account=False)
+    with acting_as(member), pytest.raises(AuthInsufficientError) as refused:
+        await erase("session", STANDARD)
+    assert f"admin on the target {STANDARD!r}, " in str(refused.value)
+
+
+async def test_an_unread_registry_refuses_an_org_admin_erasure_with_a_503(erase, monkeypatch):
+    """An unread repository registry is a 503 for every scope: the namespace scope's admin
+    check meets it in the gate, a namespace list's in the names it reads."""
+    from server.code.app.index import repo_registry
+    from server.core.errors import BackendUnavailableError
+    from tests.unit.principals import acting_as
+
+    unread = AsyncMock(side_effect=OSError("down"))
+    monkeypatch.setattr(repo_registry, "registered", unread)
+    monkeypatch.setattr(repo_registry, "registered_namespaces", unread)
+    with acting_as(_org_admin()):
+        for scope_type, named in [
+            ("namespace", STANDARD),
+            ("namespace_list", [STANDARD]),
+            ("namespace_list", [STANDARD, "other"]),
+        ]:
+            with pytest.raises(BackendUnavailableError, match="registry"):
+                await erase(scope_type, named)
+
+
+async def test_an_export_that_cannot_tell_what_to_leave_out_is_refused_as_retryable(
+    org, monkeypatch
+):
+    """An unread restricted set or registry refuses an org admin's export of a user with a
+    403 the caller may resend, as the gate answers an unread classification."""
+    from server.core.errors import AuthInsufficientError
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.erasure.app import handlers
+    from tests.unit.principals import acting_as
+
+    monkeypatch.setattr(context, "org_wide_read_hidden", AsyncMock(return_value=["*"]))
+    body = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops")
+    with acting_as(_org_admin()), pytest.raises(AuthInsufficientError) as refused:
+        await handlers.handle_erasure_export(body)
+    assert refused.value.extra == {"category": "dependency", "retryable": True}
 
 
 async def test_an_admin_of_a_restricted_namespace_erases_it(erase, monkeypatch):
