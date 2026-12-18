@@ -628,7 +628,9 @@ export function ActiveBoard(p: {
           title="No namespace you read holds runs"
           description="Runs appear here once you can read a namespace where agents work. Ask an admin for a role."
           actions={
-            <Unavailable reason={identity.namespace ? needsRole("viewer", identity.namespace, whoami, roleRead.role) : NO_NAMESPACE_PICKED}>
+            <Unavailable
+              reason={identity.namespace ? needsRole("viewer", identity.namespace, whoami) : NO_NAMESPACE_PICKED}
+            >
               <Button type="primary" htmlType="button">
                 Connect an agent
               </Button>

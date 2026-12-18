@@ -890,9 +890,10 @@ namespace's members, where its admins are listed.
 
 A control your role cannot use stays in view, unavailable, and says what it needs and who
 grants it: "Needs writer on team. An admin of it can grant that." A token scoped per
-namespace, or a delegated one, is told the role it acts as there instead, which both its
-own role and the grant there limit: "Needs writer on team. This token acts as viewer there:
-its own role and the grant there both limit it." Choosing it sends nothing. While your role is still loading the control says that instead, and a control
+namespace, or a delegated one, is told the role it acts as there instead: "Needs writer on
+team. This token acts as viewer there: its own role, and any grant it acts within there,
+limit it." Choosing it sends nothing. While your role is still loading the control says
+that instead, and a control
 gated on the token's own claim says which claim it needs. A control whose role the
 dashboard cannot know says the server decides and stays unavailable, except the Documents page's
 writes on a memory namespace, which stay available and let the server decide. A list's

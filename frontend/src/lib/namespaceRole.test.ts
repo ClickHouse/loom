@@ -12,6 +12,8 @@ import {
 } from "./namespaceRole";
 import { useStore } from "./state";
 
+const LIMITS = "its own role, and any grant it acts within there, limit it.";
+
 const listMine = vi.fn<(org: string) => Promise<MyNamespaceEntry[]>>();
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -198,7 +200,8 @@ describe("useNamespaceRoleRead", () => {
   });
 
   it("gives a scoped token the one line whichever of its own role and the grant limits it", () => {
-    const line = "Needs writer on team. This token acts as viewer there: its own role and the grant there both limit it.";
+    const line =
+      `Needs writer on team. This token acts as viewer there: ${LIMITS}`;
     const scoped = (role: string) => ({ ...user([]), ns_roles: { team: role } });
     // Its own role (viewer) below the person's admin grant.
     useStore.setState({

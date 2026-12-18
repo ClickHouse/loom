@@ -159,6 +159,9 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
       false,
     );
     expect(isNamespaceAdmin(delegated, [row("team-a", "admin")], "team-a")).toBe(false);
+    // The members dialog's rule reads a grant list: the claim alone does not open it.
+    expect(holdsAdminGrant(delegated, undefined)).toBe(false);
+    expect(holdsAdminGrant(delegated, { role: "admin", status: "active" })).toBe(true);
   });
 
   it("is true on an admin claim regardless of grants", () => {

@@ -304,7 +304,6 @@ export function scopedUnseen(whoami: WhoAmI | null, direct: boolean): boolean {
   return !!whoami && rolesUnseen(whoami) && !rolePerRow(whoami) && !direct;
 }
 
-
 /** The caller holds a direct grant row on `namespace` in list_mine's rows. */
 export function holdsDirectRow(rows: MyNamespaceEntry[] | null, namespace: string): boolean {
   const row = rows?.find((m) => m.namespace === namespace);
@@ -319,7 +318,8 @@ function starOnly(whoami: WhoAmI, namespace: string): boolean {
 
 /** The token claims `*` without naming `namespace`, with a flat role reaching `min`.
  *  `claim_cap` caps only a named namespace, so a grant row never lowers this claim;
- *  `ns_write` and a delegated creator grant may, unseen here. */
+ *  `ns_write` may, unseen here. Not asked for a delegated token, whose role there list_mine's
+ *  `token_role` names (`rolePerRow`). */
 function starReaches(whoami: WhoAmI, namespace: string, min: NamespaceRole): boolean {
   if (!starOnly(whoami, namespace)) return false;
   const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
@@ -348,11 +348,7 @@ export function roleGap(
   if (read.rows?.some((m) => m.namespace === namespace && m.status === "pending"))
     return `Your request to join ${name} is waiting for ${approver}.`;
   if (read.rows === null) return unreadLine(false, name);
-  if (
-    starOnly(whoami, namespace) ||
-    rolePerRow(whoami) ||
-    scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))
-  )
+  if (starOnly(whoami, namespace) || rolePerRow(whoami) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace)))
     return serverDecides(name);
   return null;
 }
@@ -373,11 +369,11 @@ export function manageLine(
   return needsRole("admin", name, whoami, held, isCode);
 }
 
-/** `needsRole("admin")` for a repository, by its name, read off a grant: its admins are its
- *  maintainers, and a repository has no writer role, so maintainer is also what its WRITER ops
- *  need. */
-export function needsMaintainer(repository: string): string {
-  return needsRole("admin", repository, null, null, true);
+/** `needsRole("admin")` for a repository, by its name, where the token's own role there is not
+ *  read: its admins are its maintainers, and a repository has no writer role, so maintainer is
+ *  also what its WRITER ops need. */
+export function needsMaintainer(repository: string, whoami: WhoAmI | null = null): string {
+  return needsRole("admin", repository, whoami, null, true);
 }
 
 /**
@@ -441,8 +437,8 @@ function needsRoleLine(
   repository?: string,
 ): string | null {
   if (allows(min, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
-  if (whoami && (starReaches(whoami, namespace, min) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))))
-    return null;
+  if (whoami && !rolePerRow(whoami) && starReaches(whoami, namespace, min)) return null;
+  if (scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))) return null;
   return needsRole(min, repository ?? namespace, whoami, read.role, !!repository);
 }
 

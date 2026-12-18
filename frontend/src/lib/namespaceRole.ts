@@ -40,9 +40,9 @@ export const serverDecides = (namespace: string) =>
  *  (`ui/Unavailable`) rather than disappearing, and every role gap is put in words here.
  *  - A flat token's role there is its grant's, which an admin can raise.
  *  - A token whose role is its own on each namespace (`rolePerRow`) acts as `held` there,
- *    which both its own role and the grant there limit; the server's refusal says which binds
- *    when the call is made. With `held` unknown (a list that does not carry `token_role`),
- *    the server decides.
+ *    which its own role and any grant it acts within there (its subject's, or a delegated
+ *    token's creator's) limit; the server's refusal says which binds when the call is made.
+ *    With `held` unknown (a list that does not carry `token_role`), the server decides.
  *  On a repository (`isCode`) the roles are its words: what a writer op needs is maintainer. */
 export function needsRole(
   role: NamespaceRole,
@@ -55,7 +55,8 @@ export function needsRole(
   if (whoami && rolePerRow(whoami)) {
     if (!held) return serverDecides(name);
     const acts = isCode ? repoRoleWord(held) : held;
-    return `Needs ${needs} on ${name}. This token acts as ${acts} there: its own role and the grant there both limit it.`;
+    const limits = "its own role, and any grant it acts within there, limit it";
+    return `Needs ${needs} on ${name}. This token acts as ${acts} there: ${limits}.`;
   }
   return `Needs ${needs} on ${name}. ${isCode ? "A maintainer" : "An admin"} of it can grant that.`;
 }
@@ -156,14 +157,15 @@ export function canEditGuide(role: NamespaceRole | null, namespace: string): boo
 
 /** Why the caller cannot write each namespace, for controls that send a write to documents
  *  of several (a group confirm): `needsRole("writer", …)` for a known viewer, else null, so
- *  an unknown role never locks a control. */
-export function useWriterReason(): (namespace: string) => string | null {
+ *  an unknown role never locks a control. `name` and `isCode` name a repository's trunk by
+ *  its label, in its words. */
+export function useWriterReason(): (namespace: string, name?: string, isCode?: boolean) => string | null {
   const whoami = useStore((s) => s.whoami);
   const { rows } = useNamespaceRoleRead(undefined);
   return useCallback(
-    (namespace: string) => {
+    (namespace: string, name = namespace, isCode = false) => {
       const role = roleOnNamespace(whoami, rows, namespace);
-      return canWrite(role) ? null : needsRole("writer", namespace, whoami, role);
+      return canWrite(role) ? null : needsRole("writer", name, whoami, role, isCode);
     },
     [whoami, rows],
   );

@@ -301,7 +301,8 @@ export function SourceRegistrationFields({
   // add, stay listed, unavailable, with the role they need on the pick. With no pick there
   // is no place to name, so no reason is given.
   const unavailable = !!destination && !allowShared;
-  const adminOnly = unavailable && destination.namespace !== null ? needsRole("admin", destination.title, whoami) : undefined;
+  const adminOnly =
+    unavailable && destination.namespace !== null ? needsRole("admin", destination.title, whoami) : undefined;
   // A worker subject's connection is listed wherever an account is chosen. A caller who
   // does not administer the place sees it unavailable, with the role its two calls need
   // there; with no pick yet there is no place to name, and it says what the choice is.
@@ -312,7 +313,7 @@ export function SourceRegistrationFields({
       : destination
         ? needsRole(assignRole, destination.title, whoami)
         : noun === "repository"
-          ? needsMaintainer(label)
+          ? needsMaintainer(label, whoami)
           : needsRole(assignRole, label, whoami);
   return (
     <>

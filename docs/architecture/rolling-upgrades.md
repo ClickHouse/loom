@@ -9447,8 +9447,9 @@ before.
      reads an active row without one as no role, and it reads a delegated token's admin
      claim per namespace rather than as admin everywhere. While both builds serve, a tab on
      N's bundle whose list_mine an N-1 replica answered reads such a token's grant rows as
-     no role: it offers no control gated there and says the server decides. A tab whose
-     whoami an N-1 replica answered sees no `ns_roles`, so it reads a scoped token's grant
+     no role: the controls `canCall` and `callReason` gate hold back there and say the server
+     decides, while a control that holds back only for a known viewer stays offered. A tab
+     whose whoami an N-1 replica answered sees no `ns_roles`, so it reads a scoped token's grant
      row without `token_role` at the grant's role, as N-1's dashboard does: it may offer a
      control the token's own role does not reach, and that call answers 403 as before. A
      `jwt` row reads the same on both builds. N-1's dashboard ignores the new fields, and

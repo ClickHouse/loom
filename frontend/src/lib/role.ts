@@ -31,8 +31,8 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  *   Registry ops gate on the grant, so a password-login user whose token
  *   carries WRITER but who owns the namespace is still its admin.
  *   `holdsAdminGrant` is the rule for a screen that read the namespace's own grant list
- *   (`grants.list`) rather than `namespace.list_mine`: an admin claim, or an active admin
- *   grant row. That list does not carry a scoped or delegated token's own role.
+ *   (`grants.list`) rather than `namespace.list_mine`: an admin claim that reaches every
+ *   namespace, or an active admin grant row. That list does not carry a scoped or delegated token's own role.
  * - `canUpdateNamespace` and the restricted gate's misses live in `lib/namespaceUpdate.ts`.
  *
  * An `org_admin` claim administers every standard namespace of its org
@@ -138,7 +138,7 @@ export function holdsAdminGrant(
   whoami: WhoAmI | null,
   grant: { role: string; status?: "active" | "pending" } | undefined,
 ): boolean {
-  if (hasAdminClaim(whoami)) return true;
+  if (adminEverywhere(whoami)) return true;
   return grant?.role === "admin" && grant.status !== "pending";
 }
 
