@@ -82,10 +82,10 @@ function linked(call: Record<string, unknown>, rows: Entry[]) {
 
 /** namespace.worklist's count of the changed upstreams, as the Review queue's counts read it:
  *  `groups` upstreams, or a kind the server does not know (null). */
-const counted = (groups: number | null) =>
+const counted = (groups: number | null, capped = false) =>
   groups === null
     ? { kinds: [], unknown_kinds: [KIND] }
-    : { kinds: [{ kind: KIND, total: groups, groups_total: groups, settle_role: "writer" }] };
+    : { kinds: [{ kind: KIND, total: groups, groups_total: groups, capped, settle_role: "writer" }] };
 
 /** Each read of the tab's list answers `list(n, body)` with n counting those reads from 1,
  *  and memory.link settles what `rows` lists. The bodies of both are recorded. The Review
@@ -113,10 +113,11 @@ async function serveTab(
 
 const panelOf = (page: Page) => page.getByRole("tabpanel", { name: /Upstream changes/ });
 
-// The tab shows while notes wait (a count above 0, or a count not known) and whenever the
-// address names it; it is hidden when none waits.
+// The tab shows while notes wait (a count above 0, a count cut short before it found any,
+// a count not known) and whenever the address names it; it is hidden when none waits.
 const PROBES: [string, ReturnType<typeof counted>, string, boolean][] = [
   ["notes wait", counted(3), "", true],
+  ["the count was cut short", counted(0, true), "", true],
   ["the count is not known", counted(null), "", true],
   ["the address names it", counted(0), "?tab=upstream", true],
   ["none waits", counted(0), "", false],

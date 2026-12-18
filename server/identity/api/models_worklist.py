@@ -42,7 +42,7 @@ class NamespaceWorklistInput(BaseModel):
     # read (`served_total` 0). Default off.
     count_only: bool = False
     # Read with sequential consistency, so a count asked right after a decision includes
-    # it on whichever replica answers: the Review queue asks after its own decisions.
+    # it on whichever replica answers: the dashboard asks after a decision.
     # Default off.
     fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 

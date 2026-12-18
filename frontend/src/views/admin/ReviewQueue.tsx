@@ -252,8 +252,9 @@ const GROUPS = [
 type Work = ReviewWork | "failed" | null;
 
 /** What a To decide tab holds by `work`: `hidden` when the caller's role is shown none of
- *  its kinds, `unknown` when a count of them is not known, else its count and whether that
- *  is a floor; null until the answer is read. */
+ *  its kinds, `unknown` when a count of them is not known, or is a floor of 0 (a read cut
+ *  short before it found any), else its count and whether that is a floor; null until the
+ *  answer is read. */
 export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unknown" | KindCount | null {
   if (work === null) return null;
   if (work === "failed") return "unknown";
@@ -261,7 +262,9 @@ export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unkno
   if (shown.length === 0) return "hidden";
   if (shown.some((k) => !work.counts[k])) return "unknown";
   const counted = shown.map((k) => work.counts[k]);
-  return { n: counted.reduce((n, k) => n + k.n, 0), capped: counted.some((k) => k.capped), settleRole: "" };
+  const n = counted.reduce((sum, k) => sum + k.n, 0);
+  const capped = counted.some((k) => k.capped);
+  return n === 0 && capped ? "unknown" : { n, capped, settleRole: "" };
 }
 
 /** Who decides a tab's kinds, for a role that reads them and settles none; null otherwise.

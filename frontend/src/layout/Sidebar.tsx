@@ -335,8 +335,9 @@ export function Sidebar() {
   // the rule lives in one place. The reads leave AFTER the page's first paint, on idle — a
   // badge number is not what the person is waiting for — and the last answer is
   // remembered for the session, so a full reload shows the badges at once from it and
-  // refreshes them behind.
-  const badgeKey = identity ? `badges:${identity.org}/${identity.namespace}` : "";
+  // refreshes them behind. The key is this shape's own (the Review queue's part a count of
+  // what the role settles), so a bundle that stores another shape reads none of it.
+  const badgeKey = identity ? `admin-badges:${identity.org}/${identity.namespace}` : "";
   // A badge belongs to one namespace: on a switch, show the new namespace's remembered
   // answer or nothing — never the previous namespace's numbers — and make its first read
   // ask agents.connected, so no tick carries the old count into the new cache key.

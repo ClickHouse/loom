@@ -191,7 +191,7 @@ describe("Sidebar admin drawer", () => {
     ["no grant on the namespace", []],
   ] as const)("a role that could not be read shows the entry, no badge, and polls no count: %s", async (_why, mine) => {
     sessionStorage.setItem(
-      "loom_badge_v1:badges:dev/team-a",
+      "loom_badge_v1:admin-badges:dev/team-a",
       JSON.stringify({ at: Date.now(), v: { review: 3, overCap: false, newAgents: 0 } }),
     );
     seed(viewer, mine === null ? null : [...mine]);
@@ -373,7 +373,7 @@ describe("Sidebar admin drawer", () => {
     expect(countNewAgents).toHaveBeenCalledTimes(2);
     expect(countNewAgents).toHaveBeenLastCalledWith(expect.objectContaining({ namespace: "team-b" }));
     expect(screen.getByRole("link", { name: /Usage/ })).toHaveTextContent("1");
-    const cached: unknown = JSON.parse(sessionStorage.getItem("loom_badge_v1:badges:dev/team-b") ?? "null");
+    const cached: unknown = JSON.parse(sessionStorage.getItem("loom_badge_v1:admin-badges:dev/team-b") ?? "null");
     expect(cached).toMatchObject({ v: { newAgents: 1 } });
   });
 
@@ -699,12 +699,12 @@ describe("the admin list on every width", () => {
     unmount();
     await act(async () => settle(counted({ conflict: [3, "admin"] })));
     expect(useStore.getState().adminBadges).toBeNull();
-    expect(sessionStorage.getItem("loom_badge_v1:badges:dev/team-a")).toBeNull();
+    expect(sessionStorage.getItem("loom_badge_v1:admin-badges:dev/team-a")).toBeNull();
   });
 
   it("hides a badge whose read fails, though the session remembered one", async () => {
     sessionStorage.setItem(
-      "loom_badge_v1:badges:dev/team-a",
+      "loom_badge_v1:admin-badges:dev/team-a",
       JSON.stringify({ at: Date.now(), v: { review: 3, overCap: false, newAgents: 0 } }),
     );
     vi.mocked(readReviewWork).mockRejectedValueOnce(new Error("offline"));

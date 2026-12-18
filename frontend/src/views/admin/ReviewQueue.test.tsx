@@ -1014,26 +1014,33 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText(/it is under/)).toBeNull();
   });
 
-  // Fails if a decision on another tab reads again whether a decision was marked wrong: only
-  // a review on Meetings and chat marks or reopens one.
+  // Fails if a decision on another tab reads again whether a decision was marked wrong, or a
+  // review on Meetings and chat does not: only that review marks or reopens one.
   it("asks again for a decision marked wrong only after a Meetings and chat review", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: [], total: 0 });
+    vi.mocked(listReviewQueue).mockResolvedValue({ ...EMPTY_QUEUE, rows: [queueRow()], total: 1 });
+    vi.mocked(reviewDecision).mockResolvedValue({ changed: true, actor: "human:ana@acme.com" } as ReviewResult);
     onTestFinished(() => {
-      vi.mocked(resolveConflict).mockClear();
+      vi.mocked(listReviewQueue).mockImplementation(async () => EMPTY_QUEUE);
     });
     vi.mocked(readReviewWork)
       .mockResolvedValueOnce(counted({ conflict: 1 }))
       .mockResolvedValue(counted({}));
     seed("ns-a", "admin");
     render(<ReviewQueue />);
-    const markedReads = () => vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.markedWrong).length;
+    // The page's own read; the tab's lists and its re-read of a reviewed row ask more.
+    const markedReads = () =>
+      vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.markedWrong && f.limit === 1 && !f.memoryKey).length;
     await waitFor(() => expect(markedReads()).toBe(1), WAIT);
     await userEvent.click(await screen.findByRole("button", { name: /Keep A/ }, WAIT));
     await waitFor(() => expect(readReviewWork).toHaveBeenCalledTimes(2), WAIT);
     await waitFor(() => expect(tabNames()).toEqual(["Conflicts"]), WAIT);
     expect(markedReads()).toBe(1);
-  });
+    await openBrowse(/Meetings and chat/);
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm" }, WAIT));
+    await waitFor(() => expect(markedReads()).toBe(2), WAIT);
+  }, 20_000);
 
   // Fails if Meetings and chat is under Browse with no decision marked wrong, or opens there
   // on the empty Waiting list rather than on the marked ones.
@@ -1074,6 +1081,19 @@ describe("ReviewQueue", () => {
       () => expect(tabNames()).toEqual(["Conflicts1", "Duplicates", "Meetings and chat", "Learnings"]),
       WAIT,
     );
+  });
+
+  // Fails when a count cut short before it found anything (a floor of 0) hides its queue
+  // and the page says nothing waits: the upstream walk stops at its time slice.
+  it("shows a queue whose count is a floor of 0, with no count", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    const work = counted({});
+    work.counts.upstream_changed = { n: 0, capped: true, settleRole: "writer" };
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Upstream changes"]), WAIT);
+    expect(screen.queryByText(/Nothing waits for a decision/)).toBeNull();
   });
 
   // Fails when a kind with no tab of its own waits unseen, or its rows do not say why they
@@ -1151,9 +1171,6 @@ describe("ReviewQueue", () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
     vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: [], total: 0 });
-    onTestFinished(() => {
-      vi.mocked(resolveConflict).mockClear();
-    });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
@@ -1226,7 +1243,6 @@ describe("ReviewQueue", () => {
     vi.mocked(countReview).mockResolvedValue({ total: 6, open_conflicts: 3 });
     onTestFinished(() => {
       vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
-      vi.mocked(resolveConflict).mockClear();
     });
     vi.mocked(resolveConflict).mockResolvedValueOnce({
       resolved: true,
@@ -1285,9 +1301,6 @@ describe("ReviewQueue", () => {
     vi.mocked(resolveConflict)
       .mockReset()
       .mockResolvedValue({ resolved: true, affected_memory_ids: ["id-t/b", "id-t/c"], total: 0, open_conflicts: 0 });
-    onTestFinished(() => {
-      vi.mocked(resolveConflict).mockClear();
-    });
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
@@ -1338,9 +1351,6 @@ describe("ReviewQueue", () => {
     vi.mocked(resolveConflict)
       .mockReset()
       .mockResolvedValue({ resolved: true, affected_memory_ids: ["id-w/a"] });
-    onTestFinished(() => {
-      vi.mocked(resolveConflict).mockClear();
-    });
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
@@ -1367,9 +1377,6 @@ describe("ReviewQueue", () => {
     vi.mocked(resolveConflict)
       .mockReset()
       .mockResolvedValue({ resolved: true, affected_memory_ids: ["id-n/s2"] });
-    onTestFinished(() => {
-      vi.mocked(resolveConflict).mockClear();
-    });
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);

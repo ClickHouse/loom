@@ -164,7 +164,7 @@ describe("The Review queue's Skills tab", () => {
     const fetchMock = stubFetch();
     seed("viewer");
     render(<SkillDraftsPanel />);
-    expect(await screen.findByText(/^Needs writer on team\./)).toBeVisible();
+    expect(await screen.findByText("Needs writer on team. An admin of it can grant that.")).toBeVisible();
     await act(async () => {});
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();

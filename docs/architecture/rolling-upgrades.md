@@ -9076,19 +9076,19 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `count_only` `namespace.worklist` answer, where N-1's read a count per tab. N takes
      a new input, `fresh`, which reads the count with sequential consistency; the page
      sends it on the count it reads after a decision. While both builds serve:
-     - N's dashboard, answered by N-1, shows the Duplicates, Meetings and chat and
-       Learnings queues with no count, leaves duplicates, meeting and chat decisions and
-       learnings out of the badge, and counts conflicted rows where N counts open
-       conflicts (`open_conflicts`). N-1 still counts the curator's drafted answers
-       (`curator_draft`), which the Learnings tab holds beside the learnings it has no
-       count of: an admin's badge counts them, so it can be higher than the sum of the
-       tab counts by those drafts.
-     - N-1 counts another writer's captured session memory outside the caller's own
-       namespace as a proposal (rule 443), so N's Proposals count and badge, answered by
-       N-1, can be higher than the Proposals tab lists.
      - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
        a decision can miss that decision until the next read.
      - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
+     - Where N-1 predates rule 443, N's dashboard answered by it shows the Duplicates,
+       Meetings and chat and Learnings queues with no count, leaves duplicates, meeting
+       and chat decisions and learnings out of the badge, and counts conflicted rows
+       where N counts open conflicts (`open_conflicts`). That N-1 still counts the
+       curator's drafted answers (`curator_draft`), which the Learnings tab holds beside
+       the learnings it has no count of: an admin's badge counts them, so it can be
+       higher than the sum of the tab counts by those drafts. It also counts another
+       writer's captured session memory outside the caller's own namespace as a
+       proposal, so the Proposals count and badge can be higher than the Proposals tab
+       lists.
 
      A rollback leaves nothing behind. `frontend/src/api/reviewWork.test.ts` and
      `tests/unit/test_namespace_worklist.py` check N's side. The mixed-version gate does

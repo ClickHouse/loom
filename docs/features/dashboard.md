@@ -1072,22 +1072,23 @@ the viewer role; settling one takes the writer role (`memory.link`), and a viewe
 actions unavailable.
 
 **The tab.** The Review queue shows **Upstream changes** under To decide while the
-worklist counts a changed upstream, when that count could not be read, and when the
-address names the tab (`/admin/review_queue?tab=upstream`). It reads
-`namespace.worklist` with the kind `upstream_changed`: up to 100 memories, one group per
-changed upstream, newest change first, with "3 of 12 changed upstreams" above them and
-"Older ones show here as these are settled." when the list is cut. A group's header names
-the upstream, what happened to it, who did it and when, how many memories rest on it and
-the row that replaced it. A change kind without a wording of its own is printed as words,
-never as its wire name: `set_aside` reads "was set aside on 15 Dec". Inside a group the
-memories are split by the text of the upstream they last stood behind, and each step has
-**Compare** (the text they stood behind, beside the text now or what replaced it, for a
-revision, a supersession or a retirement), **Open upstream**, and, with two memories or
-more, its actions for all of them. The tab prints its days in UTC, and a time beside a day
-("3 Dec 15:30 UTC") wherever two texts of one day would otherwise read the same. A
-revision's **Compare** labels its two versions **Before** and **After**, each with its
-writer and its written time in UTC. Each memory's row has the settles its entry offers,
-**Edit** and **Open**:
+worklist counts a changed upstream, when that count could not be read or was cut short
+before it found one, and when the address names the tab
+(`/admin/review_queue?tab=upstream`). It reads `namespace.worklist` with the kind
+`upstream_changed`: up to 100 memories, one group per changed upstream, newest change
+first, with "3 of 12 changed upstreams" above them and "Older ones show here as these
+are settled." when the list is cut. A group's header names the upstream, what happened
+to it, who did it and when, how many memories rest on it and the row that replaced it. A
+change kind without a wording of its own is printed as words, never as its wire name:
+`set_aside` reads "was set aside on 15 Dec". Inside a group the memories are split by
+the text of the upstream they last stood behind, and each step has **Compare** (the text
+they stood behind, beside the text now or what replaced it, for a revision, a
+supersession or a retirement), **Open upstream**, and, with two memories or more, its
+actions for all of them. The tab prints its days in UTC, and a time beside a day ("3 Dec
+15:30 UTC") wherever two texts of one day would otherwise read the same. A revision's
+**Compare** labels its two versions **Before** and **After**, each with its writer and
+its written time in UTC. Each memory's row has the settles its entry offers, **Edit**
+and **Open**:
 
 - **Still holds after this change** re-affirms the edge (the entry's `keep_call`).
 - **Rest on {key} instead**, on an upstream replaced at another key, re-points the edge to
@@ -2764,14 +2765,14 @@ namespace where something waits. The counts come from one `namespace.worklist` r
 `count_only`, the read the rail's badge sums, made again after each decision taken on
 the page with `fresh`, so the count holds that decision. Conflicts are counted as a
 person decides them: two memories that are flagged against each other are one conflict,
-not two. A queue whose count could not be read, or whose kind a server a release behind
-does not know, shows with no count, unless the caller's role is known not to read it. A
-queue of kinds the caller's role is not shown has no tab, and where the role reads a
-queue it does not decide, a line under the tabs names who does ("An admin of team
-decides these."), or who decides the rest where the role decides some of it: a writer
-its own captured sessions' proposals, an opener its correction, a participant a
-meeting's decisions ("An admin of team decides the rest."). The strip scrolls the open
-tab into view.
+not two. A queue whose count could not be read, was cut short before it found any, or
+whose kind a server a release behind does not know, shows with no count, unless the
+caller's role is known not to read it. A queue of kinds the caller's role is not shown
+has no tab, and where the role reads a queue it does not decide, a line under the tabs
+names who does ("An admin of team decides these."), or who decides the rest where the
+role decides some of it: a writer its own captured sessions' proposals, an opener its
+correction, a participant a meeting's decisions ("An admin of team decides the rest.").
+The strip scrolls the open tab into view.
 
 The To decide tabs, in order:
 
