@@ -196,6 +196,10 @@ _UNSENDABLE_IDS = {
 #: Made-up ids that are not text.
 _NOT_TEXT: dict[str, Any] = {"a number": 5, "None": None, "bytes": b"word-a"}
 
+#: A made-up id that ends in a lone surrogate, half of a UTF-16 pair: text UTF-8 cannot
+#: encode, so no JSON body carries it.
+_LONE_SURROGATE_ID = "word-a\ud800"
+
 
 async def _create(agent: Agent, given: Any) -> None:
     await agent.conversations.create(given)
@@ -205,16 +209,21 @@ async def _append(agent: Agent, given: Any) -> None:
     await agent.conversations.append("thread-0001", given, "user", "hello")
 
 
-#: What sends an id, the op it is sent to, the argument that names it and the server's
-#: input model of that op.
+#: What sends an id, the op it is sent to and the argument that names it.
 _ID_CALLS = pytest.mark.parametrize(
-    ("send", "op", "argument", "model"),
+    ("send", "op", "argument"),
     [
-        (_create, "conversation.create", "thread_id", ConversationCreateInput),
-        (_append, "conversation.append", "msg_id", ConversationAppendInput),
+        (_create, "conversation.create", "thread_id"),
+        (_append, "conversation.append", "msg_id"),
     ],
     ids=["create", "append"],
 )
+
+#: The server's input model of each op that is sent an id.
+_INPUT_MODELS: dict[str, type[BaseModel]] = {
+    "conversation.create": ConversationCreateInput,
+    "conversation.append": ConversationAppendInput,
+}
 
 
 def _digest_key(given: str) -> str:
@@ -230,17 +239,16 @@ async def test_an_id_a_header_cannot_carry_is_sent_as_given_under_a_digest_as_it
     send: Any,
     op: str,
     argument: str,
-    model: type[BaseModel],
     given: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Fails when `create` or `append` refuses an id that is text, sends another id in the
-    body than the one given or a body the server's input model refuses, hands the
+    """Fails when `create` or `append` refuses an id UTF-8 can encode, sends another id in
+    the body than the one given or a body the server's input model refuses, hands the
     transport a key a header cannot carry or another than the digest of the id, or when a
     log record holds a part of the id. Records are captured on the root logger at DEBUG."""
     with caplog.at_level(logging.DEBUG):
         await send(agent, given)
-    body = _sent(agent, op, model)
+    body = _sent(agent, op, _INPUT_MODELS[op])
     assert body[argument] == given
     transport: Any = agent.transport
     (key,) = transport.keys
@@ -282,6 +290,23 @@ async def test_an_id_no_header_carries_reaches_the_server_in_the_body_under_its_
     assert req.headers["Idempotency-Key"] == _digest_key("msg-é-0001")
 
 
+def _is_the_refusal_of_an_id(
+    err: BaseException, said: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`err` is the SDK's own refusal of an id, with the text `said`: a plain `LoomError`
+    classed `input`, with no cause and no context, and no text of it and no log record
+    holds a part of the id."""
+    assert type(err) is LoomError
+    assert str(err) == said
+    assert (err.category, err.retryable) == ("input", False)
+    assert err.__cause__ is None and err.__context__ is None
+    # Where a part of the id could stand: the texts of the error and the source line of
+    # each frame of its traceback, not a frame's file name.
+    lines = [frame.line or "" for frame in traceback.extract_tb(err.__traceback__)]
+    assert "word-" not in "\n".join([str(err), repr(err), repr(err.args), *lines])
+    assert [r.name for r in caplog.records if "word-" in r.getMessage() + repr(r.args)] == []
+
+
 @_ID_CALLS
 @pytest.mark.parametrize("given", _NOT_TEXT.values(), ids=_NOT_TEXT.keys())
 async def test_an_id_that_is_not_text_is_refused_naming_its_own_argument(
@@ -289,7 +314,6 @@ async def test_an_id_that_is_not_text_is_refused_naming_its_own_argument(
     send: Any,
     op: str,
     argument: str,
-    model: type[BaseModel],
     given: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -298,17 +322,38 @@ async def test_an_id_that_is_not_text_is_refused_naming_its_own_argument(
     log record holds a part of the id. Records are captured on the root logger at DEBUG."""
     with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
         await send(agent, given)
-    err = refused.value
-    assert type(err) is LoomError
-    assert str(err) == f"/v1/{op}: not sent: {argument} must be text"
-    assert (err.category, err.retryable) == ("input", False)
-    assert err.__cause__ is None and err.__context__ is None
+    _is_the_refusal_of_an_id(refused.value, f"/v1/{op}: not sent: {argument} must be text", caplog)
     assert agent.transport.calls == []  # type: ignore[attr-defined]
-    # Where a part of the id could stand: the texts of the error and the source line of
-    # each frame of its traceback, not a frame's file name.
-    lines = [frame.line or "" for frame in traceback.extract_tb(err.__traceback__)]
-    assert "word-" not in "\n".join([str(err), repr(err), repr(err.args), *lines])
-    assert [r.name for r in caplog.records if "word-" in r.getMessage() + repr(r.args)] == []
+
+
+@_ID_CALLS
+async def test_an_id_utf8_cannot_encode_is_refused_before_the_hook_runs_and_nothing_is_sent(
+    send: Any, op: str, argument: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when `create` or `append` hands the real `Transport` an id that holds a lone
+    surrogate, so that the `before_post` hook runs or a request is sent, when the refusal
+    names another argument than the id's own, or when a text of it or a log record holds
+    a part of the id. Records are captured on the root logger at DEBUG."""
+    sent: list[httpx.Request] = []
+    ran: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req)
+        return httpx.Response(200, json={})
+
+    async def hook(op_path: str, payload: dict[str, Any]) -> dict[str, str]:
+        ran.append(op_path)
+        return {}
+
+    a = Agent(org="o", namespace="n", agent="ag", base_url="http://x", api_key="x")
+    a.transport._client._transport = httpx.MockTransport(handler)
+    a.transport.before_post = hook
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await send(a, _LONE_SURROGATE_ID)
+    await a.close()
+    said = f"/v1/{op}: not sent: {argument} must be text UTF-8 can encode"
+    _is_the_refusal_of_an_id(refused.value, said, caplog)
+    assert (ran, sent) == ([], [])
 
 
 async def test_an_id_a_header_carries_is_sent_as_the_idempotency_key_of_its_call(

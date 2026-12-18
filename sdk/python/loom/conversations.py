@@ -65,12 +65,13 @@ class ConversationsClient:
         Optional — `append()` works without `create()` (the thread comes
         into existence on first append). Use this for a stable named
         thread: a title, `run_id` binding, and thread-level metadata
-        rather than per-message. `thread_id` is any text and is sent in
-        the body as given. It is also the call's idempotency key when a
-        header can carry it (printable ASCII text with no space at either
-        end); any other id is sent under `sha256-` and the hex SHA-256 of
-        its UTF-8 bytes, so a repeat of the call sends the same key. A
-        `thread_id` that is not `str` raises the `input` `LoomError` of
+        rather than per-message. `thread_id` is any text UTF-8 can encode
+        and is sent in the body as given. It is also the call's idempotency
+        key when a header can carry it (printable ASCII text with no space
+        at either end); any other id is sent under `sha256-` and the hex
+        SHA-256 of its UTF-8 bytes, so a repeat of the call sends the same
+        key. A `thread_id` that is not `str`, or that UTF-8 cannot encode
+        (a lone surrogate), raises the `input` `LoomError` of
         `loom.transport.replay_key` and nothing is sent.
         """
         payload: dict[str, Any] = self._identity(agent_id)
@@ -109,11 +110,12 @@ class ConversationsClient:
         `msg_id` is caller-provided (ULID recommended) so the server can
         dedup retries on transport errors. Use `reasoning` to attach the
         model's chain-of-thought as a first-class column distinct from
-        `content`. `msg_id` is any text and is sent in the body as given.
-        It is also the call's idempotency key when a header can carry it
-        (printable ASCII text with no space at either end); any other id is
-        sent under `sha256-` and the hex SHA-256 of its UTF-8 bytes, so a
-        repeat of the call sends the same key. A `msg_id` that is not `str`
+        `content`. `msg_id` is any text UTF-8 can encode and is sent in the
+        body as given. It is also the call's idempotency key when a header
+        can carry it (printable ASCII text with no space at either end);
+        any other id is sent under `sha256-` and the hex SHA-256 of its
+        UTF-8 bytes, so a repeat of the call sends the same key. A `msg_id`
+        that is not `str`, or that UTF-8 cannot encode (a lone surrogate),
         raises the `input` `LoomError` of `loom.transport.replay_key` and
         nothing is sent.
         """

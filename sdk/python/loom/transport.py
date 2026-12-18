@@ -401,14 +401,23 @@ def replay_key(where: str, value: object, argument: str) -> str:
     """The idempotency key of a call to `where` that names `value`, an id the caller
     passed as `argument` and the body carries as given: the id itself when a header can
     carry it, else `sha256-` and the hex SHA-256 of its UTF-8 bytes, so a repeat of the
-    call sends the same key. Raises for a value that is not `str`; the refusal names
+    call sends the same key. Raises for a value that is not `str`, and for text UTF-8
+    cannot encode (a lone surrogate), which no JSON body carries; the refusal names
     `argument` and holds no part of the value."""
     if not isinstance(value, str):
         raise _not_sent(where, f"{argument} must be text")
     if _is_header_value(value):
         return value
-    # A lone surrogate is encoded too: the body's encoder judges the text, not the key.
-    return "sha256-" + hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+    encoded: bytes | None
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        encoded = None
+    # Raised outside the handler, so the refusal has no context: the codec's error holds
+    # the text.
+    if encoded is None:
+        raise _not_sent(where, f"{argument} must be text UTF-8 can encode")
+    return "sha256-" + hashlib.sha256(encoded).hexdigest()
 
 
 def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:

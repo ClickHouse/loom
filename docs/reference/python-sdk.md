@@ -651,10 +651,11 @@ whose body has neither, or one the SDK raised itself:
   to fix, or the `before_post` hook, and holds no header name a caller wrote and no
   header value. A name or a value given as `bytes` is read by the same rule. The
   `thread_id` of `conversations.create` and the `msg_id` of `conversations.append` are
-  any text and are sent in the body as given. The id is also the call's idempotency key
-  when a header can carry it; any other id is sent under the key `sha256-` followed by
-  the hex SHA-256 of its UTF-8 bytes, so a repeat of the call sends the same key. An id
-  that is not `str` is refused the same way, naming `thread_id` or `msg_id`;
+  any text UTF-8 can encode and are sent in the body as given. The id is also the call's
+  idempotency key when a header can carry it; any other id is sent under the key
+  `sha256-` followed by the hex SHA-256 of its UTF-8 bytes, so a repeat of the call
+  sends the same key. An id that is not `str`, or that UTF-8 cannot encode (a lone
+  surrogate), is refused the same way, naming `thread_id` or `msg_id`;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;

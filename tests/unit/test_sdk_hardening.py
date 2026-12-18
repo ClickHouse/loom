@@ -937,11 +937,23 @@ _KEPT_RULE = (
     "is one the HTTP library keeps for itself: Connection, Content-Length, Expect, Host, "
     "Keep-Alive, Proxy-Connection, TE, Transfer-Encoding or Upgrade"
 )
-#: Each kept name as a caller can write it: as listed, in lower case and as `bytes`.
+#: Each kept name as a caller can write it: as listed, in lower case, in upper case and
+#: as `bytes`, and one name in mixed case.
 _KEPT_AS_GIVEN: dict[str, Any] = {
     **{name: name for name in _KEPT_NAMES},
     **{name.lower(): name.lower() for name in _KEPT_NAMES},
+    **{name.upper(): name.upper() for name in _KEPT_NAMES},
+    "hOsT": "hOsT",
     **{f"{name} as bytes": name.encode("ascii") for name in _KEPT_NAMES},
+}
+
+#: Headers `extra_headers` is refused for, and the rule each is refused by.
+_REFUSED_EXTRA_HEADERS: dict[str, tuple[Any, str]] = {
+    "a value no request carries": (
+        _KEY_FROM_A_FILE,
+        f"a header value of extra_headers {_VALUE_RULE}",
+    ),
+    "a kept name": ({"Host": "made-up-team"}, f"a header name of extra_headers {_KEPT_RULE}"),
 }
 
 #: Idempotency keys a header cannot carry.
@@ -1156,19 +1168,29 @@ def test_a_name_admits_the_token_alphabet_alone_and_a_value_printable_ascii_alon
     assert admitted(_carried_as_a_value, "a", "") == printable - {" "}
 
 
+_REFUSED_EXTRA = pytest.mark.parametrize(
+    ("given", "rule"), _REFUSED_EXTRA_HEADERS.values(), ids=_REFUSED_EXTRA_HEADERS.keys()
+)
+
+
+@_REFUSED_EXTRA
 async def test_a_call_whose_extra_headers_are_refused_writes_no_record_for_its_request_id(
-    caplog: pytest.LogCaptureFixture,
+    given: Any, rule: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when the headers a caller gives are checked after the call's `request_id` is
-    read, so that a call that is refused writes a log record."""
+    """Fails when the headers a caller gives, a value no request carries or a name the
+    HTTP library keeps for itself, are checked after the call's `request_id` is read, so
+    that a call that is refused writes a log record."""
     entry = (_in_extra_headers_beside_a_request_id, _CALL_PATH, "extra_headers")
-    said = await _refusal(entry, _KEY_FROM_A_FILE, caplog)
-    assert said == f"{_CALL_PATH}: not sent: a header value of extra_headers {_VALUE_RULE}"
+    said = await _refusal(entry, given, caplog)
+    assert said == f"{_CALL_PATH}: not sent: {rule}"
 
 
-async def test_a_call_whose_extra_headers_are_refused_does_not_run_the_before_post_hook() -> None:
-    """Fails when the headers a caller gives are checked after the `before_post` hook
-    ran."""
+@_REFUSED_EXTRA
+async def test_a_call_whose_extra_headers_are_refused_does_not_run_the_before_post_hook(
+    given: Any, rule: str
+) -> None:
+    """Fails when the headers a caller gives, a value no request carries or a name the
+    HTTP library keeps for itself, are checked after the `before_post` hook ran."""
     ran: list[str] = []
 
     async def hook(op_path: str, payload: dict[str, Any]) -> dict[str, str]:
@@ -1178,9 +1200,10 @@ async def test_a_call_whose_extra_headers_are_refused_does_not_run_the_before_po
     sent: list[httpx.Request] = []
     t = _recording(sent)
     t.before_post = hook
-    with pytest.raises(LoomError):
-        await _in_extra_headers(t, _KEY_FROM_A_FILE)
+    with pytest.raises(LoomError) as refused:
+        await _in_extra_headers(t, given)
     await t.close()
+    assert str(refused.value) == f"{_CALL_PATH}: not sent: {rule}"
     assert (ran, sent) == ([], [])
 
 

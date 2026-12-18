@@ -496,7 +496,8 @@ the server sent):
   `headers` option, the transport's or `Transport.stream`'s, whose name the runtime
   keeps for itself, in any letter case (`Connection`, `Content-Length`, `Expect`,
   `Host`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Transfer-Encoding` or `Upgrade`), is
-  refused the same way: `fetch` is not called and nothing is resent;
+  refused the same way, before a token provider is asked for its token and before
+  `fetch` is called, and nothing is resent;
 - a `headers` option that is not an object of header names and values (an array of
   pairs, a `Headers` object, a `Map`, another iterable, or a value that is not an
   object) is refused when the transport is built, with an `input` `LoomError`, not
