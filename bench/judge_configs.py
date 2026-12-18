@@ -243,7 +243,7 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench.docparse.downstream": "judges retrieval hits by the answer's words; calls no model",
     "bench.documents_scale": "judges measured rates against fixed bars; calls no model",
     "bench.documents_scale_remedy": "judges each cell's p95, with the served overhead added, "
-    "against fixed bars; calls no model",
+    "and its recall@10 against fixed bars; calls no model",
     "bench.judge_calibration": "calibrates the locomo_qa judge through its judge_label and "
     "the longmemeval judge through its _llm_judge",
     "bench.judge_configs": "this registry; calls no model",
