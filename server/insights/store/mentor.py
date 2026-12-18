@@ -355,10 +355,13 @@ class ProfileReads:
 
     async def prefix_is_live(self, prefix: str) -> bool:
         """Whether a live row of the namespace has a numbered key under `prefix`, a key
-        counted under a prefix by the patterns `top_id_prefix` counts by."""
+        counted under a prefix by the patterns `top_id_prefix` counts by. The prefix the
+        pattern extracts starts the key, so `startsWith` answers nothing else; it is the
+        predicate the sort key and the key's ngram index skip granules by."""
         row = await self._one(
             f"SELECT 1 AS live_prefix FROM loom.memory FINAL "
             f"WHERE {_SCOPE} AND tombstoned_at IS NULL "
+            "AND startsWith(memory_key, {top_prefix:String}) "
             "AND match(memory_key, {id_re:String}) "
             "AND extract(memory_key, {prefix_re:String}) = {top_prefix:String} LIMIT 1",
             top_prefix=prefix,
