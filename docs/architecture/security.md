@@ -2667,8 +2667,44 @@ shape at the edge read higher than the whole value.
 
 The `high` shapes:
 
-- Credential: a prefixed API key, an access key id, a private-key block, a JWT, or a
-  `password=` / `api_key:` assignment of an 8+ character token.
+- Credential: a prefixed API key, an access key id, a chat token (`xoxb-`, `xapp-` and
+  the like), a private-key block, a JWT, a `password=` / `api_key:` assignment of an 8+
+  character token, or one of these URL and command-line shapes:
+  - a URL whose user info holds an 8+ character password with a letter and a digit
+    (`scheme://user:password@host`, or `scheme://:password@host` with no user; a
+    percent-encoded byte such as `%40` is part of the password, while a template such as
+    `{password}`, `${TOKEN}` or `%s` holds none; the host may be a template, as in
+    `@${DB_HOST}`);
+  - a database client's password on its command line, after a flag that follows a space
+    or a tab on the client's line, as each client reads one: attached to `-p` or after
+    `--password=` or `--pass=` for `mysql`, `mysqldump`, `mysqladmin` and `mariadb` (after
+    a space their flag prompts, and the next word is a database); after `--password` and
+    `=` or a space for `clickhouse-client` and `mongosh`, and after `-p` for `mongosh`;
+    after `-a` or `--pass` and a space for `redis-cli`. Or an environment name ending in
+    `PASSWORD`, `PASSWD` or `_PWD` (`PGPASSWORD=`, the only way `psql`, `pg_dump` and
+    `pg_restore` take one). Each value, quoted or not, is 6+ characters that do not start
+    with `$`, `<`, `{`, `%`, `[` or `-`, so a prompt flag such as `-p --host` and a masked
+    `-p[redacted]` hold none. A value needs no letter or digit, so a development default
+    such as `POSTGRES_PASSWORD=postgres` reads as `high`;
+  - a link whose `signature=`, `sig=` or `<name>-signature=` query value is 16+
+    characters with a letter and a digit;
+  - a webhook URL: an `https://` link on a `hooks.`, `webhook.` or `webhooks.` host, or
+    with a `/hooks/`, `/webhook/` or `/webhooks/` segment, then up to four segments and a
+    segment that is a 16+ character token with a letter and a digit. A name that a `.`,
+    `~` or `@` goes on from is not a token, so a link to a file in a `hooks/` directory
+    (`hooks/pre-commit-v2.sh`) is not a webhook URL;
+  - a link whose `access_token=`, `private_token=`, `token=`, `api_key=`, `apikey=`,
+    `key=` or `auth=` query value is 20+ characters with a letter and a digit.
+
+  A mask of a URL or command-line shape covers only the value, so the command or link
+  around it stays readable; a webhook URL is masked whole, since its path is the secret.
+  A pattern reads a bounded value (128 characters of a password argument, 512 of a
+  signature, 256 of a query token, 128 of a webhook token), and a mask and a client
+  redactor take a longer value to its end. A client redactor also removes a JWT in a link
+  whole.
+  The committed-secret gate and the client redactors are tested with the detector on one
+  set of cases, `sdk/testdata/secret_vectors.json` ([Secrets](#secrets)).
+
 - Card number: one ungrouped group of 15 (Amex) or 16 digits, or, in a run of digit
   groups joined by single spaces or dashes, consecutive groups in a printed card grouping
   (4-4-4-4, 4-4-4-4-3, 4-6-5, 4-6-4) with at most three short groups around it, at most
@@ -3266,6 +3302,18 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
+  It catches prefixed provider keys and tokens, private-key blocks, chat tokens with a 24+
+  character tail, and the URL and command-line shapes of [Sensitivity](#sensitivity). It
+  gates on a value's shape, not on an allowlist of known fake strings: a URL or
+  command-line value counts only when it looks like a password, once percent-decoded 8 to
+  512 characters holding a letter and a digit, with no template marker (`{`, `}`, `$`,
+  `<`, `>`, a `%` that is not an encoded byte, `***`, `xxxx`) and no placeholder word
+  (`example`, `test`, `changeme`). A test that needs such a URL writes it in parts. A
+  finding names the file, the line and the kind, never any part of the value. The server
+  detector, the CLI and SDK redactors (`redact_secrets`, `redactSecrets`) and the
+  coding-agent plugins' `redactSecrets` are tested on the same cases,
+  `sdk/testdata/secret_vectors.json`; a case marked `looks_like` is a shape the gate
+  passes on purpose.
 - **TypeScript SDK credentials.** When a token provider sets an `origin` (`MachineLogin`
   always does), `Transport.providerBearer` (`sdk/typescript/src/transport.ts`) refuses its
   token for a request to another origin, before reading the token. The constructor drops an

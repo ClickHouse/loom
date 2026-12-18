@@ -30204,6 +30204,13 @@ impl CostRecordTurnsInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CostSummaryRowResponseTokensBasis {
+    #[serde(rename = "estimated_bytes_by_class")]
+    EstimatedBytesByClass,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CostSummaryRow {
@@ -30239,6 +30246,10 @@ pub struct CostSummaryRow {
     pub cache_hits: Integer,
     #[serde(default = "default_cost_summary_row_cache_saved_usd")]
     pub cache_saved_usd: f64,
+    #[serde(default = "default_cost_summary_row_response_tokens")]
+    pub response_tokens: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_response_tokens_basis")]
+    pub response_tokens_basis: CostSummaryRowResponseTokensBasis,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49538,6 +49549,10 @@ pub struct WouldDelete {
     #[serde(default = "default_would_delete_documents_on_hold")]
     pub documents_on_hold: Option<Integer>,
     pub unknown_time: Integer,
+    #[serde(default = "default_would_delete_shortened")]
+    pub shortened: Integer,
+    #[serde(default = "default_would_delete_shortened_on_hold")]
+    pub shortened_on_hold: Option<Integer>,
     pub as_of: String,
     pub expires_at: String,
     #[serde(default = "default_would_delete_preview_sha256")]
@@ -54490,6 +54505,47 @@ pub struct VectorSearchReference {
     pub p95_brute_force_ms: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorClassDefaultVectorClass {
+    #[serde(rename = "documents")]
+    Documents,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "entities")]
+    Entities,
+    #[serde(rename = "tracker")]
+    Tracker,
+    #[serde(rename = "other")]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorClassDefaultMethod {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorClassDefault {
+    pub vector_class: VectorClassDefaultVectorClass,
+    pub method: VectorClassDefaultMethod,
+    #[serde(default = "default_vector_class_default_exact_tables")]
+    pub exact_tables: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchSetOutput {
@@ -54525,6 +54581,8 @@ pub struct VectorSearchSetOutput {
     pub eligible: bool,
     #[serde(default = "default_vector_search_set_output_refusal")]
     pub refusal: String,
+    #[serde(default = "default_vector_search_set_output_class_defaults")]
+    pub class_defaults: Vec<VectorClassDefault>,
     #[serde(default = "default_vector_search_set_output_changed")]
     pub changed: bool,
 }
@@ -54677,6 +54735,8 @@ pub struct VectorSearchStatusOutput {
     pub eligible: bool,
     #[serde(default = "default_vector_search_status_output_refusal")]
     pub refusal: String,
+    #[serde(default = "default_vector_search_status_output_class_defaults")]
+    pub class_defaults: Vec<VectorClassDefault>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66283,6 +66343,8 @@ pub struct MemoryLinkOutput {
     pub status_set: Vec<StatusSet>,
     #[serde(default = "default_memory_link_output_status_deferred")]
     pub status_deferred: bool,
+    #[serde(default = "default_memory_link_output_other_authors")]
+    pub other_authors: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73974,6 +74036,8 @@ pub struct MemorySuggestionsOutput {
     pub next_cursor: String,
     #[serde(default = "default_memory_suggestions_output_hidden")]
     pub hidden: Integer,
+    #[serde(default = "default_memory_suggestions_output_paused_reason")]
+    pub paused_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83820,6 +83884,8 @@ pub struct OrgListOutputOrg {
 pub struct OrgListOutput {
     pub orgs: Vec<OrgListOutputOrg>,
     pub next_cursor: String,
+    #[serde(default = "default_org_list_output_unregistered")]
+    pub unregistered: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106525,6 +106591,12 @@ fn default_cost_summary_row_cache_hits() -> Integer {
 fn default_cost_summary_row_cache_saved_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
+fn default_cost_summary_row_response_tokens() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_response_tokens_basis() -> CostSummaryRowResponseTokensBasis {
+    serde_json::from_str("\"estimated_bytes_by_class\"").expect("schema default")
+}
 fn default_cost_summary_output_cache_hits() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -110300,6 +110372,12 @@ fn default_would_delete_decisions_exact() -> bool {
 fn default_would_delete_documents_on_hold() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_would_delete_shortened() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_would_delete_shortened_on_hold() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_would_delete_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -110952,6 +111030,12 @@ fn default_vector_search_set_output_reference() -> Option<VectorSearchReference>
 fn default_vector_search_set_output_refusal() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_vector_class_default_exact_tables() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_set_output_class_defaults() -> Vec<VectorClassDefault> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_vector_search_set_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -110990,6 +111074,9 @@ fn default_vector_search_status_output_reference() -> Option<VectorSearchReferen
 }
 fn default_vector_search_status_output_refusal() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_status_output_class_defaults() -> Vec<VectorClassDefault> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_learning_entry_supporter_sessions() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -113122,6 +113209,9 @@ fn default_memory_link_output_status_set() -> Vec<StatusSet> {
 fn default_memory_link_output_status_deferred() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_memory_link_output_other_authors() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_list_output_rows_read() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -113986,6 +114076,9 @@ fn default_memory_suggestions_output_next_cursor() -> String {
 }
 fn default_memory_suggestions_output_hidden() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_suggestions_output_paused_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_sweep_expired_output_scanned() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -115359,6 +115452,9 @@ fn default_org_list_output_org_deleting_at() -> Option<String> {
 }
 fn default_org_list_output_org_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_output_unregistered() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_org_model_calls_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")

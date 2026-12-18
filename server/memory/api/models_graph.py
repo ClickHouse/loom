@@ -280,8 +280,12 @@ class MemoryLinkInput(BaseModel):
 
     Unlike co-occurrence-derived loom.entity_edges, this records a relationship
     the text never makes explicit. Symmetric reads — graph-mode search UNIONs
-    operator_edges with entity_edges. Pass tombstone=True to rescind a prior
+    operator_edges with entity_edges. Pass tombstone=True to rescind your prior
     link (row kept for audit; reads filter tombstoned_at IS NULL).
+
+    A key never links to itself: equal ends answer 422 SELF_LINK. Each author (the
+    calling token's subject) holds its own row of an edge, and the edge is served
+    while any author's row is live; a tombstone retracts only the caller's row.
 
     A `depends_on` or `derived_from` edge is watched: when the memory at to_key
     changes after the memory at from_key was written or confirmed, reads of the
@@ -323,7 +327,9 @@ class MemoryLinkInput(BaseModel):
     # The run that asserted the edge (run.begin); joins the edge to its ledger.
     run_id: str = "-"
     weight: float = 1.0  # edge strength; higher = stronger preference at graph-mode rank time
-    tombstone: bool = False  # rescind a prior edge (writes a tombstone row)
+    # Rescind the caller's own row of the edge (writes a tombstone row); another
+    # author's row of it stays live (`other_authors`).
+    tombstone: bool = False
     # Write the live depends_on or derived_from edge (from_key, to_key, relation) again
     # with every stored field and its declaring author and a new write time, which
     # settles its note. The call's label, explanation, evidence, confidence, weight and
@@ -386,6 +392,9 @@ class MemoryLinkOutput(BaseModel):
     # True when the evidence edge was written but not every replica keeps hypothesis status
     # yet; the next evidence write sets it. Left out when false.
     status_deferred: bool = False
+    # On a tombstone, how many other authors' live rows still hold the edge, which stays
+    # served while any does; 0 on a link.
+    other_authors: int = 0
 
     @model_serializer(mode="wrap")
     def _omit_unset_status(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

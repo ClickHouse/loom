@@ -33,6 +33,7 @@ from server.auth.gateway import effective_auth, personal_namespace
 from server.auth.single_user import bind_http_peer
 from server.core import ratelimit, tenant_slots
 from server.core.document_formats import format_of
+from server.core.naming import WILDCARD_REFUSED
 from server.identity.app.namespace_autoregister import maybe_autoregister
 from server.identity.app.restricted_access import note_restricted_access
 from server.operations.base import Role
@@ -137,6 +138,8 @@ async def knowledge_upload(
             raise _refuse(400, "VALIDATION_FAILED", str(e)) from e
         except PermissionError as e:
             raise _refuse(403, "AUTH_INSUFFICIENT", str(e)) from e
+        if namespace == "*":
+            raise _refuse(422, "VALIDATION_FAILED", WILDCARD_REFUSED)
         if not token_org:
             # A wildcard-org token's slot is the org it is authorized in.
             slots.enter_context(tenant_slots.hold(org))

@@ -1125,6 +1125,11 @@ module ClickHouse
       CODE = "SECTION_NOT_STRING"
     end
 
+    # `SELF_LINK`: HTTP 422. 422 — `memory.link` names one key at both ends of an edge, or as its own successor: a key never links to itself, and nothing was written.
+    class SelfLink < Error
+      CODE = "SELF_LINK"
+    end
+
     # `SELF_SERVICE_OFF`: Server code
     class SelfServiceOff < Error
       CODE = "SELF_SERVICE_OFF"
@@ -1586,6 +1591,7 @@ module ClickHouse
       "SCOPE_TOO_LARGE" => ScopeTooLarge,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,
+      "SELF_LINK" => SelfLink,
       "SELF_SERVICE_OFF" => SelfServiceOff,
       "SELF_SIGNUP_DISABLED" => SelfSignupDisabled,
       "SELF_SIGNUP_SSO" => SelfSignupSso,

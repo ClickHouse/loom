@@ -19,14 +19,18 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
+import numpy as np
+
 from server.core.hashing import sha256_text, sha256_value
 from server.memory.domain import prompt_fence
 from server.memory.domain.decision_extract import MIN_SPAN_CHARS, document_span
 from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.extraction_policy import with_policy
+from server.memory.domain.fact_scope import BRANCH_PREFIX, LINEAGE_PREFIX, REPO_PREFIX
 from server.memory.domain.memory_stage import said_by_of
 from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.session_brief_render import one_line
+from server.memory.domain.workstream import WORK_TAG_PREFIX
 
 SuggestionType = Literal["kind", "link"]
 SuggestionSaidBy = Literal["user", "assistant", "mixed"]
@@ -67,6 +71,42 @@ WIRE_ID_HEX: Final = 16
 NOTE_CHARS: Final = 300
 # Suggestions one decision takes.
 DECIDE_IDS: Final = 50
+
+# The pass. Not settings: the prompt's size, and so its price and the recorded precision,
+# hangs on them, and two deployments' suggestions compare only while they agree.
+# The drop ledger's stage for what the pass leaves out, and for a job never written.
+DROP_STAGE: Final = "link_suggestions"
+# Row ids a job keeps of the rows its capture wrote or adopted.
+MAX_JOB_KEYS: Final = 40  # not a setting: the job row's size bound
+# New rows one prompt shows, and the characters of each.
+NEW_ROWS: Final = 12  # not a setting: the prompt's size
+NEW_ROW_CHARS: Final = 400
+# Stored rows one prompt shows, and the characters of each.
+CANDIDATES: Final = 30
+CANDIDATE_CHARS: Final = 300
+# Hits one candidate search reads.
+SEARCH_TOP_K: Final = 15  # not a setting: the prompt's size
+# The reply's output cap; a reply cut at it is asked once more at twice the cap.
+MAX_OUTPUT_TOKENS: Final = 1600  # not a setting: the recorded replies fit it
+# Owners a suggestion keeps, newest last: the capture writers who asked for it.
+MAX_OWNERS: Final = 20  # not a setting: the row's size bound
+# How long a claimed job is held; a job left running past it is taken again.
+LEASE: Final = timedelta(seconds=180)
+# The wait before a job that failed is taken again, times its attempts.
+BACKOFF: Final = timedelta(seconds=30)
+# Attempts a job gets before it ends failed.
+MAX_ATTEMPTS: Final = 3  # not a setting: each attempt is a paid call
+# Due jobs one pass reads.
+DUE_BATCH: Final = 32  # not a setting: a pass's bound under its deadline
+# Candidate searches one job runs at once.
+SEARCHES_AT_ONCE: Final = 4  # not a setting: at most NEW_ROWS + 1 searches a job
+# The stop reasons of a reply cut at its output cap.
+CUT_STOP_REASONS: Final = ("length", "max_tokens")
+# The tags of a capture's line of work a job keeps: they choose its candidates.
+LINE_PREFIXES: Final = (REPO_PREFIX, BRANCH_PREFIX, LINEAGE_PREFIX, WORK_TAG_PREFIX)
+# The reasons a capture writes no job that almost every capture outside a coding session
+# gives: counted by metric only, never in the drop ledger.
+QUIET: Final = frozenset({"off", "not_coding", "no_rows"})
 
 # The fields a reviewer reads, which an accept or a reject binds through content_sha256.
 _REVIEWED: Final = (
@@ -117,10 +157,21 @@ def retain_until(
     return until if previous is None else max(until, previous)
 
 
+def mean_vector(vectors: Sequence[Sequence[float]]) -> list[float]:
+    """The unit-length mean of `vectors`: one query for what the rows share."""
+    mean = np.mean(np.asarray(vectors, dtype=float), axis=0)
+    norm = float(np.linalg.norm(mean))
+    return [float(x) for x in (mean / norm if norm else mean)]
+
+
+def row_text(value: Any) -> str:
+    """A row's value as text: its string, else its JSON."""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
 def excerpt(value: Any) -> str:
-    """A row's value as the one line a listed suggestion shows: its text, else its JSON."""
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-    return one_line(text, EXCERPT_CHARS)
+    """A row's value as the one line a listed suggestion shows (`row_text`)."""
+    return one_line(row_text(value), EXCERPT_CHARS)
 
 
 # The relations a suggestion may name: the structural ones a row rests on, then the

@@ -65,6 +65,12 @@ describe("mobileMoreItems", () => {
     expect(ids(admin)).toContain("admin:users");
     expect(ids(writer)).toContain("admin:health");
     expect(ids(writer)).not.toContain("admin:users");
+    // A token of `*` administers no org, whatever role it holds; a platform admin's of `*` does.
+    const star = { ...writer, org: "*", roles: ["ORG_ADMIN"] };
+    expect(ids(star)).not.toContain("admin:users");
+    expect(ids(star)).not.toContain("admin:guardrails");
+    expect(ids({ ...admin, org: "*" })).toContain("admin:users");
+    expect(ids({ ...writer, roles: ["ORG_ADMIN"] })).toContain("admin:users");
   });
 
   it("a viewer without an admin claim sees no ADMIN group (jwt-only namespace, the audit's case)", async () => {

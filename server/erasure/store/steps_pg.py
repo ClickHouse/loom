@@ -64,6 +64,10 @@ a head a user released stays with a release that names no user. A user's pages r
 keys they take in `loom.erased_messages`, with the erasure's ledger row, for
 `conversations.tombstone` to delete the messages by (`erased_messages`) and for a save to
 refuse while the erasure runs.
+
+`pg_context_offloads.delete` removes the scope's context offload heads and their objects in
+the document bucket, those no head names among them; `context_blobs.tombstone` deletes the
+rows that hold an offload's bytes where no bucket is configured.
 """
 
 from __future__ import annotations
@@ -77,6 +81,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
+from urllib.parse import quote
 from uuid import UUID
 
 from server.core import (
@@ -2497,6 +2502,108 @@ async def delete_pg_conversation_states_by_session(
     return await _erase_states(org, [page], session=(namespace, session_id))
 
 
+# A page of a scope's context offload heads, `{pred}` binding $2, read without a lock: a
+# head a write replaces after the read is kept by the delete, and a later page reads it.
+_OFFLOAD_PAGE = (
+    "SELECT namespace, blob_key, write_id, location FROM loom.context_offloads "
+    "WHERE org = $1 AND {pred} LIMIT $3"
+)
+_DELETE_OFFLOADS = """
+WITH gone AS (
+    DELETE FROM loom.context_offloads c
+    USING unnest($2::text[], $3::text[], $4::uuid[]) AS p(namespace, blob_key, write_id)
+    WHERE c.org = $1 AND c.namespace = p.namespace AND c.blob_key = p.blob_key
+      AND c.write_id = p.write_id
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+
+
+async def _offload_objects(org: str, namespaces: list[str] | None, user_id: str | None) -> None:
+    """The scope's objects under the offloads root of the configured bucket, those no head
+    names among them: a namespace's under its prefix; a user's under their prefix in each
+    namespace the org's prefix lists, one entry a namespace however many objects it holds.
+    A key under the prefix that is not the scope's (a name with '/' after a prefix change)
+    is kept."""
+    bucket = settings.document_s3_bucket
+    if not bucket:
+        return
+
+    def owned(key: str) -> bool:
+        scope = object_store.offload_scope_of(key)
+        return (
+            scope is not None
+            and scope[0] == org
+            and (namespaces is None or scope[1] in namespaces)
+            and (user_id is None or scope[2] == user_id)
+        )
+
+    if namespaces is not None:
+        prefixes = [object_store.offload_prefix(org, ns) for ns in namespaces]
+        await object_store.delete_under(bucket, prefixes, owned)
+        return
+    assert user_id is not None
+    async for listed in object_store.sub_prefixes(bucket, object_store.offload_prefix(org)):
+        users = [f"{prefix}{quote(user_id, safe='')}/" for prefix in listed]
+        await object_store.delete_under(bucket, users, owned)
+
+
+async def _erase_offloads(
+    org: str, pred: str, arg: Any, *, namespaces: list[str] | None, user_id: str | None
+) -> int:
+    """The scope's context offloads: its objects in the bucket first, then its heads in pages
+    of at most `pg_erasure_page_rows`, each after the objects its heads name (in whatever
+    bucket), so no head outlives its bytes' delete. The last page marks the step. A write
+    committed after a page read its scope is residue the census counts, and a resumed saga
+    runs the step again."""
+    await _offload_objects(org, namespaces, user_id)
+    limit = settings.pg_erasure_page_rows
+    removed = 0
+    # A large scope outlasts a request's statement budget: its own connection, with none.
+    async with pg.dedicated(session_class="long") as conn:
+        picked = limit
+        while picked == limit:
+            rows = await conn.fetch(_OFFLOAD_PAGE.format(pred=pred), org, arg, limit)
+            picked = len(rows)
+            await object_store.delete_locations([r["location"] for r in rows])
+            async with conn.transaction():
+                gone = await conn.fetchval(
+                    _DELETE_OFFLOADS,
+                    org,
+                    [r["namespace"] for r in rows],
+                    [r["blob_key"] for r in rows],
+                    [r["write_id"] for r in rows],
+                )
+                removed += int(gone or 0)
+                if picked < limit:
+                    await _mark_step(conn, org)
+    return removed
+
+
+async def delete_pg_context_offloads_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    names = sorted(
+        {
+            n
+            for n in ([namespace] if isinstance(namespace, str) else namespace)
+            if not pg.unstorable(n)
+        }
+    )
+    if pg.unstorable(org) or not names:
+        return 0
+    return await _erase_offloads(
+        org, "namespace = ANY($2::text[])", names, namespaces=names, user_id=None
+    )
+
+
+async def delete_pg_context_offloads_by_user(org: str, user_id: str) -> int:
+    """The user's offloads in any namespace of the org, and every object under the user's
+    prefix in each, a head of theirs or not."""
+    if pg.unstorable((org, user_id)):
+        return 0
+    return await _erase_offloads(org, "user_id = $2", user_id, namespaces=None, user_id=user_id)
+
+
 class ErasedMessages(NamedTuple):
     """The message keys a user erasure took from the heads, each (namespace, thread_id,
     agent, msg_id): those the user saved or claimed, and those the user released, each
@@ -2649,6 +2756,8 @@ PG_CENSUS: dict[str, str] = {
     # Sealed provider setup is namespace configuration. Its user_id names who configured it
     # and no user step deletes it, so only a namespace scope counts it.
     f"pg:{_PUSH}": "pg_source_push.delete",
+    # A context offload's summary and identity; its bytes are an object or a ClickHouse row.
+    "pg:loom.context_offloads": "pg_context_offloads.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset(
@@ -2886,6 +2995,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "no content. Deleted by its sender once its send answered, or past its lease and "
         "the insert bound by the retention sweep; an erasure waits for its rows."
     ),
+    "loom.offloads_backfill": (
+        "how far the copy of ClickHouse's context offloads has gone: when it ended, or the "
+        "last (org, namespace, blob_key) it copied; no content."
+    ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "
@@ -3010,13 +3123,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, uploads,
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
 # document sources, push setup, mirrors, pending source retirements, jobs, learnings queue,
-# thread heads, working-memory blocks, conflict allowlist pairs or shared heads live in,
-# which the in-use check reads, each with the condition that makes its row hold the name
-# ('' for every row). A redaction's row is not among them: it would hold the namespace in
-# use for the journal's horizon after its last memory went. The journal is: a namespace
-# whose memories all left their heads holds its revisions there alone, and a read of it
-# plans and locks every hourly partition (storage-authority.md, "The journal and the vector
-# stage").
+# thread heads, working-memory blocks, conflict allowlist pairs, shared heads or context
+# offload heads live in, which the in-use check reads, each with the condition that makes
+# its row hold the name ('' for every row). A redaction's row is not among them: it would
+# hold the namespace in use for the journal's horizon after its last memory went. The
+# journal is: a namespace whose memories all left their heads holds its revisions there
+# alone, and a read of it plans and locks every hourly partition (storage-authority.md,
+# "The journal and the vector stage").
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
@@ -3049,6 +3162,7 @@ PG_IN_USE_TABLES: dict[str, str] = {
     "loom.working_memory": "",
     "loom.conflict_allowlist": "",
     "loom.shared_current": "",
+    "loom.context_offloads": "",
 }
 
 # The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
@@ -3086,9 +3200,9 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     definition, an original's catalog row or upload record, an active document source, a
     push setup, a live mirror, a pending source retirement, a job, a learning candidate or
     supporter, a task, a conversation thread head, a working-memory block, a conflict
-    allowlist pair, a live repository entry or a shared head of (org, namespace): one
-    committed but not yet delivered to ClickHouse is in no census table there, and a block
-    or a pair is in none.
+    allowlist pair, a live repository entry, a shared head or a context offload head of
+    (org, namespace): one committed but not yet delivered to ClickHouse is in no census
+    table there, and a block, a pair or an offload head, never sent there, is in none.
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
     passed: the head reads empty before."""
@@ -3421,6 +3535,7 @@ _WRITE_TIMES = {
     _MIRRORS: "written_at",
     _RETIREMENTS: "queued_at",
     _EXCLUSIONS: "updated_at",
+    "loom.context_offloads": "created_at",  # every write sets it, a repeat's too
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or `loom migrate`
 # copied is stamped with the copy's now(). A revision with a row dated by the cut, in the

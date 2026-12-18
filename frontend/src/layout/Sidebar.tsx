@@ -10,7 +10,7 @@ import { reviewBadge, settles } from "../api/reviewWork";
 import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import { sharedBudgetStatus, sharedHealth, sharedUpstreamProbe } from "../lib/sharedReads";
-import { canAdministerOrgs, hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
+import { administersOrg, canAdministerOrgs, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
 import { useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
 import { DOCS_URL } from "../lib/docsLinks";
@@ -220,7 +220,7 @@ const DEPLOYMENT_GROUP: NavGroup = { label: "Deployment", items: ADMIN_PLATFORM_
  *  the Deployment pages for a platform admin, Orgs only with auth on. */
 export function operatorItems(whoami: WhoAmI | null): NavItem[] {
   const platform = ADMIN_PLATFORM_ONLY.filter((i) => i !== ORGS_ITEM || canAdministerOrgs(whoami));
-  return [...(hasOrgAdminClaim(whoami) ? ADMIN_OPERATOR_ONLY : []), ...(hasPlatformAdminClaim(whoami) ? platform : [])];
+  return [...(administersOrg(whoami) ? ADMIN_OPERATOR_ONLY : []), ...(hasPlatformAdminClaim(whoami) ? platform : [])];
 }
 
 /** The drawer items a caller may see, in their groups — Users in the Access group only for
@@ -255,7 +255,7 @@ export function adminItems(
 ): NavItem[] {
   if (!isNamespaceAdmin(whoami, mine, namespace)) return [];
   const memory = isMemoryNamespace(namespace, mine);
-  const orgAdmin = hasOrgAdminClaim(whoami);
+  const orgAdmin = administersOrg(whoami);
   return (
     [...ADMIN_BASE, ...operatorItems(whoami)]
       // A suite covers memory keys and document addresses, and the entry opens the picked

@@ -100,6 +100,11 @@ STORE_REFUSED = "names of the form crs-<24 hex> are reserved for code stores"
 RESERVED_REFUSED = (
     "names of the form acl-<24 hex> and crs-<24 hex> are reserved for mirrors and code stores"
 )
+# A token's `*` claim reaches every namespace; no write, registration or saved default
+# names a namespace `*`.
+WILDCARD_REFUSED = (
+    "`*` names every namespace a token reaches, not one namespace: name the namespace to write to"
+)
 
 
 def is_store_name(namespace: str) -> bool:

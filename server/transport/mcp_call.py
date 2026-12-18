@@ -1270,7 +1270,8 @@ async def _authorize_call(
     target, or the refusal
     response: AUTH_INSUFFICIENT (a code/tracker index says how to get in),
     IDENTITY_INCOMPLETE, WRONG_CELL, ORG_SUSPENDED or ORG_NOT_FOUND, and for an admitted
-    caller OP_NOT_ON_MCP when the call gives a field only a person may give
+    caller VALIDATION_FAILED for a write to `*` (`gates.wildcard_refusal`) and
+    OP_NOT_ON_MCP when the call gives a field only a person may give
     (`_person_field_refusal`). Any other error propagates, a LoomServerError ledgered
     first."""
     from server.core.errors import IdentityIncompleteError
@@ -1299,6 +1300,10 @@ async def _authorize_call(
         # against the server, then answered as raised.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
         raise
+    if (wildcard := gates.wildcard_refusal(op, target)) is not None:
+        # HTTP's 422, as a tool result in the batch.
+        _emit_refused(op.name, arguments, error_code=wildcard.code, request_id=request_id)
+        return _ok(req_id, refusal_result(wildcard))
     return _person_field_refusal(req_id, op, input_obj, arguments, request_id) or target
 
 

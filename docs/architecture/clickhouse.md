@@ -903,6 +903,54 @@ placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
 `test_the_fact_statement_names_the_query_vector_once` in
 `tests/unit/test_memory_search_service.py` guards the one placeholder.
 
+### Vector classes
+
+Every vector column belongs to one vector class, the unit a vector search method is
+chosen for, or is excluded with the reason no method applies to it
+(`server/core/vectors/index/classes.py`; `tests/unit/test_vector_classes.py` fails on a
+float-array column of `schemas/schema.sql` the map does not name, the state of an
+aggregate function included):
+
+| Class           | Columns                                                                                                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `documents`     | `chunks.embedding`                                                                                                                                                             |
+| `memory`        | `memory_embeddings.embedding` and `.memory_key_embedding`, `memory_chunks.embedding`                                                                                           |
+| `code`          | `code_chunks.embedding` (and the table of each `LOOM_CODE_VECTOR_TABLES` label), `code_chunks_prefix.embedding`, `code_summaries.embedding`, `code_answers.question_embedding` |
+| `conversations` | `conversation_embeddings.embedding`, `session_summaries.summary_embedding`                                                                                                     |
+| `entities`      | `entity_vectors.entity_embedding`, `entity_summaries.summary_embedding`                                                                                                        |
+| `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
+| `other`         | `categories.embedding`, `query_nodes.embedding`, `events.embedding`                                                                                                            |
+
+Excluded: the graph tables `chunk_vectors` and `memory_vectors` (copies of a class's
+column), `embedding_cache` (provider embeddings kept by text, which no search ranks), and
+lists of scores or confidences that are not vectors (`search_trace_log.returned_scores`,
+`code_search_trace.returned_scores`, `discussion_turns.turn_confidence`, `events.scores`).
+
+A method is `exact` (a full-precision scan), `codes_first` (a scan of the Quantized
+codes, rescored at full precision), `hnsw` (a graph index) or `ivf` (clustered codes).
+Each class has a default method, the live setting `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`:
+`hnsw` for documents and `codes_first` for every other class, which reads a table whose
+column carries no codec (`code_chunks_prefix`, `query_nodes`, `events`, or every table of
+an install without the codec) exactly. A setting admits only the methods this release
+serves for its class: `exact`, `codes_first` and, for documents, `hnsw`.
+`knowledge.vector_search_status` reports every class's default; no search reads them yet.
+
+A class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
+Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of
+documents in the first and of memory in the second keeps the bare names the builds
+already write (`method`, `build`, `reset`, `purge`, `purge_due`, `size`); every other
+class or scope is `<kind>/<class>/<scope>`, and a kind a class holds once is
+`<kind>/<class>`. A scope can hold `/` (a branch name), so a name is looked up whole and
+never parsed; the `vector_class` column (default `documents`) lets a read filter one class.
+`methods.method_for` resolves a scope's method from those rows: a scope with no row of
+its own takes the namespace-wide row, a stored `default` is the class default with no
+such fallback, a stored `brute_force` is the class's scan, and a method this release
+does not serve for the class (`ivf`) or a word it does not know is served as the scan.
+`hnsw` serves once its `build` row is `ready`, and an unreadable state serves the scan.
+A writer of a slot of another class or scope, or of a method other than `hnsw` and
+`brute_force`, waits until every live process runs the migration that adds
+`vector_class` (`METHOD_SLOTS_MIGRATION`, [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).
+
 ### Where there is a vector index, and why not elsewhere
 
 Two tables declare a `vector_similarity` index: `chunk_vectors`, the index table for

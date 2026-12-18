@@ -5669,6 +5669,9 @@ type UserSummary = wire.UserSummary
 // ValidBasis is a model used by Loom operations.
 type ValidBasis = wire.ValidBasis
 
+// VectorClassDefault is a model used by Loom operations.
+type VectorClassDefault = wire.VectorClassDefault
+
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip = wire.VectorIndexSkip
 

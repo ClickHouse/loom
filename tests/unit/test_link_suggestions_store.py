@@ -138,6 +138,56 @@ def test_suggestion_version_keeps_first_seen_at() -> None:
     assert new["version"] > stored["version"]
 
 
+def _end(label: str, key: str) -> domain.PromptRow:
+    return domain.PromptRow(
+        label=label,
+        key=key,
+        memory_id=f"id-{key}",
+        sha256="a" * 64,
+        value=key,
+        kind="",
+        status="",
+        pending_kind="",
+        pending_status="",
+        said_by="",
+        user_id="-",
+        session_id="s-1",
+        held=False,
+    )
+
+
+def test_a_refresh_moves_its_owner_last_and_drops_the_least_recent() -> None:
+    """Fails when an owner already listed who asks again keeps an old place: once the list
+    holds MAX_OWNERS, the next new owner would cut the one who just asked."""
+    owners = [f"human:o{i}" for i in range(domain.MAX_OWNERS)]
+    link = domain.Proposed(
+        type="link",
+        memory=_end("N1", "auth/login"),
+        target=_end("S1", "auth/tokens"),
+        relation="depends_on",
+        from_key="auth/login",
+        to_key="auth/tokens",
+        kind="",
+        status="",
+        reason="login reads the tokens",
+        quote="login needs",
+        said_by="user",
+    )
+
+    def refresh(previous: list[str], owner: str) -> list[str]:
+        job = store.Job.from_row(job_row(owner=owner))
+        row = store.pending_row(
+            job, link, fingerprint=FP, previous=suggestion(owners=previous), model="m", now=NOW
+        )
+        return list(row["owners"])
+
+    again = refresh(owners, owners[0])
+    assert again == [*owners[1:], owners[0]]
+    assert refresh(again, "human:new") == [*owners[2:], owners[0], "human:new"]
+    assert refresh(["human:a", "human:b"], "human:a") == ["human:b", "human:a"]
+    assert refresh(["human:a"], "") == ["human:a"]
+
+
 def test_job_version_keeps_enqueued_at() -> None:
     job = store.Job.from_row(job_row())
     later = NOW + timedelta(days=2)
@@ -193,6 +243,7 @@ def _reads() -> list[tuple[str, Callable[[RecordingCH], Any]]]:
         ("due_jobs", lambda ch: store.due_jobs(limit=1, exclude_orgs=(), now=NOW, ch=ch)),
         ("stale_jobs", lambda ch: store.stale_jobs(now=NOW, ch=ch)),
         ("job", lambda ch: store.job("o", "team", "c-1", ch=ch)),
+        ("newest_versions", lambda ch: store.newest_versions([("o", "team", "c-1")], ch=ch)),
         ("by_fingerprints", lambda ch: store.by_fingerprints("o", "team", [FP], ch=ch)),
         ("rejected", lambda ch: store.rejected("o", "team", [FP], ch=ch)),
         ("by_ids", lambda ch: store.by_ids("o", "team", ["0123456789abcdef"], ch=ch)),

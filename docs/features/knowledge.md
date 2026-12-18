@@ -4406,12 +4406,13 @@ default 20) bounds the listed documents and every finding's samples.
   first ingest, or one after a delete, queued or failed; not a source deleted after its
   last job ended), listed newest first in `without_document_listed`. `worker_enabled` and
   `extractor_configured` are this server's settings (`LOOM_KNOWLEDGE_INGEST_ENABLED`,
-  `LOOM_DOCUMENT_EXTRACTOR_URL` or `LOOM_DOCUMENT_EXTRACTORS_JSON`); the jobs show what
-  the deployment did. Under the Postgres authority these counts and the listed jobs read
-  ClickHouse's copy of each job, with the cancels Postgres holds, and `skipped` counts the
-  compared jobs whose latest state that copy does not hold; a job that ended before its last
-  state reached that copy shows its earlier state until it expires ([storage
-  authority](../architecture/storage-authority.md#ingestion-jobs)).
+  `LOOM_DOCUMENT_EXTRACTOR_URL` or a document format's route in
+  `LOOM_DOCUMENT_EXTRACTORS_JSON`, where a transcriber's `audio` or `video` route does not
+  count); the jobs show what the deployment did. Under the Postgres authority these counts
+  and the listed jobs read ClickHouse's copy of each job, with the cancels Postgres holds,
+  and `skipped` counts the compared jobs whose latest state that copy does not hold; a job
+  that ended before its last state reached that copy shows its earlier state until it
+  expires ([storage authority](../architecture/storage-authority.md#ingestion-jobs)).
 - **`extraction`**: the live documents an extraction published, how many are incomplete,
   and per capability the artifact's `coverage.lost` names (`sql_structure`, `exact_keys`,
   ...), the documents that lost it.
@@ -5506,9 +5507,12 @@ the rows merge). An object a crash leaves is the sweep's, as an upload's is. The
 is idempotent: run it again after a stop or a failure.
 
 The server's credentials need `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and
-`s3:ListBucket` on the bucket and prefix. Without `s3:ListBucket`, S3 answers a read of a
-missing object with `403 AccessDenied` instead of `404 NoSuchKey`, so a gone original
-answers `503` rather than `410`, and the sweep's walk and every erasure of the bucket fail.
+`s3:ListBucket` on the bucket and prefix, and under the Postgres authority on
+`<document_s3_prefix>-offloads/` too, where context offloads keep their bytes ([storage
+layout](../architecture/storage-layout.md#context-offloads)). Without `s3:ListBucket`, S3
+answers a read of a missing object with `403 AccessDenied` instead of `404 NoSuchKey`, so a
+gone original answers `503` rather than `410`, and the sweep's walk and every erasure of the
+bucket fail.
 
 The `document_blob_gc` sweep, with a bucket:
 

@@ -116,6 +116,9 @@ describe("Audit rows", () => {
       "Kept 3 turns of an erased person out of a document",
     );
     expect(summarize("knowledge.document.rewritten", {})).toBe("Document rewritten by a speaker erasure");
+    expect(summarize("knowledge.document.rewritten", { cause: "retention" })).toBe(
+      "Older messages removed from a thread for retention",
+    );
     expect(summarize("erasure.suppressions_remove", { entry_id: "sx_41a2c9e0b7d1", removed: true })).toBe(
       "Words-kept-out entry removed",
     );

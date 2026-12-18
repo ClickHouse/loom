@@ -119,6 +119,8 @@ BASELINE = {
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
+    # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
+    "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,
     "server/knowledge/domain/transcript_upload.py": 3,
     "server/memory/app/apply.py": 1,

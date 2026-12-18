@@ -516,6 +516,7 @@ lint:
 	$(PYTHON) scripts/codegen/op_reach_census.py --check
 	$(PYTHON) scripts/codegen/plugin_eval_tools.py --check
 	$(PYTHON) scripts/codegen/invisible_chars.py --check
+	$(PYTHON) scripts/codegen/coverage_words.py --check
 	$(BIOME) lint frontend/src
 
 # Formatting: ruff (Python), Biome (JS/TS/JSON/CSS), Prettier (Markdown/YAML),

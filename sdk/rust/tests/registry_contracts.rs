@@ -3676,6 +3676,11 @@ fn memory_suggestions() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.suggestions:hidden"
     );
+    assert_eq!(
+        encoded["paused_reason"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.suggestions:paused_reason"
+    );
 }
 #[test]
 fn memory_suggestion_decide() {
@@ -3988,6 +3993,11 @@ fn memory_link() {
         encoded["status_deferred"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.link:status_deferred"
+    );
+    assert_eq!(
+        encoded["other_authors"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.link:other_authors"
     );
 }
 #[test]
@@ -11377,6 +11387,11 @@ fn org_list() {
         serde_json::from_str("{\"orgs\":[],\"next_cursor\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["unregistered"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "org.list:unregistered"
+    );
 }
 #[test]
 fn org_update() {
@@ -20156,6 +20171,11 @@ fn knowledge_vector_search_status() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.vector_search_status:refusal"
     );
+    assert_eq!(
+        encoded["class_defaults"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.vector_search_status:class_defaults"
+    );
 }
 #[test]
 fn knowledge_vector_search_set() {
@@ -20227,6 +20247,11 @@ fn knowledge_vector_search_set() {
         encoded["refusal"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.vector_search_set:refusal"
+    );
+    assert_eq!(
+        encoded["class_defaults"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.vector_search_set:class_defaults"
     );
     assert_eq!(
         encoded["changed"],

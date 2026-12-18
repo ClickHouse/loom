@@ -97,7 +97,7 @@ change in any release.
 | ------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /`, `/{page}`, `/me`, `/assets/*`, `/favicon.svg`                          | none   | The dashboard single-page app and its assets, served from `frontend/dist/` (503 when not built). `/me` is where a sign-in lands with its token in the URL fragment: it serves the page even when `LOOM_DASHBOARD_REDIRECT_URL` sends the others away. A path under `/v1`, `/mcp`, `/oauth`, `/.well-known` or any other route never answers with the page.    |
 | `GET /v1/me/service_accounts`, `POST /v1/me/service_accounts.create`, `.revoke` | bearer | The caller's tokens: list, mint (with every MCP client's setup, and `saves_to`: it takes one for a list token and answers where the token saves; a list names at most 500 namespaces) and revoke, for **Settings → Tokens**.                                                                                                                                  |
-| `POST /v1/me/set-default-namespace`                                             | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants.                                                                                                                                                                                              |
+| `POST /v1/me/set-default-namespace`                                             | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants. `*` answers 422.                                                                                                                                                                             |
 | `GET /v1/me/default-namespace`                                                  | bearer | Where a call from the token that names no namespace lands: `{"org", "namespace", "readable"}`, in the token's org, or for a `*` or org-less token the request host's org, else the sign-up org; the namespace MCP fills into such a call, never `*`; `namespace` is `""` when the token has none there, and `readable` then lists the namespaces it may name. |
 | `GET /v1/me/sharing-summary`                                                    | bearer | Memory sharing across the namespaces the caller can read, as one dashboard payload.                                                                                                                                                                                                                                                                           |
 
@@ -206,9 +206,9 @@ The route's own 403, 413 and 200 have an empty body, so a refused delivery learn
 nothing about the setup. The 422 before the handler lists the failed checks in
 `detail`. The coded 409 and 422 answers, and other refusals such as a 503 while a
 store the handler reads does not answer, carry their code in the
-[error envelope](./errors.md#the-error-envelope-over-http). A delivery the handler has
-not answered within 4 seconds fails with 500 and no error code, including one still
-waiting for the lease that serializes writes to the namespace's sources.
+[error envelope](./errors.md#the-error-envelope-over-http). If the callback's
+4-second deadline expires, the route returns 503 `OVERLOADED` with `Retry-After: 1`,
+including when it is still waiting for the namespace's sources lease.
 
 ## Request
 

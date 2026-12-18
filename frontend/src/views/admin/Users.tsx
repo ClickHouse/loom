@@ -9,7 +9,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { useStore, useIdentity } from "../../lib/state";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { administersOrg, hasOrgAdminClaim } from "../../lib/role";
 import { canChangeOrgAdmins } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { EmptyState } from "../../components/EmptyState";
@@ -69,8 +69,8 @@ export function Users() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  // admin.users requires ORG_ADMIN: without it the page says so and reads nothing.
-  const operator = hasOrgAdminClaim(whoami);
+  // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
+  const operator = administersOrg(whoami);
   // Refresh and Retry read again through the effect, so a newer read drops an older one.
   const [reads, setReads] = useState(0);
   const load = (signal: AbortSignal, live: () => boolean) => {
@@ -141,7 +141,11 @@ export function Users() {
         <EmptyState
           icon="secure"
           title="Operators only"
-          description="The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
+          description={
+            hasOrgAdminClaim(whoami)
+              ? "A token of org * administers no org: sign in, or use a token, of the org you administer."
+              : "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
+          }
         />
       </PageContainer>
     );

@@ -50346,7 +50346,7 @@
            "choices_help": [
             {
              "dest": "status",
-             "help": "Print the namespace's method, the state of its index and the measured trade between the two methods (knowledge.vector_search_status).",
+             "help": "Print the namespace's method, the state of its index, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status).",
              "metavar": "status"
             },
             {
@@ -58836,12 +58836,13 @@
        "choices": [
         "viewer",
         "writer",
-        "admin"
+        "admin",
+        "org_admin"
        ],
        "nargs": "+",
        "type": null,
        "required": false,
-       "help": "Roles the token grants (default writer).",
+       "help": "Roles the token grants (default writer). org_admin is minted only for a subject that already is an org admin of --org (the dashboard's Users → Make org admin, or org.admin.add).",
        "metavar": null
       },
       {

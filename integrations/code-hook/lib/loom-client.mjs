@@ -1362,14 +1362,37 @@ export async function postBoundedResult(opName, body, { token, serverUrl, timeou
 // Best effort, not a guarantee: common credential shapes only. A secret in
 // another shape still reaches the server, whose blacklist and sensitivity
 // sweep are the next line. Every open-ended run is bounded ({0,64} and the
-// like): an unbounded one retried from each start is quadratic on a long
-// tool output.
+// like), or ends its pattern: an unbounded run with more to match after it,
+// retried from each start, is quadratic on a long tool output, while a last
+// one, once entered, reads to its end and the next search starts past it.
 const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const TOKEN_SHAPES_RE =
-  /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b/g;
+  /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}|github_pat_\w{20,}|(?:xox[abeoprs]-|xapp-|xoxe\.xox[bp]-)[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[\w-]{20,}|glpat-[\w-]{20,})\b/g;
 // `password=…`, `"api_key": "…"`, `AWS_SECRET_ACCESS_KEY=…`: the name stays, the value goes.
 const SECRET_ASSIGNMENT_RE =
   /\b([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key|private[_-]?key)\b["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)/gi;
+// A database client's password on its command line (`mysql -p…`, `mongosh -p …`,
+// `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
+// stay, the value goes, to its end.
+const PASSWORD_ARGUMENT_RE =
+  /((?:\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,256}?[ \t](?:-p|--pass(?:word)?=)|\b(?:clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t]--password(?:=|[ \t]{1,8})|\bmongosh\b[^\n]{0,256}?[ \t]-p[ \t]{0,8}|\bredis-cli\b[^\n]{0,256}?[ \t](?:-a|--pass)[ \t]{1,8}|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)["']?)(?![$<{%\[-])[^\s"']{6,}/g;
+// A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
+// itself (`?token=…`, `&key=…`), a value with a digit and a letter, to its end: the
+// parameter stays, the value goes.
+const SIGNED_LINK_RE =
+  /([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)(?=[A-Za-z0-9%/+=_.-]{0,511}?\d)(?=[A-Za-z0-9%/+=_.-]{0,511}?[A-Za-z])[A-Za-z0-9%/+=_.-]{16,}/gi;
+const CAPABILITY_URL_RE =
+  /([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)(?=[A-Za-z0-9%_.~-]{0,255}?\d)(?=[A-Za-z0-9%_.~-]{0,255}?[A-Za-z])[A-Za-z0-9%_.~-]{20,}/gi;
+// A webhook URL (a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path) up
+// to a segment that is a token of 16 or more characters with a digit and a letter, to its
+// end: the scheme and host stay, the path goes. A name that a `.`, `~` or `@` goes on from
+// (`check-v2.sh`, a file in a `hooks/` directory) is not a token.
+const WEBHOOK_TOKEN = String.raw`(?![\w-]{0,128}[.~@])(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,}`;
+const WEBHOOK_URL_RE = new RegExp(
+  String.raw`(https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}/)(?:[\w.~@-]{1,64}/){0,4}${WEBHOOK_TOKEN}` +
+    String.raw`|(https://[A-Za-z0-9.-]{1,253}/)(?:[\w.~-]{1,64}/){0,4}(?:webhooks?|hooks)/(?:[\w.~@-]{1,64}/){0,4}${WEBHOOK_TOKEN}`,
+  "gi",
+);
 // A JWT's header and payload limits, shared by the pattern and redactJwts.
 const JWT_HEADER_MAX = 512;
 const JWT_PAYLOAD_MAX = 8192;
@@ -1417,8 +1440,9 @@ export function redactJwts(s) {
 }
 const BEARER_RE = /\b(Bearer)\s+[^\s"'\\]+/gi;
 const BASIC_AUTH_RE = /(\bAuthorization["']?\s*[:=]\s*["']?Basic)\s+[^\s"'\\]+/gi;
-// `https://user:pass@host`: the scheme and host stay, the credentials go.
-const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/@"']{1,256}:[^\s/@"']{0,256}@/gi;
+// `https://user:pass@host` or `redis://:pass@host`, its slashes escaped or not
+// (`https:\/\/` in JSON text): the scheme and host stay, the credentials go.
+const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]{0,31}:(?:\\?\/){2})[^\s/@"':]{0,256}:[^\s/@"']{0,256}@/gi;
 
 /** `replacement` in the quotes `value` had, so redacted JSON still parses. */
 function quoted(value, replacement) {
@@ -1426,10 +1450,11 @@ function quoted(value, replacement) {
   return q + replacement + q;
 }
 
-/** `text` with private keys, cloud/GitHub/GitLab/Slack/OpenAI/Anthropic
- *  tokens, secret assignments, bearer and basic credentials, URL passwords,
- *  JWTs and the token itself replaced: by default the one the sources hold
- *  (`foundToken`), whether or not a header can carry it. */
+/** `text` with private keys, cloud, code-host, chat and model-provider tokens,
+ *  secret assignments, database client passwords, signed, capability and webhook
+ *  links, bearer and basic credentials, URL passwords, JWTs and the token itself
+ *  replaced: by default the one the sources hold (`foundToken`), whether or not a
+ *  header can carry it. sdk/testdata/secret_vectors.json holds the cases. */
 export function redactSecrets(text, token = foundToken().token) {
   let s = String(text ?? "");
   if (token && token.length >= 8) s = s.split(token).join("[redacted]");
@@ -1437,7 +1462,12 @@ export function redactSecrets(text, token = foundToken().token) {
     .replace(PRIVATE_KEY_RE, "[redacted private key]")
     .replace(TOKEN_SHAPES_RE, "[redacted]")
     .replace(SECRET_ASSIGNMENT_RE, (_, name, value) => name + quoted(value, "[redacted]"));
+  // JWTs go before the link rules, so a JWT in a link's query goes whole.
   return redactJwts(s)
+    .replace(PASSWORD_ARGUMENT_RE, "$1[redacted]")
+    .replace(SIGNED_LINK_RE, "$1[redacted]")
+    .replace(CAPABILITY_URL_RE, "$1[redacted]")
+    .replace(WEBHOOK_URL_RE, (_, host, other) => (host ?? other) + "[redacted]")
     .replace(BEARER_RE, "$1 [redacted]")
     .replace(BASIC_AUTH_RE, "$1 [redacted]")
     .replace(URL_CREDENTIALS_RE, "$1[redacted]@");

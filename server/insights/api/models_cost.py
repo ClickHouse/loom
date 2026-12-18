@@ -103,6 +103,12 @@ class CostSummaryRow(BaseModel):
     # on roll-up rows — read the totals instead.
     cache_hits: int = 0
     cache_saved_usd: float = 0.0
+    # Estimated tokens of what these ops handed back to the agent (UTF-8 bytes / 4 by
+    # content class). Events-scan only; null on roll-up rows. Rows an older build wrote
+    # count characters / 4 (`build_commit` tells them apart).
+    response_tokens: int | None = None
+    # How `response_tokens` is counted: an estimate, never a provider's token count.
+    response_tokens_basis: Literal["estimated_bytes_by_class"] = "estimated_bytes_by_class"
 
 
 class CostSummaryOutput(BaseModel):

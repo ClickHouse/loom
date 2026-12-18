@@ -12,6 +12,12 @@ and an item whose access list excludes the caller is counted nowhere.
 `principal_set_digest` names who asks, so a stored continuation is served to that
 principal set only; the caller-side builder is `server.auth.context.principal_of`.
 
+`ABSENCE_SENTENCE`, `NARROWING_REASONS`, `LEG_WORDS`, `LIVE_LEG_WORDS`, `REASON_WORDS` and
+`STATE_WORDS` are the one wording of coverage, here and outside the server:
+`scripts/codegen/coverage_words.py` copies them, with ports of `leg_words` and
+`leg_phrase`, to the dashboard's module and to the phrase fixture its ports test against,
+so a change to any of them reruns it.
+
 No I/O: every plane's domain and api code may import this module.
 """
 
@@ -67,8 +73,8 @@ SUMMARY_NAMES_MAX = 5
 
 # The one wording of the absence rule; tool descriptions that state it start with it.
 ABSENCE_SENTENCE: Final = "An empty result is not evidence of absence."
-# A leg as the summary sentence names it. `live:<name>` reads "live source <name>", and
-# a leg with no entry reads as its own name.
+# A leg as the summary sentence names it. `live:<name>` reads `LIVE_LEG_WORDS` and the
+# name, and a leg with no entry reads as its own name.
 LEG_WORDS: Final = {
     "memory": "memory",
     "knowledge": "documents",
@@ -78,6 +84,7 @@ LEG_WORDS: Final = {
     "catalog": "the catalogue",
     "live": "live sources",
 }
+LIVE_LEG_WORDS: Final = "live source"
 # Why a leg is in the state it is, in words. A leg that failed may carry an error code
 # instead, which has no words and adds none.
 REASON_WORDS: Final = {
@@ -101,7 +108,8 @@ REASON_WORDS: Final = {
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
 LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)
-_STATE_WORDS: Final = {
+# A leg state in words. `searched` and `partial` have none: each has its own clause.
+STATE_WORDS: Final = {
     "cut_off": "cut off",
     "rate_limited": "rate limited",
     "unavailable": "unavailable",
@@ -508,15 +516,18 @@ _FITTING: Final = (
 def leg_words(leg: str) -> str:
     """The leg named `leg` as the summary sentence names it."""
     if leg.startswith("live:"):
-        return f"live source {leg.removeprefix('live:')}"
+        return f"{LIVE_LEG_WORDS} {leg.removeprefix('live:')}"
     return LEG_WORDS.get(leg, leg)
 
 
-def _leg_phrase(leg: LegCoverage, state: str | None = None) -> str:
-    """A leg in words, with its state's and reason's words in parentheses."""
-    detail = ": ".join(p for p in (state, REASON_WORDS.get(leg.reason or "")) if p)
-    words = leg_words(leg.leg)
-    return f"{words} ({detail})" if detail else words
+def leg_phrase(leg: str, state: str | None, reason: str | None) -> str:
+    """`<leg words> (<state words>[: <reason words>])`. A state with no words
+    (`searched`, `partial` or None) and a reason with no words (an error code or None)
+    add nothing; with neither, the parenthesis is left out."""
+    detail = ": ".join(
+        p for p in (STATE_WORDS.get(state or ""), REASON_WORDS.get(reason or "")) if p
+    )
+    return f"{leg_words(leg)} ({detail})" if detail else leg_words(leg)
 
 
 def _clause(lead: str, items: list[str]) -> str:
@@ -532,18 +543,19 @@ def _names(names: list[str]) -> str:
 def _legs_clauses(legs: list[LegCoverage]) -> list[str]:
     selected = _selected(legs)
     searched = [leg_words(leg.leg) for leg in selected if leg.state == "searched"]
-    partly = [_leg_phrase(leg) for leg in selected if leg.state == "partial"]
+    partly = [leg_phrase(leg.leg, None, leg.reason) for leg in selected if leg.state == "partial"]
     missed = [
-        _leg_phrase(leg, _STATE_WORDS[leg.state])
+        leg_phrase(leg.leg, leg.state, leg.reason)
         for leg in selected
         if leg.state not in ("searched", "partial")
     ]
+    narrowed = [leg_phrase(leg.leg, None, leg.reason) for leg in legs if _narrowed(leg)]
     lead = f"Searched {', '.join(searched)}." if searched else "Searched nothing."
     return [
         lead if legs else "",
         _clause("Partly searched", partly),
         _clause("Not searched", missed),
-        _clause("Skipped by the request", [_leg_phrase(leg) for leg in legs if _narrowed(leg)]),
+        _clause("Skipped by the request", narrowed),
     ]
 
 

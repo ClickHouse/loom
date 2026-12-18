@@ -26,7 +26,8 @@ reading a thread's replies first only when a rule needs repliers its listing lef
 A channel-day leaves out each message the reaction or a rule drops (a rule's after its
 pending hour when the stored copy may hold the message), and is removed when none is
 left. With retention, the days whose documents were removed for it are read again once
-a week, so a thread with a new reply comes back.
+a week, so a thread with a new reply comes back, and a thread is written without its
+messages past retention unless a legal hold keeps it.
 
 A thread parent whose replies changed is fetched again and written as a thread; a day's
 unthreaded messages are written as one channel-day. A reply edit is the one change
@@ -58,7 +59,6 @@ from server.core import leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.core.hashing import sha256_text
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import (
     discussion_writes,
@@ -72,13 +72,14 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
-from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
-from server.knowledge.domain.source_controls import PENDING_DELAY
+from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, home, json_object
 from server.knowledge.store import discussion_turns, document_purge, documents, slack_removals
+from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import sources as store
 from server.settings import settings
 
@@ -1420,19 +1421,65 @@ async def _write_thread(
     reactions: tuple[str, ...],
 ) -> str:
     ts = str(f["id"]).split("/", 1)[1]
-    rendered = await _render(t, cid, messages, "slack_thread", ts)
+    cutoff = await _rewrite_cutoff(t, uri)
+    rendered = await _render(t, cid, _within(messages, cutoff), "slack_thread", ts)
     if rendered is None:
         if prior is not None:
-            t.remove(uri, cause="store_deleted")
+            t.remove(uri, cause=_empty_cause(t, messages, cutoff))
         return "unchanged"
     replies = _reply_count(messages)
     return await _write(
-        t, f, uri, rendered, prior, read_at=read_at, reply_count=replies, reactions=reactions
+        t,
+        f,
+        uri,
+        rendered,
+        prior,
+        read_at=read_at,
+        reply_count=replies,
+        reactions=reactions,
+        cutoff=cutoff,
     )
 
 
 def _reply_count(messages: list[dict[str, Any]]) -> int:
     return _count(messages[0].get("reply_count")) or max(len(messages) - 1, 0)
+
+
+async def _rewrite_cutoff(t: _Turn, uri: str) -> datetime | None:
+    """The retention cut-off a thread's write leaves its older messages out by; None
+    without retention, or while a legal hold keeps the thread as it is: by its address,
+    this source, or another source its stored copy is tagged with (one head read, only
+    while another source is held), as the governance pass tests it."""
+    if not t.gate.controls.rewrites_threads(t.src.kind) or t.held.covers(t.src.name, uri):
+        return None
+    if t.held.has_sources():
+        head = (await document_state.head_facts(t.src.org, t.ns, [uri])).get(uri)
+        if head is not None and t.held.covers(source_names_of(head.tags), uri):
+            return None
+    return t.cutoff()
+
+
+def _within(messages: list[dict[str, Any]], cutoff: datetime | None) -> list[dict[str, Any]]:
+    """A thread's messages at or after `cutoff`, all of them without one; one whose time
+    does not parse stays for the render to judge."""
+    if cutoff is None:
+        return messages
+    return [
+        m
+        for m in messages
+        if (at := slack_domain.parse_ts(str(m.get("ts") or ""))) is None or at >= cutoff
+    ]
+
+
+def _empty_cause(t: _Turn, messages: list[dict[str, Any]], cutoff: datetime | None) -> str:
+    """Why a thread with no message left to write is removed: deleted at the store when
+    none is written, else every message is past retention, the opt-out reaction on its
+    first message ahead of retention."""
+    if cutoff is None or not slack_domain.shape(messages)[0]:
+        return "store_deleted"
+    if t.optout and t.optout in slack_domain.reaction_names(messages[0]):
+        return "optout"
+    return "retention"
 
 
 async def _render(
@@ -1479,7 +1526,7 @@ def _shrunk(prior: dict[str, str], messages: list[dict[str, Any]]) -> bool:
 
 
 def _hash(f: dict[str, Any], rendered: Rendered) -> str:
-    return sha256_text(f"{f['name']}\n{rendered.text}")
+    return slack_domain.text_sha256(str(f["name"]), rendered.text)
 
 
 async def _day_item(
@@ -1868,10 +1915,13 @@ async def _write(
     reply_count: int = 0,
     listing_sha256: str = "",
     reactions: tuple[str, ...] = (),
+    cutoff: datetime | None = None,
 ) -> str:
     """Write one thread or channel-day with its turn map, as `sync.sync_item` expects; a
-    rewrite that lost what the stored version held queues its older versions' purge.
-    `reactions` (the first message's, never stored) feed the write's own rule check."""
+    rewrite that lost what the stored version held queues its older versions' purge, and
+    one that leaves out the stored version's messages before the retention `cutoff` owes
+    it in the governance row before it writes (`_owe_purge`). `reactions` (the first
+    message's, never stored) feed the write's own rule check."""
     h = _hash(f, rendered)
     if prior and prior["text_sha256"] == h and prior["reply_count"] == str(reply_count):
         return "unchanged"
@@ -1893,7 +1943,10 @@ async def _write(
     )
     item = DiscussionItem(meta, str(f["name"]), rendered.text, rendered.turn_map, metadata)
     kind = "Slack thread" if a.thread_ts else "Slack messages"
+    cut = prior is not None and _holds_past(prior, cutoff)
     try:
+        if cut:  # a purge that cannot be owed writes nothing: the thread waits
+            await _owe_purge(t, uri)
         written = await discussion_writes.write_item(
             t.src,
             f,
@@ -1914,7 +1967,7 @@ async def _write(
     if written:
         # The turn's later legs (a walk over the days leg 1 listed) see this copy.
         t.stored[str(f["id"])] = _row_of(f, uri, metadata)
-    if written and prior and _lost_by(prior, rendered):
+    if written and prior and not cut and _lost_by(prior, rendered):
         await _queue_purge(t, uri)
     return sync.counted(t.result, written)
 
@@ -1948,6 +2001,15 @@ def _lost_by(prior: dict[str, str], rendered: Rendered) -> bool:
     )
 
 
+def _holds_past(prior: dict[str, str], cutoff: datetime | None) -> bool:
+    """Whether the stored copy holds a message before the retention `cutoff`: its first
+    message is, or its time does not read."""
+    if cutoff is None:
+        return False
+    first = slack_domain.aware(prior.get("first_message_at"))
+    return first is None or first < cutoff
+
+
 async def _queue_purge(t: _Turn, uri: str) -> None:
     """Queue the purge of the versions below the head a rewrite just wrote."""
     try:
@@ -1961,6 +2023,25 @@ async def _queue_purge(t: _Turn, uri: str) -> None:
         return
     prev = t.purge_below.get(uri)
     t.purge_below[uri] = [facts.revision, prev[1] if prev else slack_domain.iso_second(t.now)]
+
+
+async def _owe_purge(t: _Turn, uri: str) -> None:
+    """Owe, in the source's governance row and under the sources lease, the purge of the
+    versions below the revision a retention cut is about to write, as the governance pass
+    owes its own cuts: the pass keeps it through a hold or a pending delivery, where the
+    turn's queue would drop it, and settles it with nothing purged when the write never
+    commits (`source_governance._purge_owed`)."""
+    facts = (await document_state.head_facts(t.src.org, t.ns, [uri])).get(uri)
+    if facts is None or facts.deleted:
+        return
+    async with source_ops.sources_lease(t.src.org, t.src.namespace):
+        await gov_store.update_state(
+            t.src.org,
+            t.src.namespace,
+            t.src.name,
+            source_id=t.src.source_id,
+            delta=StateDelta(owed_add={uri: facts.revision + 1}),  # the write's revision
+        )
 
 
 # ---- the reply rotation -----------------------------------------------------------------
@@ -2216,9 +2297,10 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         t.result.fail("failed", sync.client_error(e))
         return "skipped"
     t.fetched.add(d["file_id"])
-    rendered = await _render(t, cid, messages, "slack_thread", ts)
+    cutoff = await _rewrite_cutoff(t, uri)
+    rendered = await _render(t, cid, _within(messages, cutoff), "slack_thread", ts)
     if rendered is None:
-        t.remove(uri, cause="store_deleted")
+        t.remove(uri, cause=_empty_cause(t, messages, cutoff))
         return "removed"
     f = _thread_item(
         t, cid, ts, max(ts, str(messages[0].get("latest_reply") or ts), key=slack_domain.ts_key)
@@ -2237,7 +2319,15 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         return "stop"
     t.run.left -= 1
     return await _write(
-        t, f, uri, rendered, d, read_at=read_at, reply_count=replies, reactions=reactions
+        t,
+        f,
+        uri,
+        rendered,
+        d,
+        read_at=read_at,
+        reply_count=replies,
+        reactions=reactions,
+        cutoff=cutoff,
     )
 
 
