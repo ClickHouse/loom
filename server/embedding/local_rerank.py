@@ -24,7 +24,7 @@ from typing import Protocol
 
 from server.core import request_work
 from server.core.background import detached_task
-from server.core.slots import LoopSemaphores, loop_semaphore
+from server.core.slots import loop_value
 from server.embedding import local_models
 from server.embedding.local import onnx_threads
 from server.settings.catalog import LOCAL_RERANK_MODELS
@@ -34,6 +34,10 @@ log = logging.getLogger(__name__)
 # not a setting: how long a failed load (no network, a refused file) is not tried again;
 # meanwhile each rerank keeps its input order at once and names the failure
 LOAD_RETRY_S = 60.0
+# not a setting: the characters of a query an inference reads. The pair is cut to the
+# pinned 512 tokens anyway, but it is tokenized whole first, once per candidate, so a long
+# query would hold the one inference slot.
+QUERY_CHARS = 2000
 
 
 class _CrossEncoder(Protocol):
@@ -54,17 +58,28 @@ class Unready(Exception):
 
 
 class Busy(Exception):
-    """An inference runs and another search already waits for the slot."""
+    """An inference runs and another search already waits for the slot, or a search's
+    deadline passed while it waited: contention in this process, not a failed call."""
 
     def __init__(self, alias: str) -> None:
         super().__init__(f"builtin:local:{alias} is busy")
 
 
-# One inference at a time per process (per event loop: a server process runs one), since
-# an inference holds every thread the process has (`onnx_threads`), and one search waiting
-# for it: a queue would hold each search behind every earlier one.
-_SLOTS: LoopSemaphores = weakref.WeakKeyDictionary()
-_waiting = 0  # searches waiting for the slot now
+class _Turns:
+    """One inference at a time per process (per event loop: a server process runs one),
+    since an inference holds every thread the process has (`onnx_threads`), and one search
+    waiting for it: a queue would hold each search behind every earlier one."""
+
+    def __init__(self) -> None:
+        self.slot = asyncio.Semaphore(1)
+        self.waiting = 0
+
+
+_TURNS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Turns] = weakref.WeakKeyDictionary()
+
+
+def _turns() -> _Turns:
+    return loop_value(_TURNS, _Turns)
 
 
 class LocalReranker:
@@ -121,32 +136,40 @@ class LocalReranker:
             task.add_done_callback(lambda t: t.cancelled() or t.exception())
         raise Unready(self.alias)
 
-    async def scores(self, query: str, passages: list[str]) -> list[float]:
-        """One relevance score per passage, in input order (higher answers better).
-        Raises Unready at once while the model is not loaded, and Busy at once while an
-        inference runs and another search waits. The inference holds the process's one
-        inference slot until it ends, past the caller's deadline too: a caller cut while
-        it waits for the slot never starts one. Only the inference is a provider wait;
-        the wait for the slot is Loom time, so contention shows against op budgets."""
+    async def scores(self, query: str, passages: list[str], budget_s: float) -> list[float]:
+        """One relevance score per passage, in input order (higher answers better), within
+        `budget_s` for the wait for the slot and the inference together. The query is cut
+        to QUERY_CHARS. Raises Unready at once while the model is not loaded; Busy at once
+        while an inference runs and another search waits, and when the budget ends during
+        the wait for the slot; TimeoutError when it ends during the inference. The
+        inference holds the loop's one inference slot until it ends, past the caller's
+        deadline too: a caller cut while it waits for the slot never starts one. Only the
+        inference is a provider wait; the wait for the slot is Loom time, so contention
+        shows against op budgets."""
         model = self.model()
+        query = query[:QUERY_CHARS]
 
         def _run() -> list[float]:
             return [float(s) for s in model.rerank(query, passages)]
 
-        global _waiting
-        slot = loop_semaphore(_SLOTS, 1)
-        if slot.locked() and _waiting:
+        deadline = asyncio.get_running_loop().time() + budget_s
+        turns = _turns()
+        if turns.slot.locked() and turns.waiting:
             raise Busy(self.alias)
-        _waiting += 1
+        turns.waiting += 1
         try:
-            await slot.acquire()
+            async with asyncio.timeout_at(deadline):
+                await turns.slot.acquire()
+        except TimeoutError:
+            raise Busy(self.alias) from None
         finally:
-            _waiting -= 1
+            turns.waiting -= 1
         work = asyncio.ensure_future(asyncio.to_thread(_run))
         # released when the inference ends, whether or not its caller still waits
-        work.add_done_callback(lambda _: slot.release())
-        with request_work.provider_wait():
-            return await asyncio.shield(work)
+        work.add_done_callback(lambda _: turns.slot.release())
+        async with asyncio.timeout_at(deadline):
+            with request_work.provider_wait():
+                return await asyncio.shield(work)
 
 
 _RERANKERS: dict[str, LocalReranker] = {}

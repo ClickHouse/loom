@@ -371,7 +371,7 @@ async def test_only_the_inference_counts_as_provider_wait(
     try:
         first = asyncio.create_task(_search())
         second = asyncio.create_task(_search())
-        await _until(lambda: len(stub_model.calls) == 1 and local_rerank._waiting == 1)
+        await _until(lambda: len(stub_model.calls) == 1 and local_rerank._turns().waiting == 1)
     finally:
         stub_model.hold.set()
     (out1, wait1, took1), (out2, wait2, took2) = await asyncio.gather(first, second)
@@ -404,7 +404,7 @@ async def test_one_search_runs_one_waits_and_the_rest_keep_their_order_at_once(
         running = asyncio.create_task(_search())
         await _until(lambda: len(stub_model.calls) == 1)
         waiting = asyncio.create_task(_search())
-        await _until(lambda: local_rerank._waiting == 1)
+        await _until(lambda: local_rerank._turns().waiting == 1)
         for _ in range(3):
             # at once: nothing it awaits waits on the held inference
             out, notes = await asyncio.wait_for(_search(), timeout=5)
@@ -491,7 +491,7 @@ async def test_a_loading_or_busy_search_ends_its_span_without_an_error(
         running = asyncio.create_task(_local(cands, timeout_s=5))
         await _until(lambda: len(stub_model.calls) == 1)
         waiting = asyncio.create_task(_local(cands, timeout_s=5))
-        await _until(lambda: local_rerank._waiting == 1)
+        await _until(lambda: local_rerank._turns().waiting == 1)
         assert await _local(cands) is cands  # busy
     finally:
         stub_model.hold.set()
@@ -625,10 +625,83 @@ async def test_one_inference_at_a_time_and_a_cut_one_keeps_the_slot_until_it_end
 
 
 @pytest.mark.asyncio
+async def test_a_deadline_passed_waiting_for_the_slot_is_busy_not_a_failure(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Waiting for the slot is contention in this process: a search whose budget ends
+    there keeps its order as busy, and `rerank:local` counts no provider failure."""
+    await _loaded()
+    failures: list[str] = []
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    stub_model.hold = threading.Event()
+    cands = _cands("a 1", "b 2")
+    try:
+        running = asyncio.create_task(_local(cands, timeout_s=5))
+        await _until(lambda: len(stub_model.calls) == 1)
+        degradations.begin()
+        assert await _local(cands, timeout_s=0.05) is cands  # waits, and its budget ends
+        assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
+        assert failures == [] and len(stub_model.calls) == 1
+        assert local_rerank._turns().waiting == 0
+    finally:
+        stub_model.hold.set()
+    assert [c.content_excerpt for c in await running] == ["b 2", "a 1"]
+
+
+@pytest.mark.asyncio
+async def test_a_long_query_reaches_the_model_cut(stub_model: type[_StubCrossEncoder]) -> None:
+    """A pair is tokenized whole before its 512-token cut, so the query is cut first."""
+    await _loaded()
+    out = await R.rerank(
+        endpoint="builtin:local",
+        prompt_template="",
+        query="q" * 1_000_000,
+        candidates=_cands("a 1", "b 2"),
+    )
+    assert [c.content_excerpt for c in out] == ["b 2", "a 1"]
+    ((query, _),) = stub_model.calls
+    assert query == "q" * local_rerank.QUERY_CHARS
+
+
+@pytest.mark.asyncio
+async def test_each_event_loop_counts_its_own_waiter(stub_model: type[_StubCrossEncoder]) -> None:
+    """A search waiting on another loop's slot does not make this loop's searches busy."""
+    await _loaded()
+    stub_model.hold = threading.Event()
+    cands = _cands("a 1", "b 2")
+    queued = threading.Event()
+
+    async def _busy_there() -> None:
+        running = asyncio.create_task(_local(cands, timeout_s=10))
+        await _until(lambda: len(stub_model.calls) == 1)
+        waiting = asyncio.create_task(_local(cands, timeout_s=10))
+        await _until(lambda: local_rerank._turns().waiting == 1)
+        queued.set()
+        await asyncio.gather(running, waiting)
+
+    other = threading.Thread(target=asyncio.run, args=(_busy_there(),))
+    other.start()
+    try:
+        await _until(queued.is_set)
+        assert local_rerank._turns().waiting == 0
+        degradations.begin()
+        here = asyncio.create_task(_local(cands, timeout_s=10))
+        await _until(lambda: len(stub_model.calls) == 2)  # this loop's slot was free
+    finally:
+        stub_model.hold.set()
+    assert [c.content_excerpt for c in await here] == ["b 2", "a 1"]
+    assert degradations.current() == []
+    other.join(10)
+    assert not other.is_alive() and len(stub_model.calls) == 3
+
+
+@pytest.mark.asyncio
 async def test_a_score_count_that_does_not_match_keeps_the_input_order(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _short(self: Any, query: str, passages: list[str]) -> list[float]:
+    async def _short(self: Any, query: str, passages: list[str], budget_s: float) -> list[float]:
         return [1.0]
 
     monkeypatch.setattr(local_rerank.LocalReranker, "scores", _short)

@@ -149,6 +149,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/vectors/index/state.py::_verified": _PER_ORG,
     "server/embedding/_cache.py::_INFLIGHT": _IN_FLIGHT,
     "server/embedding/embedder.py::_secondary": _CODE_KEYED,
+    "server/embedding/local_rerank.py::_RERANKERS": "code-keyed: one entry per pinned reranker alias",
     "server/erasure/app/saga.py::_DETACHED": _IN_FLIGHT,
     "server/erasure/store/health.py::_OTEL_INDEX_CACHE": "code-keyed: one entry per telemetry database",
     "server/erasure/workers/retention_restamp.py::_refusals": _CODE_KEYED,

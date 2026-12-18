@@ -947,7 +947,8 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
   inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
   divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
-  finds both taken keeps its fused order at once and names `busy` in `degraded`. On one
+  finds both taken, or whose rerank timeout passes while it waits, keeps its fused order
+  and names `busy` in `degraded`, which counts no provider failure. On one
   thread, as in a pod of two CPUs and two web workers, `minilm-l6` took about 1 s for 30
   excerpts of 300 characters and `minilm-l12` about twice that.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the

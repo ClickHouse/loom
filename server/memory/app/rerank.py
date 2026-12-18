@@ -353,12 +353,14 @@ async def _rerank_with_builtin_local(
     `_LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
     then the rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
     builtin:openai does. `timeout_s` None takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an
-    HTTP reranker's read does. The inference counts as a provider wait, as every
-    reranker's call does, so op budgets leave it out; the wait for the inference slot
-    does not. Fail-open: an alias `local_rerankers` does not list (a namespace row stored
-    before it was dropped from the list), a model still loading or that failed to load (no
-    fastembed, no network), a busy slot, a timeout or an inference error keeps the input
-    order."""
+    HTTP reranker's read does; it bounds the wait for the inference slot and the
+    inference together, and a deadline passed during the wait is a busy slot, not a failed
+    call. The query is cut to `local_rerank.QUERY_CHARS`. The inference counts as a
+    provider wait, as every reranker's call does, so op budgets leave it out; the wait for
+    the inference slot does not. Fail-open: an alias `local_rerankers` does not list (a
+    namespace row stored before it was dropped from the list), a model still loading or
+    that failed to load (no fastembed, no network), a busy slot, a timeout or an inference
+    error keeps the input order."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
@@ -375,18 +377,17 @@ async def _rerank_with_builtin_local(
     budget = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
     try:
         with traced("rerank.local", model=alias, candidates=len(head)):
-            async with asyncio.timeout(budget):
-                # not provider_health.recording: it would count a loading model as a failure
-                try:
-                    scores = await local_rerank.reranker(alias).scores(query, passages)
-                # caught inside the span: a loading model or a busy slot is a kept order,
-                # not a failed span
-                except local_rerank.Unready as unready:
-                    _note_unready(alias, unready.cause)
-                    return candidates
-                except local_rerank.Busy:
-                    _degradations.partial("rerank:local", "input_order_kept", "busy")
-                    return candidates
+            # not provider_health.recording: it would count a loading model as a failure
+            try:
+                scores = await local_rerank.reranker(alias).scores(query, passages, budget)
+            # caught inside the span: a loading model or a busy slot (a deadline passed
+            # while waiting for it included) is a kept order, not a failed span or call
+            except local_rerank.Unready as unready:
+                _note_unready(alias, unready.cause)
+                return candidates
+            except local_rerank.Busy:
+                _degradations.partial("rerank:local", "input_order_kept", "busy")
+                return candidates
         if len(scores) != len(head):
             raise ValueError(f"{len(scores)} scores for {len(head)} candidates")
     except Exception as e:  # noqa: BLE001 — a failed local rerank keeps the input order
