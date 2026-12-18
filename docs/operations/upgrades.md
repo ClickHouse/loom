@@ -901,8 +901,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    database:
 
    ```sql
-   SELECT a.cell, a.state, a.placed, a.bucket_prefix,
-          b.cell, b.state, b.placed, b.bucket_prefix
+   SELECT a.cell, a.is_first, a.state, a.placed, a.bucket_prefix,
+          b.cell, b.is_first, b.state, b.placed, b.bucket_prefix
    FROM loom_router.cells a
    JOIN loom_router.cells b ON a.bucket = b.bucket AND a.cell <> b.cell
    CROSS JOIN unnest(ARRAY['-scip', '-offloads']) AS s(suffix)
@@ -912,22 +912,23 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ```
 
    The two cells of a pair then share a root, where one of them can delete the other's
-   objects as its own. While a cell of a pair is `attaching` with no placement (`placed` 0),
-   back that cell out ([fenced state
+   objects as its own. While a later cell (`is_first` false) of a pair is `attaching` with
+   no placement (`placed` 0), back that cell out ([fenced state
    cleanup](cell-control.md#clear-a-registered-unattached-cells-state), then
    `loom cell remove --cell <cell>`) and prepare it again under a prefix the query then no
-   longer lists. A pair whose cells each serve or hold placements has no fix, since a cell's
-   prefix never changes after prepare: keep that deployment on 1.4. Deployments in one
-   bucket that no one router compares (two without a router, cells of two routers, or a cell
-   and a deployment outside its router) pair the same way when one's prefix equals, or lies
-   under, the other's `<prefix>-scip` or `<prefix>-offloads` and that other runs under the
-   Postgres authority, as every cell does: one that runs ClickHouse-only lists and writes
-   neither root, so it pairs only once it moves to the Postgres authority. Check those by
-   hand: back out a later cell of such a pair that is still `attaching` with no placement,
-   as above (a first cell's prefix holds its deployment's objects, which a new prefix would
-   leave under the other's root), and otherwise keep the deployment whose `<prefix>-scip` or
-   `<prefix>-offloads` holds the other's prefix on 1.4. The other may upgrade, as the new
-   build writes nothing under that deployment's prefix.
+   longer lists. Any other pair has no fix, since a cell's prefix never changes after
+   prepare: keep that router and its cells on 1.4. Deployments in one bucket that no one
+   router compares (two without a router, cells of two routers, or a cell and a deployment
+   outside its router) pair the same way when one's prefix equals, or lies under, the
+   other's `<prefix>-scip` or `<prefix>-offloads` and that other runs under the Postgres
+   authority, as every cell does: one that runs ClickHouse-only lists and writes neither
+   root, so it pairs only once it moves to the Postgres authority. Check those by hand: back
+   out a later cell of such a pair that is still `attaching` with no placement, as above,
+   and prepare it again under a prefix that pairs with no other deployment (a first cell's
+   prefix holds its deployment's objects, which a new prefix does not move); otherwise keep
+   the deployment whose `<prefix>-scip` or `<prefix>-offloads` holds the other's prefix on
+   1.4. The other may upgrade, as the new build writes nothing under that deployment's
+   prefix.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.

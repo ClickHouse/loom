@@ -112,8 +112,8 @@ def test_every_key_prefix_the_object_store_builds_lies_in_one_of_its_roots(
     and the prefixes of an org, a namespace or an original under them) and each key its
     builders of a whole key make (an original, an offload, a compiler-tier job's placement
     and its part) lies inside one of the roots the router counts, not above them, where a
-    cell the check admits could share its objects. A new function of the store annotated to
-    return a `Location` fails here until the test builds its key."""
+    cell the check admits could share its objects. A new module-level function of the store
+    annotated to return a `Location` fails here until the test builds its key."""
     monkeypatch.setattr(settings, "document_s3_prefix", "cells/a")
     # The store's functions, a decorated one (a cache) by the function it wraps.
     functions = {
