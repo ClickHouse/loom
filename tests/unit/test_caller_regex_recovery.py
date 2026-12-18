@@ -66,3 +66,15 @@ def test_a_pattern_quoting_the_memory_bounds_words_is_no_memory_refusal() -> Non
         compile_caller_regex("(pattern too large - compile failed")
     assert type(error.value) is ValidationError
     assert error.value.extra == {"refused": "(pattern too large - compile failed", "position": 0}
+
+
+def test_a_lone_surrogate_is_refused_at_its_position_and_never_quoted() -> None:
+    # JSON can carry one, RE2's UTF-8 cannot hold it, and a 422 that quoted it could not
+    # be encoded either.
+    with pytest.raises(ValidationError) as error:
+        compile_caller_regex("ab\ud800c")
+    assert type(error.value) is ValidationError
+    assert error.value.extra == {"position": 2}
+    assert error.value.message == (
+        "pattern holds a lone surrogate (half of a UTF-16 pair, which UTF-8 cannot encode)"
+    )

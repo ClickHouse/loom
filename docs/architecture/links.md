@@ -40,7 +40,7 @@ whose `detail.field` names the rule's part:
 
 | `reason`            | When                                                                                                                                                                                                                                                                                  |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pattern_invalid`   | RE2 refuses the pattern (a backreference, lookaround or a syntax error), the pattern holds `\C`, a group name opens two groups, or the pattern matches empty text. A refusal that names a fragment sets `refused` to it and `position` to where it first stands in the rule's pattern |
+| `pattern_invalid`   | RE2 refuses the pattern (a backreference, lookaround or a syntax error), the pattern holds `\C` or a lone surrogate, a group name opens two groups, the pattern matches empty text, or a negative pattern names a group, which nothing fills. A refusal that names a fragment sets `refused` to it and `position` to where it first stands in the rule's pattern |
 | `pattern_too_large` | The pattern, the negation window's terms, a negative pattern or the negative patterns together compile to more than 4,096 RE2 instructions, or past RE2's 8 MiB memory bound. Split the rule in two, use fewer or shorter negation terms, or shorten or drop a negative pattern       |
 | `template_field`    | The template has surrounding blanks, a control character or an unmatched brace, a placeholder is not a field name or is neither a group nor a container field, a `lower` entry is not a placeholder, or a validator or output capture is neither a group nor a placeholder            |
 
@@ -57,13 +57,17 @@ rule holds, and `.` matches one character.
 `compile_pattern` is the one entry for any other RE2 pattern a source profile carries,
 and holds it to the same bounds: RE2's memory bound, 4,096 instructions and no `\C`.
 `compiled_json` caches compiled rules by their canonical JSON (`canonical_json`), and
-the 16-hex `digest` names that JSON.
+the 16-hex `digest` names that JSON. The canonical JSON leaves out every field at its
+default, so a field a later build adds with a default changes no stored rule's digest,
+and builds N-1 and N digest a rule alike. The cache holds at most 64 rules, and RE2
+keeps each of the four programs a rule searches within its 8 MiB memory bound, so the
+cache holds at most 2 GiB.
 
 ### Match order
 
-`prepare(text)` reads a text once for every rule of its item. A lone surrogate, which
-JSON can carry and UTF-8 cannot hold, reads as `?`, so every offset stays the text's
-own. `match(compiled, prepared, context, budget)` then takes each candidate in text
+`prepare(text)` reads a text once for every rule of its item, and encodes it to UTF-8
+once for every rule's search. A lone surrogate, which JSON can carry and UTF-8 cannot
+hold, reads as `?`, so every offset stays the text's own. `match(compiled, prepared, context, budget)` then takes each candidate in text
 order:
 
 1. The candidate spends one of the item's scan budget. With none left, the scan stops
@@ -77,8 +81,8 @@ order:
    comment (`excluded_comment`), on a line starting with `>` (`excluded_quote`), a
    negation term in the window before the reference (`excluded_negation`), or a negative
    pattern on the reference's line, at most 200 characters each side (`excluded_pattern`).
-4. Its groups are read over the candidate alone, with one character of context each
-   side, so `^`, `$` and `\b` at its ends hold as they did in the whole text.
+4. Its groups are read over the candidate alone, with the whole text as context, so
+   `^`, `$` and `\b` at its ends hold as they did in the whole text.
 5. Each placeholder takes its capture, else the item's container field; one with
    neither drops the match as `unknown_container`. The `lower` fields are lower-cased,
    and the validators and outputs read each template field as the address holds it.
@@ -129,7 +133,11 @@ not accepted, for a preview.
 `prepare` reads each structure on first use and keeps it for every rule of the item.
 Code and HTML comments are read in one pass, whichever opens first, as
 `server/code/domain/markdown_code.py` reads them: a fence or a backtick inside a comment
-hides nothing, and a `<!--` inside code opens no comment.
+hides nothing, and a `<!--` inside code opens no comment. Fences are read as CommonMark
+reads them, which `markdown_code` does more loosely: it takes a fence at any indent and
+a closing fence with text after it, so in ` ```\nFixes #1\n``` x\nFixes #2 ` it
+hides only `#1`, where reference rules hide both. The CommonMark reading is the one reference
+rules keep.
 
 - Fenced blocks: a fence of three or more backticks or tildes opens a block, and a line
   of the same character, at least as long, with nothing after it, closes it
@@ -142,8 +150,9 @@ hides nothing, and a `<!--` inside code opens no comment.
   every Loom reader of such text.
 - Quotes: lines starting with `>`.
 - Sections (`section_spans`): an ATX heading's body runs to the next heading of the same
-  or a higher level. A heading inside a fenced block is none, and a closing `#` run
-  counts only after a blank, so `## Using C#` is the section `Using C#`. The caller
+  or a higher level, an empty one such as `##` included, though it names no section. A
+  heading inside a fenced block is none, and a closing `#` run counts only after a
+  blank, so `## Using C#` is the section `Using C#`. The caller
   passes a section's span as the match context's `within`.
 
 The code and comment pass and the quote scan each read at most 10,000 matches. Past
@@ -181,8 +190,11 @@ sample's rules, four backtracking-prone patterns, counted repetition near the pr
 bound, `a[ab]{20}` (which matches random `a` and `b` every 22 characters or so, so the
 scan budget stops it) and a rule whose 16 negative patterns and negation window sit at
 their bounds over 1 MiB adversarial inputs, and each pair finishes within 100 ms of CPU
-time. That bound is measured for those rules: a rule whose DFA falls back, as above,
-takes longer, and the test checks that `a[ab]{20}X` grows linearly with its input.
+time on the machine the bound was set on. A slower or loaded runner scales the bound by
+its own time for a fixed scan written without reference rules, so the check judges the
+rule, not the runner. That bound is measured for those rules: a rule whose DFA falls
+back, as above, takes longer, and the test checks that `a[ab]{20}X` grows linearly with
+its input.
 
 `match` bounds the candidates a scan reads, not its time, and each RE2 search is one
 native call that Python cannot interrupt: a thread left running past a timeout keeps

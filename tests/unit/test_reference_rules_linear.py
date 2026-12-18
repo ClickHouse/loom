@@ -2,21 +2,25 @@
 time, timed `untraced`, so neither a test running beside it nor coverage's tracer
 counts: the shipped rules, every profile sample's rules, backtracking-prone patterns,
 patterns that stress RE2's DFA and a rule whose exclusions sit at their bounds, over the
-inputs of tests/fixtures/links/adversarial_re2.py. RE2 is linear in the input for any
-program; the program bound, the match bound and the scan budget keep the constant small.
-A pattern whose DFA outgrows its memory bound runs on RE2's NFA instead, still linear but
-slower (docs/architecture/links.md#linear-time), so the 100 ms bound holds for these
-rules, not for every rule, and the fallback case is checked for linear growth instead.
-The timed runs are not recorded by coverage; tests/unit/test_reference_rules.py covers
-the same code on small inputs."""
+inputs of tests/fixtures/links/adversarial_re2.py. The bound holds on the machine it was
+set on; a runner slower at a fixed scan written without reference rules, by its hardware
+or its load, scales it by as much. RE2 is linear in the input for any program; the
+program bound, the match bound and the scan budget keep the constant small. A pattern
+whose DFA outgrows its memory bound runs on RE2's NFA instead, still linear but slower
+(docs/architecture/links.md#linear-time), so the 100 ms bound holds for these rules, not
+for every rule, and the fallback case is checked for linear growth instead. The timed
+runs are not recorded by coverage; tests/unit/test_reference_rules.py covers the same
+code on small inputs."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import time
 from pathlib import Path
 
 import pytest
+import re2
 
 from server.knowledge.domain import reference_rules as rr
 from tests.fixtures.links import adversarial_re2
@@ -24,6 +28,11 @@ from tests.unit.code_fixtures import assert_linear, untraced
 
 SAMPLES = Path(__file__).resolve().parents[1] / "fixtures" / "links" / "profile_samples"
 BOUND_S = 0.1
+# `_reference_scan`'s CPU seconds on the machine BOUND_S was set on (arm64, CPython 3.12),
+# where the slowest pair took about half the bound.
+REFERENCE_S = 0.0126
+_ABSENT = re2.compile(r"[xy]z")
+_NUMBER = re2.compile(r"#(\d+)")
 CONTEXT = rr.MatchContext(container={"owner": "acme", "repo": "widgets"}, highest_known=100)
 
 
@@ -43,6 +52,17 @@ def _cpu(c: rr.Compiled, text: str) -> float:
     """This process's CPU seconds for one scan of `text`, its structure read included."""
     started = time.process_time()
     rr.match(c, rr.prepare(text), CONTEXT, rr.Budget(500, 2_000))
+    return time.process_time() - started
+
+
+def _reference_scan() -> float:
+    """CPU seconds of a fixed scan shaped like a rule's, written without reference
+    rules: RE2 reads 1 MiB for text it lacks, then the groups of 2,000 numbers."""
+    text = adversarial_re2.inputs()["bare_numbers"]
+    started = time.process_time()
+    _ABSENT.search(text)
+    for m in itertools.islice(_NUMBER.finditer(text), 2_000):
+        m.group(1)
     return time.process_time() - started
 
 
@@ -92,7 +112,9 @@ def test_a_rule_finishes_a_mebibyte_within_the_bound(r: rr.ReferenceRule, name: 
     c = rr.compile(r, context_fields=frozenset(CONTEXT.container))
     with untraced():
         best = min(_cpu(c, text) for _ in range(3))
-    assert best <= BOUND_S, f"{r.id} on {name}: {best * 1000:.0f} ms"
+        reference = min(_reference_scan() for _ in range(3))
+    bound = BOUND_S * max(1.0, reference / REFERENCE_S)
+    assert best <= bound, f"{r.id} on {name}: {best * 1000:.0f} ms of {bound * 1000:.0f} ms"
 
 
 def test_a_pattern_whose_dfa_falls_back_grows_linearly() -> None:

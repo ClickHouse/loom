@@ -260,6 +260,30 @@ def test_a_lone_surrogate_reads_as_one_question_mark() -> None:
     assert dict(res.counts) == {"matched": 1, "excluded_negation": 1, "range_unchecked": 1}
 
 
+def test_a_pattern_with_a_lone_surrogate_is_refused_at_its_position() -> None:
+    # The model refuses one; a rule built by copy skips the model, and RE2 cannot read it.
+    r = rule(r"#(?P<value>\d+)").model_copy(update={"pattern": "#\ud800(?P<value>\\d+)"})
+    detail = refusal(r)
+    assert (detail["reason"], detail["position"]) == ("pattern_invalid", 1)
+    assert "refused" not in detail
+    assert detail["message"] == (
+        "extractor 'sample' pattern: pattern holds a lone surrogate (half of a UTF-16 pair, "
+        "which UTF-8 cannot encode) at position 1"
+    )
+
+
+def test_a_negation_term_with_a_lone_surrogate_is_refused() -> None:
+    window = rr.NegationWindow(terms=["not"], window_chars=24).model_copy(
+        update={"terms": ["not", "\udc00x"]}
+    )
+    exclusions = rr.Exclusions().model_copy(update={"negation_window": window})
+    detail = refusal(rule(r"#(?P<value>\d+)").model_copy(update={"exclusions": exclusions}))
+    assert (detail["reason"], detail["field"]) == (
+        "pattern_invalid",
+        "extractor 'sample' negation window term 1",
+    )
+
+
 @pytest.mark.parametrize(
     ("pattern", "found"),
     [(r"(?P<value>.)", "é漢🙂"), (r"(?P<value>[^a])", "é漢🙂"), (r"(?P<value>\pL)", "é漢")],
@@ -491,7 +515,28 @@ def test_a_mention_of_a_group_the_match_left_empty_drops_it_as_invalid() -> None
 def test_repeats_of_one_reference_count_once() -> None:
     res = run(closing(), "Closes #12\nFixes #12\n- resolves o/r#12")
     assert addresses(res) == ["github://o/r/issues/12"]
-    assert (res.counts["matched"], res.counts["repeated"]) == (1, 2)
+    assert dict(res.counts) == {"matched": 1, "repeated": 2, "range_unchecked": 1}
+
+
+def test_range_unchecked_counts_accepted_matches_alone() -> None:
+    # A repeat, a capped match and one a later validator drops are no accepted match.
+    r = rule(
+        r"#(?P<value>\d+)",
+        validators=[
+            {"type": "range", "capture": "value"},
+            {"type": "range", "capture": "value", "margin": 0},
+            {"type": "known_set", "capture": "value", "values": ["1", "2", "3"]},
+        ],
+    )
+    res = run(rr.compile(r), "#1 #1 #2 #9 #3", budget=rr.Budget(2, 2_000))
+    assert addresses(res) == ["ref://1", "ref://2"]
+    assert dict(res.counts) == {
+        "matched": 2,
+        "repeated": 1,
+        "invalid": 1,
+        "capped": 1,
+        "range_unchecked": 2,
+    }
 
 
 def test_distinct_references_past_the_limit_are_capped() -> None:
@@ -617,6 +662,18 @@ def test_section_spans_run_to_the_next_heading_of_the_same_or_a_higher_level() -
     assert rr.section_spans(p, ["missing"]) == []
 
 
+def test_a_section_of_text_with_wide_characters_reads_its_own_references() -> None:
+    text = "## Änderungen 🙂\nCloses #1 é\n## Notes\nCloses #2"
+    p = rr.prepare(text)
+    (within,) = rr.section_spans(p, ["änderungen 🙂"])
+    res = rr.match(
+        closing(), p, rr.MatchContext(CONTAINER.container, within=within), rr.Budget(500, 2_000)
+    )
+    assert [(m.address, text[m.span[0] : m.span[1]]) for m in res.matches] == [
+        ("github://o/r/issues/1", "Closes #1")
+    ]
+
+
 def test_a_heading_keeps_a_hash_no_blank_precedes() -> None:
     p = rr.prepare("## Using C#\nCloses #1\n## Notes ##\nCloses #2")
     assert len(rr.section_spans(p, ["Using C#"])) == 1
@@ -625,7 +682,7 @@ def test_a_heading_keeps_a_hash_no_blank_precedes() -> None:
 
 
 def test_an_indented_long_or_empty_heading_ends_the_section_before_it() -> None:
-    # Each heading as section_split reads one: up to three spaces of indent, a title of
+    # Each ATX heading as CommonMark reads one: up to three spaces of indent, a title of
     # any length, or none.
     long = "x" * 130
     for heading in ("   ## Other", f"## {long}", "##"):
@@ -916,6 +973,16 @@ def test_lower_and_captures_name_only_what_the_template_fills() -> None:
     assert rr.compile(templated, context_fields=FIELDS).lower == ("owner",)
 
 
+def test_a_negative_pattern_naming_a_group_is_refused() -> None:
+    patterns = ["ok", r"(?:skip)", r"(skip)", r"(?P<why>skip)|(?P<why>hold)"]
+    detail = refusal(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": patterns}))
+    assert (detail["reason"], detail["field"]) == (
+        "pattern_invalid",
+        "extractor 'sample' negative pattern 3",
+    )
+    assert detail["message"].endswith("names group why, which nothing fills; write it (?:...)")
+
+
 def test_a_negative_pattern_re2_refuses_is_named() -> None:
     detail = refusal(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": ["ok", r"(\w)\1"]}))
     assert detail["field"] == "extractor 'sample' negative pattern 1"
@@ -930,6 +997,27 @@ def test_the_digest_follows_the_rules_canonical_json() -> None:
     assert c.digest != rr.compile(r.model_copy(update={"version": 2})).digest
 
 
+def test_a_field_written_at_its_default_leaves_the_digest_alone() -> None:
+    bare = rule(r"#(?P<value>\d+)")
+    explicit = rr.ReferenceRule.model_validate(
+        {
+            **json.loads(bare.model_dump_json()),
+            "version": 1,
+            "case_sensitive": True,
+            "applies_to": {"fields": ["title", "body"]},
+            "exclusions": {"fenced_code": True, "negative_patterns": []},
+        }
+    )
+    assert rr.canonical_json(explicit) == rr.canonical_json(bare)
+    assert json.loads(rr.canonical_json(bare)) == {
+        "id": "sample",
+        "pattern": r"#(?P<value>\d+)",
+        "address": {"template": "ref://{value}", "context": "none"},
+        "output": [{"type": "link", "relation": "references"}],
+    }
+    assert rr.compile(explicit).digest == rr.compile(bare).digest
+
+
 def test_compiled_json_caches_by_the_canonical_json() -> None:
     r = rule(r"#(?P<value>\d+)")
     one = rr.compiled_json(rr.canonical_json(r), frozenset())
@@ -940,7 +1028,7 @@ def test_compiled_json_caches_by_the_canonical_json() -> None:
 def test_a_named_group_pattern_finds_its_candidates_without_groups() -> None:
     c = closing()
     assert c.regex.groups == 6
-    assert c.finder.groups == 0
+    assert c.finder.NumberOfCapturingGroups() == 0
 
 
 # ---- profile samples ----

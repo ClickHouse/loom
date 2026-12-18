@@ -32,7 +32,7 @@ from pydantic import Field
 from server.core.caller_regex import PatternTooLargeError, compile_caller_regex
 from server.core.digit_checks import luhn, mod11, mod97
 from server.core.errors import ValidationError
-from server.core.hashing import as_valid_unicode
+from server.core.hashing import valid_unicode
 from server.core.html_comments import OPEN, comment_close
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.section_split import (
@@ -44,6 +44,8 @@ from server.knowledge.domain.section_split import (
 RULE_ID: Final = r"^[a-z][a-z0-9_]{0,47}$"
 FIELD_NAME: Final = r"^[a-z][a-z0-9_]{0,31}$"
 KIND_NAME: Final = r"^[a-z][a-z0-9_]{0,63}$"
+# None of the bounds below is a setting: a stored rule must validate, compile and match
+# the same way on every replica that reads it, so each is part of what a rule means.
 PATTERN_CHARS_MAX: Final = 1_000  # not a setting: a rule's pattern
 TEMPLATE_CHARS_MAX: Final = 512  # not a setting: an address template
 PROGRAM_SIZE_MAX: Final = 4_096  # not a setting: RE2 program size of one compiled rule
@@ -88,13 +90,18 @@ _LINE_START: Final = r"(?m:^)[ \t]*(?:[-*+][ \t]+)?("
 # can: the text's end, a newline, a word character and any other.
 _SIDES: Final = ("", "\n", "a", " ")
 _GROUP_SUFFIXES: Final = tuple(f"_{n}" for n in range(1, SUFFIXES + 1))
-_NEGATIVE_REACH: Final = 200  # not a setting: characters a negative pattern reads each side
+# Characters a negative pattern reads each side of the reference.
+_NEGATIVE_REACH: Final = 200  # not a setting: part of what a rule means, as the bounds above
 # The binding under the `re2` wrapper. Its `Match` answers every group's byte span in one
 # call, where the wrapper adds a Python pass per group and per offset; the per-candidate
 # reads (groups, negation window, negative patterns) go through it, over UTF-8 bytes.
 _BINDING: Final[Any] = re2._re2.RE2
 _ANCHOR_BOTH: Final = _BINDING.Anchor.ANCHOR_BOTH
 _UNANCHORED: Final = _BINDING.Anchor.UNANCHORED
+# The binding's offset converters, as the wrapper's searches use them: a count of
+# characters to bytes of UTF-8 from a byte offset, and bytes to characters.
+_CHARS_TO_BYTES: Final[Any] = re2._re2.CharLenToBytes
+_BYTES_TO_CHARS: Final[Any] = re2._re2.BytesToCharLen
 
 
 # ---- the rule, as data ----
@@ -208,8 +215,8 @@ class ReferenceRule(ClosedModel):
 class Compiled:
     rule: ReferenceRule
     regex: Any  # RE2 with the rule's groups
-    finder: Any  # the same pattern with no capture group: finds candidates by DFA alone
-    reader: Any  # the binding of `regex`: reads one candidate's groups
+    finder: Any  # binding: the same pattern with no capture group, found by DFA alone
+    reader: Any  # binding: `regex`, reads one candidate's groups
     ref_group: int  # the reference's group: 1 when line_start wraps the pattern, else 0
     groups: frozenset[str]  # named groups, suffixes folded
     folds: tuple[tuple[str, tuple[int, ...]], ...]  # each folded name and its group indexes
@@ -217,6 +224,7 @@ class Compiled:
     literals: tuple[str, ...]  # the template's text around them, one more than fields
     lower: tuple[str, ...]  # template fields lower-cased before validation
     known: tuple[frozenset[str], ...]  # each validator's known values; empty for the others
+    ranged: bool  # a validator checks a range
     negation: Any | None  # binding: the negation window's terms
     negative: Any | None  # binding: every negative pattern as one alternation
     digest: str  # 16 hex of sha256 over the rule's canonical JSON
@@ -355,6 +363,13 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
             raise _refused(part, _unknown_capture(capture, bool(context)), "template_field")
     negation = None
     if (window := rule.exclusions.negation_window) is not None:
+        for i, term in enumerate(window.terms):
+            if not valid_unicode(term):  # `re2.escape` reads UTF-8
+                raise _refused(
+                    f"{name} negation window term {i}",
+                    "holds a lone surrogate (half of a UTF-16 pair, which UTF-8 cannot encode)",
+                    "pattern_invalid",
+                )
         terms = "|".join(re2.escape(term) for term in window.terms)
         negation = compile_pattern(
             rf"(?i)[^\pL\pN_](?:{terms})[^\pL\pN_]",
@@ -364,12 +379,19 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
         )
     patterns = rule.exclusions.negative_patterns
     for i, negative_pattern in enumerate(patterns):
-        compile_pattern(
-            negative_pattern,
-            where=f"{name} negative pattern {i}",
-            case_sensitive=rule.case_sensitive,
-            match_only=True,
+        part = f"{name} negative pattern {i}"
+        checked = compile_pattern(
+            negative_pattern, where=part, case_sensitive=rule.case_sensitive, match_only=True
         )
+        # RE2 keeps a named group capturing under `never_capture`, and placing it costs a
+        # second read of each window searched.
+        if checked.groupindex:
+            group = min(checked.groupindex, key=checked.groupindex.__getitem__)
+            raise _refused(
+                part,
+                f"names group {group}, which nothing fills; write it (?:...)",
+                "pattern_invalid",
+            )
     # One alternation, so a candidate costs one negative search whatever their number.
     negative = None
     if patterns:
@@ -383,7 +405,7 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     return Compiled(
         rule=rule,
         regex=regex,
-        finder=_finder(source, names, rule.case_sensitive),
+        finder=_binding(_finder(source, names, rule.case_sensitive)),
         reader=_binding(regex),
         ref_group=1 if line_start else 0,
         groups=groups,
@@ -397,8 +419,9 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
             else frozenset()
             for v in rule.validators
         ),
-        negation=negation and _binding(negation),
-        negative=negative and _binding(negative),
+        ranged=any(isinstance(v, Range) for v in rule.validators),
+        negation=_binding(negation) if negation is not None else None,
+        negative=_binding(negative) if negative is not None else None,
         digest=hashlib.sha256(canonical_json(rule).encode()).hexdigest()[:16],
     )
 
@@ -495,10 +518,16 @@ def _finder(source: str, names: frozenset[str], case_sensitive: bool) -> Any:
 
 
 def canonical_json(rule: ReferenceRule) -> str:
-    """The rule's canonical JSON, sorted and without blanks: its digest's input and the
-    `compiled_json` cache key."""
+    """The rule's canonical JSON, sorted, without blanks and without the fields at their
+    default: its digest's input and the `compiled_json` cache key. A field a later build
+    adds with a default therefore changes no stored rule's digest, and builds N-1 and N
+    digest one rule alike; what a default means never changes, since every rule that
+    leaves the field out would change with it."""
     return json.dumps(
-        rule.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        rule.model_dump(mode="json", exclude_defaults=True),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
     )
 
 
@@ -506,9 +535,9 @@ def canonical_json(rule: ReferenceRule) -> str:
 def compiled_json(rule_json: str, context_fields: frozenset[str]) -> Compiled:
     """`compile` cached by the rule's canonical JSON (`canonical_json`): the derive
     path's entry. Process-wide and holding tenants' rules, so bounded twice: 64 entries,
-    and RE2 holds each program an entry searches to `PATTERN_MEM_MAX`, its DFA caches
-    included. Rules and text built to grow those caches measured about 6 MiB resident
-    per entry, so a full cache holds about 400 MiB."""
+    and RE2 keeps each program, its DFA caches included, within `PATTERN_MEM_MAX`. The
+    four programs `match` searches (the finder, the reader, the negation window and the
+    negative patterns) bound an entry at 32 MiB, so a full cache holds at most 2 GiB."""
     return compile(ReferenceRule.model_validate_json(rule_json), context_fields=context_fields)
 
 
@@ -537,8 +566,9 @@ _CODE_SOURCE: Final = r"(?m)(^[ \t]{0,3}(?:\x60{3,}|~{3,}))|(\x60[^\x60\n]+\x60)
 _CODE: Final = _binding(compile_caller_regex(_CODE_SOURCE))
 _HIDING: Final = _binding(compile_caller_regex(f"{_CODE_SOURCE}|({OPEN})"))
 _QUOTE: Final = compile_caller_regex(r"(?m)^[ \t]{0,3}>[^\n]*", match_only=True)
-# An ATX heading line, as `section_split` reads one: up to three spaces, one to six `#`,
-# then a blank and its text, or nothing.
+# An ATX heading line, as CommonMark reads one: up to three spaces, one to six `#`, then
+# a blank and its text, or nothing. An empty heading (`##`) ends the section before it,
+# though `section_split`, which names sections, skips it.
 _HEADING: Final = compile_caller_regex(r"(?m)^ {0,3}#{1,6}(?:[ \t][^\n]*|\r)?$", match_only=True)
 
 
@@ -548,6 +578,7 @@ class Prepared:
     of the item."""
 
     text: str
+    data: bytes = field(repr=False)  # `text` as UTF-8, which every rule's search reads
     _hidden: _Hidden | None = field(default=None, init=False, repr=False)
     _quotes: _Spans | None = field(default=None, init=False, repr=False)
     # (casefolded heading, body start, body end), by body start
@@ -555,9 +586,11 @@ class Prepared:
 
 
 def prepare(text: str) -> Prepared:
-    """`text` ready for every rule of its item, each lone surrogate as `?`: RE2 reads
-    UTF-8, which cannot hold one, and one character for one keeps every offset."""
-    return Prepared(as_valid_unicode(text))
+    """`text` ready for every rule of its item, each lone surrogate as `?`, as
+    `as_valid_unicode` reads it: RE2 reads UTF-8, which cannot hold one, and one
+    character for one keeps every offset."""
+    data = text.encode("utf-8", "replace")
+    return Prepared(data.decode(), data)
 
 
 def code_spans(p: Prepared) -> list[tuple[int, int]]:
@@ -598,16 +631,19 @@ def _hidden(p: Prepared) -> _Hidden:
     """Fenced blocks, code spans and HTML comments, read in one pass where whichever
     opens first wins, as `server.code.domain.markdown_code` reads them: a fence or a
     backtick inside a comment hides nothing, and a `<!--` inside code opens no comment.
-    A fence opens and closes as `section_split` reads it, and an unclosed one runs to the
-    end of the text (CommonMark). A comment ends as HTML ends it
-    (`server.core.html_comments`); one that nothing ends hides nothing, and no later
-    `<!--` is read, since none of them has an end either."""
+    A fence opens and closes as CommonMark and `section_split` read it, and an unclosed
+    one runs to the end of the text. `markdown_code` reads fences more loosely (any
+    indent, text after a closing fence), and this reading is the one reference rules
+    keep. A comment ends as HTML ends it (`server.core.html_comments`); one that nothing
+    ends hides nothing, and no later `<!--` is read, since none of them has an end
+    either."""
     if p._hidden is not None:
         return p._hidden
     text = p.text
     # ASCII with each other character as `?`: one byte per character, so a byte offset is
-    # the character offset, and every mark the pass reads is ASCII.
-    data = text.encode("ascii", "replace")
+    # the character offset, and every mark the pass reads is ASCII. An ASCII text's UTF-8
+    # is that already.
+    data = p.data if len(p.data) == len(text) else text.encode("ascii", "replace")
     n = len(data)
     blocks: list[tuple[int, int]] = []
     inline: list[tuple[int, int]] = []
@@ -782,27 +818,26 @@ def match(c: Compiled, p: Prepared, ctx: MatchContext, budget: Budget) -> MatchR
         if len(res.sample) < SAMPLE_MAX:
             res.sample.append(_match_of(text, span, caps, got, outcome))
 
-    for candidate in c.finder.finditer(text, lo, hi):
+    for start, end, at, stop in _candidates(c, p, lo, hi):
         if budget.scan_max <= 0:
             res.saturated = True
             break
         budget.scan_max -= 1
-        start, end = candidate.span()
         if end - start > MATCH_CHARS_MAX:
             note("too_long", (start, end), {}, _NONE)
             continue
         # Without line_start the reference is the candidate, so its groups are read only
         # once no exclusion drops it.
-        ref, caps = _read(c, text, start, end) if c.ref_group else (start, None)
-        span = (ref, end)
+        skip, caps = _read(c, p.data, at, stop) if c.ref_group else (0, None)
+        span = (start + skip, end)
         if scans is None:
             scans = _scans(c.rule.exclusions, p)
         if reason := _excluded(c, text, span, scans):
             note(reason, span, {}, _NONE)
             continue
         if caps is None:
-            caps = _read(c, text, start, end)[1]
-        got = _resolve(c, caps, context, own, ctx, res.counts)
+            caps = _read(c, p.data, at, stop)[1]
+        got = _resolve(c, caps, context, own, ctx)
         if isinstance(got, str):
             note(got, span, caps, _NONE)
         elif (key := (got.address, got.outputs)) in seen:
@@ -813,8 +848,34 @@ def match(c: Compiled, p: Prepared, ctx: MatchContext, budget: Budget) -> MatchR
             budget.limit -= 1
             seen.add(key)
             res.counts["matched"] += 1
+            if got.unchecked:
+                res.counts["range_unchecked"] += 1
             res.matches.append(_match_of(text, span, caps, got, "accepted"))
     return res
+
+
+def _candidates(c: Compiled, p: Prepared, lo: int, hi: int) -> Iterator[tuple[int, int, int, int]]:
+    """Each finder match in `p.text[lo:hi]`, as its character span and its byte span in
+    `p.data`: every rule searches the UTF-8 its item encoded once, and each offset is
+    converted once, from the one before it."""
+    data = p.data
+    if ascii_text := len(data) == len(p.text):  # a byte offset is the character offset
+        at, stop = lo, hi
+    else:
+        at = _CHARS_TO_BYTES(data, 0, lo)
+        stop = at + _CHARS_TO_BYTES(data, at, hi - lo)
+    chars, byte = lo, at  # the last offset converted, in characters and in bytes
+    while (span := c.finder.Match(_UNANCHORED, data, at, stop)[0])[0] >= 0:
+        first, last = span
+        if ascii_text:
+            yield first, last, first, last
+        else:
+            start = chars + _BYTES_TO_CHARS(data, byte, first)
+            chars, byte = start + _BYTES_TO_CHARS(data, first, last), last
+            yield start, chars, first, last
+        if last == first:  # never: `compile` refuses a pattern that matches empty text
+            return
+        at = last
 
 
 @dataclass(frozen=True, slots=True)
@@ -823,9 +884,10 @@ class _Resolved:
     outputs: tuple[OutputHit, ...]
     container: str
     bare: bool
+    unchecked: bool  # a range check abstained
 
 
-_NONE: Final = _Resolved("", (), "", False)  # a candidate dropped before its address
+_NONE: Final = _Resolved("", (), "", False, False)  # a candidate dropped before its address
 
 
 def _resolve(
@@ -834,7 +896,6 @@ def _resolve(
     context: Mapping[str, str],
     own: Mapping[str, str],
     ctx: MatchContext,
-    counts: Counter[str],
 ) -> _Resolved | str:
     """The reference's address, outputs and container, or the reason it drops."""
     fields = _fields(c.fields, caps, context)
@@ -845,7 +906,10 @@ def _resolve(
     same = bool(own) and all(fields[f] == v for f, v in own.items())
     # Validators and outputs read a template field as the address holds it.
     values = {**caps, **fields}
-    if reason := _validate(c, values, ctx, same, counts):
+    # A range check knows the item's own container's highest number alone: another
+    # container's numbers are unknown.
+    highest = ctx.highest_known if same else None
+    if reason := _validate(c, values, highest):
         return reason
     # A mention or key of a group the match left empty names nothing, as a validator of
     # one refuses it.
@@ -858,6 +922,7 @@ def _resolve(
         outputs=outputs,
         container="/".join(fields[f] for f in own),
         bare=bool(own) and not any(f in caps for f in own),
+        unchecked=c.ranged and highest is None,
     )
 
 
@@ -876,23 +941,23 @@ def _match_of(
     )
 
 
-def _read(c: Compiled, text: str, start: int, end: int) -> tuple[int, dict[str, str]]:
-    """Where the reference in the candidate `text[start:end]` starts, and each folded
-    name's first non-empty group (a name with none is left out). The groups are read over
-    the candidate's UTF-8 bytes in context (`_context`), so the binding converts no
-    offset; the finder and `regex` read one language, so the candidate matches there."""
-    window, lo, hi = _context(text, start, end)
-    spans = c.reader.Match(_ANCHOR_BOTH, window, lo, hi)
+def _read(c: Compiled, data: bytes, at: int, stop: int) -> tuple[int, dict[str, str]]:
+    r"""How many characters into the candidate `data[at:stop]` the reference starts, and
+    each folded name's first non-empty group (a name with none is left out). RE2 reads
+    the groups over the candidate alone, with the whole text as the context its `^`, `$`
+    and `\b` see at the ends; the finder and `regex` read one language, so the candidate
+    matches there."""
+    spans = c.reader.Match(_ANCHOR_BOTH, data, at, stop)
     caps: dict[str, str] = {}
     for stem, indexes in c.folds:
         for i in indexes:
             a, b = spans[i]
             if b > a:
-                caps[stem] = window[a:b].decode()
+                caps[stem] = data[a:b].decode()
                 break
     # The line-start prefix is blanks and a bullet: its bytes are its characters. Group 0
-    # starts at `lo`, so without the prefix the reference starts with the candidate.
-    return start + spans[c.ref_group][0] - lo, caps
+    # starts at `at`, so without the prefix the reference starts with the candidate.
+    return spans[c.ref_group][0] - at, caps
 
 
 def _fields(
@@ -957,12 +1022,9 @@ def _excluded(
     return ""
 
 
-def _validate(
-    c: Compiled, values: Mapping[str, str], ctx: MatchContext, same: bool, counts: Counter[str]
-) -> str:
+def _validate(c: Compiled, values: Mapping[str, str], highest: int | None) -> str:
     """The first validator's refusal, `invalid` or `out_of_range`, or ''. A range check
-    abstains, counted `range_unchecked`, unless the reference names the item's own
-    container and its highest number is known: another container's numbers are unknown."""
+    refuses a number past `highest` plus its margin, and abstains without `highest`."""
     for v, known in zip(c.rule.validators, c.known, strict=True):
         value = values.get(v.capture, "")
         if isinstance(v, KnownSet):
@@ -977,9 +1039,7 @@ def _validate(
             number = int(value)
             if number < v.min:
                 return "invalid"
-            if not same or ctx.highest_known is None:
-                counts["range_unchecked"] += 1
-            elif number > ctx.highest_known + v.margin:
+            if highest is not None and number > highest + v.margin:
                 return "out_of_range"
     return ""
 
