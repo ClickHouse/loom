@@ -2046,8 +2046,9 @@ async def _source_repo(org: str, ref: str) -> str:
         return ""
     found = await readable_repo(org, ref)
     if found is None:
+        named = written_ref(ref) or "the repository named"
         raise BadConfigError(
-            f"repo: {written_ref(ref)} is unknown to this server, or you cannot read it",
+            f"repo: {named} is unknown to this server, or you cannot read it",
             reason="repository_unknown",
         )
     return found.repo_id

@@ -706,11 +706,11 @@ switch records marks the briefs not yet told as told (`forgetBriefs`), before a 
 queues its own: under Claude Code a prompt that is only a switch is blocked and delivers
 nothing, so after `work new` or `work close` the next prompt would otherwise give the
 agent the brief of a workstream the session has left. The brief must reach the agent
-inline, and Claude Code shows a hook's text whole only up to 10,000 characters
-(`PRIMER_TEXT_MAX`): on a prompt that carries a brief, `mergedAnswer` in
-`hooks/loom-record.mjs` drops whole script contexts from the last until the answer fits,
-never the switch line or the brief. Under Codex, `relayContext` puts it after the
-person's line.
+inline, so the answer stays within 10,000 bytes of UTF-8 (`PRIMER_TEXT_MAX`; Claude Code
+shows 10,000 characters whole, and Codex keeps about as many bytes inline): on a prompt
+that carries a brief, `mergedAnswer` in `hooks/loom-record.mjs` drops whole script
+contexts from the last until the answer fits, never the switch line or the brief. Under
+Codex, `relayContext` puts it after the person's line.
 
 ### Help and the session start
 

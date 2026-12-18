@@ -17,9 +17,12 @@ interface Props {
   // The memory's current location (org + source namespace).
   source: Identity;
   memoryKey: string;
+  /** False for a memory no search returns (a 'high' one or an episodic one): its copy has
+   *  no search document either. */
+  searchable: boolean;
 }
 
-export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey }: Props) {
+export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey, searchable }: Props) {
   // The same namespaces Propose to namespace offers.
   const whoami = useStore((s) => s.whoami);
   const { rows, loading } = useNamespaceRoleRead(source.namespace);
@@ -82,9 +85,12 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey }:
           <p className="text-sm text-text-muted leading-relaxed">
             Copies <span className="font-mono text-text">{memoryKey}</span> from{" "}
             <span className="font-mono text-text">{source.namespace}</span> into another namespace, where it is live at
-            once, with no review. It is searchable there as soon as the copy is made, and keeps a link back to its
-            source; the original stays where it is. For a review by an administrator of that namespace first, use
-            Propose to namespace… instead.
+            once, with no review.{" "}
+            {searchable
+              ? "It is searchable there as soon as the copy is made"
+              : "No search returns it there, as none returns it here"}
+            , and it keeps a link back to its source; the original stays where it is. For a review by an administrator
+            of that namespace first, use Propose to namespace… instead.
           </p>
           <Select
             id="copy-target-namespace"

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from loom import _checkout
 from loom.cli_docs import EXIT_FAILED, _escaped, line, refuse_not_applied
-from loom.cli_output import login_words, print_note_lines, print_notes, printed_command
+from loom.cli_output import print_note_lines, print_notes, sign_in
 from loom.cli_person import TEXT as PERSON_TEXT
 from loom.cli_person import (
     person_session,
@@ -104,7 +104,7 @@ TEXT: Mapping[str, str] = {
     "unreachable_kept": (
         "Could not reach Loom at {at}; showing the list from {last}; retrying in {wait} s"
     ),
-    "token_refused": "Loom refused the token; run {login}",
+    "token_refused": "Loom refused the token; {sign_in}",
     "interval_alone": "--interval goes with --watch",
     "listing_only": "{option} goes with the listing alone, not with an action",
 }
@@ -536,8 +536,8 @@ def _watch_refused(args: argparse.Namespace, err: LoomError) -> int:
     if isinstance(err, NotAppliedError):
         return refuse_not_applied(err.fields, what="listed")
     if isinstance(err, AuthInvalid) or err.status == 401:
-        login = printed_command(["loom", "login"], login_words(args))
-        print(f"loom {CMD}: {TEXT['token_refused'].format(login=login)}", file=sys.stderr)
+        hint = sign_in(args, quoted=False)
+        print(f"loom {CMD}: {TEXT['token_refused'].format(sign_in=hint)}", file=sys.stderr)
         return EXIT_FAILED
     return refused(CMD, err)
 

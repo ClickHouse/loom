@@ -194,8 +194,11 @@ describe("login", () => {
     const srv = fakeServer();
     const lines: string[] = [];
     const opts: LoginOptions = { fetch: srv.fetch, echo: (l) => lines.push(l), sleep: noSleep };
-    const info: WhoAmI = await login(SERVER, opts);
+    const info = await login(SERVER, opts);
     expect(info).toMatchObject({ profile: "default", server: SERVER, subject: "ada", org: "acme" });
+    // A sign-in answers its profile as a string, not as WhoAmI's optional `profile`.
+    const signedIn: [WhoAmI, string] = [info, info.profile];
+    expect(signedIn[1]).toBe("default");
     expect(lines[0]).toContain("BCDF-GHJK");
     expect(lines[1]).toBe(`Signed in to ${SERVER} as ada (acme).`);
     const polls = srv.sent.filter((c) => c.path === "/oauth/token");
@@ -1084,8 +1087,8 @@ describe("logout and whoami", () => {
   const HELD_ELSEWHERE =
     `profile 'default' is signed in to ${SERVER}, not https://other.example; ask it with ` +
     "`loom whoami --profile default`, or sign in here with " +
-    "`loom login --server https://other.example --profile '<name>'` and give each command " +
-    "`--profile '<name>'` (or set LOOM_PROFILE)";
+    "`loom login --server https://other.example --profile '<name>'` and give the commands " +
+    "that call it `--profile '<name>'` (or set LOOM_PROFILE)";
 
   it("whoami asks with the credential a client sends, in its order, at the server loom call picks", async () => {
     store("default");
@@ -1166,6 +1169,18 @@ describe("logout and whoami", () => {
     srv.queue("/v1/whoami", { status: 403, body: { error: "access_denied" } });
     const denied = (await whoami(undefined, { fetch: srv.fetch }).catch((e: unknown) => e)) as LoomError;
     expect(denied.message).toBe("asking the server who you are: access_denied");
+  });
+
+  it("login refuses the profile placeholder the held-session line prints, sending nothing", async () => {
+    const srv = fakeServer();
+    const said = "profile '<name>' is the placeholder a message prints: write the profile's name";
+    const opts: LoginOptions = { fetch: srv.fetch, echo: () => {}, sleep: noSleep, profile: "<name>" };
+    const err = (await login(SERVER, opts).catch((e: unknown) => e)) as LoomError;
+    expect([err.message, err.category, err.retryable]).toEqual([said, "input", false]);
+    vi.stubEnv("LOOM_PROFILE", "<name>");
+    await expect(login(SERVER, { ...opts, profile: undefined })).rejects.toThrow(said);
+    expect(srv.sent).toEqual([]);
+    expect(profiles()).toEqual({});
   });
 
   it("whoami names the sign-in again for a refused session", async () => {
@@ -1636,6 +1651,10 @@ describe("a server address in the sign-in's texts", () => {
       store("p", { server });
       const before = readFileSync(credentialsPath(), "utf8");
       await refusedSession(whoami("p", opts), named, parts);
+      // So does `whoami()`, which asks that session's server when LOOM_BASE_URL is unset.
+      vi.stubEnv("LOOM_PROFILE", "p");
+      await refusedSession(whoami(undefined, opts), named, parts);
+      vi.stubEnv("LOOM_PROFILE", "");
       await refusedSession(accessToken("p", opts), named, parts);
       // A token the server refused is not renewed there.
       await refusedSession(accessToken("p", { ...opts, refused: "a0" }), named, parts);

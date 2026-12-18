@@ -235,6 +235,7 @@ PG_EXEMPT: dict[str, str] = {
         "an inbox's wait for a commit of the name's code index; no content, and the "
         "namespace's erasure deletes it (`pg_cell_jobs.delete`)"
     ),
+    "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
 }
 
 

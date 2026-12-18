@@ -423,7 +423,7 @@ describe("the schema check controls and dialog", () => {
     ).toBeVisible();
     expect(within(dialog).getByRole("link", { name: "Open Documents" })).toHaveAttribute(
       "href",
-      "/documents?namespace=team",
+      "/library?namespace=team",
     );
     expect(within(dialog).queryByRole("group")).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Attach check" })).toBeNull();

@@ -4066,10 +4066,10 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
 
 
 async def status_before(
-    key: IdentityKey, memory_id: str, version: int
+    key: IdentityKey, memory_id: str, version: int, *, skipping: tuple[str, ...]
 ) -> tuple[int, str, bool] | None:
     """The journal's newest revision of `key` holding `memory_id` below `version` whose
-    status is not `superseded`: its version, its status, and whether it answers
+    status is not in `skipping`: its version, its status, and whether it answers
     `history.status_before` alone, which a revision above its namespace's journal floor
     does (every later revision of the key is in the journal too). None for none."""
     org, namespace, agent, user_id, session_id, memory_key = key
@@ -4078,7 +4078,7 @@ async def status_before(
         f"SELECT version, {status} AS status, seq > {_floor('$1', '$2')} AS whole "
         "FROM loom.memory_journal WHERE org = $1 AND memory_id = $7 AND namespace = $2 "
         "AND agent = $3 AND user_id = $4 AND session_id = $5 AND memory_key = $6 "
-        f"AND version < $8 AND {status} <> 'superseded' ORDER BY version DESC LIMIT 1",
+        f"AND version < $8 AND {status} <> ALL($9::text[]) ORDER BY version DESC LIMIT 1",
         org,
         namespace,
         agent,
@@ -4087,6 +4087,7 @@ async def status_before(
         memory_key,
         UUID(memory_id),
         version,
+        list(skipping),
     )
     return None if r is None else (int(r["version"]), r["status"], bool(r["whole"]))
 

@@ -338,6 +338,8 @@ class ConversationWindowTest {
     assertEquals(2, pages.size());
     assertEquals(365, pages.get(0).body().get("window_days").asInt());
     assertEquals(200, pages.get(1).body().get("offset").asInt());
+    // The window's own agent's threads, not every agent's.
+    assertEquals("java-test", pages.get(0).body().get("agent").asText());
   }
 
   @Test

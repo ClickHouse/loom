@@ -887,11 +887,17 @@ function checkAddress(server: string): void {
  * address with a `user:password@`, a query or a fragment is refused before any
  * request is sent.
  */
-export async function login(server?: string, opts: LoginOptions = {}): Promise<WhoAmI> {
+export async function login(server?: string, opts: LoginOptions = {}): Promise<WhoAmI & { profile: string }> {
   const n = nodeOrThrow();
   const base = trimTrailingSlashes((server || envVar("LOOM_BASE_URL") || DEFAULT_SERVER).trim());
   checkAddress(base);
   const profile = opts.profile || defaultProfile();
+  if (profile === OTHER_PROFILE)
+    throw classed(
+      new LoomError(`profile '${profile}' is the placeholder a message prints: write the profile's name`),
+      "input",
+      false,
+    );
   const echo = opts.echo ?? ((line: string) => console.log(line));
   const meta = await endpoints(opts.fetch, base, profile);
   const doing = "starting the sign-in";
@@ -915,7 +921,7 @@ export async function login(server?: string, opts: LoginOptions = {}): Promise<W
     return before;
   });
   if (replaced) await endSession(opts.fetch, replaced, profile); // the session this sign-in replaces ends too
-  const info = await whoami(profile, opts);
+  const info = await whoamiAs(profile, base, opts); // the session just stored, at its server
   // Said every time: a code someone else approved signs you in as them.
   echo(`Signed in to ${base} as ${info.subject} (${info.org}).`);
   return info;
@@ -1185,8 +1191,11 @@ async function endSession(f: FetchFn | undefined, entry: Entry, profile: string)
 export async function whoami(profile?: string, opts: CredentialOptions = {}): Promise<WhoAmI> {
   if (profile) return whoamiAs(profile, entryFor(nodeOrThrow(), profile).server, opts);
   nodeOrThrow();
-  const at = (envVar("LOOM_BASE_URL") ?? "").trim() || signedInServer(defaultProfile()) || DEFAULT_SERVER;
-  const server = trimTrailingSlashes(at);
+  const given = (envVar("LOOM_BASE_URL") ?? "").trim();
+  const stored = given ? undefined : signedInServer(defaultProfile());
+  // An address the session stored is refused as one, naming the sign-in to run.
+  if (stored) checkStoredAddress(defaultProfile(), stored);
+  const server = trimTrailingSlashes(given || stored || DEFAULT_SERVER);
   // Before any credential is read for it, as a client checks it.
   checkBaseUrl(server, "whoami");
   const key = (envVar("LOOM_API_KEY") ?? "").trim();
@@ -1210,7 +1219,7 @@ const OTHER_PROFILE = "<name>";
 /**
  * What to do at `server` while the default profile holds a session for another server,
  * which a sign-in of that profile here would end: ask that session, or sign in here under
- * another profile and name it on each command. "" when it holds none. The Python SDK says
+ * another profile and name it on the commands that call it. "" when it holds none. The Python SDK says
  * the same.
  */
 function heldElsewhere(server: string): string {
@@ -1220,18 +1229,22 @@ function heldElsewhere(server: string): string {
   return (
     `profile '${profile}' is signed in to ${serverShown(held)}, not ${serverShown(server)}; ` +
     `ask it with \`${command(["loom", "whoami"], profile)}\`, or sign in here with ` +
-    `\`${loginCommand(OTHER_PROFILE, server)}\` and give each command ` +
+    `\`${loginCommand(OTHER_PROFILE, server)}\` and give the commands that call it ` +
     `\`${command([], OTHER_PROFILE)}\` (or set LOOM_PROFILE)`
   );
 }
 
 /** `whoami()` asked with the session of `profile`, at `server`, the address it signed in to. */
-async function whoamiAs(profile: string, server: string, opts: CredentialOptions): Promise<WhoAmI> {
+async function whoamiAs(
+  profile: string,
+  server: string,
+  opts: CredentialOptions,
+): Promise<WhoAmI & { profile: string }> {
   const token = await accessToken(profile, { ...opts, server }); // this server's token, or none
   // The credentials file is read unvalidated: a stored value of another type goes out as its text.
   const r = await askWhoami(String(token), `the token from login:${profile}`, server, opts);
   if (r.status !== 200) throw failed(r, WHOAMI, profile, server);
-  return { profile, server: serverShown(server), ...json(r) } as WhoAmI;
+  return { profile, server: serverShown(server), ...json(r) } as WhoAmI & { profile: string };
 }
 
 /** `whoami()` asked with `token`, which `source` holds: a refusal names it, since a new sign-in would not be sent. */

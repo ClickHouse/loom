@@ -6,7 +6,7 @@ import { NO_NAMESPACE_PICKED, canWrite, needsRole, useNamespaceRoleRead } from "
 import { openNewDialog } from "../lib/newDialogs";
 import { isMemoryNamespace } from "../lib/namespace";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { useStore, viewHref, type AdminBadges } from "../lib/state";
+import { loadPath, useStore, type AdminBadges } from "../lib/state";
 import {
   adminItems,
   DOCS_LINK,
@@ -135,7 +135,7 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
               return (
                 <a
                   key={m.id}
-                  href={viewHref(m.id)}
+                  href={loadPath(m.id)}
                   onClick={(e) => {
                     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
                     e.preventDefault();
