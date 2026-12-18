@@ -2906,6 +2906,9 @@ type MarkTrendDay = wire.MarkTrendDay
 // MarkedWrong is a model used by Loom operations.
 type MarkedWrong = wire.MarkedWrong
 
+// MemoriesWrittenLeft is a model used by Loom operations.
+type MemoriesWrittenLeft = wire.MemoriesWrittenLeft
+
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
 

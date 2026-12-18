@@ -49,6 +49,7 @@ from server.erasure.api.erasure import (
     ErasureStatus,
     ErasureStatusInput,
     ErasureStatusOutput,
+    MemoriesWrittenLeft,
     SourceWithoutReader,
     WaitingOnHold,
 )
@@ -60,6 +61,7 @@ from server.erasure.app.saga import (
     run_saga,
     saga_session,
 )
+from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import saga_visible
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.person_hash import person_hash
@@ -79,6 +81,7 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
+from server.erasure.store import writes_left
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
@@ -280,6 +283,10 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             previously_completed=set(),
         )
     out.ignored_args = ignored
+    if input.scope_type == "user_id":
+        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+            "erasure.request", input.org, input.scope_value
+        )
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
@@ -834,6 +841,9 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
         )
+        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+            "erasure.status", str(row["org"]), str(row["scope_value"])
+        )
     # `codes_only` keeps the sources: they are the organization's present collections,
     # name no mirror or code store, and are no part of the receipt.
     if row.get("mirror_marked") and not authz.is_platform_admin(auth):
@@ -889,6 +899,37 @@ async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, boo
         return None, False
     listed = [SourceWithoutReader(namespace=ns, name=name, kind=kind) for ns, name, kind in sources]
     return listed, truncated
+
+
+async def _written_left(
+    op: str, org: str, user_id: str
+) -> tuple[list[MemoriesWrittenLeft] | None, bool]:
+    """The live memories the user wrote under their own account, which a user erasure's
+    scope (the rows filed under the user id) does not reach, in the namespaces an org-wide
+    read shows the caller, and whether more namespaces hold one than are listed;
+    `(None, False)` when a read failed: never a partial list or "none"."""
+    try:
+        shown = erasure_exports.Shown()
+        if auth_context.current_auth() is not None:
+            hidden = set(await auth_context.org_wide_read_hidden(org))
+            if "*" in hidden:
+                raise BackendUnavailableError("the namespaces this caller may read are unread")
+            collections = await auth_context.readable_collections(org)
+            shown = erasure_exports.Shown(
+                hidden=tuple(sorted(hidden)),
+                collections=None if collections is None else tuple(sorted(set(collections))),
+            )
+        spellings = await folded_spellings(org, user_id)
+        counts, truncated = await writes_left.memories_written_left(
+            org, user_id, spellings, shown=shown
+        )
+    except Exception as e:  # noqa: BLE001 — the answer goes out without the counts
+        log.warning(
+            "%s: memories written under the user's own account unread (%s)", op, type(e).__name__
+        )
+        degradations.partial(op, "memories_written_left_unread")
+        return None, False
+    return [MemoriesWrittenLeft(namespace=ns, memories=n) for ns, n in counts], truncated
 
 
 _SPEAKER_COUNTS = (

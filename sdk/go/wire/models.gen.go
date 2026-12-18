@@ -6943,22 +6943,24 @@ type ErasureRequestInput struct {
 
 // ErasureRequestOutput is the response from erasure.request.
 type ErasureRequestOutput struct {
-	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                      `json:"mirrored,omitempty"`
-	Degraded       *[]string                  `json:"degraded,omitempty"`
-	ErasureID      string                     `json:"erasure_id"`
-	Status         string                     `json:"status"`
-	Steps          []ErasureStepResult        `json:"steps"`
-	RequestedAt    string                     `json:"requested_at"`
-	CompletedAt    Optional[string]           `json:"completed_at,omitempty"`
-	ResidueCount   *int64                     `json:"residue_count,omitempty"`
-	Residue        *map[string]int64          `json:"residue,omitempty"`
-	VerifiedAt     Optional[string]           `json:"verified_at,omitempty"`
-	Census         Optional[map[string]int64] `json:"census,omitempty"`
-	Purge          *bool                      `json:"purge,omitempty"`
-	FailureReason  *string                    `json:"failure_reason,omitempty"`
-	StepsCompleted *[]string                  `json:"steps_completed,omitempty"`
+	IgnoredArgs                  *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean                   *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored                     *bool                           `json:"mirrored,omitempty"`
+	Degraded                     *[]string                       `json:"degraded,omitempty"`
+	ErasureID                    string                          `json:"erasure_id"`
+	Status                       string                          `json:"status"`
+	Steps                        []ErasureStepResult             `json:"steps"`
+	RequestedAt                  string                          `json:"requested_at"`
+	CompletedAt                  Optional[string]                `json:"completed_at,omitempty"`
+	ResidueCount                 *int64                          `json:"residue_count,omitempty"`
+	Residue                      *map[string]int64               `json:"residue,omitempty"`
+	VerifiedAt                   Optional[string]                `json:"verified_at,omitempty"`
+	Census                       Optional[map[string]int64]      `json:"census,omitempty"`
+	Purge                        *bool                           `json:"purge,omitempty"`
+	FailureReason                *string                         `json:"failure_reason,omitempty"`
+	StepsCompleted               *[]string                       `json:"steps_completed,omitempty"`
+	MemoriesWrittenLeft          Optional[[]MemoriesWrittenLeft] `json:"memories_written_left,omitempty"`
+	MemoriesWrittenLeftTruncated *bool                           `json:"memories_written_left_truncated,omitempty"`
 }
 
 // ErasureSpeakerPreviewInput is the request to erasure.speaker_preview.
@@ -7015,6 +7017,8 @@ type ErasureStatusOutput struct {
 	Purge                         *bool                           `json:"purge,omitempty"`
 	SourcesWithoutReader          Optional[[]SourceWithoutReader] `json:"sources_without_reader,omitempty"`
 	SourcesWithoutReaderTruncated *bool                           `json:"sources_without_reader_truncated,omitempty"`
+	MemoriesWrittenLeft           Optional[[]MemoriesWrittenLeft] `json:"memories_written_left,omitempty"`
+	MemoriesWrittenLeftTruncated  *bool                           `json:"memories_written_left_truncated,omitempty"`
 	HeldSkipped                   Optional[int64]                 `json:"held_skipped,omitempty"`
 	WaitingOnHolds                Optional[[]WaitingOnHold]       `json:"waiting_on_holds,omitempty"`
 	HoldsPartial                  Optional[bool]                  `json:"holds_partial,omitempty"`
@@ -11736,6 +11740,12 @@ type MarkTrendDay struct {
 type MarkedWrong struct {
 	Actor string `json:"actor"`
 	At    string `json:"at"`
+}
+
+// MemoriesWrittenLeft is a model used by Loom operations.
+type MemoriesWrittenLeft struct {
+	Namespace string `json:"namespace"`
+	Memories  int64  `json:"memories"`
 }
 
 // MemoryAgentsListInput is the request to memory.agents_list.

@@ -425,11 +425,15 @@ curator's 30-day read of `used` labels stays inside what the table keeps.
 ## Erasure
 
 `erasure.request` erases one scope everywhere Loom keeps it, and returns once it can show
-nothing in scope is left. To erase everything one user id holds across the org, an org
-admin requests the `user_id` scope, which deletes the user's rows in every namespace of
-the org (what it leaves is listed below). Every erasure deletes the rows it reaches and
-tombstones none. `memory.clear` tombstones one agent's or user's memories in one
-namespace only ([delete is not erase](#delete-is-not-erase)).
+nothing in scope is left. To erase everything filed under one user id across the org, an
+org admin requests the `user_id` scope, which deletes those rows in every namespace of the
+org (what it leaves is listed below). A row is filed under the end user an agent or app
+named when it wrote, or that an end-user token pins. What a person or a service account
+writes with their own token is filed under `-`, with them as its `actor`, and stays
+([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)).
+Every erasure deletes the rows it reaches and tombstones none. `memory.clear` tombstones
+one agent's or user's memories in one namespace only
+([delete is not erase](#delete-is-not-erase)).
 
 | `scope_type`     | `scope_value`                                                                  | Who may request it                               |
 | ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
@@ -840,6 +844,27 @@ here. An org admin erases the collection with a `namespace` erasure, or a platfo
 grants a reader. Other scopes answer `[]` and `false`, and a withheld mirror receipt keeps
 both fields.
 
+#### Memories a person wrote under their own account
+
+A `user_id` erasure deletes the rows filed under the user id. A memory a person writes
+with their own token is filed under `-`, with the person as its `actor` (`human:<subject>`,
+or `process:<subject>` for a service-account token), and the erasure leaves it. The
+answer of `erasure.request` and the status of a `user_id` erasure carry two fields that
+say what is left, read at the call:
+
+- `memories_written_left`: the `namespace` and the number of `memories` of each namespace
+  that holds a live memory written under one of the user id's spellings, case-folded as
+  the usage labels match them, and filed under another user id, in namespace order. A
+  namespace the caller is not shown elsewhere is left out. `[]` means none, and `null`
+  means the count could not be read: read the status again.
+- `memories_written_left_truncated`: true when more namespaces hold such memories than
+  the 100 listed.
+
+Other scopes answer `[]` and `false`. To remove these memories, an org admin erases each
+namespace listed, or deletes the memories in it. `loom erasure status` prints them on a
+`Not erased` line, and the dashboard in the erasure's message and on the `Not erased` row
+of its **Details**.
+
 #### Checking an erasure yourself
 
 An operator who holds the org's SQL surface grant with `--namespaces '*'`, or `--all` ([SQL
@@ -1157,13 +1182,15 @@ are not held: those that quote the person go at once, even from a held document.
    documents a hold keeps and the decisions outside the namespaces this erasure could
    reach, which an org admin's erasure deletes. Find it later by email: `loom erasure list
 --email ana@acme.com`.
-6. To also remove the person's memories, documents and agent conversations, an org admin
-   erases the user (`scope_type` `user_id`).
+6. To also remove the memories, documents and agent conversations filed under the
+   person's user id, an org admin erases the user id (`scope_type` `user_id`); what the
+   person wrote under their own account stays
+   ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)).
 
 In the dashboard, the message that the erasure started offers an org admin **Also erase
-this user's memories…**, which opens the user erasure with the first email filled in, and
-a completed user erasure's **Details** offers **Also erase their words in meetings and
-chats…**, with the user id filled in when it is an email. A speaker erasure's **Details**
+what is filed under this email…**, which opens the user erasure with the first email
+filled in, and a completed user erasure's **Details** offers **Also erase their words in
+meetings and chats…**, with the user id filled in when it is an email. A speaker erasure's **Details**
 offers **Preview again** beside the name-only documents it did not erase: the page opens
 with the erasure's namespaces, and the identifiers are typed again, since the record holds
 only their hashes. An org admin can preview again from any erasure. A namespace admin can

@@ -1,10 +1,12 @@
 """Erasure client. Scoped deletion across all configured backends.
 
-# Erase a single user's data across all namespaces in the org
+# Erase what is filed under one user id, across all namespaces in the org
 result = await admin.erasure.request_user_id(
     "alice@example.com", requester="ops@example.com",
 )
 assert result["status"] == "completed"
+# What the person wrote under their own account is filed under no user id and stays
+left = result["memories_written_left"]  # [{"namespace": "team-x", "memories": 2}]
 
 # Erase one person's words in meetings and chats: preview, then erase what it answered
 ids = {"emails": ["ana@acme.com"], "slack_user_ids": [], "speaker_names": []}
@@ -173,6 +175,10 @@ class ErasureClient:
         requester: str,
         urgency: str = "normal",
     ) -> dict[str, Any]:
+        """Erase every row filed under `user_id` (the end user an agent or an end-user
+        token named), in every namespace of the org. What a person wrote under their own
+        account is filed under no user id and stays; the answer's
+        `memories_written_left` counts those memories by namespace."""
         return await self.request(
             scope_type="user_id",
             scope_value=user_id,

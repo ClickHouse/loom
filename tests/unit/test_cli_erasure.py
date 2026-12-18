@@ -796,6 +796,58 @@ def test_status_of_a_hashed_requester_reads_the_person(
     assert out.splitlines()[-1] == "Left behind: nothing"
 
 
+USER_STATUS = {
+    "found": True,
+    "erasure_id": "9a0b",
+    "scope_type": "user_id",
+    "scope_value": "ben@adm.test",
+    "requester": "human:annadmin",
+    "status": "completed",
+    "requested_at": "2026-12-03T10:12:00",
+    "completed_at": "2026-12-03T10:12:05",
+    "failure_reason": "",
+    "residue": {},
+    "memories_written_left": [
+        {"namespace": "team-x", "memories": 2},
+        {"namespace": "team-y", "memories": 1},
+    ],
+    "memories_written_left_truncated": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("over", "last"),
+    [
+        (
+            {},
+            "Not erased: 3 memories ben@adm.test wrote under their own account, filed under "
+            "no user id (team-x 2, team-y 1)",
+        ),
+        (
+            {"memories_written_left_truncated": True},
+            "Not erased: 3 memories ben@adm.test wrote under their own account, filed under "
+            "no user id (team-x 2, team-y 1, and more namespaces)",
+        ),
+        (
+            {"memories_written_left": None},
+            "Not erased: unknown; the memories this person wrote under their own account "
+            "could not be counted",
+        ),
+        ({"memories_written_left": []}, "Left behind: nothing"),
+    ],
+)
+def test_a_user_erasures_status_says_what_the_person_wrote_is_not_erased(
+    wired: Any, capsys: pytest.CaptureFixture[str], over: dict[str, Any], last: str
+) -> None:
+    """Fails when the status of a user erasure reads "Left behind: nothing" as its last
+    word while memories the person wrote under their own account stay."""
+    wired((200, {**USER_STATUS, **over}))
+    assert cli.main(["erasure", "status", "9a0b"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-1] == last
+    assert "Left behind: nothing" in out
+
+
 def test_list_by_email_refuses_an_answer_that_did_not_filter_by_it(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:

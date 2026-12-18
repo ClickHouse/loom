@@ -33106,6 +33106,13 @@ pub struct ErasureStepResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoriesWrittenLeft {
+    pub namespace: String,
+    pub memories: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureRequestOutput {
     pub erasure_id: String,
     pub status: ErasureRequestOutputStatus,
@@ -33129,6 +33136,10 @@ pub struct ErasureRequestOutput {
     pub steps_completed: Vec<String>,
     #[serde(default = "default_erasure_request_output_ignored_args")]
     pub ignored_args: Vec<String>,
+    #[serde(default = "default_erasure_request_output_memories_written_left")]
+    pub memories_written_left: Option<Vec<MemoriesWrittenLeft>>,
+    #[serde(default = "default_erasure_request_output_memories_written_left_truncated")]
+    pub memories_written_left_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33622,6 +33633,10 @@ pub struct ErasureStatusOutput {
     pub sources_without_reader: Option<Vec<SourceWithoutReader>>,
     #[serde(default = "default_erasure_status_output_sources_without_reader_truncated")]
     pub sources_without_reader_truncated: bool,
+    #[serde(default = "default_erasure_status_output_memories_written_left")]
+    pub memories_written_left: Option<Vec<MemoriesWrittenLeft>>,
+    #[serde(default = "default_erasure_status_output_memories_written_left_truncated")]
+    pub memories_written_left_truncated: bool,
     #[serde(default = "default_erasure_status_output_held_skipped")]
     pub held_skipped: Option<Integer>,
     #[serde(default = "default_erasure_status_output_waiting_on_holds")]
@@ -106792,6 +106807,12 @@ fn default_erasure_request_output_steps_completed() -> Vec<String> {
 fn default_erasure_request_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_erasure_request_output_memories_written_left() -> Option<Vec<MemoriesWrittenLeft>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_request_output_memories_written_left_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_speaker_preview_document_item_time() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -106886,6 +106907,12 @@ fn default_erasure_status_output_sources_without_reader() -> Option<Vec<SourceWi
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_erasure_status_output_sources_without_reader_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_erasure_status_output_memories_written_left() -> Option<Vec<MemoriesWrittenLeft>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_status_output_memories_written_left_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_erasure_status_output_held_skipped() -> Option<Integer> {

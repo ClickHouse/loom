@@ -1,0 +1,291 @@
+"""A user erasure's scope is the rows filed under the user id; what the person wrote under
+their own account is filed under another user id (usually `-`) and stays. `erasure.request`
+and `erasure.status` of a user erasure name those memories by namespace
+(`memories_written_left`), so an answer never reads as if nothing of the person were left
+while their own writes are. The read on clickhouse-local, its Postgres form, and the
+handlers over a stand-in for it."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.core import pg
+from server.erasure.api.erasure import (
+    ErasureRequestInput,
+    ErasureRequestOutput,
+    ErasureStatusInput,
+    ErasureStatusOutput,
+)
+from server.erasure.app import handlers
+from server.erasure.store import writes_left
+from server.erasure.store.exports import Shown
+from server.observability import degradations
+from server.operations.base import Role
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+
+ORG = "adm"
+USER = "ben@adm.test"
+_AT = datetime(2026, 1, 2, tzinfo=UTC).replace(tzinfo=None)
+_ID = "00000000-0000-4000-8000-000000000001"
+
+
+# ============================================================
+# The read
+# ============================================================
+
+# (namespace, agent, user_id, key, version, actor, tombstoned)
+_ROWS = [
+    # The person's own writes, filed under no user id: counted.
+    ("team-x", "a", "-", "ben-team-1", 1, "human:ben@adm.test", False),
+    ("team-x", "a", "-", "ben-team-2", 1, "human:Ben@ADM.test", False),
+    # Through a service-account token whose subject is the person's spelling: counted.
+    ("team-y", "a", "-", "ci-note", 1, "process:ben@adm.test", False),
+    # Filed under the user id: the erasure's own scope, not counted here.
+    ("team-x", "a", USER, "about-ben", 1, "human:ben@adm.test", False),
+    # Deleted, written by someone else, or last rewritten by someone else: not counted.
+    ("team-x", "a", "-", "gone", 1, "human:ben@adm.test", True),
+    ("team-x", "a", "-", "ann-note", 1, "human:ann@adm.test", False),
+    ("team-x", "a", "-", "taken-over", 1, "human:ben@adm.test", False),
+    ("team-x", "a", "-", "taken-over", 2, "human:ann@adm.test", False),
+    # A namespace hidden from the caller: not counted.
+    ("vault", "a", "-", "secret", 1, "human:ben@adm.test", False),
+]
+
+
+class _Local:
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_k: Any) -> list:
+        values = ", ".join(
+            f"('{ORG}', '{ns}', '{agent}', '{uid}', '-', '{key}', '\"v\"', {version},"
+            f" '{actor}', {'now()' if gone else 'NULL'})"
+            for ns, agent, uid, key, version, actor, gone in _ROWS
+        )
+        insert = (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            f" value, version, actor, tombstoned_at) VALUES {values}"
+        )
+        return run([ddl("memory"), insert], sql, params)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_read_counts_the_live_memories_the_person_wrote_outside_the_scope(
+    monkeypatch,
+) -> None:
+    """Run on clickhouse-local: the live heads whose writer is one of the user's spellings
+    in any case, as a person or a service account, filed under another user id, by
+    namespace, less a hidden namespace."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    counts, truncated = asyncio.run(
+        writes_left.memories_written_left(
+            ORG, USER, [USER], shown=Shown(hidden=("vault",)), ch=_Local()
+        )
+    )
+    assert counts == [("team-x", 2), ("team-y", 1)] and not truncated
+
+
+def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> None:
+    class _Many:
+        async def query_all(self, sql, params=None, **_k):
+            assert params["lim"] == writes_left.NAMESPACES_MAX + 1
+            return [{"namespace": f"n{i:03d}", "n": 1} for i in range(params["lim"])]
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    counts, truncated = asyncio.run(
+        writes_left.memories_written_left(ORG, USER, [USER], shown=Shown(), ch=_Many())
+    )
+    assert len(counts) == writes_left.NAMESPACES_MAX and truncated
+
+
+def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> None:
+    """Under the Postgres authority the heads are counted by the writer in their stored row,
+    with the same visibility; a user id Postgres cannot store sends nothing."""
+    seen: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _fetch(sql, *args):
+        seen.append((sql, args))
+        return [{"namespace": "team-x", "n": 2}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    counts, _ = asyncio.run(
+        writes_left.memories_written_left(
+            ORG, USER, [USER, "bad\x00"], shown=Shown(hidden=("vault",))
+        )
+    )
+    assert counts == [("team-x", 2)]
+    [(sql, args)] = seen
+    assert "FROM loom.memory_current" in sql and "user_id <> $2" in sql
+    assert "row->>'tombstoned_at' IS NULL" in sql
+    assert "regexp_replace(row->>'actor', '^(human:(user:)?|process:)', '')) = ANY($3)" in sql
+    assert args[:4] == (ORG, USER, [USER], writes_left.NAMESPACES_MAX + 1)
+    assert args[4] == ["vault"]
+    assert asyncio.run(writes_left.memories_written_left(ORG, "u\x00", ["u"], shown=Shown())) == (
+        [],
+        False,
+    )
+    assert len(seen) == 1
+
+
+# ============================================================
+# The handlers
+# ============================================================
+
+
+class _Left:
+    """A stand-in for the read and the directory, recording what they were asked."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.asked: list[tuple[str, str, list[str], Shown]] = []
+        self.fail = False
+        self.hidden: list[str] = ["vault"]
+
+        async def read(org: str, user_id: str, spellings: list[str], *, shown: Shown):
+            self.asked.append((org, user_id, spellings, shown))
+            if self.fail:
+                raise TimeoutError("read timed out")
+            return [("team-x", 2)], False
+
+        async def spellings(org: str, user_id: str) -> list[str]:
+            return [user_id.lower(), "ben"]
+
+        async def hidden(org: str) -> list[str]:
+            return self.hidden
+
+        async def collections(org: str) -> list[str]:
+            return ["col-b", "col-a"]
+
+        async def sources(org: str) -> tuple[list, bool]:
+            return [], False
+
+        monkeypatch.setattr(handlers.writes_left, "memories_written_left", read)
+        monkeypatch.setattr(handlers, "folded_spellings", spellings)
+        monkeypatch.setattr(handlers.auth_context, "org_wide_read_hidden", hidden)
+        monkeypatch.setattr(handlers.auth_context, "readable_collections", collections)
+        monkeypatch.setattr(handlers, "_sources_left", sources)
+
+
+@pytest.fixture
+def left(monkeypatch: pytest.MonkeyPatch):
+    degradations.begin()
+    set_current_auth(
+        AuthInfo(
+            subject="annadmin",
+            org=ORG,
+            namespaces=("*",),
+            roles=(Role.ORG_ADMIN,),
+            is_service_account=False,
+        )
+    )
+    yield _Left(monkeypatch)
+    set_current_auth(None)
+
+
+def _row(scope_type: str, scope_value: str) -> dict[str, Any]:
+    return {
+        "id": _ID,
+        "org": ORG,
+        "scope_type": scope_type,
+        "scope_value": scope_value,
+        "requester": "annadmin",
+        "status": "completed",
+        "current_step": 99,
+        "failure_reason": "",
+        "requested_at": _AT,
+        "completed_at": _AT,
+        "residue_count": 0,
+        "verified_at": _AT,
+        "residue": "{}",
+        "census": '{"loom.memory": 0}',
+        "purge": False,
+    }
+
+
+async def _status(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> ErasureStatusOutput:
+    async def fetch(*_: Any, **__: Any) -> dict[str, Any]:
+        return row
+
+    async def authorize(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def no_holds(*_: Any, **__: Any) -> dict:
+        return {}
+
+    monkeypatch.setattr(handlers.erasure_ledger, "fetch_request_status", fetch)
+    monkeypatch.setattr(handlers, "_authorize_status_read", authorize)
+    monkeypatch.setattr(handlers, "_hold_fields", no_holds)
+    return await handlers.handle_erasure_status(ErasureStatusInput(erasure_id=_ID))
+
+
+async def test_a_user_erasures_status_names_the_memories_the_person_wrote(
+    monkeypatch: pytest.MonkeyPatch, left: _Left
+) -> None:
+    """Fails when the status of a completed user erasure says nothing of the person's own
+    writes, or counts them in a namespace the caller may not read."""
+    out = await _status(monkeypatch, _row("user_id", USER))
+    assert [(m.namespace, m.memories) for m in out.memories_written_left or []] == [("team-x", 2)]
+    assert out.memories_written_left_truncated is False
+    [(org, user_id, spellings, shown)] = left.asked
+    assert (org, user_id, spellings) == (ORG, USER, [USER, "ben"])
+    assert shown == Shown(hidden=("vault",), collections=("col-a", "col-b"))
+    assert degradations.current() == []
+
+
+@pytest.mark.parametrize("cause", ["read", "hidden"])
+async def test_a_failed_read_answers_the_status_with_the_counts_null(
+    monkeypatch: pytest.MonkeyPatch, left: _Left, cause: str
+) -> None:
+    """A read that fails, or a hidden set that could not be read, answers null and notes
+    it: never "none"."""
+    if cause == "read":
+        left.fail = True
+    else:
+        left.hidden = ["*"]
+    out = await _status(monkeypatch, _row("user_id", USER))
+    assert out.memories_written_left is None and out.status == "completed"
+    assert degradations.current() == ["erasure.status: memories_written_left_unread"]
+
+
+async def test_another_scope_reads_nothing(monkeypatch: pytest.MonkeyPatch, left: _Left) -> None:
+    out = await _status(monkeypatch, _row("namespace", "team-x"))
+    assert out.memories_written_left == [] and left.asked == []
+
+
+async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
+    monkeypatch: pytest.MonkeyPatch, left: _Left
+) -> None:
+    """`erasure.request` of a user answers the counts beside the saga's outcome; another
+    scope's answer holds none."""
+
+    async def begin(input: ErasureRequestInput):
+        return input, {}, _ID, _AT
+
+    async def saga(**_: Any) -> ErasureRequestOutput:
+        return ErasureRequestOutput(erasure_id=_ID, status="completed", steps=[], requested_at=_AT)
+
+    async def nothing(*_: Any, **__: Any) -> bool:
+        return True
+
+    @contextlib.asynccontextmanager
+    async def session():
+        yield
+
+    monkeypatch.setattr(handlers, "begin_erasure", begin)
+    monkeypatch.setattr(handlers, "run_saga", saga)
+    monkeypatch.setattr(handlers, "saga_session", session)
+    monkeypatch.setattr(handlers.hold_waits, "require_holds_rollout", nothing)
+    monkeypatch.setattr(handlers, "_admin_of_scope_namespace", nothing)
+    monkeypatch.setattr(handlers.authz, "org_wide_admin", lambda *_a: True)
+    out = await handlers.handle_erasure_request(
+        ErasureRequestInput(org=ORG, scope_type="user_id", scope_value=USER, requester="a")
+    )
+    assert [(m.namespace, m.memories) for m in out.memories_written_left or []] == [("team-x", 2)]
+    out = await handlers.handle_erasure_request(
+        ErasureRequestInput(org=ORG, scope_type="namespace", scope_value="team-x", requester="a")
+    )
+    assert out.memories_written_left == [] and len(left.asked) == 1

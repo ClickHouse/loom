@@ -709,7 +709,8 @@ export async function listErasures(
   return out;
 }
 
-/** What an erasure or an export covers: one namespace, or one user across the org. */
+/** What an erasure or an export covers: one namespace, or the rows filed under one user id
+ *  across the org. */
 export interface ErasureScope {
   scope_type: "namespace" | "user_id";
   scope_value: string;
@@ -725,12 +726,28 @@ export interface ErasureStepResult {
 export type ErasureStatusValue = "in_progress" | "completed" | "failed";
 
 /** Mirrors `server/erasure/api/erasure.py::ErasureRequestOutput` (the parts shown). */
-export interface ErasureRequestResult {
+export interface ErasureRequestResult extends MemoriesWrittenLeftFields {
   erasure_id: string;
   status: ErasureStatusValue;
   steps: ErasureStepResult[];
   residue_count: number;
   failure_reason: string;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::MemoriesWrittenLeft`. */
+export interface MemoriesWrittenLeft {
+  namespace: string;
+  memories: number;
+}
+
+/** For a user erasure: the live memories the person wrote under their own account, filed
+ *  under no user id, so outside its scope (`server/erasure/api/erasure.py`). */
+export interface MemoriesWrittenLeftFields {
+  /** By namespace, at most 100; `[]` none; `null` could not be read; absent from a server
+   *  a release behind. */
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  /** More namespaces hold such memories than the list names. */
+  memories_written_left_truncated?: boolean;
 }
 
 /** POST /v1/erasure.request: runs the delete saga, which deletes every row of the scope
@@ -746,7 +763,7 @@ export async function requestErasure(
 }
 
 /** Mirrors `server/erasure/api/erasure.py::ErasureStatusOutput` (the parts shown). */
-export interface ErasureStatus extends ErasureHoldFields {
+export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFields {
   found: boolean;
   erasure_id: string;
   scope_type: string | null;
