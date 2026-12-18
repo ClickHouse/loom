@@ -1,8 +1,15 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseLines } from "../lib/transcript.mjs";
 import { extractTurns, recordBody } from "../lib/usage.mjs";
+import { hostEnv } from "./host-env.mjs";
 
 const LINE = (id, extra = {}) =>
   JSON.stringify({
@@ -126,7 +133,7 @@ test("an incomplete record stays unposted until a later Stop reads the measured 
 });
 
 const PROMPT = (extra = {}) => ({ type: "user", message: { content: "fix the export job" }, ...extra });
-const TURN = (id, extra = {}) => ({ ...JSON.parse(LINE(id)), ...extra });
+const TURN = (id, extra = {}) => JSON.parse(LINE(id, extra));
 const promptIds = (turns) => turns.map((t) => [t.message_id, t.prompt_id]);
 
 test("each turn takes the prompt id of the prompt row before it", () => {
@@ -189,4 +196,55 @@ test("a turn's own prompt id wins, and a turn already posted is still skipped", 
     { promptId: "p-stop" },
   );
   assert.deepEqual(promptIds(turns), [["m2", "p-own"]]);
+});
+
+const HOOK = fileURLToPath(new URL("../hooks/loom-usage.mjs", import.meta.url));
+const STOP = fileURLToPath(new URL("./fixtures/hook-payloads/claude-code/stop.json", import.meta.url));
+const claims = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["dev"], sub: "dev" })}.sig`;
+
+/** The requests (url and body) the usage hook sends for the Stop fixture over `transcript`. */
+async function stopPosts(t, transcript) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-usage-hook-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const transcriptPath = path.join(dir, "transcript.jsonl");
+  fs.writeFileSync(transcriptPath, transcript.map((o) => JSON.stringify(o)).join("\n"));
+  const payload = { ...JSON.parse(fs.readFileSync(STOP, "utf8")), cwd: dir, transcript_path: transcriptPath };
+  const posts = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      posts.push({ url: req.url, body: JSON.parse(raw) });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const env = hostEnv({ PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN });
+  const child = spawn(process.execPath, [HOOK], { cwd: dir, env });
+  await new Promise((r) => {
+    child.on("close", r);
+    child.stdin.end(JSON.stringify(payload));
+  });
+  return posts;
+}
+
+test("the Stop hook posts the payload's prompt id on the turns after the last prompt row", async (t) => {
+  const posts = await stopPosts(t, [PROMPT(), TURN("m0"), PROMPT(), TURN("m1"), TURN("m2")]);
+  assert.deepEqual(
+    posts.map((p) => p.url),
+    ["/v1/cost.record_turns"],
+  );
+  // m0 answered an earlier prompt, whose Stop did not post it.
+  assert.deepEqual(promptIds(posts[0].body.turns), [
+    ["m0", undefined],
+    ["m1", "5d1f0c2a-p001"],
+    ["m2", "5d1f0c2a-p001"],
+  ]);
 });

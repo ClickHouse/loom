@@ -11,8 +11,8 @@
 // prompt it answered when one is known, the id the hook's Loom calls of that prompt
 // declare, so the server joins the turn with them.
 
-import { ID_RE } from "./code-contract.mjs";
 import { hookClient } from "./hook-client.mjs";
+import { validId } from "./prompt-context.mjs";
 import { promptText } from "./session-switches.mjs";
 
 function isCount(v) {
@@ -25,7 +25,6 @@ function n(v) {
   return Number.isFinite(x) && x > 0 ? Math.floor(x) : 0;
 }
 
-const validId = (v) => (typeof v === "string" && ID_RE.test(v) ? v : "");
 // The prompt id the host records on a transcript row, when it records one.
 const rowPromptId = (o) => validId(o.promptId ?? o.prompt_id);
 // The person's prompt: not a subagent's, not text the client injected, not tool results.

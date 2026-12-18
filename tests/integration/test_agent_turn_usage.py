@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -21,21 +20,15 @@ import pytest_asyncio
 
 from server.auth import context
 from server.auth.jwt import AuthInfo
-from server.core import ch as ch_module
 from server.core.ch import CHClient
 from server.insights.api.models_cost import CostAgentSummaryInput
 from server.insights.app import cost as handlers
 from server.operations.base import Role
+from tests.integration._cost_calls import Writer, handler_store, window, writer
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 ORG = unique_org("turn-prompts")
-
-
-def _window() -> tuple[date, date]:
-    """Yesterday and today (UTC), so a row written just before midnight still reads."""
-    today = datetime.now(UTC).date()
-    return today - timedelta(days=1), today
 
 
 def _turn(message_id: str, prompt_id: str, **counters: int) -> dict[str, Any]:
@@ -49,62 +42,32 @@ def _turn(message_id: str, prompt_id: str, **counters: int) -> dict[str, Any]:
     }
 
 
-class _Client:
-    """Posts ops to the server as a writer of `namespace`, declaring a prompt id when
-    asked."""
-
-    def __init__(self, http: httpx.AsyncClient, token: str, namespace: str) -> None:
-        self.http, self.token, self.namespace = http, token, namespace
-
-    async def __call__(self, op: str, body: dict[str, Any], prompt_id: str = "") -> Any:
-        headers = {"Authorization": f"Bearer {self.token}"}
-        if prompt_id:
-            headers["X-Loom-Prompt-Id"] = prompt_id
-        r = await self.http.post(
-            f"/v1/{op}",
-            json={"org": ORG, "namespace": self.namespace, "agent": "turns", **body},
-            headers=headers,
-        )
-        assert r.status_code == 200, r.text
-        return r.json()
-
-    async def record(self, session_id: str, *turns: dict[str, Any]) -> Any:
-        return await self("cost.record_turns", {"session_id": session_id, "turns": list(turns)})
-
-    async def by_prompt(self, op: str) -> dict[str, dict[str, Any]]:
-        """`op`'s rows grouped by `prompt_id` over the window, by prompt."""
-        start, end = _window()
-        body = {
-            "from_date": start.isoformat(),
-            "to_date": end.isoformat(),
-            "group_by": ["prompt_id"],
-            "agent": None,
-        }
-        return {r["prompt_id"]: r for r in (await self(op, body))["rows"]}
+@pytest_asyncio.fixture
+async def client(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[Writer]:
+    async with writer(control_plane_url, mint_test_token, ORG) as w:
+        yield w
 
 
 @pytest_asyncio.fixture
-async def client(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[_Client]:
-    ns = f"turns-{uuid.uuid4().hex[:8]}"
-    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="turns")
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as http:
-        yield _Client(http, token, ns)
+async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHClient]:
+    async with handler_store(monkeypatch) as ch:
+        yield ch
 
 
 async def _grouped(
-    client: _Client, op: str, want: dict[str, int], field: str
+    client: Writer, op: str, want: dict[str, int], field: str
 ) -> dict[str, dict[str, Any]]:
     """`op` by prompt once each prompt in `want` has its `field` count."""
 
     async def rows() -> dict[str, dict[str, Any]] | None:
-        got = await client.by_prompt(op)
+        got = {r["prompt_id"]: r for r in (await client.by("prompt_id", op))["rows"]}
         return got if all(got.get(p, {}).get(field) == n for p, n in want.items()) else None
 
     return await eventually(rows, max_wait=10.0, description=f"{op} by prompt: {want}")
 
 
 @pytest.mark.asyncio
-async def test_a_prompts_turns_and_loom_calls_join_on_its_id(client: _Client) -> None:
+async def test_a_prompts_turns_and_loom_calls_join_on_its_id(client: Writer) -> None:
     p1, p2 = f"p1-{uuid.uuid4().hex}", f"p2-{uuid.uuid4().hex}"
     out = await client.record(
         f"s-{uuid.uuid4().hex[:8]}",
@@ -125,11 +88,11 @@ async def test_a_prompts_turns_and_loom_calls_join_on_its_id(client: _Client) ->
 
 
 @pytest.mark.asyncio
-async def test_a_turn_posted_again_reads_its_newer_prompt(client: _Client, ch_client: Any) -> None:
+async def test_a_turn_posted_again_reads_its_newer_prompt(client: Writer, ch_client: Any) -> None:
     session = f"s-{uuid.uuid4().hex[:8]}"
     first, second = f"pa-{uuid.uuid4().hex}", f"pb-{uuid.uuid4().hex}"
     await client.record(session, _turn("m1", first))
-    # Two posts in one async flush could share a version; the store orders them apart.
+    # Flushed apart, the second post gets a later version, which FINAL keeps.
     ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE")
     await client.record(session, _turn("m1", second))
     turns = await _grouped(client, "cost.agent_summary", {second: 1}, "turns")
@@ -137,7 +100,7 @@ async def test_a_turn_posted_again_reads_its_newer_prompt(client: _Client, ch_cl
 
 
 @pytest.mark.asyncio
-async def test_reasoning_above_the_output_is_stored_as_zero(client: _Client) -> None:
+async def test_reasoning_above_the_output_is_stored_as_zero(client: Writer) -> None:
     prompt = f"p-{uuid.uuid4().hex}"
     out = await client.record(
         f"s-{uuid.uuid4().hex[:8]}",
@@ -148,19 +111,6 @@ async def test_reasoning_above_the_output_is_stored_as_zero(client: _Client) -> 
     assert (out["recorded"], out["reasoning_dropped"]) == (3, 1)
     turns = await _grouped(client, "cost.agent_summary", {prompt: 2, "": 1}, "turns")
     assert (turns[prompt]["reasoning_tokens"], turns[prompt]["output_tokens"]) == (10, 20)
-
-
-@pytest_asyncio.fixture
-async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHClient]:
-    ch = CHClient()
-    await ch.connect()
-    monkeypatch.setattr(handlers, "get_client", lambda: ch)
-    # The org-wide scope reads the caller's grants through the shared client.
-    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
-    try:
-        yield ch
-    finally:
-        await ch.disconnect()
 
 
 @pytest.mark.asyncio
@@ -176,8 +126,8 @@ async def test_an_org_wide_summary_counts_only_the_turns_in_reach(
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as http:
         for ns, n in ((a, 1), (b, 2)):
             token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="turns")
-            writer = _Client(http, token, ns)
-            await writer.record("s-1", *(_turn(f"m{i}", prompt) for i in range(n)))
+            turns = (_turn(f"m{i}", prompt) for i in range(n))
+            await Writer(http, token, ORG, ns).record("s-1", *turns)
     ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE")
     stored = ch_client.query(
         "SELECT namespace, count() FROM loom.agent_turn_usage FINAL "
@@ -194,7 +144,7 @@ async def test_an_org_wide_summary_counts_only_the_turns_in_reach(
         ns_roles=((a, "viewer"),),
     )
     monkeypatch.setattr(context, "current_auth", lambda: viewer)
-    start, end = _window()
+    start, end = window()
     inp = CostAgentSummaryInput(org=ORG, from_date=start, to_date=end, group_by=["prompt_id"])
 
     rows = {r.prompt_id: r for r in (await handlers.handle_cost_agent_summary(inp)).rows}
