@@ -106,6 +106,7 @@ from typing import Any, TypeVar
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_declaration import agent_options
+from loom.cli_default_namespace import command_name, take_identity
 from loom.cli_fields import FieldError, with_flags
 from loom.cli_output import notes, option, printed_command, session_words
 from loom.credentials import SERVER_HELP
@@ -303,10 +304,9 @@ async def _calls(
         **agent_options(),
     )
     try:
-        if not args.org:
-            # The org, from the token unless given, as `loom call` reads it.
-            claims = agent.transport.token_claims()
-            agent.org = (claims.org if claims else None) or "dev"
+        await take_identity(
+            agent, command_name(args), org=args.org or "", namespace="", defaults=False
+        )
         return await steps(agent.call)
     finally:
         await agent.close()
@@ -616,7 +616,7 @@ def _rule_file(args: argparse.Namespace) -> dict[str, Any]:
             # A key passed through would read as a field the op applies: a listed
             # rule's `revision` is no guard of the save.
             call = ["loom", "call", "memory.copy_rule.set", "--data", "@FILE"]
-            # The run's namespace: a call that names none writes to the token's first.
+            # The run's namespace: a call that names none writes to the token's default.
             call += option("--namespace", args.namespace)
             raise _Usage(
                 f"{shown} holds '{_line(key)}', which a save does not take; a field this SDK "

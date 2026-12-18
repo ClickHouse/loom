@@ -9,10 +9,10 @@ memory rests on.
 
 `loom memory set`, `get` and `search` are `loom call memory.set`, `memory.get` and
 `memory.search`: the same `name=value` fields and options, the namespace `--namespace`
-names or else the token's first, and the operation's answer as JSON
-(`loom memory search --help` prints the operation's reference). A first word with no
-`=` is the key (`set`: the key, then the value) or the query; a value or query that holds
-`=` is sent as `value=...` or `query=...`.
+names or else the token's default as the server names it, and the operation's answer as
+JSON (`loom memory search --help` prints the operation's reference). A first word with
+no `=` is the key (`set`: the key, then the value) or the query; a value or query that
+holds `=` is sent as `value=...` or `query=...`.
 
 `loom memory apply` previews one change over a set of memories, saves the rows that
 would change as a plan file, and applies exactly that file

@@ -997,8 +997,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    Above about 5 million, raise `probes.startup.failureThreshold` and the `--timeout` below
    so the startup budget covers the copy at the rate of one process.
 
-   Until the one-time steps that copy the service-account tokens, bots and token
-   revocations have passed, a command that reads or writes them refuses and names
+   Until the one-time steps that copy the service-account tokens, bots, token revocations
+   and SCIM users have passed, a command that reads or writes them refuses and names
    `loom migrate`, rather than miss a row not yet copied.
 
    The largest copy is usually the live session refresh grants of `loom.oauth_state`. Count
@@ -1012,7 +1012,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    The copy reads them 5,000 a page and checks each page landed in Postgres: 400,000 took 24
    seconds, about a minute a million, on one RAM-backed Postgres and ClickHouse, so allow
    several times that on disks under load. Once Postgres holds them the boot drops their
-   ClickHouse partition, so they are not left there.
+   ClickHouse partition, so they are not left there. The SCIM users are copied whole,
+   deactivated and deleted ones too, each page checked the same way: 200,000 took 8 seconds
+   on the same stores.
 
    The one-time step that copies the repository registry into Postgres
    (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed
@@ -1675,6 +1677,22 @@ extractor revive a decision a person marked wrong, or delete it, while it serves
 Once the newer build serves again, its review worker rejects a revived decision again
 within six hours, and a deleted one stays deleted with its quote refused. Nothing is done
 by hand ([rolling upgrades](../architecture/rolling-upgrades.md), rule 332).
+
+Before rolling back to a build that does not enforce an end-user issuer's required claims,
+take them out of service: a previous build ignores them and would accept a token they
+refuse ([rolling upgrades](../architecture/rolling-upgrades.md), rule 473). List the org
+issuers that name any, under the Postgres memory authority, and disable each with
+`org.issuers.set enabled=false` (or clear its conditions with `required_claims:='{}'` when
+accepting every token of the issuer is acceptable):
+
+```sql
+SELECT org, issuer FROM loom.org_token_issuers WHERE required_claims <> '{}'::jsonb
+```
+
+Remove the `required_claims` key from every entry of `LOOM_JWT_END_USER_ISSUERS_JSON` too,
+or the entry itself when the issuer's tokens for other applications must stay refused: a
+previous build refuses to start with the key. Set the conditions again once the newer build
+serves alone.
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

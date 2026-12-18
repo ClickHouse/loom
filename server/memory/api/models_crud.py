@@ -21,7 +21,7 @@ from pydantic import (
 )
 
 from server.core.naming import SENTINEL, present
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,

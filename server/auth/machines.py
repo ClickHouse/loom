@@ -38,7 +38,7 @@ import jwt
 
 from server.auth import pg_machines
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import mode_steps, pg, pg_registry
+from server.core import mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import GrantBusyError
 from server.core.repo_base import _CHClient
@@ -97,6 +97,10 @@ async def platform_admin_tokens_ready(ch: Any) -> bool:
 async def access_token_maximum_ready(ch: Any) -> bool:
     """Older replicas issue an hour whatever the maximum, and reset it when they save."""
     return await fleet_at(ch, ACCESS_TOKEN_MIGRATION)
+
+
+# What a write refused until `fleet_at` holds answers, with retry_after_s 30.
+ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in a minute"
 
 
 async def fleet_at(ch: Any, migration: int) -> bool:
@@ -474,15 +478,8 @@ def _meets(m: Machine, claims: dict[str, Any]) -> None:
     if int(claims["exp"]) - int(claims["iat"]) > m["max_token_s"]:
         raise Refused("invalid_grant", f"the subject token may live at most {m['max_token_s']} s")
     for claim, want in m["claims"].items():
-        if not matches(str(claims.get(claim, "")), want):
+        if not star_patterns.matches(want, str(claims.get(claim, ""))):
             raise Refused("invalid_grant", f"claim {claim!r} does not match the trust")
-
-
-def matches(value: str, want: str) -> bool:
-    """A trust's claim condition: exact, or a prefix when it ends in `*`."""
-    if want.endswith("*"):
-        return value.startswith(want[:-1])
-    return value == want
 
 
 class _Undiscovered(Exception):

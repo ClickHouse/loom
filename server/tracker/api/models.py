@@ -19,7 +19,7 @@ from pydantic import (
     model_serializer,
 )
 
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
 
 # One frame, symbol, trace line or path: a deep template frame runs to a few thousand

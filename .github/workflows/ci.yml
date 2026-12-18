@@ -958,6 +958,9 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      # The caller the acting-for cases send `X-Loom-On-Behalf-Of` as, as the development
+      # server trusts it (tests/integration/test_whoami.py).
+      LOOM_TRUSTED_CALLERS: gateway
       # Overrides reach every web process within one refresh; the tests wait it out.
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       # Extraction policies and the model-call switch likewise; the tests wait it out.
@@ -1339,6 +1342,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_TRUSTED_CALLERS: gateway
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
       LOOM_BUDGET_SPEND_CACHE_SECONDS: "2"
@@ -1631,6 +1635,8 @@ jobs:
           tests/integration/test_service_accounts_pg.py
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
+          tests/integration/test_scim_users_pg.py
+          tests/integration/test_upstream_budget_stores.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py

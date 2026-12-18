@@ -280,21 +280,28 @@ async def test_a_cleanup_with_one_store_runs_beside_an_assignment_and_leaves_it(
         remove_worker_sources(ch_client, [org])
 
 
-async def _directory_row(uid: str, subject: str, *, deleted: bool, version: int) -> None:
-    """The directory's row of a user it deactivated (`deleted` false) or deleted."""
-    from server.core.ch import get_client
+async def _directory_row(uid: str, subject: str, *, deleted: bool) -> None:
+    """The directory's row of a user it deactivated (`deleted` false) or deleted, in the
+    Postgres table every SCIM read of the Postgres authority serves."""
+    from server.auth import pg_scim
 
-    row = {
-        "id": uid,
-        "user_name": f"{subject}@example.test",
-        "email": f"{subject}@example.test",
-        "emails": "[]",
-        "active": 0,
-        "deleted": int(deleted),
-        "subjects": [subject],
-        "version": version,
-    }
-    await get_client().insert("loom.scim_users", [row])
+    await pg_scim.upsert(
+        {
+            "id": uid,
+            "user_name": f"{subject}@example.test",
+            "email": f"{subject}@example.test",
+            "emails": "[]",
+            "addresses": [],
+            "work_addresses": [],
+            "active": 0,
+            "deleted": int(deleted),
+            "subjects": [subject],
+        }
+    )
+
+
+async def _forget_directory_row(conn: Any, uid: str) -> None:
+    await conn.execute("DELETE FROM loom.scim_users WHERE org = '' AND id = $1", uid)
 
 
 async def _worker_rows(conn: Any, org: str) -> dict[str, list[Any]]:
@@ -323,7 +330,7 @@ async def _restore_worker_rows(conn: Any, org: str, backup: dict[str, list[Any]]
 
 
 async def test_a_deleted_owners_worker_rows_are_deleted_again_in_a_restored_postgres(
-    fleet: _Fleet, ch_client: Any, capsys: pytest.CaptureFixture[str]
+    fleet: _Fleet, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """After a Postgres restore the deleted owner's accounts, challenges and reader links
     are back: the reconcile deletes them again from the directory's deletion and the
@@ -336,7 +343,7 @@ async def test_a_deleted_owners_worker_rows_are_deleted_again_in_a_restored_post
     backup = await _worker_rows(conn, org)
     point = datetime.now(UTC)
     try:
-        await _directory_row(uid, erased, deleted=True, version=1)
+        await _directory_row(uid, erased, deleted=True)
         await fleet.erase_owner(erased)  # stubs the owner's outright revocation
         assert await _rows(conn, org, _TEAM, erased) == _expected(0, 1)
         await _restore_worker_rows(conn, org, backup)
@@ -360,16 +367,12 @@ async def test_a_deleted_owners_worker_rows_are_deleted_again_in_a_restored_post
 
         # A deactivation is no deletion: the same owner, revoked, keeps every row.
         await _restore_worker_rows(conn, org, backup)
-        await _directory_row(uid, erased, deleted=False, version=2)
+        await _directory_row(uid, erased, deleted=False)
         assert await _reconcile("postgres", point, apply=True) == 0
         assert "deleted again: 0 of 0 owners" in capsys.readouterr().out
         assert await _worker_rows(conn, org) == backup
     finally:
-        ch_client.command(
-            "DELETE FROM loom.scim_users WHERE id = {id:String}",
-            parameters={"id": uid},
-            settings={"lightweight_deletes_sync": 2},
-        )
+        await _forget_directory_row(conn, uid)
 
 
 async def test_a_link_in_flight_is_an_account_row_to_each_restore_step(
@@ -426,7 +429,7 @@ async def test_a_link_in_flight_is_an_account_row_to_each_restore_step(
         assert await _registry(org) == registry and await _worker_rows(conn, org) == backup
         remove_worker_sources(ch_client, [org])
 
-        await _directory_row(uid, erased, deleted=True, version=1)
+        await _directory_row(uid, erased, deleted=True)
         await fleet.erase_owner(erased)  # stubs the owner's outright revocation
         assert not await fleet.accounts() & set(links[erased])
         await _restore_worker_rows(conn, org, backup)
@@ -457,11 +460,7 @@ async def test_a_link_in_flight_is_an_account_row_to_each_restore_step(
             assert await _worker_rows(conn, org) == left
     finally:
         remove_worker_sources(ch_client, [org])
-        ch_client.command(
-            "DELETE FROM loom.scim_users WHERE id = {id:String}",
-            parameters={"id": uid},
-            settings={"lightweight_deletes_sync": 2},
-        )
+        await _forget_directory_row(conn, uid)
 
 
 async def test_the_account_read_answers_only_the_connections_postgres_does_not_hold(

@@ -159,8 +159,6 @@ describe("useTrunkWriterReason", () => {
     expect(flat("code-shop")).toBe("Needs maintainer on acme/shop. A maintainer of it can grant that.");
     signIn({ roles: [], ns_roles: { "code-shop": "viewer" } }, { ...trunk, role: "admin", token_role: "viewer" });
     const scoped = renderHook(() => useTrunkWriterReason("code-shop", "acme/shop")).result.current;
-    expect(scoped("code-shop")).toBe(
-      `Needs maintainer on acme/shop. This token acts as reader there: ${LIMITS}`,
-    );
+    expect(scoped("code-shop")).toBe(`Needs maintainer on acme/shop. This token acts as reader there: ${LIMITS}`);
   });
 });

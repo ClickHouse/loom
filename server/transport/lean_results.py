@@ -24,7 +24,7 @@ from typing import Any, get_args
 
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.domain import mark_notes
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
@@ -151,9 +151,9 @@ def lean(payload: Any, *, top: bool = False) -> Any:
 
 @lru_cache(maxsize=1024)
 def coverage_field(output_model: Any) -> str | None:
-    """The output field typed as the shared coverage block of an answer about another
-    time, or None. Found by type: other outputs have a `coverage` field of their own
-    (an extraction report, a level, a ratio), and those are not this block."""
+    """The output field typed as the shared coverage block (`read_envelope.Coverage`), or
+    None. Found by type: other outputs have a `coverage` field of their own (an
+    extraction report, a level, a ratio), and those are not this block."""
     fields = getattr(output_model, "model_fields", None) or {}
     for name, info in fields.items():
         if info.annotation is Coverage or Coverage in get_args(info.annotation):
@@ -263,11 +263,13 @@ def lean_memberships(
     payload: Any, asked: Callable[[dict[str, Any]], bool] = lambda _row: False
 ) -> Any:
     """namespace.list_mine rows without default-valued fields, descriptions
-    clipped; the namespace and role always stay. A row whose `token_role` was `asked`
-    (`token_role_asked`) and is null says `none`: the token holds no role there, which a
-    dropped null would leave a model to read as a row nobody asked about."""
+    clipped; the namespace and role always stay. Where the answer read the token's roles
+    (`token_roles_read`), a row whose `token_role` was `asked` (`token_role_asked`) and is
+    null says `none`: the token holds no role there, which a dropped null would leave a
+    model to read as a row nobody asked about."""
     if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
         return payload
+    read = payload.get("token_roles_read") is True
     rows = []
     for r in payload["rows"]:
         if not isinstance(r, dict):
@@ -278,7 +280,7 @@ def lean_memberships(
             for k, v in r.items()
             if k not in _MEMBERSHIP_DEFAULTS or v != _MEMBERSHIP_DEFAULTS[k]
         }
-        if r.get("token_role") is None and asked(r):
+        if read and r.get("token_role") is None and asked(r):
             row["token_role"] = "none"
         desc = row.get("description")
         if isinstance(desc, str):
@@ -295,18 +297,14 @@ def lean_memberships(
     return {**payload, "rows": rows}
 
 
-_TOKEN_ROLES_UNREAD = "namespace.list_mine: token_roles_unread"
-
-
 def token_role_asked(row: dict[str, Any]) -> bool:
-    """Whether this request's namespace.list_mine answered the token's own role on `row`
-    (`asks_token_role`) from a gate it could read: no `token_roles_unread` note."""
+    """Whether this request's namespace.list_mine asks the token's own role on `row`
+    (`asks_token_role`)."""
     from server.auth import context as auth_context
     from server.identity.app.namespace_membership import asks_token_role
-    from server.observability.degradations import current
 
     auth = auth_context.current_auth()
-    if auth is None or any(n.startswith(_TOKEN_ROLES_UNREAD) for n in current()):
+    if auth is None:
         return False
     return asks_token_role(auth, str(row.get("role", "")), str(row.get("status", "active")))
 

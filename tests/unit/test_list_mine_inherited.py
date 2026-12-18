@@ -354,7 +354,8 @@ async def test_a_gate_that_cannot_answer_lists_the_claim_only_row_without_its_ro
             NamespaceListMineInput(org=ORG, subject="jdoe")
         )
         degraded = degradations.current()
-        # Over MCP an unread role is not said to be none: `degraded` says why it is missing.
+        # An unread role is not said to be none: `degraded` says why it is missing.
+        assert mine.token_roles_read is False
         assert _mcp_token_roles(mine) == {"team": None}
     assert [(r.namespace, r.role, r.token_role) for r in mine.rows] == [("team", "jwt", None)]
     assert noted and degraded[0].startswith("namespace.list_mine: token_roles_unread")
@@ -394,7 +395,9 @@ async def test_a_scoped_tokens_rows_name_the_role_its_map_gives_there(wired, mon
         ("ops", "admin", None),
         ("team", "admin", "viewer"),
     ]
-    # Over MCP, the grant row where the token holds nothing says so, unlike a flat token's.
+    # The answer says it read them, so a client tells the null on `ops` from not asked; over
+    # MCP, the grant row where the token holds nothing says so, unlike a flat token's.
+    assert mine.token_roles_read is True
     assert _mcp_token_roles(mine) == {"gated": "admin", "ops": "none", "team": "viewer"}
 
 

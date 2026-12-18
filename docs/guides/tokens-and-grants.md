@@ -162,7 +162,8 @@ and a token with `ns_roles` acts by those, which it lists in `ns_roles` as minte
 role on a namespace at a grant its subject holds there, and a delegated token's at its
 creator's grant; `namespace.list_mine` answers such a token's role on each of its rows as
 `token_role`, the gate's own answer, which the dashboard acts on and `loom namespace list`
-prints beside a higher grant (`admin (token: writer)`).
+prints beside a higher grant (`admin (token: writer)`, or `admin (token: none)` where the
+token holds no role there).
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
@@ -1056,6 +1057,21 @@ lists the org's issuers and `org.issuers.delete` removes one.
 loom call org.issuers.set org=acme issuer=https://chat.acme.example \
   jwks_url=https://chat.acme.example/.well-known/jwks.json audiences:='["chat"]'
 ```
+
+When the issuer also signs tokens for other applications, name the claims each of its
+tokens must carry with `required_claims`: a claim name and its exact value, or a prefix
+ending in `*`, at most 16. A token that misses one, such as a token the service issued to
+another application, is refused 401 with `reason: authorized_party`. A later set that
+leaves the field out keeps the conditions, and `required_claims:='{}'` clears them. A
+platform issuer takes the same `required_claims` key in its
+`LOOM_JWT_END_USER_ISSUERS_JSON` entry.
+
+```bash
+loom call org.issuers.set org=acme issuer=https://chat.acme.example required_claims.azp=chat-app
+```
+
+Until every replica runs a build that enforces them, a set that names conditions answers
+503 `rollout_incomplete`; retry once the upgrade has finished.
 
 An issuer the deployment already accepts (`LOOM_JWT_ISSUER`, `LOOM_JWT_TRUSTED_ISSUERS` or
 an entry of `LOOM_JWT_END_USER_ISSUERS_JSON`) is refused, and so is a `jwks_url` that is not
