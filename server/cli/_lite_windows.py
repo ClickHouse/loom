@@ -97,6 +97,7 @@ class WindowsService:
         self.path = root / "windows.json"
         self.pid = root / "supervisor.pid"
         self.request = root / "stop"
+        self._expected_pid: int | None = None
 
     def definition(self, config: _Config) -> str:
         return json.dumps(config.command())
@@ -113,6 +114,11 @@ class WindowsService:
             raise ValueError("unexpected Windows service command")
         return argv
 
+    def _clear_markers(self) -> None:
+        """Remove stale state while holding the supervisor lock."""
+        self.pid.unlink(missing_ok=True)
+        self.request.unlink(missing_ok=True)
+
     def state(self) -> _State:
         # A venv launcher can have a different PID. Only trust the PID while the
         # supervisor holds its own lock, independent of the foreground data lock.
@@ -121,16 +127,18 @@ class WindowsService:
             lock = lite._lock(self.path.parent)
             if lock is None:
                 try:
-                    return _State(loaded, int(self.pid.read_text()))
+                    pid = int(self.pid.read_text())
                 except FileNotFoundError:
                     return _State(loaded)
                 except ValueError as exc:
                     raise ServiceError(f"Invalid supervisor PID in {self.pid}") from exc
+                if self._expected_pid is not None and pid != self._expected_pid:
+                    raise ServiceError("Another supervisor replaced Loom Lite during startup")
+                return _State(loaded, pid)
             try:
                 # Clear crash residue before starting. Otherwise readiness polls
                 # compete with the new supervisor for its lifetime lock.
-                self.pid.unlink(missing_ok=True)
-                self.request.unlink(missing_ok=True)
+                self._clear_markers()
             finally:
                 os.close(lock)
         return _State(loaded)
@@ -193,6 +201,9 @@ class WindowsService:
             self.stop(state)
         if not state.pid or action == "restart":
             self._launch(python)
+            state = self.state()
+        # Another command can replace the service between readiness polls.
+        self._expected_pid = state.pid
 
     def _launch(self, python: Path) -> None:
         # A venv launcher and its Python process can have different PIDs. The
@@ -215,8 +226,10 @@ class WindowsService:
         raise ServiceError("Windows did not report a Loom Lite supervisor PID in time")
 
     def stop(self, state: _State) -> None:
+        self._expected_pid = None
         if not state.pid:
             with self._idle():
+                self._clear_markers()
                 return
         write_private(self.request, str(state.pid))
         deadline = time.monotonic() + _TIMEOUT
@@ -224,15 +237,18 @@ class WindowsService:
             if time.monotonic() >= deadline:
                 raise ServiceError("Windows did not finish stopping Loom Lite")
             time.sleep(lite._HEALTH_POLL_S)
-        os.close(lock)
+        try:
+            # A supervisor that crashed on the way out cannot clear its own PID.
+            self._clear_markers()
+        finally:
+            os.close(lock)
 
     def uninstall(self, state: _State) -> None:
         if state.pid:
             self.stop(state)
         with self._idle():
             _shortcut(None)
-            self.pid.unlink(missing_ok=True)
-            self.request.unlink(missing_ok=True)
+            self._clear_markers()
             self.path.unlink(missing_ok=True)
 
     def logs(self, config: _Config, follow: bool) -> int:
@@ -281,8 +297,7 @@ class WindowsService:
                         raise
         finally:
             try:
-                self.pid.unlink(missing_ok=True)
-                self.request.unlink(missing_ok=True)
+                self._clear_markers()
             finally:
                 os.close(lock)
 

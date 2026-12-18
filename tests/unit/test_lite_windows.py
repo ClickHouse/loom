@@ -241,8 +241,9 @@ def test_timed_out_launch_cannot_start_after_a_successful_stop(
     assert not manager.pid.exists()
 
 
-def test_joining_start_fails_promptly_if_sign_in_exits(
-    manager: windows.WindowsService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("replaced", [True, False])
+def test_joining_start_fails_promptly_if_sign_in_exits_or_is_replaced(
+    manager: windows.WindowsService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
 ) -> None:
     config = service._Config(tmp_path / "store", lite._free_port())
     write_private(manager.path, manager.definition(config))
@@ -253,13 +254,48 @@ def test_joining_start_fails_promptly_if_sign_in_exits(
 
     def exit_during_start(seconds: float) -> None:
         assert locks, "readiness waited again after the sign-in supervisor exited"
+        if replaced:
+            assert manager.pid.read_text() == "123", "readiness followed a different supervisor"
+            write_private(manager.pid, "456")
+            return
         manager.pid.unlink()
         os.close(locks.pop())
 
     monkeypatch.setattr(windows.time, "sleep", exit_during_start)
     try:
         assert service.run(_args("start", config.data, config.port)) == 1
-        assert not locks
+        assert bool(locks) == replaced
+    finally:
+        for fd in locks:
+            os.close(fd)
+
+
+def test_restart_after_crash_does_not_accept_the_previous_supervisors_pid(
+    manager: windows.WindowsService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = service._Config(tmp_path / "store", lite._free_port())
+    write_private(manager.path, manager.definition(config))
+    write_private(manager.pid, "123")
+    lock = lite._lock(manager.path.parent)
+    assert lock is not None
+    locks = [lock]
+
+    def crash_then_start(seconds: float) -> None:
+        if locks:
+            assert manager.request.read_text() == "123"
+            os.close(locks.pop())  # Exit without clearing either marker.
+        else:
+            assert not manager.pid.exists() and not manager.request.exists()
+            new_lock = lite._lock(manager.path.parent)
+            assert new_lock is not None
+            locks.append(new_lock)
+            write_private(manager.pid, "456")
+
+    monkeypatch.setattr(windows.time, "sleep", crash_then_start)
+    monkeypatch.setattr(windows, "_spawn", Mock(return_value=Mock(poll=lambda: None)))
+    try:
+        manager.start(manager.state(), "restart")
+        assert manager.state().pid == 456
     finally:
         for fd in locks:
             os.close(fd)
