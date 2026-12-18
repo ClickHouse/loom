@@ -237,6 +237,7 @@ PG_EXEMPT: dict[str, str] = {
         "namespace's erasure deletes it (`pg_cell_jobs.delete`)"
     ),
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
+    "loom.namespace_calibration": _DERIVED,
 }
 
 
