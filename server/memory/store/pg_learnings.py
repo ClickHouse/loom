@@ -445,6 +445,39 @@ async def open_curator_draft_rows(org: str, namespace: str, *, limit: int) -> li
     )
 
 
+# `learnings._OPEN_LEARNING_SQL`: a pending candidate of a seeder `$3` does not name.
+_OPEN_LEARNING = (
+    "org = $1 AND namespace = $2 AND source_kind <> ALL($3::text[]) AND status = 'pending'"
+)
+
+
+async def open_learnings(org: str, namespace: str, *, excluded: Sequence[str], limit: int) -> int:
+    n = await pg.fetchval(
+        f"SELECT count(*) FROM (SELECT 1 FROM loom.learning_candidates WHERE {_OPEN_LEARNING} "
+        "LIMIT $4) d",
+        org,
+        namespace,
+        list(excluded),
+        int(limit),
+    )
+    return int(n or 0)
+
+
+async def open_learning_rows(
+    org: str, namespace: str, *, excluded: Sequence[str], limit: int
+) -> list[dict[str, Any]]:
+    return await _fetch(
+        None,
+        "SELECT candidate_id::text AS candidate_id, memory_key, agent, source_kind, proposed_at "
+        f"FROM loom.learning_candidates WHERE {_OPEN_LEARNING} "
+        "ORDER BY proposed_at DESC, candidate_id DESC LIMIT $4",
+        org,
+        namespace,
+        list(excluded),
+        int(limit),
+    )
+
+
 async def pending_curator_drafts(
     org: str, namespace: str, *, limit: int, candidate_ids: Sequence[str] | None
 ) -> list[dict[str, Any]]:

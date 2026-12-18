@@ -68,6 +68,7 @@ async def _store(
     org: str = "acme",
     subject: str = "alice",
     row_namespace: str = "",
+    handler_checks: dict[str, str] | None = None,
 ) -> None:
     await idem.store(
         key,
@@ -79,6 +80,7 @@ async def _store(
         org=org,
         subject=subject,
         row_namespace=row_namespace,
+        handler_checks=handler_checks or {},
     )
 
 
@@ -122,6 +124,19 @@ async def test_the_stored_answer_returns_the_namespace_it_records(
     assert table.rows[_key()]["row_namespace"] == recorded
     got = await idem.check(_key(), idem.hash_body(BODY))
     assert got.hit is not None and got.hit.row_namespace == recorded
+
+
+@pytest.mark.parametrize("recorded", [{"team": "ADMIN", "other": "VIEWER"}, {}])
+async def test_the_stored_answer_returns_the_checks_it_records(
+    table: _Table, recorded: dict[str, str]
+) -> None:
+    """Fails when the checks an answer is stored with (namespace to role name) are not
+    the ones its read returns, or when a row that records none reads as anything but
+    none."""
+    await _store(_key(), handler_checks=recorded)
+    assert table.rows[_key()]["handler_checks"] == recorded
+    got = await idem.check(_key(), idem.hash_body(BODY))
+    assert got.hit is not None and got.hit.handler_checks == recorded
 
 
 @pytest.mark.parametrize(

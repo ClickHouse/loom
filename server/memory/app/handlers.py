@@ -390,14 +390,16 @@ def user_scope(user_id: str) -> ReadFilters | None:
 async def _held_by_another_user(identity: Any, memory_key: str) -> str:
     """The user_id a live row of `memory_key` is held under, for a caller that named no
     user and holds no row of the key; '' when it named one or no such row lies inside its
-    read scope. The read keeps the request's scope, so it names no row the caller could
-    not read by naming that user."""
+    read scope. The read keeps the request's scope and, under the `*` agent, the caller's
+    session, so it names no row the caller could not read by naming that user."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
     if identity.user_id != SENTINEL:
         return ""
-    wide = identity.model_copy(update={"agent": "*", "session_id": "*"})
+    # A concrete agent's miss falls back to any session; a `*` agent's read kept its own.
+    session = identity.session_id if identity.agent == "*" else "*"
+    wide = identity.model_copy(update={"agent": "*", "session_id": session})
     with traced("ch.query.memory", op="held_by_another_user", memory_key=memory_key):
         row = await memory_repo.get_by_key(
             wide, memory_key, fresh=True, include_expired=False, scope=request_scope()
@@ -406,8 +408,13 @@ async def _held_by_another_user(identity: Any, memory_key: str) -> str:
     return held if held and held != identity.user_id else ""
 
 
-def _held_elsewhere(user_id: str) -> str:
-    return f"No row of this key without a user_id; it is live under user_id {user_id!r}."
+def _held_elsewhere(user_id: str, session: str | None = None) -> str:
+    """The hint for a no-user miss; `session`: the one session the hint read, when any."""
+    where, there = (f" in session_id {session!r}", " there") if session else ("", "")
+    return (
+        f"No live row of this key without a user_id{where}; it is live{there} under user_id "
+        f"{user_id!r}."
+    )
 
 
 async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
@@ -428,7 +435,7 @@ def _nothing_deleted(
     whose = "without a user_id" if user_id == SENTINEL else f"for user_id {user_id!r}"
     where = f"in session_id {session!r}" if session else "or session"
     why = (
-        _held_elsewhere(held)
+        _held_elsewhere(held, session)
         if held
         else f"No live row of this key {whose}, under any agent {where} "
         "(deleted already, or never written)."
@@ -521,7 +528,7 @@ class ReadableRow(NamedTuple):
     session_id: str
     status: str
     requires_review: bool
-    source_trace: str = ""
+    source_trace: str
 
 
 async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:

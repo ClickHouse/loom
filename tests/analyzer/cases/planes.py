@@ -1093,6 +1093,13 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
         pg_cursors.require_done, pg_cursors.details = real  # type: ignore[assignment]
 
 
+async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The remove reads the live pair, then tombstones it (the case answers the read)."""
+    from server.memory.store import conflicts as C
+
+    await C.allowlist_remove(ORG, NS, "k1", "k2", reason="note", removed_by="me", ch=ch)
+
+
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
@@ -1118,7 +1125,6 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.allowlist_pairs(ORG, NS, [("k1", "k2")], ch=ch)
     await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
     await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
-    await C.allowlist_remove(ORG, NS, "k1", "k2", "note", _DT, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
@@ -2312,6 +2318,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
     # The worklist's ranking with the facts whose cited document changed among its kinds.
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
+    # The ranking outside the caller's own namespace: the captures of others left out.
+    await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, visible_to="a", ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
     await store.served_days_of(ORG, NS, [pin], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
@@ -2917,6 +2925,7 @@ _EVIDENCE_TURN_ROWS = rows_by_substring(
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
+    from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
     from server.memory.store import learnings
 
     await gaps.gap_for_draft(ORG, NS, "gap")
@@ -2931,6 +2940,10 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The worklist's drafts that wait: their count, then the oldest of them without text.
     await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.open_curator_draft_rows(ORG, NS, limit=20, ch=ch)
+    # The worklist's other learnings that wait, as a reader below admin is shown them:
+    # their count, then the newest of them.
+    await learnings.open_learnings(ORG, NS, excluded=PRIVATE_CANDIDATE_KINDS, limit=20, ch=ch)
+    await learnings.open_learning_rows(ORG, NS, excluded=PRIVATE_CANDIDATE_KINDS, limit=20, ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
     await query_history.active_after(_UUID, 10, refused=["held"], ch=ch)
@@ -3884,6 +3897,15 @@ def cases() -> list[Case]:
             "server.insights.store.audit",
             _document_check,
             {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
+            "allowlist_remove",
+            "server.memory.store.conflicts",
+            _allowlist_remove,
+            {},
+            rows=lambda sql, _p: (
+                [{"1": 1}] if "SELECT 1 FROM loom.conflict_allowlist" in sql else []
+            ),
         ),
         Case(
             "plane_services",

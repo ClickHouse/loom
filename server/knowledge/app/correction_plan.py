@@ -696,6 +696,9 @@ async def _existing(
     current = {"value": out.value, "version": at[0], "content_sha256": at[1]}
     if at == (int(target["version"]), target["content_sha256"]):
         return current, False
+    if item["value"] is None:
+        # A redacted item holds no value to match: no own write to look for.
+        return current, True
     # get_by_id serves no provenance pointer: the row's own read carries it.
     now = await readable_by_id(org, namespace, target["memory_id"])
     return current, now is None or not mine(now)

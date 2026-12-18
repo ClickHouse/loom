@@ -239,25 +239,16 @@ async def readable_named_claims(auth: AuthInfo | None, org: str) -> list[str]:
     return await _gate_readable(auth, org, named_claims(auth, org))
 
 
-async def delegated_reach(
-    auth: AuthInfo, org: str, gate: CachedGate | None = None
-) -> tuple[list[str], list[str]]:
-    """(writable, readable): the namespaces a delegated token may write and
-    read by the gate's rules, asked through `gate` (a new `authz.CachedGate`
-    when not given). The candidates are its named claims, in order, and under
-    a `*` claim every namespace its creator holds a live grant on, sorted. The
-    subject's own grants never widen it."""
-    from server.auth.authz import CachedGate
-    from server.operations.base import Role
-
-    gate = gate or CachedGate(auth, org)
+async def delegated_candidates(auth: AuthInfo, org: str, gate: CachedGate) -> list[str]:
+    """The namespaces a delegated token may reach at most, before the gate is asked
+    about any: its named claims, in order, and under a `*` claim every namespace its
+    creator holds a live grant on (`gate`'s map of the creator), sorted. The subject's
+    own grants never widen it."""
     candidates = named_claims(auth, org)
     if "*" in auth.namespaces:
         ranks = (await gate.grants(auth.creator)).ranks
         candidates += sorted(ns for ns, rank in ranks.items() if rank and ns not in candidates)
-    readable = [ns for ns in candidates if await gate.admits(ns, Role.VIEWER)]
-    writable = [ns for ns in readable if await gate.admits(ns, Role.WRITER)]
-    return writable, readable
+    return candidates
 
 
 async def restricted_namespaces_hidden_from(org: str) -> list[str]:
@@ -541,7 +532,7 @@ __all__ = [
     "admitted",
     "current_auth",
     "current_auth_var",
-    "delegated_reach",
+    "delegated_candidates",
     "every_namespace_scope",
     "named_claims",
     "org_wide_read_hidden",

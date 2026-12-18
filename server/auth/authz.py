@@ -485,6 +485,23 @@ async def check_authorized(
         allow_repository_read=allow_repository_read,
         member_write=member_write,
     )
+    note_admitted(auth, org, namespace, required_role)
+
+
+def note_admitted(
+    auth: AuthInfo | None, org: str | None, namespace: str | None, role: Role
+) -> None:
+    """Keep that a check admitted the calling principal on (org, namespace) at `role`
+    while the call's handler runs (`request_work.note_handler_check`): the stored answer
+    of the call records it, and a repeat of the call's key is served that answer while
+    its caller holds the role there (`gates.idempotency_check`). Nothing for a principal
+    other than the request's, for a check that names no org or no namespace, or with auth
+    off."""
+    from server.auth.context import current_auth
+
+    if auth is None or not org or not namespace or auth != current_auth():
+        return
+    request_work.note_handler_check(org, namespace, role.name, int(role))
 
 
 async def _check_authorized_claims(
@@ -1840,6 +1857,7 @@ __all__ = [
     "live_claims",
     "may_be_restricted",
     "names_namespace",
+    "note_admitted",
     "org_reach",
     "own_reach",
     "platform_reach",
