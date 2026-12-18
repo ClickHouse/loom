@@ -685,7 +685,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   to a point before a copy ended it copies again the ClickHouse rows that copy left frozen:
   the rows as they were at the copy, less what a user erasure deleted or took the user out
   of since
-  ([rolling-upgrade rules 496 and 498](../architecture/rolling-upgrades.md#the-rules));
+  ([rolling-upgrade rules 496 and 501](../architecture/rolling-upgrades.md#the-rules));
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a

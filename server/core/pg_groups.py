@@ -5,7 +5,7 @@ and `loom.collections` into them, a group's `members` array as one member row ea
 next boot or `loom reconcile` does again after a Postgres restore to before the copy ended.
 The ClickHouse rows stay frozen: no group or tree read or write reaches them but the copy
 and a user erasure; a statement over every table with an `org` column (org deletion, the
-org name probe, the held-bytes count) still sees them (rolling-upgrades rule 498 in
+org name probe, the held-bytes count) still sees them (rolling-upgrades rule 501 in
 docs/architecture/rolling-upgrades.md).
 
 A group or tree write is one `grant_cache.writing` transaction: the rows, each versioned by
