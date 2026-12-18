@@ -10165,6 +10165,16 @@ in ClickHouse as before.
      `frontend/src/views/admin/ReviewQueue.test.tsx` check N's side; the mixed-version gate
      does not check this rule.
 
+495. **A rejection its Undo reopened is no decision in `curator.status`** (no migration,
+     no stored form): N reads the `memory.proposal_reopen` audit rows beside the
+     acceptances and rejections, and counts in none of `rejected_7d`, `rejected_30d`,
+     `decided_7d` and `overridden_30d` a rejection whose next decision row on the same
+     proposal is a reopen. N-1 counts it. While both builds serve, the same namespace's
+     counts answer either way, and a dashboard tab shows whichever replica answered.
+     The fields and their types are unchanged, so no client reads anything new. Nothing
+     is stored, so a rollback leaves nothing behind. `tests/unit/test_curator_status.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
