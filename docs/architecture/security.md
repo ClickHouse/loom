@@ -508,9 +508,14 @@ The org-wide rollups read the same reach (`context.reads_every_namespace`,
 `erasure.list`. Each leaves out what the reach does not cover: the restricted namespaces
 the org admin holds no grant and claim for, the collections it cannot read, and every
 repository that its claim, a grant or the repository's org-wide readability does not admit
-(`context.repositories_hidden`). `audit.list` also leaves out the rows of an erasure whose
-audited scope names a restricted namespace or a repository it leaves out, which a
-namespace-list or speaker erasure files under `-`. A rollup whose repository registry
+(`context.repositories_hidden`). An erasure that spans namespaces files its audit rows
+under `-`, which the reach admits, so `audit.list` across the org or of `-`, and the audit
+rows of `erasure.export`, decide each `erasure.*` row there apart
+(`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
+its `erasure.started` row names no namespace left out, a speaker `erasure.request` or
+`erasure.speaker_preview` row only when its own subject names none, and any other
+`erasure.*` row under `-` only to a caller the reach leaves nothing out of. None shows
+when what the reach leaves out cannot be told. A rollup whose repository registry
 cannot be read answers nothing. `ops.incidents`, and `ops.health` with no namespace, read
 only the whole org, since a caller that reads part of it could subtract the namespaces it
 reads from the org's counts: they answer `not_permitted` where a restricted namespace or a

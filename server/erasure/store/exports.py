@@ -22,6 +22,7 @@ from server.erasure.store.rows import (
     MemoryExportRow,
 )
 from server.memory.domain.content_keys import key_sql, open_row
+from server.observability.store.erasure_audit import erasure_rows_shown
 from server.observability.store.event_reads import MASKED_EVENTS
 
 # Export-side reads (data subject access request).
@@ -443,18 +444,20 @@ async def export_audit_namespace(
     shown: Shown = _EVERY,
     ch: _CHClient | None = None,
 ) -> list[AuditExportRow]:
-    """Audit rows tagged with this namespace."""
+    """Audit rows tagged with this namespace: under `-`, the org's own and those of the
+    erasures that span namespaces, which `erasure_rows_shown` decides."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
+    erasures, erasure_params = erasure_rows_shown(org, shown.hidden)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id
         FROM loom.audit_log
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}{shown_sql}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}{shown_sql}{erasures}
         ORDER BY ts DESC
         LIMIT {{lim:UInt64}}
         """,
-        params={"org": org, "ns": namespace, "lim": int(limit), **shown_params},
+        params={"org": org, "ns": namespace, "lim": int(limit), **shown_params, **erasure_params},
     )
     return cast("list[AuditExportRow]", rows)
 
@@ -470,18 +473,20 @@ async def export_audit_by_subject_substring(
     """audit_log has no native user_id column; subject is a JSON blob.
     Substring-scan for user_id scope — coarse but adequate against the
     audit-log shape (the row is rewritten + re-hashed during erasure
-    anyway, so a slightly-imprecise scan is fine)."""
+    anyway, so a slightly-imprecise scan is fine). An erasure's rows under `-` are shown as
+    `erasure_rows_shown` decides."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
+    erasures, erasure_params = erasure_rows_shown(org, shown.hidden)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id
         FROM loom.audit_log
         WHERE org = {{org:String}}
-          AND position(subject, {{needle:String}}) > 0{shown_sql}
+          AND position(subject, {{needle:String}}) > 0{shown_sql}{erasures}
         ORDER BY ts DESC
         LIMIT {{lim:UInt64}}
         """,
-        params={"org": org, "needle": needle, "lim": int(limit), **shown_params},
+        params={"org": org, "needle": needle, "lim": int(limit), **shown_params, **erasure_params},
     )
     return cast("list[AuditExportRow]", rows)

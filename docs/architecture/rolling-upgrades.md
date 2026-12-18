@@ -8500,10 +8500,11 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      self-service is on, where platform reach counts a registry row only with self-service
      on: an org admin is narrowed, so it fails closed, and a registry Loom could not read
      leaves every one of those reads refused or empty. `ops.incidents` answers
-     `not_permitted` on N where a repository is left out. N's `audit.list` with no
-     namespace also leaves out the rows of an erasure whose audited scope names a
-     namespace an org-wide read hides from the caller, which a namespace-list or speaker
-     erasure files under `-`; N-1 lists them. A request reads the org's repositories once
+     `not_permitted` on N where a repository is left out. On N, `audit.list` across
+     the org or of `-`, and the audit rows of `erasure.export`, show an `erasure.*` row
+     filed under `-` only when its saga's `erasure.started` row, or a speaker request's or
+     preview's own subject, names no namespace an org-wide read hides from the caller, and
+     any other such row only to a caller with nothing hidden; N-1 shows them all. A request reads the org's repositories once
      (`directory.repositories_read_once`), then makes one gate check per repository. An
      erasure of a user still reaches every namespace that holds the user's rows,
      repositories included, and a speaker erasure admits a repository it names, on both

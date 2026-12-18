@@ -536,6 +536,10 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                 )
             except PermissionError as e:
                 raise AuthInsufficientError(str(e)) from e
+            if input.scope_value == "-":
+                # The org's own audit rows hold the erasures that span namespaces, shown as
+                # an org-wide read shows them (`erasure_audit.erasure_rows_shown`).
+                hidden = set(await auth_context.org_wide_read_hidden(input.org))
         else:
             if not authz.org_wide_admin(auth, input.org):
                 raise AuthInsufficientError(

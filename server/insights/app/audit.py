@@ -12,7 +12,6 @@ from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.groups import listed_members
 from server.core.ch import get_client
-from server.core.ch_params import has_one_of
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.errors import AuthInsufficientError, ValidationError
@@ -25,6 +24,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
 from server.knowledge.domain.sources import normalize_name
 from server.memory.app.copy_rule_audit import readable_sources
+from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
 
@@ -192,12 +192,6 @@ async def _document_match(input: AuditListInput, ns: str) -> tuple[list[str], li
     return hashes, []
 
 
-# The namespaces an erasure's audited scope names: a namespace list's, a speaker summary's.
-_ERASURE_NAMESPACES = (
-    "JSONExtract(JSONExtractString(subject, 'scope_value'), 'namespaces', 'Array(String)')"
-)
-
-
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     checked = await _document_check(input)
     ch = get_client()
@@ -217,6 +211,13 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         await gate_row("audit.list")
         scope_where = " AND namespace = {ns:String}"
         params["ns"] = input.namespace
+        if input.namespace == "-":
+            # The org's own rows, and the erasures that span namespaces (`erasure_rows_shown`).
+            from server.auth.context import org_wide_read_hidden
+
+            term, bound = erasure_rows_shown(input.org, await org_wide_read_hidden(input.org))
+            scope_where += term
+            params.update(bound)
     else:
         from server.auth.context import resolve_org_scope
 
@@ -225,12 +226,10 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             return AuditListOutput(rows=[], next_cursor=None)
         scope_where = scope.where
         params.update(scope.params)
-        if scope.hidden:
-            # An erasure that spans namespaces files its rows under `-`, its scope in the
-            # subject: one naming a namespace the scope hides would name it.
-            named, bound = has_one_of(_ERASURE_NAMESPACES, list(scope.hidden), "erasure_hidden")
-            scope_where += f" AND NOT (startsWith(event_type, 'erasure.') AND {named})"
-            params.update(bound)
+        # An erasure that spans namespaces files its rows under `-`, which the scope admits.
+        term, bound = erasure_rows_shown(input.org, scope.hidden)
+        scope_where += term
+        params.update(bound)
     # Read after the scope gate: a call a history rule refuses reads no store.
     document = await _document_match(input, checked) if checked is not None else None
     matched = document[0] if document is not None else None

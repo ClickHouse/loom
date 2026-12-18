@@ -481,33 +481,105 @@ async def test_a_scoped_token_reads_a_restricted_namespace_its_map_names_only_wi
     assert await _named(ch, "own-ns") == "own-ns"
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.asyncio
-async def test_an_erasure_naming_a_namespace_hidden_from_the_org_admin_is_not_listed(
-    monkeypatch,
-) -> None:
-    """A namespace-list erasure files its rows under `-`, its scope in the subject: with no
-    namespace named, an org admin that cannot read `vault` does not see the rows of an
-    erasure naming it, nor of a speaker erasure naming it, and one that reads `vault`
-    sees them. The handler's own filter runs in clickhouse-local over the rows."""
+def _erasure_rows() -> list[tuple[str, str, str, str]]:
+    """(event_type, namespace, subject, request_id) of the erasure rows filed under `-`,
+    each subject as its writer builds it: a `[mine, vault]` saga and a `[mine]` one
+    (`saga.py`, `replay.py`, `workers/recovery.py`), the transport rows of a speaker
+    request (`speaker_saga.request_audit_subject`) and of a speaker preview
+    (`speaker_preview.preview_audit_subject`) naming each set, a user export
+    (`handlers.handle_erasure_export`), and a `memory.set` row in `mine`."""
     import json
 
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
+    from server.erasure.app.speaker_preview import preview_audit_namespace, preview_audit_subject
+    from server.erasure.app.speaker_saga import request_audit_subject
+    from server.erasure.domain.scopes import shown_scope
+    from tests.unit import speaker_world as sw
+
+    rows = []
+    for eid, names in (("e-hidden", ["mine", "vault"]), ("e-shown", ["mine"])):
+        scope = shown_scope("namespace_list", json.dumps({"namespaces": names, "external": False}))
+        started = {"erasure_id": eid, "scope_type": "namespace_list", "scope_value": scope}
+        failed = {"erasure_id": eid, "requester": "ops@example.com", "steps_completed": []}
+        failed["error"] = f"a code.refresh pass is indexing {names[-1]!r}"
+        recovered = {"erasure_id": eid, "attempts": 2, "previously_completed": []}
+        abandoned = {"erasure_id": eid, "attempts": 5, "completed_steps": [], "residue_count": 0}
+        abandoned |= {"reason": "max_attempts exceeded", "last_error": failed["error"]}
+        for event, subject in (
+            ("erasure.started", {**started, "requester": "ops@example.com"}),
+            ("erasure.completed", {**started, "requester": "ops@example.com", "replayed": True}),
+            ("erasure.failed", failed),
+            ("erasure.recovered", recovered),
+            ("erasure.abandoned", abandoned),
+        ):
+            rows.append((event, "-", json.dumps(subject), eid))
+    for i, names in enumerate((["mine", "vault"], ["mine", "other"])):
+        request = ErasureRequestInput.model_construct(
+            org="dev",
+            scope_type="speaker",
+            scope_value=json.dumps(sw.request(namespaces=names)),
+            requester="ops@example.com",
+            reference="",
+            preview_sha256="",
+        )
+        subject = request_audit_subject(request, None)
+        rows.append(("erasure.request", "-", json.dumps(subject), f"r-{i}"))
+        preview = ErasureSpeakerPreviewInput(
+            org="dev", namespaces=names, identifiers={"emails": ["ana@example.com"]}
+        )
+        answer = {"namespaces": [], "preview_sha256": ""}
+        assert preview_audit_namespace(preview, answer) == "-"
+        rows.append(
+            (
+                "erasure.speaker_preview",
+                "-",
+                json.dumps(preview_audit_subject(preview, answer)),
+                f"p-{i}",
+            )
+        )
+    export = {"scope_type": "user_id", "scope_value": "ana@example.com", "requester": "ops"}
+    rows.append(("erasure.exported", "-", json.dumps(export), "x-1"))
+    rows.append(("memory.set", "mine", json.dumps({"key": "ana@example.com"}), "m-1"))
+    return rows
+
+
+# What a caller that cannot read `vault` keeps of `_erasure_rows`: the `[mine]` saga's
+# rows, the speaker request and preview naming `mine` and `other`, and the memory row.
+_KEPT = sorted(
+    [(e, "e-shown") for e in ("erasure.started", "erasure.completed", "erasure.failed")]
+    + [(e, "e-shown") for e in ("erasure.recovered", "erasure.abandoned")]
+    + [("erasure.request", "r-1"), ("erasure.speaker_preview", "p-1"), ("memory.set", "m-1")]
+)
+
+
+class _AuditLog:
+    """A client over a clickhouse-local `loom.audit_log` holding `_erasure_rows`."""
+
+    async def query_all(self, sql, params=None, **_):
+        from tests.unit.clickhouse_local import ddl, run
+
+        insert = (
+            "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id)"
+            " SELECT r.1, 'dev', r.2, 'ops', r.3, r.4"
+            " FROM (SELECT arrayJoin({audit_rows:Array(Tuple(String, String, String, String))}) AS r)"
+        )
+        return run(
+            [ddl("audit_log"), insert], sql, {**(params or {}), "audit_rows": _erasure_rows()}
+        )
+
+
+async def _listed(monkeypatch, hidden: list[str], namespace: str | None) -> list[tuple[str, str]]:
+    """(event_type, request_id) of the rows an org admin's audit.list keeps, `hidden` its
+    hidden namespaces, read through the handler's own scope on clickhouse-local."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.authz as authz
     import server.auth.context as ctx
     from server.auth import sharing
     from server.insights.api.models_audit import AuditListInput
     from server.insights.app import audit as h
-    from tests.unit.clickhouse_local import LocalCH
 
-    def erasure(event: str, scope: dict) -> tuple[str, str, str]:
-        subject = {"erasure_id": f"{event}-1", "scope_value": json.dumps(scope)}
-        return (event, "-", json.dumps(subject))
-
-    rows = [
-        erasure("erasure.started", {"namespaces": ["mine", "vault"], "external": False}),
-        erasure("erasure.completed", {"namespaces": ["mine"], "external": False}),
-        erasure("erasure.failed", {"namespaces": ["vault"], "identifiers": {}}),
-        ("memory.set", "mine", "{}"),
-    ]
     seen: dict = {}
 
     async def page(org, **kwargs):
@@ -515,29 +587,53 @@ async def test_an_erasure_naming_a_namespace_hidden_from_the_org_admin_is_not_li
         return []
 
     monkeypatch.setattr(ctx, "current_auth", lambda: _auth("ops", ("*",), (Role.ORG_ADMIN,)))
-    monkeypatch.setattr(sharing, "readable", lambda *a, **k: _async([]))
+    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", AsyncMock(return_value=hidden))
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
+    monkeypatch.setattr(authz, "row_in_scope", AsyncMock(return_value=True))
+    monkeypatch.setattr(h, "gate_row", AsyncMock())
     monkeypatch.setattr(h.audit_repo, "list_page", page)
-
-    async def listed(hidden: list[str]) -> list[str]:
-        monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", lambda org: _async(hidden))
-        await h.handle_audit_list(AuditListInput(org="dev"))
-        kept = await LocalCH().query_all(
-            "SELECT event_type FROM (SELECT tupleElement(r, 1) AS event_type,"
-            " tupleElement(r, 2) AS namespace, tupleElement(r, 3) AS subject"
-            " FROM (SELECT arrayJoin({rows:Array(Tuple(String, String, String))}) AS r))"
-            f" WHERE 1 {seen['scope_where']}",
-            {**seen["scope_params"], "rows": rows},
-        )
-        return sorted(r["event_type"] for r in kept)
-
-    assert await listed(["vault"]) == ["erasure.completed", "memory.set"]
-    assert await listed([]) == [
-        "erasure.completed",
-        "erasure.failed",
-        "erasure.started",
-        "memory.set",
-    ]
+    await h.handle_audit_list(AuditListInput(org="dev", namespace=namespace))
+    rows = await _AuditLog().query_all(
+        f"SELECT event_type, request_id FROM loom.audit_log WHERE org = {{org:String}} {seen['scope_where']}",
+        {**seen["scope_params"], "org": "dev"},
+    )
+    return sorted((r["event_type"], r["request_id"]) for r in rows)
 
 
-async def _async(value):
-    return value
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("namespace", [None, "-"], ids=["org-wide", "named-dash"])
+@pytest.mark.asyncio
+async def test_an_erasure_naming_a_namespace_hidden_from_the_org_admin_is_not_listed(
+    monkeypatch, namespace
+) -> None:
+    """An org admin that cannot read `vault` keeps none of a `[mine, vault]` saga's rows
+    (its failure, recovery and abandonment name no scope but carry its id and may name
+    the namespace in their error), nor a speaker request's or preview's naming `vault`,
+    nor an export's row under `-`, which names nothing the read can decide on; it keeps
+    the `[mine]` saga's. The same with `-` named. With nothing hidden it keeps every row."""
+    read = [(e, rid) for e, ns, _, rid in _erasure_rows() if namespace in (None, ns)]
+    assert await _listed(monkeypatch, ["vault"], namespace) == sorted(set(read) & set(_KEPT))
+    assert await _listed(monkeypatch, [], namespace) == sorted(read)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_user_export_shows_an_erasure_row_as_audit_list_does() -> None:
+    """A user export's audit section reads the rows whose subject holds the user: the
+    erasure rows under `-` are left out as audit.list leaves them out, and a hidden set
+    that could not be read leaves out every one."""
+    from server.erasure.store import exports
+
+    def kept(rows):
+        return sorted((r["event_type"], r["request_id"]) for r in rows)
+
+    shown = exports.Shown(hidden=("vault",))
+    rows = await exports.export_audit_by_subject_substring(
+        "dev", "ops@example.com", limit=100, shown=shown, ch=_AuditLog()
+    )
+    holding = {(e, rid) for e, _, subject, rid in _erasure_rows() if "ops@example.com" in subject}
+    assert kept(rows) == sorted(holding & set(_KEPT))
+    assert ("erasure.started", "e-hidden") in holding
+    unread = exports.Shown(hidden=("*",))
+    rows = await exports.export_audit_namespace("dev", "-", limit=100, shown=unread, ch=_AuditLog())
+    assert kept(rows) == []
