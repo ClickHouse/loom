@@ -391,8 +391,9 @@ async def test_the_documents_naming_the_user_are_read_once_each_under_the_filter
     ch = clickhouse_local.KeptCH(
         tmp_path,
         clickhouse_local.ddl("documents"),
-        # Each statement is a clickhouse-local process of its own: a merge between two of
-        # them would fold an address's versions into its newest.
+        # A table setting, since `SYSTEM STOP MERGES` ends with its clickhouse-local
+        # process and each statement is one: a background merge in any of them would
+        # fold an address's versions into its newest.
         "ALTER TABLE loom.documents MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
     )
     ana = "human:Ana@Example.com"
@@ -429,6 +430,8 @@ async def test_the_documents_naming_the_user_are_read_once_each_under_the_filter
         [version("docs", "kb://a.md", 3, protected_by=ana)],
     ):
         await ch.insert("loom.documents", rows)
+    # An unforced merge: without the setting it folds the versions, and the count says so.
+    await ch.execute("OPTIMIZE TABLE loom.documents")
     stored = await ch.query_one("SELECT count() AS n FROM loom.documents")
     assert int(stored["n"]) == 9  # every version is a row of its own
     spellings = ["ana@example.com"]
