@@ -528,10 +528,10 @@ _AGENT_MARKS_SQL = f"""
         GROUP BY org, mark
         SETTINGS {integrity_census.FINAL_SINGLE_PASS}
 """
-# The registry columns and rows that read takes: an org owing a delivery has them read from
-# the head, under the statement's own filter, so a large org binds its agents alone.
+# An org owing a delivery has these columns read from the head, filtered as the statement
+# filters, so only its live machine-tagged rows are bound.
 _AGENT_MARK_COLUMNS = ("org", "tags", "active", "created_at")
-_AGENT_MARK_ROWS = (
+_AGENT_MARK_WHERE = (
     "active AND EXISTS (SELECT 1 FROM unnest(tags) AS mark WHERE starts_with(mark, 'machine:'))"
 )
 # not a setting: the agent trust gauges' cache period (metrics_gauges), which it matches
@@ -581,7 +581,7 @@ async def _agent_marks(ch: Any) -> dict[tuple[str, str], tuple[int, int]]:
     # An org owing the registry a delivery, such as one provisioning agents now, is counted
     # from the head: left out, the gauges would read its trusts as empty.
     params: dict[str, Any] = {"window": settings.otel_trust_surge_window_s}
-    with pg_registry.patching(_AGENT_MARK_COLUMNS, _AGENT_MARK_ROWS) as registry:
+    with pg_registry.patching(_AGENT_MARK_COLUMNS, _AGENT_MARK_WHERE) as registry:
         source = await registry.source(params)
         sql = _AGENT_MARKS_SQL.replace("loom.namespaces FINAL", source)
         rows = await ch.query_all(sql, params=params)
