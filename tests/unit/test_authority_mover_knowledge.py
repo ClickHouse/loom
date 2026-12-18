@@ -682,7 +682,9 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     is three bytes over the bound, its `anchored` key five and its `text` key one, and
     another user's key is at it; the same value and user under `erased_identity`, another
     user of the value and another value of the user are over it too, the last a byte longer
-    than the one before it, so the order by size is not the key order."""
+    than the one before it, so the order by size is not the key order. A value and user of
+    two-byte characters are under the bound in characters and over it in bytes: named with
+    their characters as themselves, cut at 100 characters, with their UTF-8 bytes."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -703,7 +705,8 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     # Another user and another value, each alike in its first 100 characters: named apart.
     other_user = _refusal(scope_value="s" * 1_242, user_id="u" * 1_241 + "v")
     other_scope = _refusal(scope_value="s" * 1_242 + "t", user_id="u" * 1_242)
-    rows = _insert("memory_refusals", over, first, again, at, erased, other_user, other_scope)
+    wide = _refusal(scope_value="é" * 700, user_id="ü" * 700)
+    rows = _insert("memory_refusals", over, first, again, at, erased, other_user, other_scope, wide)
     ch = LocalCH("USE loom", ddl("memory_refusals"), rows)
     with pytest.raises(mover.Refused) as refused:
         await mover.copy_refusals(ch, "o", {}, 1, mover.ServerPin())
@@ -718,6 +721,7 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
             f"identity {s!r} of user {u!r} (2,565 bytes of index text)",
             f"identity {s!r} of user {u!r} (2,561 bytes of index text)",
             f"identity {s!r} of user {u!r} (2,562 bytes of index text)",
+            f"identity {'é' * 100!r} of user {'ü' * 100!r} (2,877 bytes of index text)",
         ]
     )
     kept = (
