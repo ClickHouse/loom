@@ -514,7 +514,7 @@ def _integrations(
         weeks: dict[date, tuple[int, int, int]] = {}
         for week, cell in at.obj(integrations, integration, where).items():
             key = f"{where}.{integration}.{week}"
-            fallback, in_scope, lookups = at.fixed(cell, 3, key)
+            fallback, in_scope, lookups = at.fixed_counts(cell, 3, key)
             weeks[at.day(week, key)] = (fallback, in_scope, lookups)
         out[integration] = weeks
     return out
@@ -590,8 +590,8 @@ def load_manifest(path: Path) -> Manifest:
         worker_cost=None
         if (w := at.maybe(raw, "worker_cost")) is None
         else WorkerCost(
-            usd=at.get(w, "usd", "worker_cost"),
-            questions=at.get(w, "questions", "worker_cost"),
+            usd=at.number(w, "usd", "worker_cost"),
+            questions=at.count(w, "questions", "worker_cost"),
             window_start=at.utc(w, "window_start", "worker_cost"),
             window_end=at.utc(w, "window_end", "worker_cost"),
             basis=at.get(w, "basis", "worker_cost"),
@@ -603,15 +603,15 @@ def load_manifest(path: Path) -> Manifest:
         else LiveLegs(
             window_start=at.utc(legs, "window_start", "live_legs"),
             window_end=at.utc(legs, "window_end", "live_legs"),
-            legs=at.obj(legs, "legs", "live_legs"),
+            legs=at.counts(legs, "legs", "live_legs"),
         ),
         stale_hits=None
         if (hits := at.maybe(raw, "stale_hits")) is None
         else StaleHits(
             window_start=at.utc(hits, "window_start", "stale_hits"),
             window_end=at.utc(hits, "window_end", "stale_hits"),
-            sampled=at.get(hits, "sampled", "stale_hits"),
-            stale=at.get(hits, "stale", "stale_hits"),
+            sampled=at.count(hits, "sampled", "stale_hits"),
+            stale=at.count(hits, "stale", "stale_hits"),
         ),
     )
 
@@ -750,6 +750,18 @@ class _Keys:
             raise ValueError(f"{self.file}: {_key(where, key)} is not a number")
         return value
 
+    def count(self, obj: Mapping[str, Any], key: str, where: str = "") -> int:
+        return self._count(self.get(obj, key, where), _key(where, key))
+
+    def counts(self, obj: Mapping[str, Any], key: str, where: str = "") -> dict[str, int]:
+        """An object of counts by name, such as live legs by state and reason."""
+        value, at = self.obj(obj, key, where), _key(where, key)
+        return {name: self._count(n, f"{at}.{name}") for name, n in value.items()}
+
+    def fixed_counts(self, value: Any, size: int, at: str) -> list[int]:
+        """A list of exactly `size` counts, such as a fallback cell."""
+        return [self._count(n, f"{at}[{i}]") for i, n in enumerate(self.fixed(value, size, at))]
+
     def utc(self, obj: Mapping[str, Any], key: str, where: str = "") -> datetime:
         """An ISO-8601 timestamp with its zone, in UTC; a naive one is refused."""
         return self._utc(self.get(obj, key, where), _key(where, key))
@@ -774,6 +786,11 @@ class _Keys:
             name, first, last = self.fixed(entry, 3, span)
             spans.append((str(name), self._utc(first, span), self._utc(last, span)))
         return tuple(spans)
+
+    def _count(self, value: Any, at: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{self.file}: {at} is not a non-negative integer")
+        return value
 
     def _utc(self, value: Any, at: str) -> datetime:
         try:

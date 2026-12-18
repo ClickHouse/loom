@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import re
 import shutil
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -160,6 +161,11 @@ def _section(**changes: Any) -> Callable[[gw.World], None]:
     return lambda w: w.section("cohort-a").update(changes)
 
 
+def _entry(key: str, **changes: Any) -> Callable[[gw.World], None]:
+    """An edit of the world's manifest entry `key`."""
+    return lambda w: getattr(w, key).update(changes)
+
+
 MALFORMED: dict[str, tuple[Callable[[gw.World], None], dict[str, Any], str]] = {
     # case: (edit of the fixture world, keys set in its manifest, the refusal)
     "held_back as a list": (
@@ -182,6 +188,21 @@ MALFORMED: dict[str, tuple[Callable[[gw.World], None], dict[str, Any], str]] = {
         {"worker_cost": [0.1]},
         "manifest.json: worker_cost is not an object",
     ),
+    "a worker cost as a string": (
+        _entry("worker_cost", usd="1.2"),
+        {},
+        "manifest.json: worker_cost.usd is not a number",
+    ),
+    "a stale-hit sample as a string": (
+        _entry("stale_hits", sampled="60"),
+        {},
+        "manifest.json: stale_hits.sampled is not a non-negative integer",
+    ),
+    "a negative live-leg count": (
+        _entry("live_legs", legs={"ran:ok": -1}),
+        {},
+        "manifest.json: live_legs.legs.ran:ok is not a non-negative integer",
+    ),
     "a model span of two entries": (
         _section(models=[["model-a", gw.WINDOW[0]]]),
         {},
@@ -197,6 +218,12 @@ MALFORMED: dict[str, tuple[Callable[[gw.World], None], dict[str, Any], str]] = {
         {},
         "components.json: cohorts.cohort-a.integrations.integration-a.2026-03-02 is not a list "
         "of 3 entries",
+    ),
+    "a fallback count as a string": (
+        _section(integrations={"integration-a": {"2026-03-02": [1, "40", 0]}}),
+        {},
+        "components.json: cohorts.cohort-a.integrations.integration-a.2026-03-02[1] is not a "
+        "non-negative integer",
     ),
     "a week that is not a date": (
         _section(integrations={"integration-a": {"week 10": [1, 40, 0]}}),
@@ -646,6 +673,43 @@ def test_a_judged_question_lost_in_every_arm_stays_in_the_gates_run_health(
         assert quality["verdict"] == "pass" and quality["n"] == 375
     else:
         assert quality == {"verdict": "withheld", "reason": withheld, "excluded": 25}
+
+
+def test_the_aa_band_reads_b_on_the_aa_questions_and_scales_to_the_gate(tmp_path: Path) -> None:
+    """60 questions, an A/A arm on the first 20 that answers three of them wrongly, and B
+    broken on two outside them. Counting those two, an A/A gate over 22 questions would be
+    withheld at a 9% broken share; it reads B on the A/A questions alone, and the gate
+    against A0 takes its band scaled by √(n_AA ÷ n), here √(20 ÷ 58)."""
+    w = gw.replay_world(
+        gw.Cohort("cohort-a", 60, shapes={**gw.SHAPES, "aa": gw.B}, broken=(40, 50))
+    )
+    w.aa_rows = [
+        dataclasses.replace(r, label="WRONG") if case(r) in (2, 7, 11) else r
+        for r in w.rows
+        if r.arm == "aa" and case(r) < 20
+    ]
+    w.rows = [r for r in w.rows if r.arm != "aa"]
+    w.proofs = gw.proofs_of(w.rows + w.aa_rows)
+
+    def labels(rows: Iterable[Row]) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for r in rows:
+            out.setdefault(r.case_id, []).append(r.label)
+        return out
+
+    aa = labels(w.aa_rows)
+    null = _gate.paired_gate(
+        labels(r for r in w.rows if r.arm == "b" and r.case_id in aa),
+        aa,
+        clusters={r.case_id: r.cluster for r in w.rows},
+        resamples=FAST.resamples,
+        seed=FAST.seed,
+    )
+    assert isinstance(null, _gate.GateResult) and null.n == 20
+    quality = cohort_of(gr.compute(manifest_of(tmp_path, w)), "cohort-a")["pairs"]["a0"]["quality"]
+    assert quality["n"] == 58
+    band = round(_gate.band_from_null(null) * math.sqrt(20 / 58), 2)
+    assert quality["band_pp"] == band != _gate.DEFAULT_BAND_PP
 
 
 # ---------------------------------------------------------------- proofs

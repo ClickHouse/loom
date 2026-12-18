@@ -389,7 +389,9 @@ def _quality_gate(
 ) -> tuple[GateResult | WithheldResult, dict[str, list[str]], dict[str, list[str]]]:
     """The answer-quality gate of B against A. Its run health counts every question either
     arm's rows show is judged, so one broken in both arms or labelled in neither stays in
-    the broken share or reads unfinished, never drops out."""
+    the broken share or reads unfinished. The one question the rows cannot show is one
+    without gold evidence whose every trial broke before the judge in both arms: it leaves
+    the inventory and both broken shares."""
     la, lb = _labels(a), _labels(b)
     judged = a.judged | b.judged
     result = paired_gate(

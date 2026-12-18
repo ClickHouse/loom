@@ -820,7 +820,8 @@ enters only when both arms have an ok trial with a value; the rest are counted b
 never filled in. The answer-quality gate reads run health over every question a row shows
 is judged, by a label, gold evidence or a judge failure: a question broken in both arms
 counts in each arm's broken share, and one left without a label reads unfinished and
-withholds the gate.
+withholds the gate. A question without gold evidence whose every trial broke before the
+judge in both arms shows none of the three, so it leaves both broken shares.
 
 | Measure                                | Statistic                                                                                                                                                                                                                 |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -880,7 +881,10 @@ An answer app gets the answer-quality verdict against A0 and no sentence.
 | 3    | Slower: B's p95 time to answer passes 1.1 × A5; no claim is made for this cohort. |
 
 Sentence 3 reads B's cost-of-pass upper bound against A5 at or below 0.85; time sentence 2
-reads the upper bound of the p95 ratio at or below 1.1.
+reads the upper bound of the p95 ratio at or below 1.1. Every time sentence, the first
+included, needs the upper bounds of both the mean ratio and the p95 ratio of time to
+answer against A5, and the plan's `time_sd_log_ratio`; the lint withholds one without
+them (`time_verdict_basis`).
 
 **The decision rule** (`RULES` in `bench/goal_report.py`, not a setting):
 
@@ -912,7 +916,7 @@ as well, so a hand edit is named by the rule it breaks.
 | `margin_off_rule`            | A plan margin outside 7 and 5, or a verdict read at another margin than the plan's.                                                               |
 | `trials_off_rule`            | A plan with other than 3 trials, or an arm judged fewer times on a compared question.                                                             |
 | `judge_floor`                | No judge J, or one below 0.6: no answer-quality gate runs.                                                                                        |
-| `time_verdict_basis`         | A time verdict without both time statistics against A5, with fewer paired timings than the rule needs, or for a cohort that is not guarded.       |
+| `time_verdict_basis`         | A time verdict without both time statistics and the p95 bound against A5, the plan's spread, enough paired timings, or a guarded cohort.          |
 | `listing_mismatch`           | An arm B row or proof on another listing than the plan's for its cohort.                                                                          |
 | `a5_incomplete`              | A cost or time verdict against an A5 whose plan record lacks a technique without naming it omitted, or whose proof failed.                        |
 | `first_evidence_definitions` | A time-to-first-evidence comparison whose sides differ in definition, or where a side is a proxy.                                                 |
