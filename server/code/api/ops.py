@@ -771,7 +771,6 @@ OPERATIONS: list[Operation] = [
         idempotent=False,
         required_role=Role.ADMIN,
         audit=True,
-        criticality="batch",
     ),
     Operation(
         name="code.calibrate",

@@ -6,6 +6,7 @@ import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
 import { claimsFromToken } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
 import { DECLARATION, observe } from "./lib/sessionProtection";
+import { wait } from "./lib/wait";
 export { ApiError } from "./lib/errors";
 // The two code-plane shapes the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeIndexStatus, CodeRepoSummary } from "./api/code";
@@ -565,9 +566,10 @@ function asDashboardCall(path: string, body: unknown): unknown {
 }
 
 /** The one request path every authenticated call rides: the inflight counter, the view's
- *  call count, the bounded signal, the session protection declaration, and a typed ApiError
- *  (status, server code, message, request id) for any non-2xx — never a "403: {json}"
- *  string. Answers the ok Response. */
+ *  call count, the bounded signal, the session protection declaration, one resend of a
+ *  call the server's request pool refused, and a typed ApiError (status, server code,
+ *  message, request id) for any non-2xx — never a "403: {json}" string. Answers the ok
+ *  Response. */
 async function request(
   method: "GET" | "POST",
   path: string,
@@ -578,11 +580,27 @@ async function request(
   _bump(+1);
   noteCallStart(); // the view's call count and span
   try {
-    return await send(method, path, body, signal, false, headers);
+    try {
+      return await send(method, path, body, signal, false, headers);
+    } catch (e) {
+      const pause = refusedPauseMs(e);
+      if (pause === null) throw e;
+      await wait(pause, signal);
+      return await send(method, path, body, signal, false, headers);
+    }
   } finally {
     _bump(-1);
     noteCallEnd();
   }
+}
+
+/** The wait before a call the server's request pool refused goes once more: its
+ *  `SERVER_BUSY` names the call's `criticality` and nothing ran. Bulk actions are refused
+ *  before the pool is full, so without it a person's click fails on a short burst. null
+ *  for any other failure. */
+function refusedPauseMs(e: unknown): number | null {
+  if (!(e instanceof ApiError) || e.code !== "SERVER_BUSY" || typeof e.detail.criticality !== "string") return null;
+  return (Number(e.detail.retry_after_s) || e.retryAfter || 1) * 1000;
 }
 
 async function send(

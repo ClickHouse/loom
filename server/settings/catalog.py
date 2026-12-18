@@ -851,13 +851,11 @@ class AuthSettings(BaseModel):
     # Requests in flight in one process that are not held calls or uploads; past it a
     # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
     max_in_flight_requests: Annotated[int, LIVE] = Field(default=512, ge=0)
-    # Share of max_in_flight_requests in flight at which a process refuses batch requests
-    # (bulk writes, imports, reindexes) with 429 SERVER_BUSY, so interactive requests keep
-    # room. 0 admits a batch request only while no other request is in flight.
+    # Share of max_in_flight_requests in flight at which batch requests (bulk writes,
+    # imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process.
     admission_share_batch: Annotated[float, LIVE] = Field(default=0.5, ge=0, le=1)
-    # Share of max_in_flight_requests in flight at which a process refuses background
-    # requests (the source worker protocol, work handed off after a session) with 429
-    # SERVER_BUSY; at least admission_share_batch.
+    # Share of max_in_flight_requests in flight at which background requests (the source
+    # worker protocol, work handed off after a session) get 429; at least the batch share.
     admission_share_background: Annotated[float, LIVE] = Field(default=0.8, ge=0, le=1)
     # Held calls in flight: task.watch, assistant answers, knowledge.download and
     # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no

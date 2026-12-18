@@ -107,7 +107,7 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   bodies counted at their parsed size), `upload_bytes` or `uploads`
   (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`). A body that needs more
   than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts. A refused
-  request's `detail.criticality` names its op's class: bulk writes, imports and reindexes
+  request's `detail.criticality` names its op's class: bulk writes, imports and re-embeds
   (`batch`) are refused once `LOOM_ADMISSION_SHARE_BATCH` (0.5) of the request pool is in
   flight, the source worker protocol and work handed off after a session (`background`)
   at `LOOM_ADMISSION_SHARE_BACKGROUND` (0.8), and every other op only when the pool is

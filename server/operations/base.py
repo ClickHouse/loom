@@ -188,7 +188,7 @@ class Operation:
     # How this op's requests are shed when the process is near its request limit
     # (server/core/admission.py): batch past admission_share_batch of the pool,
     # background past admission_share_background, interactive only when it is full.
-    # Bulk writes, imports and reindexes are batch; the source worker protocol and the
+    # Bulk writes, imports and re-embeds are batch; the source worker protocol and the
     # work an agent hands off after a session are background; every other op is
     # interactive.
     criticality: Criticality = "interactive"

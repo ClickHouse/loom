@@ -90,9 +90,10 @@ def test_interactive_is_refused_only_when_the_pool_is_full(held: list[Admission]
     assert _shed()["interactive"] == before + 1
 
 
-def test_under_a_flood_batch_sheds_first_and_interactive_last(held: list[Admission]) -> None:
-    """Thirty arrivals, ten per class, interleaved and none ending: interactive is
-    refused only once the pool is full, after batch and background were shed."""
+def test_shed_order(held: list[Admission]) -> None:
+    """Under a flood batch is shed first and interactive last: of thirty arrivals, ten per
+    class, interleaved and none ending, interactive is refused only once the pool is full,
+    after batch and background were shed."""
     before = _shed()
     admitted: dict[str, int] = dict.fromkeys(admission.CRITICALITIES, 0)
     first_refused: list[str] = []

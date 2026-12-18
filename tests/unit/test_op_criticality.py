@@ -8,7 +8,6 @@ from server.operations import registry
 from server.operations.base import Operation
 
 BATCH = {
-    "code.reindex",
     "code.scip_ingest",
     "conversation.import",
     "knowledge.bulk_add",
@@ -42,6 +41,8 @@ def test_an_op_is_interactive_unless_it_declares_a_class() -> None:
     assert Operation.__dataclass_fields__["criticality"].default == "interactive"
     # One uploaded file a person waits on; its extraction runs later in the ingest worker.
     assert registry.criticality("knowledge.ingest") == "interactive"
+    # One watermark row an admin moves; the ingest worker walks the commits later.
+    assert registry.criticality("code.reindex") == "interactive"
     assert registry.criticality("memory.search") == "interactive"
 
 

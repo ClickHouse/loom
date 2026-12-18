@@ -659,11 +659,11 @@ raise it with `retry_after`. Health checks take nothing.
 Each op declares how its requests are shed as the request pool fills
 (`Operation.criticality`), so bulk work cannot take the room interactive calls need:
 
-| Class         | Refused once the request pool holds                  | Ops                                                                                                                                                                                                               |
-| ------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `batch`       | `LOOM_ADMISSION_SHARE_BATCH` (0.5) of its limit      | `knowledge.bulk_add`, `knowledge.bulk_delete`, `memory.bulk_set`, `memory.import`, `memory.import_curated`, `memory.import_evidence`, `memory.reindex`, `conversation.import`, `code.scip_ingest`, `code.reindex` |
-| `background`  | `LOOM_ADMISSION_SHARE_BACKGROUND` (0.8) of its limit | the source worker protocol (`knowledge.source.worker.claim`, `put`, `stored` and `commit`), `memory.set_from_messages`, `observe.record`                                                                          |
-| `interactive` | its whole limit                                      | every other op, `knowledge.ingest` included, and every route that is not an op                                                                                                                                    |
+| Class         | Refused once the request pool holds                  | Ops                                                                                                                                                                                               |
+| ------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `batch`       | `LOOM_ADMISSION_SHARE_BATCH` (0.5) of its limit      | `knowledge.bulk_add`, `knowledge.bulk_delete`, `memory.bulk_set`, `memory.import`, `memory.import_curated`, `memory.import_evidence`, `memory.reindex`, `conversation.import`, `code.scip_ingest` |
+| `background`  | `LOOM_ADMISSION_SHARE_BACKGROUND` (0.8) of its limit | the source worker protocol (`knowledge.source.worker.claim`, `put`, `stored` and `commit`), `memory.set_from_messages`, `observe.record`                                                          |
+| `interactive` | its whole limit                                      | every other op, among them `knowledge.ingest` and `code.reindex`, whose work runs later in a worker, and every route that is not an op                                                            |
 
 - **The bounds hold on the pool's total, not per class.** With a limit of L, a batch
   request is admitted only while fewer than 0.5 × L requests are in flight, a background
@@ -678,7 +678,9 @@ Each op declares how its requests are shed as the request pool fills
   interactive. Held calls and uploads have their own pools and are not shed by class.
 - **The refusal** is the same 429 `SERVER_BUSY` with `reason` `requests`, and
   `criticality` names the request's class. When a batch or background request is refused
-  before the pool is full, its message says the server is shedding that class.
+  before the pool is full, its message says the server is shedding that class. Besides
+  the SDKs, the source worker waits such a refusal out once, and the dashboard sends the
+  call once more after `retry_after_s`, so a person's bulk action outlasts a short burst.
 - **The shares are live settings.** A background share below the batch share is refused.
   A share of 0 admits a request of that class only while no other request is in flight.
 - **Telemetry.** `loom.admission.shed_total` counts each refused request slot by
