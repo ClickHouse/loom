@@ -2689,3 +2689,97 @@ def test_a_deleted_symlinked_file_adds_its_old_emitted_spelling_to_deletions(
     )
     assert proc.returncode == 0
     assert b"link/src/x.ts\0" in dropped.read_bytes()
+
+
+def test_deleting_through_the_link_spelling_lists_the_emitted_spelling(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+            "real/src/x.ts": "export const x = 1;\n",
+        },
+    )
+    os.symlink("real", tmp_path / "link")
+    base = _commit(tmp_path, "base symlink tree")
+    (tmp_path / "real" / "src" / "x.ts").unlink()
+    _commit(tmp_path, "delete real target")
+    work = tmp_path.parent / f"{tmp_path.name}-link-del"
+    work.mkdir()
+    changed = work / "changed.txt"
+    changed.write_bytes(b"")
+    deleted = work / "deleted.txt"
+    deleted.write_bytes(b"link/src/x.ts\0")
+    dropped = work / "dropped.txt"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "filter",
+            "--changed-file-list",
+            str(changed),
+            "--deleted-file-list",
+            str(deleted),
+            "--base-rev",
+            base,
+            "--checkout",
+            str(tmp_path),
+            "--dropped-file-list",
+            str(dropped),
+            "--",
+            "a",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    assert proc.returncode == 0
+    assert b"link/src/x.ts\0" in dropped.read_bytes()
+
+
+def test_deleting_a_symlink_alias_lists_the_emitted_spellings(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+            "real/src/x.ts": "export const x = 1;\n",
+        },
+    )
+    os.symlink("real", tmp_path / "link")
+    base = _commit(tmp_path, "base symlink tree")
+    (tmp_path / "link").unlink()
+    _commit(tmp_path, "delete symlink alias")
+    work = tmp_path.parent / f"{tmp_path.name}-alias-del"
+    work.mkdir()
+    changed = work / "changed.txt"
+    changed.write_bytes(b"")
+    deleted = work / "deleted.txt"
+    deleted.write_bytes(b"link\0")
+    dropped = work / "dropped.txt"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "filter",
+            "--changed-file-list",
+            str(changed),
+            "--deleted-file-list",
+            str(deleted),
+            "--base-rev",
+            base,
+            "--checkout",
+            str(tmp_path),
+            "--dropped-file-list",
+            str(dropped),
+            "--",
+            "a",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    assert proc.returncode == 0
+    assert b"link/src/x.ts\0" in dropped.read_bytes()

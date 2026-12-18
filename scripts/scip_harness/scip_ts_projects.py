@@ -1693,6 +1693,29 @@ def select_projects_for_delta(
         if base_tree is None or base_tree.fallback:
             _log(f"the BASE tree is unavailable — keeping the full project set for {path}")
             return list(projects)
+        is_deleted = path in deleted_set or (
+            checkout is not None and not os.path.lexists(os.path.join(str(checkout), path))
+        )
+        if is_deleted and checkout is not None and base_tree is not None and not base_tree.fallback:
+            target_canon = _canonical_rel(checkout, path)
+            prefix = path.rstrip("/") + "/"
+            base_reach = _reachable_files(base_tree, checkout, base_tree.members) or set()
+            head_reach = _reachable_files(tree, checkout, projects) or set()
+            for spelling in sorted(base_reach):
+                if spelling in head_reach and os.path.exists(os.path.join(str(checkout), spelling)):
+                    continue
+                if not is_typescript_path(spelling):
+                    continue
+                matches = (
+                    spelling == path
+                    or spelling.startswith(prefix)
+                    or (
+                        target_canon is not None
+                        and _canonical_rel(checkout, spelling) == target_canon
+                    )
+                )
+                if matches and spelling not in dropped_deleted:
+                    dropped_deleted.append(spelling)
         if path in config_paths:
             saw_config = True
             if member_set_moved:
@@ -1759,31 +1782,6 @@ def select_projects_for_delta(
                 for project in generated_members:
                     if project_owns(project, path):
                         add(project)
-            is_deleted = path in deleted_set or (
-                checkout is not None and not os.path.lexists(os.path.join(str(checkout), path))
-            )
-            if (
-                is_deleted
-                and checkout is not None
-                and base_tree is not None
-                and not base_tree.fallback
-            ):
-                target_canon = _canonical_rel(checkout, path)
-                base_reach = _reachable_files(base_tree, checkout, base_tree.members) or set()
-                head_reach = _reachable_files(tree, checkout, projects) or set()
-                for spelling in sorted(base_reach):
-                    if (
-                        spelling == path
-                        or spelling in head_reach
-                        or not is_typescript_path(spelling)
-                    ):
-                        continue
-                    if (
-                        target_canon is not None
-                        and _canonical_rel(checkout, spelling) == target_canon
-                    ):
-                        if spelling not in dropped_deleted:
-                            dropped_deleted.append(spelling)
             if is_project_config_change(path):
                 saw_config = True
             continue
