@@ -253,6 +253,7 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
         "memory.set",
         "memory.bulk_set",
         "memory.delete",
+        "memory.delete_version",
         "memory.pin",
         "memory.lock",
         "memory.touch",
@@ -287,6 +288,16 @@ def test_a_write_naming_no_user_writes_as_the_pinned_one() -> None:
     assert gates.read_scope(OPERATIONS_BY_NAME["memory.set"], _auth(), body) is body
 
 
+def test_a_versioned_delete_under_a_pinned_token_deletes_as_the_pinned_user() -> None:
+    """memory.delete_version serves a token pinned to one user, as memory.delete does: a
+    body naming no user deletes the pinned user's row, at the version it names."""
+    from server.memory.api.models_crud import MemoryDeleteVersionInput
+
+    body = MemoryDeleteVersionInput(org="o", namespace="n", agent="a", memory_key="k", version=7)
+    out = gates.read_scope(OPERATIONS_BY_NAME["memory.delete_version"], PINNED, body)
+    assert (out.user_id, out.session_id, out.version) == ("u1", "-", 7)
+
+
 def test_a_write_under_an_unresolved_scope_is_refused() -> None:
     """Unpinned it would write as user '-' and could overwrite that user's row."""
     own_user = _auth(read_scope="own_user")
@@ -315,6 +326,7 @@ _ACTS_AS_A_USER = [
     "memory.append_batch",
     "memory.bulk_set",
     "memory.delete",
+    "memory.delete_version",
     "memory.import",
     "memory.lock",
     "memory.outcome",

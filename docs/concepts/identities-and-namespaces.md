@@ -398,6 +398,9 @@ than `namespace`:
   refuses a narrowed token's write, and that 422 names no pattern id or reason.
 - `policy.decisions` lists only the caller's own decisions. `memory.unlock` and
   `memory.unpin` (admin) reach only the caller's own rows, like `memory.lock`.
+- `memory.delete_version` reads the version it ends inside the scope, so a pinned token ends
+  only a version of its user's row that `memory.get` under the same token returns, as
+  `memory.delete` ends only that user's rows.
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,

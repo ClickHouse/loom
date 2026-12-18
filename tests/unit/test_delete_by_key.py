@@ -366,6 +366,27 @@ def test_a_versioned_delete_checks_and_tombstones_under_the_key_lock(world, monk
     ]
 
 
+def test_a_versioned_delete_reads_its_version_under_the_request_read_scope(
+    world, monkeypatch
+) -> None:
+    """memory.delete_version serves a token pinned to one user (`NARROW_SAFE_OPS`): it reads
+    the version it ends under the request's read scope, which the transport binds to the
+    pinned user, so another user's row of the key is never the one it ends."""
+    from server.identity.domain.read_scope import ReadFilters
+
+    pinned = ReadFilters("own_user", "bob", None)
+    scopes: list[Any] = []
+
+    async def _get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        scopes.append(kw["scope"])
+        return world["row"]
+
+    monkeypatch.setattr(hm, "request_scope", lambda: pinned)
+    monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
+    assert _delete_at(world["row"].version).tombstoned is True
+    assert scopes == [pinned]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scope_name", ["namespace", "own_session"])
 async def test_wildcard_deletion_keeps_the_requested_user_and_session_ceiling(

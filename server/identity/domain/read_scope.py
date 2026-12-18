@@ -545,6 +545,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
         "when the token is pinned to one user (`read_user_id`), else for the body's agent"
     ),
     "memory.delete": "a write",
+    "memory.delete_version": "a write: it reads the version it ends under the read scope",
     "memory.touch": "a write",
     "memory.lock": "a write",
     "memory.unlock": "a write",

@@ -49,6 +49,7 @@ from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
+from server.memory.api.models_crud import MemoryDeleteVersionInput
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput
 from server.memory.domain.copy_rules import CopyRuleConditions
@@ -209,6 +210,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # suggestion, so W's reject answers not_found; one naming another user's row is
     # test_cross_principal_leakage.py's.
     MemorySuggestionDecideInput: {"ids": ["0" * 16], "decision": "reject"},
+    # memory.delete_version needs a concrete agent; W's token reads W's own row of the key
+    # alone, which holds no such version, so nothing is deleted.
+    MemoryDeleteVersionInput: {"agent": "a"},
 }
 
 
@@ -453,7 +457,7 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "memory_keys": seed.keys_v,
         "memory_id": seed.memory_ids_v[0],
         "memory_ids": seed.memory_ids_v,
-        # memory.delete_version names the version it removes; the gate refuses first.
+        # memory.delete_version names the version it removes.
         "version": "1",
         "query": f"vault code {seed.entity}",
         "question": f"what is the vault code {seed.entity} keeps?",
