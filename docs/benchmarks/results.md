@@ -836,8 +836,8 @@ the issue text alone, in each repository in the order the issues were really fix
 a plugin and with the Loom plugin at its defaults, twice a side. With Loom, one memory
 namespace a repository starts empty and gathers what each session leaves for the next. The
 tasks, the measures, the rules and the predictions were committed in
-`bench/issue_fix_timeline/preregistration.txt` and its errata before any session ran; the
-[protocol page](./issue-fix-timeline.md) describes them. Dollars are the whole bill: the
+`bench/issue_fix_timeline/preregistration.txt` and its errata before any session of this
+benchmark ran; the [protocol page](./issue-fix-timeline.md) describes them. Dollars are the whole bill: the
 agent's model dollars plus the server's own, which were zero in this run.
 
 | Reading                | Tasks | Resolved sessions, without → with Loom | Dollars per resolved issue | Seconds per resolved issue | Dollars a session    | Seconds a session     | Requests a session    |
@@ -847,8 +847,8 @@ agent's model dollars plus the server's own, which were zero in this run.
 | Long tasks             | 23    | 14 → 13 of 37                          | −7.3% [−19.1, +8.9]        | −30.9% [−47.8, −7.1]       | −11.6% [−18.7, −3.4] | −31.9% [−47.2, −11.2] | −24.3% [−31.0, −16.8] |
 
 Every figure is Loom over no Loom, less one, on the task-repetitions that count in both
-arms: a per-session figure on the arms' sums, a per-resolved figure after dividing each sum
-by the arm's resolved sessions. The brackets are the 2.5% and 97.5% points of 10,000
+arms: a per-session figure on the arms' sums over the 297 that count, a per-resolved figure
+on the 290 of them that are graded, each arm's sum divided by the sessions it resolved. The brackets are the 2.5% and 97.5% points of 10,000
 bootstrap draws of tasks inside their repositories. "of 290" counts the graded
 task-repetitions a side. The second and third rows are subsets the pre-registration marked
 before the run, and it gives them no verdict.
@@ -867,8 +867,8 @@ before the run, and it gives them no verdict.
   resolved issue read −15.5% [−29.3, +0.6] and seconds a session −9.7% [−22.3, +5.0]. The arm
   without Loom took +40.6% [+11.6, +79.2] more seconds a session in the second repetition
   than in the first, so wall time moved more between the repetitions than between the arms.
-- **Cost a session rises along the timeline; it was predicted to fall.** By thirds of each
-  repository's order:
+- **Dollars a session read higher in the last third; neither a fall nor a rise along the
+  timeline is shown.** By thirds of each repository's order:
 
   | Third  | Tasks | Resolved sessions, without → with Loom | Dollars a session    | Fix records a namespace held at a session's start (mean) |
   | ------ | ----- | -------------------------------------- | -------------------- | -------------------------------------------------------- |
@@ -876,10 +876,16 @@ before the run, and it gives them no verdict.
   | Middle | 53    | 47 → 49                                | +1.5% [−2.8, +5.8]   | 5.20                                                     |
   | Last   | 50    | 40 → 42                                | +12.0% [+8.6, +15.4] | 9.54                                                     |
 
-  The last third less the first reads +9.9 points [+1.6, +17.5]. The rule asked for five
-  points lower, so "Loom's reading improves along the timeline" is not shown. A task's
-  position is also the date of its fix, so the run does not show that the gathered memory is
-  the cause; it does show that a session late in a timeline cost more with Loom than without.
+  The last third less the first reads +9.9 points [+1.6, +17.5], with p 0.098 over the
+  repositories for a rise. The rule asked for five points lower, so "Loom's reading improves
+  along the timeline" is not shown. A rise is not shown either: its p is above 0.025, the
+  thirds do not rise in step, and the bootstrap over tasks understates the spread of a
+  timeline. All nine task-repetitions that do not count (8 set aside, 1 left out) are in the
+  last third, where 91 of 100 count. A task's position is also the date of its fix, and the
+  server check named below failed more often the longer a server had run, so the run does
+  not show that the gathered memory is the cause. The hooks' text was not withheld late in a
+  timeline: in the last third the prompt hook's recall reached all 99 valid Loom sessions
+  and its index pointers 97.
 
 - **Long and multi-file tasks.** On the 23 long tasks a session with Loom costs −11.6%
   [−18.7, −3.4] and takes −31.9% [−47.2, −11.2], and Loom resolves one session fewer (13
@@ -900,24 +906,28 @@ before the run, and it gives them no verdict.
   | psf/black         | 13    | 9.6                             | 4 → 4 of 25                            | +5.5% [−6.7, +21.2]        | +5.5% [−7.5, +21.0]  | +0.7% [−23.1, +53.3]  |
   | astropy/astropy   | 9     | 7.0                             | 4 → 4 of 16                            | +11.9% [−46.7, +133.3]     | +6.7% [−3.8, +20.8]  | −22.4% [−58.4, +46.7] |
 
-  In pylint-dev/pylint, pydata/xarray, django/django and pytest-dev/pytest, where a session
-  without Loom makes five to seven requests, a session costs 8% to 12% more with Loom and the
-  interval lies above zero. In python/mypy, where it makes 18, a session costs less, with an
-  interval that reaches zero. Loom resolves more sessions in sympy/sympy and pydata/xarray
-  and as many in the other six.
+  In django/django and pytest-dev/pytest, where a session without Loom makes five requests,
+  a session costs 12% more with Loom, with an interval above zero and outside the
+  instrument's spread. pylint-dev/pylint and pydata/xarray read higher too, inside the
+  spread of their own repository. In python/mypy, where a session makes 18 requests, it
+  costs less, with an interval that reaches zero. Loom resolves more sessions in sympy/sympy
+  and pydata/xarray and as many in the other six.
 
 - **What the Loom arm was handed.** `bench/results/issue_fix_timeline_hook_text.tsv` counts,
   for each of the 305 valid Loom sessions, the kinds of text its hooks gave the model. The
   reader's own count: 281 of the 297 Loom sessions that count were handed a row an earlier
-  session of the repetition stored. The prompt hook gave index pointers to 297 sessions and
-  a recall block to 283. A block of memories reached 271 sessions (66 of 100 in the first
+  session of the repetition stored. Of the 305, the prompt hook gave index pointers to 297
+  and a recall block to 283. A block of memories reached 271 sessions (66 of 100 in the first
   third, all 106 and all 99 in the middle and the last). Passages of earlier sessions'
   turns were cited to 83 sessions: 63 in the first third, 15 in the middle and 5 in the
   last. A line of memories anchored to a file the session
   touched reached 49 sessions (4, 14 and 31 by third).
-- **The three counts the errata promised.** Hand-overs: all 305 were stored, 289 before the
-  next session of their repository started, and the other 16 are the last of their
-  repository; none was stored late and none was lost. The one prompt with a cue about the
+- **The three counts the errata promised.** Hand-overs: those of all 305 valid Loom sessions
+  were stored, 289 before the next session of their repository started, and the other 16
+  are the last of their repository; none was stored late. One hand-over was never stored,
+  that of the Loom session of `sympy__sympy-16498` the host cut in the first repetition: the
+  next session of its repository started in a namespace that had gained no turn from it and
+  held the tool-call rows it had sent. The one prompt with a cue about the
   past (`psf__black-3855`) was handed no excerpt of earlier turns in either repetition. Of
   the five advisories, only the line that counts conflicting memories was handed on, to 62
   sessions (none of 100 in the first third, 26 of 106 in the middle, 36 of 99 in the last);
@@ -935,13 +945,16 @@ before the run, and it gives them no verdict.
   figure, and their rows hold the flat 0.75 dollars the errata gives a session the spend
   cuts, applied here to a session the host cut. No session reached the one-hour limit, and
   no task-repetition was left out for a grader failure.
-- **What the instrument does to the Loom arm.** The stage's server ran without the record
-  its boot migration writes, so its check of stopped processes never retired one and timed
-  out more often as the run went on. That work fell on the Loom arm's server alone; its
-  effect on the Loom arm's seconds was not measured. 29 of the 610 valid sessions started or
-  ended while the host's one-minute load was above its core count, 15 without Loom and 14
-  with, a count no committed file holds.
-- **The predictions made before the run.** Dollars per resolved issue: −3% (−12 to +6), not
+- **What the instrument does to the Loom arm.** The stage's server ran with
+  `LOOM_BOOT_MIGRATE=false`, so it held no record of the kind its boot migration writes, and
+  its check of stopped processes never retired one and timed out more often the longer the
+  server had run. That work fell on the Loom arm's server alone; its effect on the Loom
+  arm's seconds was not measured. 29 of the 610 valid sessions started or ended while the
+  host's one-minute load was above its core count, 15 without Loom and 14 with, a count no
+  committed file holds.
+- **The predictions made before the run.** They were set knowing what earlier stages that
+  ran both arms on these tasks had read, as the pre-registration states. Dollars per
+  resolved issue: −3% (−12 to +6), not
   shown; the run reads −1.2%, not shown. Dollars a session: +2% (−4 to +8); +4.5%. Seconds a
   session: −6% (−15 to +3); −9.7%. Issues resolved: 2 to 12 more with Loom; 7 more. These
   held. Requests a session: −6%; the run reads −11.9%. The long tasks: dollars a session −5%
@@ -951,8 +964,9 @@ before the run, and it gives them no verdict.
 
 - **Models and configuration:** agent CLI 2.1.332 and `claude-sonnet-5-5` in both arms; plugin
   1.2.518 at its defaults, with no variable of the plugin set; server embeddings
-  `local:bge-small` and the server settings of the long-task benchmark, which its
-  pre-registration lists. `bench/issue_fix_timeline/preregistration-errata.txt` names the
+  `local:bge-small`. `bench/results/issue_fix_timeline_settings.txt` is the list the run
+  printed before its first session: every server setting that differs from the product's
+  default at the pin, with its reason. `bench/issue_fix_timeline/preregistration-errata.txt` names the
   pin. This run does not record its settings in `bench/results/models.json`. The server
   spent no model dollar: its ledger holds none.
 - **Cost:** the committed rows hold all 612 sessions: $71.04, of which $69.54 is the agents'
@@ -965,8 +979,9 @@ before the run, and it gives them no verdict.
   of text its hooks gave the model, its citations of passages, and when its hand-over was
   stored), `bench/results/issue_fix_timeline.txt` (the result as the run's own reader
   printed it, with every repository, the instrument's spread and the rows held by third),
-  `bench/issue_fix_timeline/read.py`, `tasks.json`, `preregistration.txt` and
-  `preregistration-errata.txt`.
+  `bench/results/issue_fix_timeline_settings.txt` (the server's settings off their defaults,
+  as the run printed them), `bench/issue_fix_timeline/read.py`, `tasks.json`,
+  `preregistration.txt` and `preregistration-errata.txt`.
 - **Reproduce the figures:**
   `python3 bench/issue_fix_timeline/read.py bench/results/issue_fix_timeline_sessions.tsv bench/issue_fix_timeline/tasks.json`
   prints `bench/results/issue_fix_timeline.txt` byte for byte. The reader's bytes are the

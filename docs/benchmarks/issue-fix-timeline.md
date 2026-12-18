@@ -5,7 +5,7 @@ with the Loom plugin installed on the repository for the whole time and without 
 compares what fixing the next issue costs, how long it takes and whether the issue is
 resolved. Its tasks, measures, rules and predictions were fixed in
 [`bench/issue_fix_timeline/preregistration.txt`](../../bench/issue_fix_timeline/preregistration.txt)
-before any session ran, and
+before any session of this benchmark ran, and
 [`preregistration-errata.txt`](../../bench/issue_fix_timeline/preregistration-errata.txt)
 beside it corrects that text. The numbers are in [results](results.md#issue-fix-timeline).
 
@@ -24,6 +24,8 @@ beside it corrects that text. The numbers are in [results](results.md#issue-fix-
   the plugin sends the session's turns and writes its working-memory note. Both arms use
   `claude-sonnet-5-5` and no other model. The errata names the pin.
 - **A session.** One headless Claude Code run with one prompt: the issue's text, with no hint.
+  For twelve tasks the text is the bug report as the fixing pull request's description
+  states it, with the links to the fix removed.
   The harness, which is not in this repository, runs it in its own container on the
   repository at the task's base commit with the project installed, code hosts blocked and web
   tools off, for at most one hour. Every session starts with a cold prompt cache.
@@ -33,8 +35,10 @@ beside it corrects that text. The numbers are in [results](results.md#issue-fix-
   repetitions, 612 sessions, at most five at a time. The arm that starts alternates by
   position and flips in the second repetition.
 - **Loom.** The server runs from the pinned commit with the settings of the long-task
-  benchmark: no model reads what a session sends, the caches that could serve one session
-  what another left are off, and nothing re-indexes during the run. The code index holds
+  benchmark, which the published settings file lists: no model reads what a session sends,
+  the caches and answer stores the pre-registration names are off or emptied before every
+  step, and nothing re-indexes during the run. Two caches the server's process keeps of its
+  model's replies in memory search live for a repetition. The code index holds
   each task's repository at its base commit with no history of the code host. Memory is one
   namespace a repository in a repetition, empty at the start, with no warm-up: the first
   session of a repository meets an empty namespace.
@@ -96,6 +100,7 @@ shown".
 | `bench/issue_fix_timeline/read.py`                    | Reads the rows and prints every figure and verdict; its bytes are the ones the errata names                         |
 | `bench/results/issue_fix_timeline_sessions.tsv`       | One row for each of the 612 sessions: arm, repetition, state, dollars, seconds, requests, grade, rows held at start |
 | `bench/results/issue_fix_timeline.txt`                | The result as the run's own reader printed it                                                                       |
+| `bench/results/issue_fix_timeline_settings.txt`       | Every server setting that differs from the product's default, as the run printed the list before its first session  |
 | `bench/results/issue_fix_timeline_hook_text.tsv`      | One row a valid Loom session: each kind of text its hooks handed it, and when its hand-over was stored              |
 
 Read the rows:
@@ -110,8 +115,9 @@ The output is `bench/results/issue_fix_timeline.txt`, byte for byte.
 
 - Single-prompt sessions: no follow-up turn, no review round, no task spread over several
   sessions. Eight Python repositories, one model, one agent CLI version.
-- Most of these issues are short for this model: the median session without Loom makes four
-  to seven model requests in five of the eight repositories. The long tasks are read apart.
+- Most of these issues are short for this model: in this run the median session without
+  Loom made five to seven model requests in seven of the eight repositories. The long tasks
+  are read apart.
 - A task's position is also the date of its fix, and the Loom arm differs by the whole
   product: the code index, the hooks' text and the memory. A reading that changes along the
   timeline is not shown to come from the memory alone.
@@ -122,6 +128,10 @@ The output is `bench/results/issue_fix_timeline.txt`, byte for byte.
   here.
 - A fix record states the change its own session made, and a passage holds what its session
   wrote, also about a change whose tests failed. Neither is the fix that was merged.
+- Earlier stages of this series ran sessions of both arms on these tasks. The 10% bar, the
+  marks and the predictions were set knowing those results. The list of tasks was not, apart
+  from three tasks that earlier stages had taken out of the pool, two of them by a choice
+  made on what Loom did.
 - The repositories are in the model's training data, and the model may have met some of the
   fixes. Both arms share that.
 - The harness that ran the sessions is not in this repository, and the sessions' transcripts

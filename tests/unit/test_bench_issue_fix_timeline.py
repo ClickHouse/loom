@@ -1,5 +1,5 @@
 """The timeline benchmark's task list is the one its pre-registration states, no sealed file changes,
-and the committed rows reproduce the run's result and what the results page quotes."""
+and the committed rows reproduce the run's result and hold the counts stated here."""
 
 import hashlib
 import json
@@ -14,6 +14,7 @@ BENCH = Path(__file__).resolve().parents[2] / "bench"
 HERE = BENCH / "issue_fix_timeline"
 ROWS = BENCH / "results" / "issue_fix_timeline_sessions.tsv"
 RUN_OUTPUT = BENCH / "results" / "issue_fix_timeline.txt"
+THIRDS = ("first", "middle", "last")
 TASKS = json.loads((HERE / "tasks.json").read_text(encoding="utf-8"))
 TEXT = " ".join((HERE / "preregistration.txt").read_text(encoding="utf-8").split())  # no layout
 BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository"] for t in TASKS}}
@@ -155,7 +156,7 @@ def test_the_rows_reproduce_the_runs_output_byte_for_byte() -> None:
     )
 
 
-def test_the_rows_hold_what_the_page_quotes_beside_the_readers_figures() -> None:
+def test_the_rows_hold_the_counts_beside_the_readers_figures() -> None:
     rows = _table(ROWS)
     valid = [r for r in rows if r["state"] == "valid"]
     assert (len(rows), len(valid)) == (4 * len(TASKS), 610)
@@ -169,6 +170,9 @@ def test_the_rows_hold_what_the_page_quotes_beside_the_readers_figures() -> None
     assert (len(aside), sum(k[0].startswith("pylint-dev") for k in aside)) == (8, 7)
     counted = [r for r in valid if (r["task"], r["repetition"]) not in aside]
     assert len(counted) == 2 * 297
+    last = {t["id"] for ts in BY_REPO.values() for t in ts[len(ts) - len(ts) // 3 :]}
+    left_out = {k for k, two in pairs.items() if any(r["state"] != "valid" for r in two)}
+    assert len(left_out) == 1 and all(k[0] in last for k in [*aside, *left_out])
     for arm, a_request in (("L", 0.0159), ("N", 0.0134)):
         mine = [r for r in counted if r["arm"] == arm]
         dollars = sum(float(r["dollars"]) for r in mine)
@@ -186,7 +190,6 @@ def test_hook_text_file_holds_the_quoted_counts() -> None:
         got = [sum(int(r[column]) > 0 for r in loom if r["third"] == t) for t in THIRDS]
         return [sum(got), *got]
 
-    THIRDS = ("first", "middle", "last")
     assert [len(loom), *(sum(r["third"] == t for r in loom) for t in THIRDS)] == [305, 100, 106, 99]
     assert sum(r["counts"] == "yes" for r in loom) == 297
     assert Counter(r["handover"] for r in loom) == {
@@ -206,3 +209,10 @@ def test_hook_text_file_holds_the_quoted_counts() -> None:
     assert sessions("memories_block") == [271, 66, 106, 99]
     assert sessions("passage_citations") == [83, 63, 15, 5]
     assert sessions("file_memories") == [49, 4, 14, 31]
+
+
+def test_the_printed_settings_list_is_published() -> None:
+    settings = (BENCH / "results" / "issue_fix_timeline_settings.txt").read_text(encoding="utf-8")
+    assert settings.startswith("The server's settings that differ from the product's defaults")
+    for stated in ("LOOM_EMBEDDING_MODEL=local:bge-small", "LOOM_BOOT_MIGRATE=false"):
+        assert stated in settings, stated

@@ -284,7 +284,8 @@ External harnesses with loom plugged in live in their own folders:
   `results/issue_fix_timeline_sessions.tsv`; its bytes are the ones whose SHA-256 the errata names.
   `results/issue_fix_timeline_hook_text.tsv` counts what the plugin's hooks handed each Loom
   session and when its hand-over was stored. `results/issue_fix_timeline.txt` is the result as the
-  run's own reader printed it. [Protocol](../docs/benchmarks/issue-fix-timeline.md).
+  run's own reader printed it, and `results/issue_fix_timeline_settings.txt` the server settings
+  off their defaults as the run printed them before its first session. [Protocol](../docs/benchmarks/issue-fix-timeline.md).
 
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
