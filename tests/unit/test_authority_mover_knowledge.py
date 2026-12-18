@@ -756,7 +756,10 @@ async def test_a_hint_too_long_for_an_index_refuses_naming_the_org_and_its_liter
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
     literal = _refusal(
-        kind="literal", units=9, scope_value="\"'\\\n" + "s" * 1_238, user_id="u\n" + "u" * 1_240
+        kind="literal",
+        units=9,
+        scope_value="\"'\\\n" + "s" * 1_238,
+        user_id="u'\"\\\n" + "u" * 1_237,
     )
     ch = LocalCH("USE loom", ddl("memory_refusals"), _insert("memory_refusals", literal))
     with pytest.raises(mover.Refused) as refused:
@@ -765,7 +768,7 @@ async def test_a_hint_too_long_for_an_index_refuses_naming_the_org_and_its_liter
     assert text.startswith("org o: index row size 2712"), text
     # As Python string literals: the single quote, the backslash and the newlines escaped.
     value = "'\"\\'\\\\\\n" + "s" * 96 + "'"
-    user = "'u\\n" + "u" * 98 + "'"
+    user = "'u\\'\"\\\\\\n" + "u" * 95 + "'"
     named = f"identity {value} of user {user} (2,564 bytes of index text)"
     key = "a refusal's key is longer than a Postgres index entry holds"
     assert f"; {key}; it is among {named}; the Postgres authority" in text, text

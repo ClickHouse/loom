@@ -1127,16 +1127,32 @@ async def test_on_a_cell_an_org_holding_a_parked_audit_row_ends_stuck(
     assert store.closed == []
 
 
+@pytest.mark.parametrize("copied", [False, True], ids=["no pre-copy", "a pre-copy"])
 async def test_objects_and_parts_left_in_the_bucket_send_the_org_back_until_it_is_stuck(
-    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch, copied: bool
 ) -> None:
     """Fails when the count leaves out a prefix the bucket's object count names, or the
-    compiler-tier parts, or reads them only while a pre-copy exists, or closes an org whose
-    bucket still holds some: acme keeps its documents, offloads and parts and goes round
-    until it is stuck with each named, while beta, whose last offload goes after one round,
-    closes."""
+    compiler-tier parts, or reads them only while a pre-copy exists or only while none
+    does, or closes an org whose bucket still holds some: acme keeps its documents,
+    offloads and parts and goes round until it is stuck with each named, while beta, whose
+    last offload goes after one round, closes. With a pre-copy that holds nothing of
+    either org, the same."""
     store, _ = job
     store.states = {"acme": "deleting", "beta": "deleting"}
+    if copied:
+
+        async def marker() -> authority_copy.Marker:
+            return _COPY
+
+        async def forget_org(copy: authority_copy.Marker, org: str, left_s: Any) -> None:
+            return None
+
+        async def org_residue(copy: authority_copy.Marker, org: str, left_s: Any) -> dict[str, int]:
+            return {}
+
+        monkeypatch.setattr(authority_copy, "marker", marker)
+        monkeypatch.setattr(authority_copy, "forget_org", forget_org)
+        monkeypatch.setattr(authority_copy, "org_residue", org_residue)
     objects = {"acme": [{"acme/": 2, "acme-offloads/": 1}] * 9, "beta": [{"beta-offloads/": 1}]}
 
     async def object_residue(org: str) -> dict[str, int]:
