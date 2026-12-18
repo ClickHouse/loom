@@ -9659,6 +9659,35 @@ before.
      `tests/unit/test_org_host_server.py` check N's side; the mixed-version gate does not
      check this rule.
 
+471. **A document write stores no name a user erasure replaced** (`knowledge.add`,
+     `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
+     `knowledge.move`, `knowledge.restore`, an ingest's publication and a write that
+     replaces a document under another address; no migration, no stored form): N's write
+     reads again, under its source's claim, a document whose row names a person, and
+     stores `<erased>` where a user erasure wrote it. A write that replaces a live
+     document under another address, as a repository file's document under a new
+     repository id does, holds the claims of both addresses from its read of the former
+     document to its insert; N-1's holds the claim of its own address alone. Under the
+     Postgres authority N's read answers `<erased>` for a name the source's head holds
+     so at the head's version, and a read a write makes under its claim reads again,
+     with sequential consistency, every source with no head and every row newer than its
+     head, where N-1 answers the name a replica may still hold. N's user erasure waits
+     for the writes that held a claim when its rewrite ended and rewrites again until no
+     version names the user. An N-1 server's write does not read the person columns
+     under its claim, and stores a name it read before the erasure's rewrite. Names an
+     erasure rewrote while servers of both builds ran are rewritten by
+     `loom erasure-re-verify --completed-since <start of the roll> --resume` once every
+     server runs N: for each user erasure completed since, it rewrites the names set
+     before the erasure's census. The command waits for no document write in flight, so
+     run it again until a run counts no document that names the user. Both builds store
+     rows of one form, and a rollback needs no step.
+     `tests/unit/test_knowledge_write_claims.py`, `tests/unit/test_source_claims.py`,
+     `tests/unit/test_knowledge_move.py`, `tests/unit/test_knowledge_ingest.py`,
+     `tests/unit/test_knowledge_restore.py`, `tests/unit/test_documents_repo.py`,
+     `tests/unit/test_erasure_document_people_step.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

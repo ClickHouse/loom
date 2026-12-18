@@ -427,6 +427,7 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
             functools.partial(memory.erase_blobs_by_user, ORG, "alice"),
             functools.partial(memory.delete_ingestions_by_user, ORG, "alice"),
             functools.partial(memory.delete_documents_by_user, ORG, "alice"),
+            functools.partial(living.documents_naming, ORG, ["alice"]),
             functools.partial(living.scrub_document_people, ORG, ["alice"]),
             functools.partial(living.resting_pages_by_user, ORG, ["alice"]),
             functools.partial(living.delete_by_user, ORG, ["alice"]),

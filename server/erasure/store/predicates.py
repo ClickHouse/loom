@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from server.core.principals import USER
-from server.erasure.domain.scopes import ERASED
+from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
@@ -343,15 +343,6 @@ DRAFT_PERSON = (
     f" OR {names_user('actor')} OR {names_user('decided_by')}"
     " OR has({spellings:Array(String)}, lowerUTF8(token_creator)))"
 )
-# The columns of a document version that name a person other than its writer, each with
-# the column of when it was set: who published the revision from a draft (at its text
-# write), who protected the document, and who chose the hidden passages every reader is
-# served. The names a user erasure blanks on documents others wrote.
-PERSON_COLUMNS = {
-    "published_by": "ingested_at",
-    "protected_by": "protected_at",
-    "hidden_visible_by": "hidden_visible_at",
-}
 # A document naming the user in one of `PERSON_COLUMNS`, under any of their spellings.
 DOCUMENT_PERSON = "(" + " OR ".join(names_user(c) for c in PERSON_COLUMNS) + ")"
 # A receipt of a read the user made: as the end user the read ran as, or as the token's

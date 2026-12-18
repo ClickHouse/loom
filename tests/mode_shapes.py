@@ -637,6 +637,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_living_documents._delete_user_links", "document_link_targets"
             ),
             *_seq("erasure.store.steps_living_documents.resting_pages_by_user", "document_links"),
+            # the versions, of any writer, that name the user: Postgres holds the heads alone
+            *_seq("erasure.store.steps_living_documents.documents_naming", "documents"),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
             *_seq("erasure.store.steps_memory._delete_suggestion_versions", "memory_suggestions"),
             *_seq("erasure.store.steps_memory._scrub_link_cursors", "code_index_state"),

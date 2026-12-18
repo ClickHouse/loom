@@ -19,6 +19,7 @@ import pytest
 from server.core import pg, shielded
 from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
 from server.knowledge.app import restore
 from server.knowledge.domain.removals import Removal
@@ -353,6 +354,25 @@ def test_a_document_that_changed_under_the_claim_is_refused(
     with pytest.raises(PreconditionFailedError):
         _restore()
     assert not w.inserted and not w.unretired
+
+
+def test_a_name_an_erasure_replaced_before_the_claim_is_not_written_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the restore writes back the row it read before its claim: a user
+    erasure writes `<erased>` over a person's name in place, at the same version, so the
+    version check passes and the restored version would name the person again."""
+    ana = "human:ana@example.com"
+    named = {"published_by": ana, "protected_by": ana, "hidden_visible_by": ana}
+    w = _World(monkeypatch, _doc(**named))
+    # A protected document is restored by a person.
+    monkeypatch.setattr(restore.document_rules, "review_actor", lambda: "human:dana@example.com")
+    # The read before the claim, then the read under it: the rewrite landed in between.
+    w.reads = [_doc(**named), _doc(**dict.fromkeys(named, ERASED))]
+    assert _restore().restored
+    (row,) = w.inserted
+    assert {c: row[c] for c in named} == dict.fromkeys(named, ERASED)
+    assert (row["version"] > 7, row["superseded_at"], w.over) == (True, None, [7])
 
 
 def test_a_held_source_is_refused_as_busy(monkeypatch: pytest.MonkeyPatch) -> None:

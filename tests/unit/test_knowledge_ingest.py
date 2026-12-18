@@ -32,6 +32,7 @@ from server.core.errors import (
     PreconditionFailedError,
 )
 from server.core.pg import PostgresUnavailableError
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import (
     KnowledgeIngestCancelInput,
     KnowledgeIngestInput,
@@ -1994,6 +1995,25 @@ def test_a_write_between_the_revision_and_the_claim_fails_the_publish(world: Wor
     job = world.job(job_id)
     assert job is not None and job["error_code"] == "revision_conflict"
     assert world.retired == [job["doc_version"]]
+
+
+def test_a_publish_stores_no_name_an_erasure_replaced_after_it_read_the_source(
+    world: World,
+) -> None:
+    """Fails when the publish builds its row over the source as it read it before its
+    claim: a user erasure writes `<erased>` over a name in place, at the same version, so
+    the row would store the erased name again."""
+    _run(world, _ingest(world, _upload(world)))
+    world.documents[-1]["hidden_visible_by"] = "human:ana@example.com"
+
+    def an_erasure_rewrites(rows: Any) -> None:
+        world.chunks.extend(rows)
+        world.documents[-1]["hidden_visible_by"] = ERASED
+
+    world.on_chunks = an_erasure_rewrites
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    published = world.documents[-1]
+    assert (published["revision"], published["hidden_visible_by"]) == (2, ERASED)
 
 
 def test_the_publish_reads_the_source_under_its_claim_as_an_own_write(
