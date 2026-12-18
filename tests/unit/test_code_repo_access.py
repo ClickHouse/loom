@@ -982,6 +982,9 @@ async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monk
     async def live_row(c: Any, ch: Any = None) -> dict[str, Any]:
         return {"org": ORG, "namespace": "code-weave", "active": True}
 
+    async def head_row(org: str, ns: str, columns: Any = ()) -> dict[str, Any]:
+        return dict(ch.row)  # under Postgres the directory row is read from the head
+
     async def poll(sql: str, org: str, seqs: list[int]) -> int:
         assert not claims.held  # outside every claim
         steps.append("wait")
@@ -993,6 +996,7 @@ async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monk
     monkeypatch.setattr(pg_mirrors, "POLL_S", 0.01)
     monkeypatch.setattr(grant_claims, "take", claims.take)
     monkeypatch.setattr(h.pg_registry, "change", change)
+    monkeypatch.setattr(h.pg_registry, "row", head_row)
     monkeypatch.setattr(reg, "upsert_access", upsert)
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
     monkeypatch.setattr(reg, "live_row", live_row)
