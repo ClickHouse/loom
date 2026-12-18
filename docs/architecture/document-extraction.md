@@ -579,26 +579,27 @@ confidence is the probability of its mean token log-probability. A transcript ov
 | decode child  | everything a document child is held to, and always the Landlock ruleset, so it reads no file of the work directory: the inherited descriptor is its one way to the body. Address space `LOOM_EXTRACTOR_MEMORY_MB`; CPU 30 s to probe (60 s of wall time) and 60 s plus 1 s per 20 s of the bound to decode; a file size of 0; no process and no thread, so the decoder runs on one thread; the decoder is imported only once all of this holds                                                                 |
 | model process | no socket, no new privilege, non-dumpable, and the Landlock ruleset with the models directory added; it may start threads and no process (its seccomp filter refuses `fork`, `vfork` and a `clone` without `CLONE_THREAD`, and answers `clone3` with ENOSYS so the C library falls back to `clone`). Address space `LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB`, with two malloc arenas so threads reserve little of it; CPU three times the media's length plus 300 s; it confines itself before it reads its request |
 
-A job's deadline is the media's length times `deadline_factor` (from 0.1 to 4, 1 by default) plus 240 s; past it the
-answer is `503 timeout`. One job runs per slot (`LOOM_EXTRACTOR_CONCURRENCY`), and a call while every slot is taken is
-`429 busy` with `Retry-After`, since a job can hold its slot for hours, up to its deadline, and a queued call would hold
-its caller's connection as long. Whatever ends a job (an
-answer, a refusal, the deadline, the caller's disconnect or a cancel), its children's process groups are killed and its
-directory is removed before the slot is freed, so the transcriber holds nothing of a caller's past the call. One log
-line a job names its id, format, media and speech seconds, speaker and word counts, outcome and wall time, never a file
-name or a word.
+A job's deadline is the media's length times `deadline_factor` (from 0.1 to 4, 1 by default) plus 240 s, where the
+length is the container's declared one until the audio is decoded and the longer of the two after, so a header that
+understates the audio does not cut the job short; past it the answer is `503 timeout`. One job runs per slot
+(`LOOM_EXTRACTOR_CONCURRENCY`), and a call while every slot is taken is `429 busy` with `Retry-After`, since a job can
+hold its slot for hours, up to its deadline, and a queued call would hold its caller's connection as long. Whatever ends
+a job (an answer, a refusal, the deadline, the caller's disconnect or a cancel), its children's process groups are
+killed and its directory is removed before the slot is freed, so the transcriber holds nothing of a caller's past the
+call. One log line a job names its id, format, media and speech seconds, speaker and word counts, outcome and wall time,
+never a file name or a word.
 
 **The startup check.** The transcriber refuses to start (exit 78, as above) unless it runs on Linux with Landlock, a
 throwaway child confined as the model process starts a thread and cannot fork, each model file matches its pinned
-SHA-256 (`extractor/loom_extractor/stt/models.py`; the service never downloads one, the image build does), and the
-working directory is a writable directory at, above or under no directory a child reads (Python's, the system's, the
-models), from which it removes the job directories a stopped process left. With `LOOM_EXTRACTOR_PRIVATE_DIR` both
-children close that directory as a document child does, and the models directory may not hold it. Then it
-transcribes its bundled clip (`extractor/loom_extractor/stt/fixtures/`, a synthesized minute of two voices reading
-public-domain text) under a call's limits and stops the start when a declared capability does not come back: two
-speakers of at least 5 s each, word times in order inside their turns with a median error against the reference of at
-most 0.5 s, a confidence on every word, at most 35% word errors, and 60 s decoded. `/healthz` answers only once it
-passed.
+SHA-256 (`extractor/loom_extractor/stt/models.py`; the service never downloads one, the image build does), the models
+directory is not and does not hold the home directory (every model process reads it), and the working directory is a
+writable directory at, above or under no directory a child reads (Python's, the system's, the models), from which it
+removes the job directories a stopped process left. With `LOOM_EXTRACTOR_PRIVATE_DIR` both children close that directory
+as a document child does, and the models directory may not hold it. Then it transcribes its bundled clip
+(`extractor/loom_extractor/stt/fixtures/`, a synthesized minute of two voices reading public-domain text) under a call's
+limits and stops the start when a declared capability does not come back: two speakers of at least 5 s each, word times
+in order inside their turns with a median error against the reference of at most 0.5 s, a confidence on every word, at
+most 35% word errors, and 60 s decoded. `/healthz` answers only once it passed.
 
 **Sizing.** The `cpu` profile runs a 0.6-billion-parameter transducer quantized to 8 bits, for 25 European languages
 recognized without a hint. A job wants 2 cores; its model process needs 6 GiB of address space for media up to

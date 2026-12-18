@@ -153,7 +153,7 @@ class Config:
         return config
 
 
-def _error(
+def error_response(
     status: int, code: str, message: str, headers: Mapping[str, str] | None = None
 ) -> JSONResponse:
     body = {"error": {"code": code, "message": message}}
@@ -170,7 +170,13 @@ def authorizer(token: str) -> Callable[[Request], bool]:
     return authorized
 
 
-class _Refused(Exception):
+def declares_over(request: Request, cap: int) -> bool:
+    """Whether the request's Content-Length declares a body of over `cap` bytes."""
+    declared = request.headers.get("content-length", "")
+    return declared.isascii() and declared.isdigit() and int(declared) > cap
+
+
+class Refused(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
@@ -205,7 +211,7 @@ _NATIVE_ENV = {
 }
 
 
-async def _drain(stream: asyncio.StreamReader) -> None:
+async def drain(stream: asyncio.StreamReader) -> None:
     # A parser can put source bytes in stderr; consume them without retaining or logging them.
     while await stream.read(_READ_CHUNK):
         pass
@@ -281,7 +287,7 @@ async def reap_child(proc: asyncio.subprocess.Process) -> None:
 
 
 async def run_child(config: Config, data: bytes, request: dict[str, object]) -> bytes:
-    """The artifact JSON of one extraction, or _Refused. The child runs in `/`
+    """The artifact JSON of one extraction, or Refused. The child runs in `/`
     with no environment beyond what Python needs to find this package and the
     native libraries' settings (`_NATIVE_ENV`), no directory of its own on
     `sys.path` (`-P`), and only its limits on its command line; the request
@@ -329,7 +335,7 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
 
     async def run() -> tuple[bytes | None, int]:
         _, out, _ = await asyncio.gather(
-            feed(), _read_capped(stdout, config.max_artifact_bytes, stop), _drain(stderr)
+            feed(), _read_capped(stdout, config.max_artifact_bytes, stop), drain(stderr)
         )
         return out, await proc.wait()
 
@@ -341,24 +347,24 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
     try:
         out, code = await asyncio.wait_for(run(), config.timeout_s)
     except TimeoutError as e:
-        raise _Refused("timeout", f"the extraction took over {config.timeout_s:g} s") from e
+        raise Refused("timeout", f"the extraction took over {config.timeout_s:g} s") from e
     finally:
         if memory is not None and not memory.done():
             memory.cancel()
         await reap_child(proc)  # on a timeout or a cancel the child is still running
     if memory is not None and memory.done() and not memory.cancelled():
-        raise _Refused("resource_limit", "the extraction ran out of its memory limit")
+        raise Refused("resource_limit", "the extraction ran out of its memory limit")
     if out is None:
-        raise _Refused("resource_limit", f"the artifact is over {config.max_artifact_bytes} bytes")
+        raise Refused("resource_limit", f"the artifact is over {config.max_artifact_bytes} bytes")
     if code == 0:
         return out
     if code == child.EXIT_RESOURCE_LIMIT:
-        raise _Refused("resource_limit", "the parser crashed or reached its CPU or memory limit")
+        raise Refused("resource_limit", "the parser crashed or reached its CPU or memory limit")
     if code == child.EXIT_REFUSED:
         refused = json.loads(out)["error"]
-        raise _Refused(refused["code"], refused["message"])
+        raise Refused(refused["code"], refused["message"])
     if code < 0:  # a signal: the CPU limit's SIGXCPU, or the kernel's at the memory limit
-        raise _Refused("resource_limit", f"the extraction was stopped by signal {-code}")
+        raise Refused("resource_limit", f"the extraction was stopped by signal {-code}")
     # Not the parser (a parser's exception is the child's own `corrupt`): a fault
     # before it ran, such as a refused prctl or a missing import, worth a retry.
     raise RuntimeError("the extraction failed")
@@ -410,7 +416,7 @@ def create_app(config: Config, declared: Declared | None = None) -> Starlette:
 
     async def capabilities(request: Request) -> Response:
         if not authorized(request):
-            return _error(401, "unauthorized", "a valid bearer token is required")
+            return error_response(401, "unauthorized", "a valid bearer token is required")
         return JSONResponse(
             {
                 "contract_version": CONTRACT_VERSION,
@@ -426,17 +432,18 @@ def create_app(config: Config, declared: Declared | None = None) -> Starlette:
 
     async def _extract_request(request: Request) -> Response:
         if not authorized(request):
-            return _error(401, "unauthorized", "a valid bearer token is required")
+            return error_response(401, "unauthorized", "a valid bearer token is required")
         params = dict(request.query_params)
         fmt, name = params.pop("format", ""), params.pop("name", "")
         if fmt not in _FORMAT_OPTIONS:
-            return _error(422, "format_unavailable", f"this extractor does not parse {fmt!r}")
+            return error_response(
+                422, "format_unavailable", f"this extractor does not parse {fmt!r}"
+            )
         unknown = sorted(set(params) - set(_FORMAT_OPTIONS[fmt]))
         if unknown:
-            return _error(422, "invalid_option", f"{fmt} takes no option {unknown[0]!r}")
-        declared = request.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > config.max_bytes:
-            return _error(422, "too_large", f"the source is over {config.max_bytes} bytes")
+            return error_response(422, "invalid_option", f"{fmt} takes no option {unknown[0]!r}")
+        if declares_over(request, config.max_bytes):
+            return error_response(422, "too_large", f"the source is over {config.max_bytes} bytes")
         # The body is read under the slot, so `concurrency` bounds the originals held
         # in memory as well as the children.
         async with slots:
@@ -444,23 +451,25 @@ def create_app(config: Config, declared: Declared | None = None) -> Starlette:
             async for chunk in request.stream():
                 body += chunk
                 if len(body) > config.max_bytes:
-                    return _error(422, "too_large", f"the source is over {config.max_bytes} bytes")
+                    return error_response(
+                        422, "too_large", f"the source is over {config.max_bytes} bytes"
+                    )
             extraction = run_child(
                 config, bytes(body), {"format": fmt, "name": name, "options": params}
             )
             try:
                 out = await unless_disconnected(request, extraction)
             except ClientDisconnect:
-                return _error(499, "client_gone", "the caller disconnected")
-            except _Refused as e:
-                return _error(422, e.code, str(e))
+                return error_response(499, "client_gone", "the caller disconnected")
+            except Refused as e:
+                return error_response(422, e.code, str(e))
         return Response(out, media_type="application/json")
 
     async def extract(request: Request) -> Response:
         try:
             return await _extract_request(request)
         except Exception:  # noqa: BLE001 — request faults must not reach server traceback logs
-            return _error(500, "extractor_error", "the extraction failed")
+            return error_response(500, "extractor_error", "the extraction failed")
 
     return Starlette(
         routes=[

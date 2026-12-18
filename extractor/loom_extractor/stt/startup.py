@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from loom_extractor.service import Config, _Refused
+from loom_extractor.service import Config, Refused
 from loom_extractor.stt import pipeline, scoring, transcript
 from loom_extractor.stt.options import JobOptions
 from loom_extractor.stt.profiles import Declared
@@ -122,7 +122,7 @@ def check_capabilities(config: Config, declared: Declared) -> None:
     opts = JobOptions("auto", caps.speakers, config.stt.max_media_seconds, 1.0)
     try:
         done = asyncio.run(_transcribe(config, opts, declared))
-    except _Refused as e:
+    except Refused as e:
         raise SystemExit(f"the bundled clip was refused: {e.code}") from e
     except Exception as e:  # any failure of the clip must stop the start, which names it
         raise SystemExit(f"the bundled clip was refused: {type(e).__name__}") from e

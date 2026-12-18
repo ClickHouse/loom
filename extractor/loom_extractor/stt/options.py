@@ -4,11 +4,12 @@ option first."""
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from loom_extractor.service import _Refused
+from loom_extractor.service import Refused
 from loom_extractor.stt.config import SttConfig
 from loom_extractor.stt.profiles import FormatCaps
 
@@ -25,8 +26,8 @@ class JobOptions:
     deadline_factor: float  # the job's deadline: media seconds x this, plus slack
 
 
-def _refused(option: str, message: str) -> _Refused:
-    return _Refused("invalid_option", f"{option}: {message}")
+def _refused(option: str, message: str) -> Refused:
+    return Refused("invalid_option", f"{option}: {message}")
 
 
 def _boolean(name: str, value: str) -> bool:
@@ -36,9 +37,15 @@ def _boolean(name: str, value: str) -> bool:
 
 
 def _whole(name: str, value: str, low: int, high: int) -> int:
-    if not value.isdigit() or not low <= int(value) <= high:
+    whole = low - 1  # refused unless it reads as a number
+    # ASCII digits only: `isdigit` also takes "²", which `int` refuses, as it refuses a
+    # string past its digit limit.
+    if value.isascii() and value.isdigit():
+        with contextlib.suppress(ValueError):
+            whole = int(value)
+    if not low <= whole <= high:
         raise _refused(name, f"a whole number of {low} to {high}")
-    return int(value)
+    return whole
 
 
 def _factor(name: str, value: str) -> float:

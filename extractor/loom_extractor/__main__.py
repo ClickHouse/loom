@@ -19,6 +19,7 @@ import uvicorn
 from loom_extractor import ocr, service
 from loom_extractor.child import (
     LINUX_READS,
+    home_dir,
     import_roots,
     landlock_abi,
     module_roots,
@@ -175,10 +176,11 @@ os._exit(1)
 def refuse_unconfinable_stt(config: Config) -> None:
     """The transcriber's children need Linux with Landlock and a socket filter for the
     machine, and a throwaway child must confine itself as the model process does
-    (threads allowed, no process). As Landlock only allows, a job's files stay closed
-    to its children only outside every directory they read (`child.import_roots`,
-    `child.LINUX_READS`, the models directory), and a private directory stays closed
-    only outside the models directory."""
+    (threads allowed, no process). As Landlock only allows, the models directory may
+    not be or hold the home directory, which `child.read_roots` keeps closed; a job's
+    files stay closed to its children only outside every directory they read
+    (`child.import_roots`, `child.LINUX_READS`, the models directory), and a private
+    directory stays closed only outside the models directory."""
     stt = config.stt
     assert stt is not None
     prefix = "the transcriber needs Linux with Landlock and seccomp"
@@ -190,6 +192,13 @@ def refuse_unconfinable_stt(config: Config) -> None:
         socket_filter(platform.machine())
     except OSError as e:
         raise SystemExit(f"{prefix}: {e}") from e
+    models, home = os.path.realpath(stt.models_dir), home_dir()
+    if os.path.commonpath([models, home]) == models:
+        raise SystemExit(
+            f"LOOM_EXTRACTOR_STT_MODELS_DIR ({stt.models_dir}) is or holds the home directory "
+            f"{home}, which every model process would then read; put the models in a "
+            "directory of their own"
+        )
     work = os.path.realpath(stt.work_dir)
     for read in sorted({*import_roots(service._PACKAGE_ROOT), *LINUX_READS, str(stt.models_dir)}):
         held = os.path.realpath(read)
@@ -199,7 +208,7 @@ def refuse_unconfinable_stt(config: Config) -> None:
                 "children read; put the work directory in a directory of its own"
             )
     if config.private_dir:
-        private, models = os.path.realpath(config.private_dir), os.path.realpath(stt.models_dir)
+        private = os.path.realpath(config.private_dir)
         if os.path.commonpath([private, models]) == models:
             raise SystemExit(
                 f"LOOM_EXTRACTOR_PRIVATE_DIR ({config.private_dir}) lies inside "
@@ -301,9 +310,6 @@ def _serve(config: Config, port: int, declared: Declared | None) -> None:
         host=os.environ.get("LOOM_EXTRACTOR_HOST", "127.0.0.1"),
         port=port,
         access_log=False,
-        # A transcriber's options travel in the query string: 64 KiB of request head holds
-        # them percent-encoded.
-        h11_max_incomplete_event_size=65_536 if config.stt is not None else None,
     )
 
 

@@ -176,6 +176,14 @@ def import_roots(pythonpath: str) -> set[str]:
     return module_roots(pythonpath) | {p for p in prefixes if os.path.isdir(p)}
 
 
+def home_dir() -> str:
+    """This user's home directory from the password database, symbolic links resolved
+    (Linux and macOS)."""
+    import pwd
+
+    return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+
+
 def read_roots(private: str = "") -> list[str]:
     """The `import_roots` this child reads. A directory at or above the home
     directory would open all of it again, so none is, nor one inside `private`. On
@@ -185,11 +193,8 @@ def read_roots(private: str = "") -> list[str]:
     (`__main__.refuse_unconfinable`)."""
     if sys.platform == "win32":
         raise OSError("a Windows parser reads from its AppContainer runtime")
-    import pwd
-
-    home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
     inside = os.path.realpath(private) if private else ""
-    closed = [home] + ([inside] if inside and sys.platform != "darwin" else [])
+    closed = [home_dir()] + ([inside] if inside and sys.platform != "darwin" else [])
     return sorted(
         r
         for r in import_roots(os.environ.get("PYTHONPATH", ""))

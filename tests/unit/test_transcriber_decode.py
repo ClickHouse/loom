@@ -169,6 +169,6 @@ def test_the_decode_child_answers_a_refusal_on_its_last_line(tmp_path: Path) -> 
     limits = {"mode": "probe", "memory_bytes": 768 << 20, "cpu_s": 30, "private_dir": ""}
     ended = _child_run(MEDIA / "mislabelled.wav", limits, tmp_path)
     assert ended.code == service.child.EXIT_REFUSED
-    with pytest.raises(service._Refused) as refused:
+    with pytest.raises(service.Refused) as refused:
         pipeline._decode_answer(ended)
     assert refused.value.code == "format_mismatch"

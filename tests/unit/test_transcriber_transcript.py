@@ -150,6 +150,33 @@ def test_speakers_are_labelled_by_first_appearance_and_a_brief_cluster_is_merged
     assert [t["speaker"] for t in spoken] == ["Speaker 1", "Speaker 2", "Speaker 1"]
 
 
+def _cluster_gap(a: list[SpeakerSegment], b: list[SpeakerSegment]) -> float:
+    return min(max(x.start - y.end, y.start - x.end, 0.0) for x in a for y in b)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_brief_cluster_merges_into_a_kept_one_as_near_as_every_pair_read_finds(
+    seed: int,
+) -> None:
+    rng = random.Random(seed)
+    found = [SpeakerSegment(a, b, rng.randrange(10)) for a, b in _spans(rng, 80, 4.0)]
+    by_cluster: dict[int, list[SpeakerSegment]] = {}
+    for s in found:
+        by_cluster.setdefault(s.cluster, []).append(s)
+    kept = [c for c, segs in by_cluster.items() if sum(s.end - s.start for s in segs) >= 8.0]
+    assert kept and len(kept) < len(by_cluster)
+    label: dict[int, int] = {}
+    ordered = sorted(found, key=lambda s: (s.start, s.end))
+    for s, r in zip(ordered, diarize.relabel(found), strict=True):
+        assert label.setdefault(s.cluster, r.cluster) == r.cluster  # one label a cluster
+    owner = {label[k]: k for k in kept}
+    assert len(owner) == len(kept)  # a label of its own for each kept cluster
+    for c, segs in by_cluster.items():
+        if c not in kept:
+            nearest = min(_cluster_gap(segs, by_cluster[k]) for k in kept)
+            assert _cluster_gap(segs, by_cluster[owner[label[c]]]) == nearest
+
+
 def test_a_turn_ends_at_a_gap_at_sixty_seconds_and_at_its_word_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

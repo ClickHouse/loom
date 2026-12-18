@@ -13,6 +13,7 @@ import subprocess
 import sys
 import textwrap
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ import pytest
 from loom_extractor import child, service
 from loom_extractor.stt import pipeline, startup
 from loom_extractor.stt.config import SttConfig
+from loom_extractor.stt.decode import Probe
 from loom_extractor.stt.profiles import Declared, declared_by_profile
 
 TOKEN = "t" * 24
@@ -169,6 +171,8 @@ async def test_every_v1_call_needs_the_token(work: Path) -> None:
         ({"diarize": "yes"}, "diarize: true or false"),
         ({"max_media_seconds": "0"}, "max_media_seconds: a whole number of 1 to 7200"),
         ({"max_media_seconds": "7201"}, "max_media_seconds: a whole number of 1 to 7200"),
+        ({"max_media_seconds": "\u00b2"}, "max_media_seconds: a whole number of 1 to 7200"),
+        ({"max_media_seconds": "1" * 5000}, "max_media_seconds: a whole number of 1 to 7200"),
         ({"deadline_factor": "5"}, "deadline_factor: a number of 0.1 to 4.0"),
         ({"deadline_factor": "nan"}, "deadline_factor: a number of 0.1 to 4.0"),
     ],
@@ -184,8 +188,6 @@ async def test_an_option_out_of_its_bound_is_invalid_and_named(
 
 
 async def test_diarize_on_a_route_without_speakers_is_invalid(work: Path) -> None:
-    from dataclasses import replace
-
     caps = declared_by_profile(_stt(work)).formats["audio"]
     app = _app(work, declared=Declared({"audio": replace(caps, speakers=False)}))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://x") as c:
@@ -316,12 +318,33 @@ async def test_a_job_past_its_deadline_is_a_timeout_and_its_children_are_killed(
 ) -> None:
     _model(tmp_path, monkeypatch, "time.sleep(120)")
     pids = _spawned(monkeypatch)
-    monkeypatch.setattr(pipeline, "DEADLINE_SLACK_S", -5.5)
-    r = await _post(work, CLIP, deadline_factor="0.1")  # 6 s of media time less 5.5 s
+    monkeypatch.setattr(pipeline, "DEADLINE_SLACK_S", -3.0)
+    r = await _post(work, CLIP, deadline_factor="0.1")  # 6 s of media time less 3 s
     assert _code(r) == (503, "timeout")
+    assert len(pids) == 3  # the deadline stopped a running model process
     for pid in pids:
         with pytest.raises(ProcessLookupError):
             os.killpg(pid, 0)
+    assert _left(work) == []
+
+
+async def test_a_job_s_deadline_follows_the_decoded_length_past_a_shorter_declared_one(
+    tmp_path: Path, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A header that understates the audio (0.5 s declared of the clip's 60 s) gives
+    a deadline of 3.5 s, which the model process outlasts; the 63 s of the decoded
+    length do not end the job."""
+    probed = pipeline._probe
+
+    async def understated(config: service.Config, job: pipeline.Job) -> Probe:
+        return replace(await probed(config, job), duration_s=0.5)
+
+    monkeypatch.setattr(pipeline, "_probe", understated)
+    monkeypatch.setattr(pipeline, "DEADLINE_SLACK_S", 3.0)
+    _model(tmp_path, monkeypatch, "time.sleep(4)\n" + SPOKEN)
+    r = await _post(work, CLIP)
+    assert r.status_code == 200, r.text
+    assert r.json()["coverage"]["total"] == 60
     assert _left(work) == []
 
 
@@ -431,8 +454,6 @@ return ModelOutput(10.0, (Region(0.5, 12.0),), (), words)
 async def test_the_model_process_starts_threads_and_no_process_and_reads_no_job_file(
     tmp_path: Path, work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if child.landlock_abi() < 1:
-        pytest.skip("this kernel has no Landlock")
     (tmp_path / "models").mkdir()
     _model(tmp_path, monkeypatch, CONFINED)
     r = await _post(work, CLIP, diarize="false")

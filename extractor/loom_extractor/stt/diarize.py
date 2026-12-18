@@ -4,9 +4,11 @@ label from the first minute to the last; `relabel` is pure."""
 
 from __future__ import annotations
 
+import math
 import os
+from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from loom_extractor.stt.model import SpeakerSegment
@@ -40,9 +42,35 @@ def segments(audio: npt.NDArray[np.float32], models_dir: str, threads: int) -> l
     return [SpeakerSegment(float(s.start), float(s.end), int(s.speaker)) for s in found]
 
 
-def _gap(a: Sequence[SpeakerSegment], b: Sequence[SpeakerSegment]) -> float:
-    """The shortest time between a segment of `a` and one of `b`."""
-    return min(max(x.start - y.end, y.start - x.end, 0.0) for x in a for y in b)
+def _nearest_kept(
+    by_cluster: Mapping[int, Sequence[SpeakerSegment]], kept: Sequence[int]
+) -> dict[int, int]:
+    """Each cluster's kept cluster: itself when kept, else the kept one with a segment
+    nearest in time to one of its own. The kept segments are put in time order once,
+    and each other segment finds its nearest by bisection, not by reading them all."""
+    rank = {c: i for i, c in enumerate(kept)}
+    segs = sorted((s for c in kept for s in by_cluster[c]), key=lambda s: s.start)
+    starts = [s.start for s in segs]
+    last: list[SpeakerSegment] = []  # last[i]: of segs[: i + 1], the one that ends last
+    for s in segs:
+        last.append(s if not last or s.end > last[-1].end else last[-1])
+    into = {c: c for c in kept}
+    for c, own in by_cluster.items():
+        if c in rank:
+            continue
+        best = (math.inf, 0)  # (gap, rank)
+        for x in own:
+            # Of the kept segments starting before `x` ends, the one that ends last is
+            # nearest it; of those starting at or after, the first.
+            i = bisect_left(starts, x.end)
+            if i:
+                y = last[i - 1]
+                best = min(best, (max(x.start - y.end, 0.0), rank[y.cluster]))
+            if i < len(segs):
+                y = segs[i]
+                best = min(best, (y.start - x.end, rank[y.cluster]))
+        into[c] = kept[best[1]]
+    return into
 
 
 def relabel(
@@ -58,10 +86,7 @@ def relabel(
     kept = [c for c in by_cluster if total[c] >= min_speaker_s]
     if not kept and total:
         kept = [max(total, key=lambda c: total[c])]
-    into = {
-        c: c if c in kept else min(kept, key=lambda k: _gap(by_cluster[c], by_cluster[k]))
-        for c in by_cluster
-    }
+    into = _nearest_kept(by_cluster, kept)
     order: dict[int, int] = {}
     out = []
     for s in sorted(found, key=lambda s: (s.start, s.end)):

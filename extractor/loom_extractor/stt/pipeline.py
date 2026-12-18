@@ -27,9 +27,9 @@ from starlette.requests import Request
 from loom_extractor import child
 from loom_extractor.service import (
     Config,
-    _drain,
-    _Refused,
+    Refused,
     child_command,
+    drain,
     reap_child,
     stop_child,
 )
@@ -76,6 +76,12 @@ def _create(path: Path) -> int:
     return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
 
 
+def _write_all(fd: int, chunk: bytes) -> None:
+    view = memoryview(chunk)
+    while view:
+        view = view[os.write(fd, view) :]
+
+
 async def spool(request: Request, path: Path, *, cap: int) -> int:
     """The request body into `path`, its size returned; `too_large` once past `cap`.
     A disconnect propagates; the caller removes the job."""
@@ -85,10 +91,8 @@ async def spool(request: Request, path: Path, *, cap: int) -> int:
         async for chunk in request.stream():
             size += len(chunk)
             if size > cap:
-                raise _Refused("too_large", f"the media is over {cap} bytes")
-            view = memoryview(chunk)
-            while view:
-                view = view[os.write(fd, view) :]
+                raise Refused("too_large", f"the media is over {cap} bytes")
+            _write_all(fd, chunk)
     finally:
         os.close(fd)
     return size
@@ -160,14 +164,12 @@ async def _run(
                 size += len(chunk)
                 if size > stdout_cap:
                     stop_child(proc)
-                    await _drain(pipe_out)
+                    await drain(pipe_out)
                     return b"", True
                 if sink is None:
                     out += chunk
                 else:
-                    view = memoryview(chunk)
-                    while view:
-                        view = view[os.write(sink, view) :]
+                    _write_all(sink, chunk)
         finally:
             if sink is not None:
                 os.close(sink)
@@ -195,16 +197,16 @@ def _resource_ended(code: int) -> bool:
 
 
 def _decode_answer(ended: _Ended) -> dict[str, Any]:
-    """The decode child's result line, or its refusal raised as `_Refused`. A crash
+    """The decode child's result line, or its refusal raised as `Refused`. A crash
     on the input repeats, so any other ending is the media's `corrupt`."""
     doc = _last_line(ended.stderr)
     if ended.code == child.EXIT_REFUSED and isinstance(doc.get("error"), dict):
         error = doc["error"]
-        raise _Refused(str(error.get("code", "corrupt"))[:40], str(error.get("message", ""))[:500])
+        raise Refused(str(error.get("code", "corrupt"))[:40], str(error.get("message", ""))[:500])
     if _resource_ended(ended.code):
-        raise _Refused("resource_limit", "decoding reached its CPU or memory limit")
+        raise Refused("resource_limit", "decoding reached its CPU or memory limit")
     if ended.code != 0:
-        raise _Refused("corrupt", "the media could not be decoded")
+        raise Refused("corrupt", "the media could not be decoded")
     return doc
 
 
@@ -230,7 +232,7 @@ async def _probe(config: Config, job: Job) -> Probe:
     try:
         return Probe.of(_decode_answer(ended))
     except ValueError as e:
-        raise _Refused("corrupt", "the media could not be probed") from e
+        raise Refused("corrupt", "the media could not be probed") from e
 
 
 async def _decode(config: Config, job: Job, *, bound: int) -> float:
@@ -246,7 +248,7 @@ async def _decode(config: Config, job: Job, *, bound: int) -> float:
     finally:
         os.close(fd)
     if ended.over:
-        raise _Refused("too_long", "the audio is longer than its bound")
+        raise Refused("too_long", "the audio is longer than its bound")
     _decode_answer(ended)
     return job.pcm.stat().st_size / (2 * SAMPLE_RATE)
 
@@ -277,7 +279,7 @@ async def _model(config: Config, job: Job, request: ModelRequest) -> ModelOutput
     if ended.over:
         raise RuntimeError("the model process answered past its bound")
     if _resource_ended(ended.code):
-        raise _Refused("resource_limit", "the model reached its CPU or memory limit")
+        raise Refused("resource_limit", "the model reached its CPU or memory limit")
     if ended.code != 0:
         raise RuntimeError("the model process failed")
     return await asyncio.to_thread(ModelOutput.of, ended.stdout, seconds=request.seconds)
@@ -286,22 +288,28 @@ async def _model(config: Config, job: Job, request: ModelRequest) -> ModelOutput
 async def run_job(
     config: Config, job: Job, fmt: str, opts: JobOptions, caps: FormatCaps
 ) -> Transcribed:
-    """The artifact of the media in `job.media`, or `_Refused` with the code the
+    """The artifact of the media in `job.media`, or `Refused` with the code the
     caller answers; DeadlineExceeded once the job runs past its deadline."""
     stt = config.stt
     assert stt is not None
     bound = min(opts.max_media_seconds, stt.max_media_seconds)
     probe = await _probe(config, job)
     if probe.duration_s is not None and probe.duration_s > bound:
-        raise _Refused("too_long", f"the media is {probe.duration_s:.0f} s, over {bound} s")
+        raise Refused("too_long", f"the media is {probe.duration_s:.0f} s, over {bound} s")
     length = min(probe.duration_s or bound, bound)
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + length * opts.deadline_factor + DEADLINE_SLACK_S
+    start = asyncio.get_running_loop().time()
+
+    def deadline(media_s: float) -> float:
+        return start + media_s * opts.deadline_factor + DEADLINE_SLACK_S
+
     try:
-        async with asyncio.timeout_at(deadline):
+        async with asyncio.timeout_at(deadline(length)) as timeout:
             seconds = await _decode(config, job, bound=bound)
+            # The container's declared length (its header, or an estimate from its first
+            # frames) can understate its audio: the deadline follows the decoded length.
+            timeout.reschedule(deadline(max(length, seconds)))
             if seconds < MIN_SPEECH_S:
-                raise _Refused("no_speech", "the media holds under a second of audio")
+                raise Refused("no_speech", "the media holds under a second of audio")
             request = ModelRequest(
                 "transcribe", stt.profile, str(stt.models_dir), stt.threads, opts.diarize, seconds
             )
@@ -317,15 +325,15 @@ def _assemble(
     """The artifact of a model process's answer. Run off the event loop: an answer
     within `ModelOutput.of`'s bounds can still take a while to assemble."""
     if out.speech_seconds < MIN_SPEECH_S:
-        raise _Refused("no_speech", "no speech was found")
+        raise Refused("no_speech", "no speech was found")
     words, dropped = transcript.guard(out.words, out.regions)
     if not words:
-        raise _Refused("no_speech", "no speech was recognized")
+        raise Refused("no_speech", "no speech was recognized")
     found = diarize.relabel(out.speakers) if opts.diarize else []
     speakers = transcript.assign_speakers(words, found)
     turns = transcript.turns(words, speakers, diarize=opts.diarize)
     if len(turns) > transcript.MAX_TURNS:
-        raise _Refused("resource_limit", f"the transcript is over {transcript.MAX_TURNS} turns")
+        raise Refused("resource_limit", f"the transcript is over {transcript.MAX_TURNS} turns")
     labels = len({t["speaker"] for t in turns if t["speaker"]})
     lost = transcript.lost_of(fmt, probe, caps, diarize=opts.diarize, speakers=labels, words=words)
     artifact = transcript.artifact(

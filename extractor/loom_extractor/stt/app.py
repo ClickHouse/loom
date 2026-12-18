@@ -28,9 +28,10 @@ from starlette.routing import Route
 from loom_extractor.service import (
     CONTRACT_VERSION,
     Config,
-    _error,
-    _Refused,
+    Refused,
     authorizer,
+    declares_over,
+    error_response,
     unless_disconnected,
 )
 from loom_extractor.stt import options, pipeline
@@ -56,11 +57,6 @@ def _log_job(
     )  # fmt: skip
 
 
-def _declared_size(request: Request) -> int:
-    declared = request.headers.get("content-length", "")
-    return int(declared) if declared.isdigit() else 0
-
-
 def create(config: Config, declared: Declared) -> Starlette:
     stt = config.stt
     assert stt is not None
@@ -72,7 +68,7 @@ def create(config: Config, declared: Declared) -> Starlette:
 
     async def capabilities(request: Request) -> Response:
         if not authorized(request):
-            return _error(401, "unauthorized", "a valid bearer token is required")
+            return error_response(401, "unauthorized", "a valid bearer token is required")
         formats = []
         for fmt, caps in declared.formats.items():
             media = caps.to_json()
@@ -88,21 +84,23 @@ def create(config: Config, declared: Declared) -> Starlette:
 
     async def _transcribe_request(request: Request) -> Response:
         if not authorized(request):
-            return _error(401, "unauthorized", "a valid bearer token is required")
+            return error_response(401, "unauthorized", "a valid bearer token is required")
         params = dict(request.query_params)
         fmt = params.pop("format", "")
         params.pop("name", "")  # the file's name: never read, never logged
         if fmt not in declared.formats:
-            return _error(422, "format_unavailable", f"this transcriber does not take {fmt!r}")
+            return error_response(
+                422, "format_unavailable", f"this transcriber does not take {fmt!r}"
+            )
         try:
             opts = options.parse_options(params, declared.formats[fmt], stt)
-        except _Refused as e:
-            return _error(422, e.code, str(e))
-        if _declared_size(request) > stt.max_bytes:
-            return _error(422, "too_large", f"the media is over {stt.max_bytes} bytes")
+        except Refused as e:
+            return error_response(422, e.code, str(e))
+        if declares_over(request, stt.max_bytes):
+            return error_response(422, "too_large", f"the media is over {stt.max_bytes} bytes")
         if slots.locked():
             headers = {"Retry-After": str(RETRY_AFTER_S)}
-            return _error(429, "busy", "the transcriber is running a job", headers)
+            return error_response(429, "busy", "the transcriber is running a job", headers)
         async with slots:
             job = pipeline.Job.create(stt.work_dir)
             started, code = time.monotonic(), "extractor_error"
@@ -117,13 +115,13 @@ def create(config: Config, declared: Declared) -> Starlette:
                 return Response(done.artifact, media_type="application/json")
             except ClientDisconnect:  # during the upload or the job
                 code = "client_gone"
-                return _error(499, "client_gone", "the caller disconnected")
-            except _Refused as e:
+                return error_response(499, "client_gone", "the caller disconnected")
+            except Refused as e:
                 code = e.code
-                return _error(422, e.code, str(e))
+                return error_response(422, e.code, str(e))
             except pipeline.DeadlineExceeded:
                 code = "timeout"
-                return _error(503, "timeout", "the job ran past its deadline")
+                return error_response(503, "timeout", "the job ran past its deadline")
             finally:
                 job.remove()
                 _log_job(job, fmt, done, code, time.monotonic() - started)
@@ -132,7 +130,7 @@ def create(config: Config, declared: Declared) -> Starlette:
         try:
             return await _transcribe_request(request)
         except Exception:  # noqa: BLE001 — request faults must not reach server traceback logs
-            return _error(500, "extractor_error", "the transcription failed")
+            return error_response(500, "extractor_error", "the transcription failed")
 
     return Starlette(
         routes=[

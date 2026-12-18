@@ -18,7 +18,7 @@ import pytest
 
 from loom_extractor import __main__ as entry
 from loom_extractor import child, service
-from loom_extractor.service import _Refused
+from loom_extractor.service import Refused
 from loom_extractor.stt import models, pipeline, startup
 from loom_extractor.stt.config import SttConfig
 from loom_extractor.stt.profiles import declared_by_profile
@@ -190,6 +190,20 @@ def test_a_private_directory_inside_the_models_one_refuses_the_transcriber(
         entry.refuse_unconfinable_stt(service.Config.from_env(env))
 
 
+@pytest.mark.parametrize("home", ["models", "models/user"])
+def test_a_models_directory_at_or_above_the_home_directory_refuses_the_transcriber(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: str
+) -> None:
+    """The model process reads the models directory: at or above the home directory,
+    it would read all of it, which `child.read_roots` keeps closed."""
+    monkeypatch.setattr(entry.sys, "platform", "linux")
+    monkeypatch.setattr(entry, "landlock_abi", lambda: 1)
+    monkeypatch.setattr(entry, "socket_filter", lambda machine: (0, ()))
+    monkeypatch.setattr(entry, "home_dir", lambda: os.path.realpath(tmp_path / home))
+    with pytest.raises(SystemExit, match=r"MODELS_DIR \(.*/models\) is or holds the home"):
+        entry.refuse_unconfinable_stt(service.Config.from_env(_env(tmp_path)))
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Landlock and seccomp are Linux's")
 def test_a_child_confined_as_the_model_process_starts_threads_and_no_process(
     tmp_path: Path,
@@ -299,7 +313,7 @@ def test_a_refused_clip_stops_the_start_with_the_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def refused(*args: object) -> pipeline.Transcribed:
-        raise _Refused("resource_limit", "the model reached its CPU or memory limit")
+        raise Refused("resource_limit", "the model reached its CPU or memory limit")
 
     monkeypatch.setattr(startup, "_transcribe", refused)
     config = service.Config.from_env(_env(tmp_path))

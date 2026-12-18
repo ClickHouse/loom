@@ -165,4 +165,5 @@ call while it runs is answered `429 busy`.
 
 The decode children keep `LOOM_EXTRACTOR_MEMORY_MB` as their address space. The
 work directory may not lie at, above or under the models directory or one
-Python loads from, since a job's children read those.
+Python loads from, since a job's children read those, and the models directory
+may not be or hold the home directory, which a model process would then read.
