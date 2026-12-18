@@ -30,6 +30,8 @@ cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
 | Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                                                                |
 | Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                                                                |
 | NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                                                           |
+| Optional `<release>-egress-<name>`    | The destinations `networkPolicy.components.<name>` lists, for the `web` or `workers` pods ([below](#per-component-egress)).                                                                                                        |
+| Optional `<release>-egress-any`       | With a component listed, the any-address egress rule for every other release pod ([below](#per-component-egress)).                                                                                                                 |
 | Optional `<release>-alerts`           | The PrometheusRule holding every alert group (`alerts.prometheusRule.enabled`, [below](#alert-rules)); the Postgres and delivery groups only with `postgres.host`.                                                                 |
 | Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                                                          |
 
@@ -678,6 +680,53 @@ NetworkPolicy whose one rule allows every pod and every address but those (none 
 A `helm upgrade --reuse-values` from a chart with a shorter `egressExcept` keeps that
 list: set `networkPolicy.egressExcept` again, or upgrade with `--reset-then-reuse-values`
 (Helm 3.14 or later).
+
+## Per-component egress
+
+Needs `networkPolicy.enabled: true`. The full policy lets the Loom pods reach port 443,
+the ClickHouse port and the Postgres port on every address but `egressExcept`.
+`networkPolicy.components` replaces that rule, for the `web` or the `workers` pods, with
+the destinations you list, each on its own TCP port:
+
+```yaml
+networkPolicy:
+  enabled: true
+  components:
+    web:
+      httpsCidrs:
+        - { cidr: 203.0.113.0/24, port: 443 } # a model provider's published range
+        - { cidr: 192.0.2.10/32, port: 8443 } # ClickHouse
+      httpsPods:
+        - { namespace: egress, matchLabels: { app: egress-proxy }, port: 3128 }
+```
+
+- A component with either list set gets a policy of its own, `<release>-egress-<name>`,
+  and loses the any-address rule. DNS, the release's web pods, the extractor, the dev
+  ClickHouse, the Pod Identity agent and `extraEgress` stay open to it.
+- Every other release pod keeps the any-address rule through `<release>-egress-any`: an
+  unlisted component, the hook Jobs, the analytics export and `helm test`. With every
+  list empty, neither policy renders and the release's policy keeps the rule.
+- The ClickHouse and Postgres ports move with that rule, so list the database endpoints
+  too, or the component loses them. With `workers.enabled` off the web pods run the
+  workers: list the workers' destinations under `web`.
+- The rules match addresses, not names. A provider whose addresses change needs its
+  published range, or an egress proxy in the cluster that allows names, listed under
+  `httpsPods`.
+- A listed range is reached as listed: `egressExcept` does not cut it. Never list a range
+  that covers the instance metadata service.
+- A pod peer needs a namespace and nonempty `matchLabels`, since an empty selector admits
+  every pod. A CIDR that is not one IPv4 or IPv6 network, a `/0`, an entry without a
+  port, and a key other than `web`, `workers`, `httpsCidrs` and `httpsPods` fail the
+  render.
+
+Before you list a component, collect what it reaches: the databases, the model and
+embedding providers, the IdP, git remotes and webhook targets. A destination left out
+fails at run time as a connection timeout from that component's pods.
+
+An upgrade that sets the lists replaces the release's policy and adds the new ones in
+one apply. A policy engine applies them one at a time, so for a moment the pods may
+hold both the any-address rule and the lists, which allows more, never less. A
+`helm upgrade --reuse-values` from a release without `components` renders as before.
 
 ## TLS on the Loom port
 

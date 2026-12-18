@@ -1195,3 +1195,94 @@ tolerations:
       {{- toYaml . | nindent 6 }}
     {{- end }}
 {{- end }}
+
+{{/* The rule that lets a pod reach 443, the ClickHouse port and the Postgres port on
+every address but `egressExcept`. The full policy holds it while
+`networkPolicy.components` lists no component; then `<release>-egress-any` holds it
+for every release pod outside the listed components. */}}
+{{- define "loom.anyAddressEgress" -}}
+- to:
+    {{- include "loom.anywhereBut" . | nindent 4 }}
+  ports:
+    - port: 443
+    {{- if and (not .Values.devClickhouse.enabled) (ne (int .Values.clickhouse.port) 443) }}
+    - port: {{ .Values.clickhouse.port }}
+    {{- end }}
+    {{- $pg := include "loom.postgres" . | fromYaml }}
+    {{- if $pg.host }}
+    - port: {{ int $pg.port }}
+    {{- end }}
+{{- end }}
+
+{{/* The components whose `networkPolicy.components` entry lists a destination, as a
+JSON list. A misspelt key is refused rather than read as unlisted, which would leave
+its component on the any-address rule. */}}
+{{- define "loom.listedComponents" -}}
+{{- $components := .Values.networkPolicy.components }}
+{{- if not (or (kindIs "invalid" $components) (kindIs "map" $components)) }}
+{{- fail "networkPolicy.components must be a map of web and workers" }}
+{{- end }}
+{{- $listed := list }}
+{{- range $name, $lists := $components }}
+{{- if not (has $name (list "web" "workers")) }}
+{{- fail (printf "networkPolicy.components.%s: only web and workers take egress lists" $name) }}
+{{- end }}
+{{- if not (or (kindIs "invalid" $lists) (kindIs "map" $lists)) }}
+{{- fail (printf "networkPolicy.components.%s must be a map of httpsCidrs and httpsPods" $name) }}
+{{- end }}
+{{- $set := false }}
+{{- range $key, $entries := $lists }}
+{{- if not (has $key (list "httpsCidrs" "httpsPods")) }}
+{{- fail (printf "networkPolicy.components.%s.%s: a component takes only httpsCidrs and httpsPods" $name $key) }}
+{{- end }}
+{{- if not (or (kindIs "invalid" $entries) (kindIs "slice" $entries)) }}
+{{- fail (printf "networkPolicy.components.%s.%s must be a list" $name $key) }}
+{{- end }}
+{{- if $entries }}{{ $set = true }}{{ end }}
+{{- end }}
+{{- if $set }}{{ $listed = append $listed $name }}{{ end }}
+{{- end }}
+{{- toJson $listed }}
+{{- end }}
+
+{{/* A `networkPolicy.components` CIDR: one IPv4 or IPv6 network, never every address. */}}
+{{- define "loom.egressCidr" -}}
+{{- $cidr := toString . }}
+{{- $v4 := `^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])$` }}
+{{- $group := `[0-9A-Fa-f]{1,4}` }}
+{{- $v6 := printf `^((%s:){7}%s|((%s:){0,6}%s)?::((%s:){0,6}%s)?)/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$` $group $group $group $group $group $group }}
+{{- if not (or (regexMatch $v4 $cidr) (regexMatch $v6 $cidr)) }}
+{{- fail (printf "networkPolicy.components egress CIDR %s is not an IPv4 or IPv6 network" $cidr) }}
+{{- end }}
+{{- if hasSuffix "/0" $cidr }}
+{{- fail (printf "networkPolicy.components egress CIDR %s lists every address" $cidr) }}
+{{- end }}
+{{- $cidr }}
+{{- end }}
+
+{{/* A `networkPolicy.components` pod peer: the pods `matchLabels` selects in one
+namespace. An empty selector would admit every pod. */}}
+{{- define "loom.egressPodPeer" -}}
+{{- if not (and .namespace (kindIs "map" .matchLabels) .matchLabels) }}
+{{- fail "networkPolicy.components egress pod peer needs a namespace and nonempty matchLabels" }}
+{{- end -}}
+namespaceSelector:
+  matchLabels:
+    kubernetes.io/metadata.name: {{ .namespace | quote }}
+podSelector:
+  matchLabels:
+    {{- range $label, $value := .matchLabels }}
+    {{ $label | quote }}: {{ $value | quote }}
+    {{- end }}
+{{- end }}
+
+{{/* The TCP port a `networkPolicy.components` entry names. */}}
+{{- define "loom.egressPort" -}}
+{{- if not (kindIs "map" .) }}
+{{- fail (printf "networkPolicy.components egress entry %v must be a map with a port" .) }}
+{{- end }}
+{{- if not (and (regexMatch "^[1-9][0-9]{0,4}$" (toString .port)) (le (int .port) 65535)) }}
+{{- fail "networkPolicy.components egress entry needs a port, 1 to 65535" }}
+{{- end }}
+{{- int .port }}
+{{- end }}
