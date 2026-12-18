@@ -8504,19 +8504,15 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      self-service is on, where platform reach counts a registry row only with self-service
      on: an org admin is narrowed, so it fails closed, and a registry Loom could not read
      leaves every one of those reads refused or empty. `ops.incidents` answers
-     `not_permitted` on N where a repository is left out. On N, `audit.list` across
-     the org or of `-`, and the audit rows of `erasure.export`, show an `erasure.*` row
-     filed under `-` only when its saga's `erasure.started` row, or a speaker request's or
-     preview's own subject, names no namespace an org-wide read hides from the caller, and
-     any other such row only to a caller with nothing hidden; N-1 shows them all. A request reads the org's repositories once
-     (`directory.repositories_read_once`), then makes one gate check per repository. An
-     erasure of a user still reaches every namespace that holds the user's rows,
-     repositories included, and a speaker erasure admits a repository it names, on both
-     builds: deleting a user's rows is not reading them. The widening needs no opt-in and
-     no new token: every token that carries `org_admin` and qualifies gains it at the
-     upgrade, a token a trusted gateway or issuer signed with `org_admin` included,
-     though no `loom.org_admins` row names its subject. The other way, N refuses a token
-     holding `org_admin` that its principal does not use itself (a scoped, delegated or
+     `not_permitted` on N where a repository is left out. A request reads the org's
+     repositories once (`directory.repositories_read_once`), then makes one gate check per
+     repository. An erasure of a user still reaches every namespace that holds the user's
+     rows, repositories included, and a speaker erasure admits a repository it names, on
+     both builds: deleting a user's rows is not reading them. The widening needs no opt-in
+     and no new token: every token that carries `org_admin` and qualifies gains it at the
+     upgrade, a token a trusted gateway or issuer signed with `org_admin` included, though
+     no `loom.org_admins` row names its subject. The other way, N refuses a token holding
+     `org_admin` that its principal does not use itself (a scoped, delegated or
      impersonated token, or a third-party client's session) what N-1 admits it:
      `org.sso.set`, `org.sso.delete`, `org.issuers.set`, `org.issuers.delete`,
      `org.domain.add`, `org.domain.verify` and `org.domain.remove`; a namespace or session
@@ -8550,7 +8546,14 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      makes no change, and lists no `is_org_admin`, so the dashboard offers no org admin
      change on an answer from N-1. Both builds read and write the same `loom.org_admins`
      rows, so an org admin N made carries `org_admin` from a sign-in on either; after a
-     rollback it reaches what N-1 gives the role. No fleet gate.
+     rollback it reaches what N-1 gives the role. On N, `audit.list` across the org or of
+     `-`, and the audit rows of `erasure.export`, show an `erasure.*` row filed under `-`
+     only where it names nothing an org-wide read hides from the caller: a saga's row by its
+     `erasure.started` row, and a speaker request's, a speaker preview's or a namespace-list
+     export's record by its own subject, a speaker one also leaving out a collection the
+     caller cannot read. A user's request, export and export record, and the record of an
+     export of `-`, always show; any other such row shows only to a caller from whom nothing
+     is hidden. N-1 shows them all. No fleet gate.
      `tests/unit/test_org_admin_reach.py`, `tests/unit/test_org_scope_binding.py`,
      `tests/unit/test_erasure_authz_matrix.py`, `tests/unit/test_erasure_list_authz.py`,
      `tests/unit/test_erasure_export_restricted.py`, `tests/unit/test_speaker_authz.py`,

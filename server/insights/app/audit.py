@@ -213,23 +213,31 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         params["ns"] = input.namespace
         if input.namespace == "-":
             # The org's own rows, and the erasures that span namespaces (`erasure_rows_shown`).
-            from server.auth.context import org_wide_read_hidden
+            from server.auth.context import org_wide_read_hidden, readable_collections
 
-            term, bound = erasure_rows_shown(input.org, await org_wide_read_hidden(input.org))
+            term, bound = erasure_rows_shown(
+                input.org,
+                await org_wide_read_hidden(input.org),
+                await readable_collections(input.org),
+            )
             scope_where += term
             params.update(bound)
     else:
-        from server.auth.context import resolve_org_scope
+        from server.auth.context import readable_collections, resolve_org_scope
 
         scope = await resolve_org_scope(input.org)
         if not scope.accessible:
             return AuditListOutput(rows=[], next_cursor=None)
         scope_where = scope.where
         params.update(scope.params)
-        # An erasure that spans namespaces files its rows under `-`, which the scope admits.
-        term, bound = erasure_rows_shown(input.org, scope.hidden)
-        scope_where += term
-        params.update(bound)
+        if scope.names is None:
+            # An erasure that spans namespaces files its rows under `-`, which a scope of the
+            # whole org admits; a member's lists namespaces only.
+            term, bound = erasure_rows_shown(
+                input.org, scope.hidden, await readable_collections(input.org)
+            )
+            scope_where += term
+            params.update(bound)
     # Read after the scope gate: a call a history rule refuses reads no store.
     document = await _document_match(input, checked) if checked is not None else None
     matched = document[0] if document is not None else None

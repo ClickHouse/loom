@@ -565,6 +565,8 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                 # The org's own audit rows hold the erasures that span namespaces, shown as
                 # an org-wide read shows them (`erasure_audit.erasure_rows_shown`).
                 hidden = set(await auth_context.org_wide_read_hidden(input.org))
+                readable = await auth_context.readable_collections(input.org)
+                readable_collections = None if readable is None else set(readable)
         else:
             if not authz.org_wide_admin(auth, input.org):
                 raise AuthInsufficientError(

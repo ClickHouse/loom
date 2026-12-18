@@ -448,7 +448,7 @@ async def export_audit_namespace(
     erasures that span namespaces, which `erasure_rows_shown` decides."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
-    erasures, erasure_params = erasure_rows_shown(org, shown.hidden)
+    erasures, erasure_params = erasure_rows_shown(org, shown.hidden, shown.collections)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id
@@ -477,7 +477,7 @@ async def export_audit_by_subject_substring(
     `erasure_rows_shown` decides."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
-    erasures, erasure_params = erasure_rows_shown(org, shown.hidden)
+    erasures, erasure_params = erasure_rows_shown(org, shown.hidden, shown.collections)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id

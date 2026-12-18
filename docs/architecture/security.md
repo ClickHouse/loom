@@ -512,16 +512,21 @@ repository that its claim, a grant or the repository's org-wide readability does
 under `-`, which the reach admits, so `audit.list` across the org or of `-`, and the audit
 rows of `erasure.export`, decide each `erasure.*` row there apart
 (`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
-its `erasure.started` row names no namespace left out, a speaker `erasure.request` or
-`erasure.speaker_preview` row only when its own subject names none, and any other
-`erasure.*` row under `-` only to a caller the reach leaves nothing out of. None shows
-when what the reach leaves out cannot be told. A rollup whose repository registry
-cannot be read answers nothing. `ops.incidents`, and `ops.health` with no namespace, read
-only the whole org, since a caller that reads part of it could subtract the namespaces it
-reads from the org's counts: they answer `not_permitted` where a restricted namespace or a
-repository is left out and `unread` where the registry cannot be read. A request reads the
-org's repositories once (`directory.repositories_read_once`), then makes one gate check per
-repository.
+its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
+`erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
+subject names none; a speaker saga's, request's or preview's row also needs every
+collection it names to be one the caller reads, as `erasure.list` decides a speaker saga. A
+user's request, export and export record, and the record of an export of `-`, name no
+namespace and show. Any other `erasure.*` row under `-`, such as a namespace or
+namespace-list request whose subject keeps the scope as a hash that a short list of names
+would reverse, or a status read naming a saga's id, shows only to a caller the reach leaves
+nothing out of. None shows when what the reach leaves out cannot be told. A rollup whose
+repository registry cannot be read answers nothing. `ops.incidents`, and `ops.health` with
+no namespace, read only the whole org, since a caller that reads part of it could subtract
+the namespaces it reads from the org's counts: they answer `not_permitted` where a
+restricted namespace or a repository is left out and `unread` where the registry cannot be
+read. A request reads the org's repositories once (`directory.repositories_read_once`),
+then makes one gate check per repository.
 
 An org admin's org-wide reads of a person's data leave the same repositories out
 (`context.org_wide_read_hidden`): `erasure.export` of a user or a namespace list,

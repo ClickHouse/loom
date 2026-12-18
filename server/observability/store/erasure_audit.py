@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core.ch_params import has_one_of
+from server.core.principals import COLLECTION_PREFIX
 
 # The rows a saga writes, each under its erasure id as `request_id`. `erasure.started`
 # comes first, and its subject's `scope_value` names the saga's namespaces.
@@ -18,42 +19,102 @@ SAGA_EVENTS = (
     "erasure.recovered",
     "erasure.abandoned",
 )
-_STARTED_NAMES = (
-    "JSONExtract(JSONExtractString(subject, 'scope_value'), 'namespaces', 'Array(String)')"
-)
+_SCOPE_TYPE = "JSONExtractString(subject, 'scope_type')"
+_SCOPE_VALUE = "JSONExtractString(subject, 'scope_value')"
+_STARTED_NAMES = f"JSONExtract({_SCOPE_VALUE}, 'namespaces', 'Array(String)')"
 # A speaker request's own row keeps its scope's summary under `scope`; a speaker preview's
 # row names its namespaces at the top.
 _REQUEST_NAMES = "JSONExtract(JSONExtractString(subject, 'scope'), 'namespaces', 'Array(String)')"
 _PREVIEW_NAMES = "JSONExtract(subject, 'namespaces', 'Array(String)')"
+# An export's record keeps the scope as sent: a namespace list is a bare array or an object.
+_EXPORTED_NAMES = (
+    f"arrayConcat(JSONExtract({_SCOPE_VALUE}, 'Array(String)'),"
+    f" JSONExtract({_SCOPE_VALUE}, 'namespaces', 'Array(String)'))"
+)
 
 
-def erasure_rows_shown(org: str, hidden: Sequence[str]) -> tuple[str, dict[str, Any]]:
-    """An AND term over `loom.audit_log`, and its parameters, that leaves out each erasure
-    row under `-` that would name a namespace in `hidden` to its reader, as `erasure.list`
-    leaves out the saga: a saga's row unless the `erasure.started` row of its erasure id
-    names none of them, a speaker request's or a speaker preview's row by the namespaces
-    its own subject names, and every other erasure row under `-`, which names nothing the
-    term can decide on. Empty when nothing is hidden; `["*"]`, a hidden set that could not
-    be read, leaves out every erasure row under `-`."""
-    if not hidden:
+def erasure_rows_shown(
+    org: str, hidden: Sequence[str], collections: Sequence[str] | None
+) -> tuple[str, dict[str, Any]]:
+    """An AND term over `loom.audit_log`, and its parameters, for the erasure rows under
+    `-` of a reader from whom an org-wide read hides the namespaces `hidden` and every
+    collection but `collections` (None: it reads every one). A row shows where it names
+    nothing hidden:
+
+    - a saga's row where the `erasure.started` row of its erasure id names no namespace in
+      `hidden`, nor, for a speaker saga, a collection the reader cannot read;
+    - a speaker request's or a speaker preview's row by the namespaces its own subject
+      names, the same way;
+    - a namespace-list export's record by the list it keeps, by `hidden` alone, as the
+      saga of such a list is shown;
+    - a user's request, export or export record, and the record of an export of `-`
+      itself, which name no namespace.
+
+    Any other erasure row under `-` (a namespace, session or namespace-list request or
+    export, whose names its subject keeps only as a hash) shows only to a reader from whom
+    nothing is hidden. `["*"]`, a hidden set that could not be read, leaves out every
+    erasure row under `-`."""
+    if not hidden and collections is None:
         return "", {}
     under_dash = "namespace = '-' AND startsWith(event_type, 'erasure.')"
     if "*" in hidden:
         return f" AND NOT ({under_dash})", {}
-    # The three terms read the one set of parameters.
-    started, params = has_one_of(_STARTED_NAMES, hidden, "erasure_hidden")
-    request, _ = has_one_of(_REQUEST_NAMES, hidden, "erasure_hidden")
-    preview, _ = has_one_of(_PREVIEW_NAMES, hidden, "erasure_hidden")
-    shown = (
-        "(event_type IN {erasure_saga_events:Array(String)} AND request_id IN ("
-        "SELECT request_id FROM loom.audit_log WHERE org = {erasure_org:String}"
-        f" AND namespace = '-' AND event_type = 'erasure.started' AND NOT {started}))"
-        " OR (event_type = 'erasure.request'"
-        f" AND JSONExtractString(subject, 'scope_type') = 'speaker' AND NOT {request})"
-        f" OR (event_type = 'erasure.speaker_preview' AND NOT {preview})"
+    params: dict[str, Any] = {"erasure_org": org, "erasure_saga_events": list(SAGA_EVENTS)}
+
+    def unshown(names: str, *, speaker: bool) -> str:
+        """Where `names` holds a hidden namespace, or for a speaker scope a collection the
+        reader cannot read, as `erasure.list` leaves such a saga out."""
+        terms = []
+        if hidden:
+            named, bound = has_one_of(names, hidden, "erasure_hidden")
+            params.update(bound)  # every term binds the one set
+            terms.append(named)
+        if speaker and collections is not None:
+            terms.append(
+                f"arrayExists(n -> startsWith(n, {{erasure_col_prefix:String}})"
+                f" AND NOT has({{erasure_col_readable:Array(String)}}, n), {names})"
+            )
+        return f"({' OR '.join(terms)})" if terms else "0"
+
+    if collections is not None:
+        params["erasure_col_prefix"] = COLLECTION_PREFIX
+        params["erasure_col_readable"] = list(collections)
+    started = (
+        f"NOT {unshown(_STARTED_NAMES, speaker=False)}"
+        f" AND NOT ({_SCOPE_TYPE} = 'speaker' AND {unshown(_STARTED_NAMES, speaker=True)})"
     )
-    bound: dict[str, Any] = {**params, "erasure_org": org, "erasure_saga_events": list(SAGA_EVENTS)}
-    return f" AND NOT ({under_dash} AND NOT ({shown}))", bound
+    # (the rows of a kind, where one of them shows)
+    kinds = [
+        (
+            "event_type IN {erasure_saga_events:Array(String)}",
+            "request_id IN (SELECT request_id FROM loom.audit_log"
+            " WHERE org = {erasure_org:String} AND namespace = '-'"
+            f" AND event_type = 'erasure.started' AND {started})",
+        ),
+        (
+            f"event_type = 'erasure.request' AND {_SCOPE_TYPE} = 'speaker'",
+            f"NOT {unshown(_REQUEST_NAMES, speaker=True)}",
+        ),
+        ("event_type = 'erasure.speaker_preview'", f"NOT {unshown(_PREVIEW_NAMES, speaker=True)}"),
+        (
+            f"event_type = 'erasure.exported' AND {_SCOPE_TYPE} = 'namespace_list'",
+            f"NOT {unshown(_EXPORTED_NAMES, speaker=False)}",
+        ),
+        (
+            "event_type IN ('erasure.request', 'erasure.export', 'erasure.exported')"
+            f" AND {_SCOPE_TYPE} = 'user_id'",
+            "1",
+        ),
+        (
+            f"event_type = 'erasure.exported' AND {_SCOPE_TYPE} = 'namespace'"
+            f" AND {_SCOPE_VALUE} = '-'",
+            "1",
+        ),
+    ]
+    shown = " OR ".join(f"(({rows}) AND {when})" for rows, when in kinds)
+    if not hidden:
+        shown += " OR NOT (" + " OR ".join(f"({rows})" for rows, _ in kinds) + ")"
+    return f" AND NOT ({under_dash} AND NOT ({shown}))", params
 
 
 __all__ = ["SAGA_EVENTS", "erasure_rows_shown"]
