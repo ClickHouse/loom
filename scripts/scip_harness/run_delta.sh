@@ -110,6 +110,13 @@ reconfigure() {
   fi
 }
 
+# matched <command...>: a grep or `git_paths grep`, whose exit 1 (no match) passes as an
+# empty list. An error (above 1) fails the run: read as no match, it would leave the
+# window's translation units out, and a window of nothing else would write no delta.
+matched() {
+  "$@" || (($? == 1))
+}
+
 # 2. changed TU set: changed .cpp plus TUs including changed headers.
 if [[ "$BASE" == "--full" ]]; then
   reconfigure "full index"
@@ -129,22 +136,19 @@ else
     reconfigure "the window adds a translation unit or edits the build"
   fi
 
-  grep -zE '\.(cpp|cc|cxx)$' "$WORK/changed.txt" >"$WORK/tus.txt" || true
+  matched grep -zE '\.(cpp|cc|cxx)$' "$WORK/changed.txt" >"$WORK/tus.txt"
   # headers: every TU that includes them (text search on the checkout)
-  # `|| true`: a window with no header changes is normal — under
-  # pipefail a matchless grep otherwise kills the whole harness with a silent
-  # "exit 1" whenever a merge window touches only .cpp files.
-  { grep -zE '\.(h|hpp|inl|ipp)$' "$WORK/changed.txt" || true; } \
+  matched grep -zE '\.(h|hpp|inl|ipp)$' "$WORK/changed.txt" \
     | while IFS= read -r -d '' hdr; do
       base_hdr=$(basename "$hdr")
-      git_paths grep -lz -F -e "$base_hdr" -- 'src/*.cpp' 'programs/*.cpp' 'base/*.cpp' || true
+      matched git_paths grep -lz -F -e "$base_hdr" -- 'src/*.cpp' 'programs/*.cpp' 'base/*.cpp'
     done | sort -zu >>"$WORK/tus.txt"
   sort -zu "$WORK/tus.txt" -o "$WORK/tus.txt"
 
   N_TUS=$(path_count "$WORK/tus.txt")
   if ((N_TUS > MAX_TUS)); then
     echo ">> $N_TUS TUs exceed cap $MAX_TUS — degrading to changed .cpp only" >&2
-    { grep -zE '\.(cpp|cc|cxx)$' "$WORK/changed.txt" || true; } | sort -zu >"$WORK/tus.txt"
+    matched grep -zE '\.(cpp|cc|cxx)$' "$WORK/changed.txt" | sort -zu >"$WORK/tus.txt"
     echo ">> skipped header-driven TUs are healed by the next --full run" >&2
   fi
   if [[ ! -s "$WORK/tus.txt" && ! -s "$WORK/deleted.txt" ]]; then

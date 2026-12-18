@@ -673,22 +673,41 @@ def test_a_cpp_file_with_a_non_ascii_name_is_retired_under_its_own_name(tmp_path
     assert delta is not None and delta["deleted_files"] == ["src/größe.cpp"]
 
 
-def test_a_failed_count_of_the_translation_units_fails_the_run(tmp_path: Path) -> None:
-    """`grep -c` counts the window's translation units: it exits 1 for none, a count of 0,
-    and 2 when it cannot read the list. Read as 0, a failed count let any number of them
-    past `MAX_TUS`. The run fails instead, indexing nothing and writing no delta."""
+@pytest.mark.parametrize(
+    ("tool", "failing", "edited"),
+    [
+        ("grep", "-zc", "a.cpp"),
+        ("grep", "\\.(cpp|cc|cxx)$", "a.cpp"),
+        ("grep", "\\.(h|hpp|inl|ipp)$", "h.h"),
+        ("git", "grep", "h.h"),
+    ],
+    ids=["count", "translation units", "headers", "includers"],
+)
+def test_a_failed_search_for_the_window_s_translation_units_fails_the_run(
+    tmp_path: Path, tool: str, failing: str, edited: str
+) -> None:
+    """The window's translation units are its changed `.cpp` files and the includers of
+    its changed headers, found with `grep` and `git grep`, then counted with `grep -c`.
+    Each exits 1 for no match and above 1 on an error. Read as no match, a failed search
+    left them out, and a window of nothing else wrote no delta while the worker moved
+    past it; read as 0, a failed count let any number of them past `MAX_TUS`. The run
+    fails instead, indexing nothing and writing no delta. The stub `tool` fails the call
+    that holds the argument `failing` and runs every other."""
     import shutil
 
     w = _CppWindow(tmp_path)
-    (w.repo / "src" / "a.cpp").write_text("int a() { return 3; }\n")
-    head = _commit(w.repo, "edit a")
+    (w.repo / "src" / edited).write_text("int edited();\n")
+    head = _commit(w.repo, f"edit {edited}")
     fakes = tmp_path / "fakes"
     fakes.mkdir()
-    (fakes / "grep").write_text(
-        f'#!/usr/bin/env bash\n[[ "$1" == -zc ]] && exit 2\nexec {shutil.which("grep")} "$@"\n'
+    (fakes / tool).write_text(
+        "#!/usr/bin/env bash\n"
+        f'for a in "$@"; do [[ "$a" == "$FAILING" ]] && exit {128 if tool == "git" else 2}; done\n'
+        f'exec {shutil.which(tool)} "$@"\n'
     )
-    (fakes / "grep").chmod(0o755)
-    proc = w.run_unchecked(head, ["src/a.cpp"], PATH=f"{fakes}{os.pathsep}{w.env['PATH']}")
+    (fakes / tool).chmod(0o755)
+    path = f"{fakes}{os.pathsep}{w.env['PATH']}"
+    proc = w.run_unchecked(head, ["src/b.cpp", "src/h.h"], PATH=path, FAILING=failing)
     assert proc.returncode != 0, proc.stdout
     assert not w.delta.exists() and w.compdbs == []
 
