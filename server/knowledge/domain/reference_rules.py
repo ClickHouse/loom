@@ -238,27 +238,39 @@ def _context(text: str, start: int, stop: int) -> tuple[bytes, int, int]:
     return head + body + text[stop : stop + 1].encode(), len(head), len(head) + len(body)
 
 
+# How `compile_caller_regex` opens a refusal whose reason is RE2's memory bound, read at
+# the start: a reason that quotes the pattern (`missing ): <pattern>`) can hold the words.
+_TOO_LARGE: Final = "pattern is not a valid RE2 regular expression (pattern too large"
+
+
 def _refused(where: str, message: str, reason: str) -> ValidationError:
     return ValidationError(f"{where}: {message}", reason=reason, field=where)
 
 
 def compile_pattern(
-    pattern: str, *, where: str, case_sensitive: bool = True, match_only: bool = False
+    pattern: str,
+    *,
+    where: str,
+    case_sensitive: bool = True,
+    match_only: bool = False,
+    advice: str = "shorten it",
 ) -> Any:
     r"""The RE2 program of a pattern a profile carries, or ValidationError (422) that
-    names `where`: `pattern_too_large` past the memory bound, else `pattern_invalid` with
-    the fragment refused and its position in the pattern. RE2's `\C` is refused too: it
-    matches one byte of a character's UTF-8, so a match could split a character."""
+    names `where`: `pattern_too_large` past the memory bound or past `PROGRAM_SIZE_MAX`
+    instructions, with `advice`, else `pattern_invalid` with the fragment refused and its
+    position in the pattern. RE2 is linear in the text for any program, and where its DFA
+    outgrows the memory bound, its NFA reads up to the whole program at each character,
+    so the program bound caps that cost. RE2's `\C` is refused too: it matches one byte
+    of a character's UTF-8, so a match could split a character."""
     try:
         regex = compile_caller_regex(
             pattern, case_sensitive=case_sensitive, match_only=match_only, max_mem=PATTERN_MEM_MAX
         )
     except ValidationError as e:
-        if "(pattern too large" in e.message:
+        if e.message.startswith(_TOO_LARGE):
             raise _refused(
                 where,
-                f"compiles past RE2's memory bound of {PATTERN_MEM_MAX >> 20} MiB; "
-                "shorten it or split it in two",
+                f"compiles past RE2's memory bound of {PATTERN_MEM_MAX >> 20} MiB; {advice}",
                 "pattern_too_large",
             ) from None
         extra = {k: e.extra[k] for k in ("refused", "position") if k in e.extra}
@@ -269,25 +281,19 @@ def compile_pattern(
     if (at := next((i for i, letter in _escapes(pattern) if letter == "C"), -1)) >= 0:
         raise ValidationError(
             f"{where}: \\C at position {at} matches one byte, which can split a character; "
-            ". matches one character",
+            "use . to match one character",
             reason="pattern_invalid",
             field=where,
             refused="\\C",
             position=at,
         )
-    return regex
-
-
-def _within_program_bound(regex: Any, where: str, advice: str) -> None:
-    """Refuses (422 `pattern_too_large`) a program past `PROGRAM_SIZE_MAX` instructions:
-    RE2 is linear in the text for any program, and where its DFA outgrows the memory
-    bound, its NFA reads up to the whole program at each character."""
     if (size := regex.programsize) > PROGRAM_SIZE_MAX:
         raise _refused(
             where,
             f"compiles to {size} instructions; the most is {PROGRAM_SIZE_MAX}; {advice}",
             "pattern_too_large",
         )
+    return regex
 
 
 def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()) -> Compiled:
@@ -299,11 +305,14 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     where = f"{name} pattern"
     # The rule's own pattern compiles first, so a refusal is RE2's over the caller's text;
     # the line-start wrapper then closes only its own parenthesis.
-    plain = compile_pattern(rule.pattern, where=where, case_sensitive=rule.case_sensitive)
+    advice = "shorten it or split it into two rules"
+    plain = compile_pattern(
+        rule.pattern, where=where, case_sensitive=rule.case_sensitive, advice=advice
+    )
     line_start = rule.exclusions.line_start
     source = f"{_LINE_START}{_closed(rule.pattern)})" if line_start else rule.pattern
     regex = (
-        compile_pattern(source, where=where, case_sensitive=rule.case_sensitive)
+        compile_pattern(source, where=where, case_sensitive=rule.case_sensitive, advice=advice)
         if line_start
         else plain
     )
@@ -322,7 +331,6 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
         raise _refused(
             where, "matches empty text; a reference holds at least one character", "pattern_invalid"
         )
-    _within_program_bound(regex, where, "split it into two rules")
     folds = tuple((stem, tuple(index[g] for g in members)) for stem, members in _folds(names))
     groups = frozenset(stem for stem, _ in folds)
     context = context_fields if rule.address.context == "container" else frozenset()
@@ -348,26 +356,26 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
             rf"(?i)[^\pL\pN_](?:{terms})[^\pL\pN_]",
             where=f"{name} negation window",
             match_only=True,
+            advice="use fewer or shorter terms",
         )
     patterns = rule.exclusions.negative_patterns
     for i, negative_pattern in enumerate(patterns):
-        part = f"{name} negative pattern {i}"
-        alone = compile_pattern(
-            negative_pattern, where=part, case_sensitive=rule.case_sensitive, match_only=True
-        )
-        _within_program_bound(alone, part, "shorten it")
-    # One alternation, so a candidate costs one negative search whatever their number;
-    # it is searched once per candidate, so it holds the pattern's program bound.
-    negative = None
-    if patterns:
-        part = f"{name} negative patterns"
-        negative = compile_pattern(
-            "|".join(f"(?:{_closed(p)})" for p in patterns),
-            where=part,
+        compile_pattern(
+            negative_pattern,
+            where=f"{name} negative pattern {i}",
             case_sensitive=rule.case_sensitive,
             match_only=True,
         )
-        _within_program_bound(negative, part, "shorten or drop one of them")
+    # One alternation, so a candidate costs one negative search whatever their number.
+    negative = None
+    if patterns:
+        negative = compile_pattern(
+            "|".join(f"(?:{_closed(p)})" for p in patterns),
+            where=f"{name} negative patterns",
+            case_sensitive=rule.case_sensitive,
+            match_only=True,
+            advice="shorten or drop one of them",
+        )
     field_set = frozenset(fields)
     return Compiled(
         rule=rule,

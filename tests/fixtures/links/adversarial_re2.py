@@ -2,10 +2,13 @@
 
 Each input is exactly `SIZE` characters. `PATTERNS` are the classic catastrophic cases
 of a backtracking engine; under RE2 each runs in time linear in the input.
-`DFA_PATTERNS` stress RE2's DFA: counted repetition near the program bound, and the
-classic exponential-state case. `NEGATIVE_PATTERNS` and `NEGATION_TERMS` fill a rule's
-exclusions to their bounds: 16 negative patterns whose alternation sits near the program
-bound, and 32 negation terms of 32 characters.
+`DFA_PATTERNS` stress RE2's DFA: counted repetition near the program bound, and
+`a[ab]{20}`, which over `random_ab` matches about every 22 characters, so the scan budget
+stops it long before the DFA's states fill. `DFA_FALLBACK` never matches there: its DFA
+needs a state for each run of the last 21 characters, more than its memory bound holds,
+so RE2 reads the whole input on its NFA. `NEGATIVE_PATTERNS` and `NEGATION_TERMS` fill a
+rule's exclusions to their bounds: 16 negative patterns whose alternation sits near the
+program bound, and 32 negation terms of 32 characters.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ SIZE = 1 << 20
 
 PATTERNS = (r"(a+)+$", r"(a|a)*b", r"(.*a){20}", r"(?:a?){30}a{30}")
 DFA_PATTERNS = (r"[a-z]{1,1000}[0-9]{1,1000}", r"a[ab]{20}")
+DFA_FALLBACK = r"a[ab]{20}X"
 NEGATIVE_PATTERNS = tuple(rf"\b(?:skip|hold){i}[-_ ][a-z0-9]{{1,28}}\b" for i in range(16))
 NEGATION_TERMS = tuple(
     f"{word}{i:02d}".ljust(32, "x") for i, word in enumerate(("never", "jamais", "ningún") * 11)

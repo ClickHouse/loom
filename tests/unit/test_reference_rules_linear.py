@@ -1,12 +1,14 @@
 """Each reference rule here finishes a 1 MiB adversarial input within 100 ms of CPU
-time, so a test running beside it does not count: the shipped rules, every profile
-sample's rules, backtracking-prone patterns, patterns that stress RE2's DFA and a rule
-whose exclusions sit at their bounds, over the inputs of
-tests/fixtures/links/adversarial_re2.py. RE2 is linear in the input for any program;
-the program bound, the match bound and the scan budget keep the constant small. A
-pattern whose DFA outgrows its memory bound runs on RE2's NFA instead, still linear but
-slower (docs/architecture/links.md#linear-time), so the bound holds for these rules,
-not for every rule."""
+time, timed `untraced`, so neither a test running beside it nor coverage's tracer
+counts: the shipped rules, every profile sample's rules, backtracking-prone patterns,
+patterns that stress RE2's DFA and a rule whose exclusions sit at their bounds, over the
+inputs of tests/fixtures/links/adversarial_re2.py. RE2 is linear in the input for any
+program; the program bound, the match bound and the scan budget keep the constant small.
+A pattern whose DFA outgrows its memory bound runs on RE2's NFA instead, still linear but
+slower (docs/architecture/links.md#linear-time), so the 100 ms bound holds for these
+rules, not for every rule, and the fallback case is checked for linear growth instead.
+The timed runs are not recorded by coverage; tests/unit/test_reference_rules.py covers
+the same code on small inputs."""
 
 from __future__ import annotations
 
@@ -18,10 +20,30 @@ import pytest
 
 from server.knowledge.domain import reference_rules as rr
 from tests.fixtures.links import adversarial_re2
+from tests.unit.code_fixtures import assert_linear, untraced
 
 SAMPLES = Path(__file__).resolve().parents[1] / "fixtures" / "links" / "profile_samples"
 BOUND_S = 0.1
 CONTEXT = rr.MatchContext(container={"owner": "acme", "repo": "widgets"}, highest_known=100)
+
+
+def _rule(rule_id: str, pattern: str) -> rr.ReferenceRule:
+    """`pattern` as the reference, each match a link."""
+    return rr.ReferenceRule.model_validate(
+        {
+            "id": rule_id,
+            "pattern": f"(?P<value>{pattern})",
+            "address": {"template": "ref://{value}", "context": "none"},
+            "output": [{"type": "link", "relation": "references"}],
+        }
+    )
+
+
+def _cpu(c: rr.Compiled, text: str) -> float:
+    """This process's CPU seconds for one scan of `text`, its structure read included."""
+    started = time.process_time()
+    rr.match(c, rr.prepare(text), CONTEXT, rr.Budget(500, 2_000))
+    return time.process_time() - started
 
 
 def _rules() -> list[rr.ReferenceRule]:
@@ -29,34 +51,14 @@ def _rules() -> list[rr.ReferenceRule]:
     for path in sorted(SAMPLES.glob("*.json")):
         extractors = json.loads(path.read_text(encoding="utf-8"))["profile"]["extractors"]
         rules += [rr.ReferenceRule.model_validate(e) for e in extractors if "default" not in e]
-    rules += [
-        rr.ReferenceRule.model_validate(
-            {
-                "id": f"adversarial_{i}",
-                "pattern": f"(?P<value>{pattern})",
-                "address": {"template": "ref://{value}", "context": "none"},
-                "output": [{"type": "link", "relation": "references"}],
-            }
-        )
-        for i, pattern in enumerate(adversarial_re2.PATTERNS)
-    ]
+    rules += [_rule(f"adversarial_{i}", p) for i, p in enumerate(adversarial_re2.PATTERNS)]
     return rules
 
 
 def _stress_rules() -> list[rr.ReferenceRule]:
     """The DFA patterns wrapped as rules, and a rule whose negative patterns and
     negation window are at their bounds."""
-    rules = [
-        rr.ReferenceRule.model_validate(
-            {
-                "id": f"dfa_{i}",
-                "pattern": f"(?P<value>{pattern})",
-                "address": {"template": "ref://{value}", "context": "none"},
-                "output": [{"type": "link", "relation": "references"}],
-            }
-        )
-        for i, pattern in enumerate(adversarial_re2.DFA_PATTERNS)
-    ]
+    rules = [_rule(f"dfa_{i}", p) for i, p in enumerate(adversarial_re2.DFA_PATTERNS)]
     rules.append(
         rr.ReferenceRule.model_validate(
             {
@@ -88,12 +90,16 @@ def test_a_rule_finishes_a_mebibyte_within_the_bound(r: rr.ReferenceRule, name: 
     text = adversarial_re2.inputs()[name]
     assert len(text) == adversarial_re2.SIZE
     c = rr.compile(r, context_fields=frozenset(CONTEXT.container))
-    best = float("inf")
-    for _ in range(3):
-        started = time.process_time()
-        rr.match(c, rr.prepare(text), CONTEXT, rr.Budget(500, 2_000))
-        best = min(best, time.process_time() - started)
+    with untraced():
+        best = min(_cpu(c, text) for _ in range(3))
     assert best <= BOUND_S, f"{r.id} on {name}: {best * 1000:.0f} ms"
+
+
+def test_a_pattern_whose_dfa_falls_back_grows_linearly() -> None:
+    # Past the 100 ms bound on 1 MiB, but a quarter of the input costs about a quarter.
+    c = rr.compile(_rule("dfa_fallback", adversarial_re2.DFA_FALLBACK))
+    text = adversarial_re2.inputs()["random_ab"]
+    assert_linear(lambda n: _cpu(c, text[:n]), adversarial_re2.SIZE // 4, adversarial_re2.SIZE)
 
 
 def test_every_shipped_rule_compiles_below_the_program_bound() -> None:

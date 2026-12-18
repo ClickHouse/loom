@@ -666,15 +666,39 @@ def test_a_pattern_past_the_memory_bound_is_too_large() -> None:
     assert detail["reason"] == "pattern_too_large"
     assert detail["message"] == (
         "extractor 'sample' pattern: compiles past RE2's memory bound of 8 MiB; "
-        "shorten it or split it in two"
+        "shorten it or split it into two rules"
     )
     assert "position" not in detail
+
+
+@pytest.mark.parametrize("pattern", ["(pattern too large", "(pattern too large|x"])
+def test_a_pattern_quoting_the_memory_bounds_words_is_refused_as_re2_refuses_it(
+    pattern: str,
+) -> None:
+    # RE2 quotes the whole pattern after an unclosed parenthesis.
+    detail = refusal(rule(pattern, "ref://x"))
+    assert (detail["reason"], detail["refused"], detail["position"]) == (
+        "pattern_invalid",
+        pattern,
+        0,
+    )
+    assert f"(missing ): {pattern})" in detail["message"]
 
 
 def test_a_pattern_past_the_program_bound_is_too_large() -> None:
     detail = refusal(rule(r"\pL{40}\pN{40}", "ref://x"))
     assert detail["reason"] == "pattern_too_large"
-    assert f"the most is {rr.PROGRAM_SIZE_MAX}" in detail["message"]
+    assert detail["message"].endswith(
+        f"the most is {rr.PROGRAM_SIZE_MAX}; shorten it or split it into two rules"
+    )
+
+
+def test_any_pattern_a_profile_carries_holds_the_program_bound() -> None:
+    with pytest.raises(ValidationError) as caught:
+        rr.compile_pattern(r"\pL{40}\pN{40}", where="container pattern")
+    detail = caught.value.to_detail()
+    assert (detail["reason"], detail["field"]) == ("pattern_too_large", "container pattern")
+    assert detail["message"].endswith(f"the most is {rr.PROGRAM_SIZE_MAX}; shorten it")
 
 
 @pytest.mark.parametrize("line_start", [False, True])
@@ -686,7 +710,10 @@ def test_a_byte_escape_is_refused_at_its_position(line_start: bool) -> None:
         r"\C",
         10,
     )
-    assert detail["message"].startswith(r"extractor 'sample' pattern: \C at position 10")
+    assert detail["message"] == (
+        r"extractor 'sample' pattern: \C at position 10 matches one byte, which can split a "
+        "character; use . to match one character"
+    )
 
 
 @pytest.mark.parametrize("pattern", [r"(?P<value>\\C)", r"(?P<value>\QC\C\E)", r"(?P<value>\pC)"])
@@ -710,6 +737,29 @@ def test_a_negative_pattern_past_the_program_bound_is_too_large() -> None:
         "extractor 'sample' negative pattern 0",
     )
     assert detail["message"].endswith(f"the most is {rr.PROGRAM_SIZE_MAX}; shorten it")
+
+
+def test_a_negative_pattern_past_the_memory_bound_is_told_to_shorten() -> None:
+    detail = refusal(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": [r"\pL{1000}"]}))
+    assert (detail["reason"], detail["field"]) == (
+        "pattern_too_large",
+        "extractor 'sample' negative pattern 0",
+    )
+    assert detail["message"].endswith("memory bound of 8 MiB; shorten it")
+
+
+def test_a_negation_window_past_the_program_bound_is_too_large() -> None:
+    # The window's word-boundary classes take about 2,700 instructions, and each Greek
+    # letter compiles to a class of its cases in two-byte UTF-8.
+    letters = "αβγδεζηθικλμνξοπρστυφχψω"
+    terms = [(letters[i:] + letters)[:32] for i in range(len(letters))]
+    window = {"terms": terms, "window_chars": 24}
+    detail = refusal(rule(r"#(?P<value>\d+)", exclusions={"negation_window": window}))
+    assert (detail["reason"], detail["field"]) == (
+        "pattern_too_large",
+        "extractor 'sample' negation window",
+    )
+    assert detail["message"].endswith("use fewer or shorter terms")
 
 
 def test_negative_patterns_past_the_program_bound_together_are_too_large() -> None:
