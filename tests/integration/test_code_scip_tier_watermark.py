@@ -2251,6 +2251,12 @@ async def test_a_late_batch_leaves_a_file_whose_later_build_only_retired_an_edge
     )
     await _apply_uploads(org, monkeypatch, _ago(120))
     assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
+    retired = ch_client.query(
+        "SELECT toString(argMax(indexed_commit, version)) FROM loom.code_edges"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String}",
+        parameters={"org": org, "ns": ns, "path": TS},
+    ).result_rows
+    assert retired[0][0].rstrip("\0") == c["b"]  # the retirement is `b`'s build's row
     late = ScipDelta(commit=c["a"], files=[importer(call)])
     await _stage(repo, org, ns, late, producer="scip-typescript")
     await _apply_uploads(org, monkeypatch, _ago(60))
@@ -2258,6 +2264,36 @@ async def test_a_late_batch_leaves_a_file_whose_later_build_only_retired_an_edge
     assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
     assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
     assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", ["replaced", "unknown"])
+async def test_a_late_batch_applies_a_file_whose_rows_no_build_up_to_the_later_commit_wrote(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, at: str
+) -> None:
+    """`main` runs `base`, `b`, and `a` is on a branch a push replaced, which `b` does not
+    contain, as is a commit no mirror here holds. A build of that commit wrote `web/app.ts`,
+    then `b`'s build moved the watermark without the file, and a late batch of `base`, which
+    `b` follows, lists it: the rows are no build's up to `b`, which its move back stands
+    for, so the batch applies the file."""
+    git_dir, c, blobs = _history(tmp_path, [TS, "web/b.ts"], forked=True)
+    org, ns = unique_org("scip-ts-orphan"), "code-ts-orphan"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["b"], blobs["b"])
+    orphan = c["a"] if at == "replaced" else "f" * 40
+    built = ScipDelta(commit=orphan, files=[_symbol_file(TS, "orphan.f")])
+    await _stage(repo, org, ns, built, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    later = ScipDelta(commit=c["b"], files=[_symbol_file("web/b.ts", "b.g")])
+    await _stage(repo, org, ns, later, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await _names(repo, org, ns, TS) == {"orphan.f"}
+    oldest = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "base.f")])
+    await _stage(repo, org, ns, oldest, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["base"]
+    assert await _names(repo, org, ns, TS) == {"base.f"}
 
 
 @pytest.mark.asyncio

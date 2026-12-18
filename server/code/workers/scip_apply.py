@@ -38,8 +38,8 @@ from server.code.domain.index.compiler_tiers import (
     CLOCK_MARGIN,
     INDEXED_AT_TIERS,
     applying_key,
+    moved_by,
     moved_detail,
-    moved_detail_of,
     named_detail,
     watermark_key_for,
 )
@@ -648,9 +648,7 @@ async def _moved(repo: CodeRepo, batch: PendingScipBatch, tier: str, digest: str
             entry = await repo.get_state_entry(org, ns, watermark_key_for(tier))
     except Exception:  # noqa: BLE001 — unread, the move counts as not landed
         return False
-    if entry is None or entry.get("value") != sha_text(batch.get("commit_sha")):
-        return False
-    return moved_detail_of(entry.get("detail"))[:2] == (str(batch["batch_id"]), digest)
+    return moved_by(entry, sha_text(batch.get("commit_sha")), str(batch["batch_id"]), digest)
 
 
 async def _keep_stale(

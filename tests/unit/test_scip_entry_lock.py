@@ -966,13 +966,22 @@ class _Applying:
     commit beside it, that batch's status (no record for None), how many of its `total`
     parts are still stored, the version of each file's newest compiler row, and of each
     file's newest TypeScript mark row. The record's producer is the key's tier's, or
-    `producer`, an upload of another tier sent under the ID since."""
+    `producer`, an upload of another tier sent under the ID since; with `landed` the
+    watermark records the move of the attempt the key names."""
 
     def __init__(
-        self, key: str, batch: str, status: str | None, parts: int, total: int, producer: str = ""
+        self,
+        key: str,
+        batch: str,
+        status: str | None,
+        parts: int,
+        total: int,
+        producer: str = "",
+        *,
+        landed: bool = False,
     ) -> None:
         self.key, self.batch, self.status, self.parts, self.total = key, batch, status, parts, total
-        self.producer = producer
+        self.producer, self.landed = producer, landed
         self.writes: list[tuple[str, Any, int | None]] = []
         # `b.ts` inside the servers' clock margin before the key, `c.ts` before it
         self.rows = {
@@ -993,12 +1002,14 @@ class _Applying:
         self.writes.append(("marks", rows, None))
 
     async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
-        from server.code.domain.index.compiler_tiers import named_detail
+        from server.code.domain.index.compiler_tiers import moved_detail, named_detail
 
         if key.endswith("_applying"):
             detail = named_detail("c" * 40, None)
             named = {"value": self.batch, "detail": detail, "version": _NAMED_AT}
             return named if key == self.key else None
+        if self.landed:
+            return {"value": "c" * 40, "version": 5, "detail": moved_detail(self.batch, "")}
         return {"value": "b" * 40, "version": 5}
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
@@ -1048,9 +1059,11 @@ class _Applying:
         ("scip_commit_py_applying", "pending", 2, False),
         ("", "", 0, False),
         ("scip_commit_ts_applying", "applied", 2, True),
+        ("scip_commit_ts_applying", "applied", 2, False),
     ],
     ids=["pending", "a-part-expired", "parts-expired", "record-expired", "failed", "applied"]
-    + ["a-pass-unmoved", "another-tier", "none", "another-tier-s-record"],
+    + ["a-pass-unmoved", "another-tier", "none", "another-tier-s-record"]
+    + ["another-tier-s-record-after-the-move"],
 )
 async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     key: str, status: str | None, parts: int, held: bool, request: pytest.FixtureRequest
@@ -1071,14 +1084,17 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     batch did not, and goes on, as it does for another tier's batch or none. The claim
     holds to the end of the run either way. A record of another tier's producer, an upload
     sent under the ID since, is not the attempt the key names, whose parts it replaced: it
-    reads expired, applied or not."""
+    reads expired, applied or not, until the watermark records that attempt's move, which
+    then owes nothing, and the claim gives the key up."""
     from server.code.app.index import entry_lock as el
     from server.code.domain.index.compiler_tiers import PASS_APPLY
 
-    retiered = request.node.callspec.id == "another-tier-s-record"
+    case = request.node.callspec.id
+    retiered = case == "another-tier-s-record"
+    landed = case == "another-tier-s-record-after-the-move"
     batch = PASS_APPLY + "c" * 40 if status == "pass" else "b1" if key else ""
-    producer = "scip-python" if retiered else ""
-    repo = _Applying(key, batch, status, parts, total=2, producer=producer)
+    producer = "scip-python" if retiered or landed else ""
+    repo = _Applying(key, batch, status, parts, total=2, producer=producer, landed=landed)
     cfg = repo_config(org="o", namespace="n")
     async with el.tier_rows("scip_commit_ts", "o", "n"):
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")  # type: ignore[arg-type]

@@ -109,7 +109,10 @@ class _Uploads:
         if batch_id in self.gone:
             return None
         recorded = [s.split()[1] for s in self.statuses if s.split()[0] == batch_id]
-        return {"batch_id": batch_id, "status": (recorded or ["pending"])[-1], "total_parts": 1}
+        status = (recorded or ["pending"])[-1]
+        producers = self.producers or [self.producer] * len(self.payloads)
+        producer = dict(zip(self.payloads, producers, strict=True)).get(batch_id, self.producer)
+        return {"batch_id": batch_id, "status": status, "total_parts": 1, "producer": producer}
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.applying.get(key, "")

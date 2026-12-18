@@ -2796,10 +2796,12 @@ nothing can tie a row, and the rows read by their age alone.
 A batch whose commit the entry's mirror reads an ancestor of the commit its tier's
 watermark holds, such as an upload of an older commit that arrives after a later build, is
 late, and `code_scip_apply` logs it at info. It leaves each file whose compiler rows' newest
-versions a build wrote at a commit the batch's commit does not contain, a retired row
-included (a retirement holds the commit of the build that retired it), so a file whose
-bytes the two commits share keeps the later build's answers, whose imports the older
-commit's configuration may resolve elsewhere, and marks it stale at its commit; it leaves
+versions a build wrote at a commit the batch's commit does not contain and the later commit
+does, a retired row included (a retirement holds the commit of the build that retired it);
+a row of a commit off that line, as one a push replaced or no mirror here holds, is no
+build the later commit stands for, and the batch applies its file. A file whose bytes the
+two commits share so keeps the later build's answers, whose imports the older commit's
+configuration may resolve elsewhere, and the batch marks it stale at its commit; it leaves
 the stale marks of the files that build added too. It applies the other files of its
 window and takes the watermark back to its commit, which vouches for none of the later
 build's rows, and keeps the later commit in the watermark's detail, so another batch of

@@ -16,7 +16,7 @@ from server.code.domain.index.compiler_tiers import (
     INDEXED_AT_TIERS,
     TIERS,
     applying_key,
-    moved_detail_of,
+    moved_by,
     named_detail_of,
     named_since,
     owned_suffixes,
@@ -854,10 +854,10 @@ class SymbolsMixin(CodeRepoBase):
             named = state.get(key)
             if named is None or not named["state_value"]:
                 continue
-            moved = state.get(watermark) or {}
+            row = state.get(watermark)
+            moved = {"value": row["state_value"], "detail": row["detail"]} if row else None
             commit, _, digest = named_detail_of(named["detail"])
-            moved_by = moved_detail_of(moved.get("detail"))[:2]
-            if moved.get("state_value") == commit and moved_by == (named["state_value"], digest):
+            if moved_by(moved, commit, str(named["state_value"]), digest):
                 continue
             unmoved[watermark] = named_since(int(named["version"]))
         return unmoved

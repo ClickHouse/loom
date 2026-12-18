@@ -9907,7 +9907,8 @@ those tables in ClickHouse as before.
      batch whose commit the entry's mirror reads an ancestor of the commit its tier's
      watermark holds, or of the later commit an N late batch's move kept in that detail,
      leaves each file whose compiler rows' newest versions, a retirement's included, were
-     written at a commit the batch's does not contain, marked stale at its commit, and the
+     written at a commit the batch's does not contain and that later commit does, marked
+     stale at its commit, and the
      marks of the files that build added, and moves the watermark back to its commit,
      keeping the later commit, where N-1 applies every file and ends those marks, and writes
      the ID alone, so a batch of that commit that applies after an N-1 move reads as not

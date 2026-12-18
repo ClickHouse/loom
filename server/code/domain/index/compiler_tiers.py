@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import string
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -72,15 +73,19 @@ def named_detail(commit: str, uploaded: datetime | None, digest: str = "") -> st
     return json.dumps(held, separators=(",", ":"))
 
 
-def named_detail_of(detail: object) -> tuple[str, int, str]:
-    """The commit, the upload's nanoseconds and the parts' digest `named_detail` wrote;
-    "", 0 and "" for a detail it did not write."""
+def _json_object(detail: object) -> dict[str, Any]:
+    """`detail` read as a JSON object; empty for any other text."""
     try:
         held = json.loads(str(detail or ""))
     except ValueError:
-        return "", 0, ""
-    if not isinstance(held, dict):
-        return "", 0, ""
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def named_detail_of(detail: object) -> tuple[str, int, str]:
+    """The commit, the upload's nanoseconds and the parts' digest `named_detail` wrote;
+    "", 0 and "" for a detail it did not write."""
+    held = _json_object(detail)
     return (
         str(held.get("commit") or ""),
         int(held.get("uploaded") or 0),
@@ -104,13 +109,16 @@ def moved_detail(batch_id: str, digest: str, past: str = "") -> str:
 def moved_detail_of(detail: object) -> tuple[str, str, str]:
     """The batch ID, the parts' digest and the later commit `moved_detail` wrote; "", ""
     and "" for a detail it did not write, a native pass's or a build's before this one."""
-    try:
-        held = json.loads(str(detail or ""))
-    except ValueError:
-        return "", "", ""
-    if not isinstance(held, dict):
-        return "", "", ""
+    held = _json_object(detail)
     return str(held.get("batch") or ""), str(held.get("digest") or ""), str(held.get("past") or "")
+
+
+def moved_by(entry: Mapping[str, Any] | None, commit: str, batch_id: str, digest: str) -> bool:
+    """Whether the watermark row `entry` records the move of the attempt of `batch_id` that
+    read the parts of `digest`, at `commit` (`moved_detail`)."""
+    if not entry or entry.get("value") != commit:
+        return False
+    return moved_detail_of(entry.get("detail"))[:2] == (batch_id, digest)
 
 
 def named_since(version: int) -> int:

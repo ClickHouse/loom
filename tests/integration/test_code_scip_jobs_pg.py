@@ -708,7 +708,8 @@ async def test_a_move_that_sends_past_its_lease_counts_the_run(
 async def test_the_batch_a_tiers_key_names_is_read_from_its_job(ch: _ClickHouse) -> None:
     """Under the Postgres authority the batch the tier's `applying_key` names is pending
     while its job is due or running with every part stored, owes nothing once done, and
-    is expired once failed, gone, or with a part no longer stored. A restamp reads its
+    is expired once failed, gone, or with a part no longer stored, and for another tier's
+    key, as its producer is the job's. A restamp reads its
     producer as waiting to move while it is due or running (`waiting_producers`)."""
     batch = _batch()
     await _upload(_batch(), 0, total=2, payload=DELTA, producer="scip-python")  # incomplete
@@ -721,6 +722,11 @@ async def test_the_batch_a_tiers_key_names_is_read_from_its_job(ch: _ClickHouse)
         return (await entry_lock.named_batch(ch, ORG, NS, "scip_commit")).owed  # type: ignore[arg-type]
 
     assert await owed() == "pending"
+    # the TypeScript tier's key naming the ID is another tier's attempt, whose parts the
+    # job's (a C++ upload's) replaced
+    ch.rows[(NS, "scip_commit_ts_applying")] = {"value": batch, "detail": detail, "version": 1}
+    assert (await entry_lock.named_batch(ch, ORG, NS, "scip_commit_ts")).owed == "expired"  # type: ignore[arg-type]
+    del ch.rows[(NS, "scip_commit_ts_applying")]
     parts = list(ch.parts)
     ch.parts.clear()
     assert await owed() == "expired"
