@@ -3201,9 +3201,8 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     push setup, a live mirror, a pending source retirement, a job, a learning candidate or
     supporter, a task, a conversation thread head, a working-memory block, a conflict
     allowlist pair, a live repository entry, a shared head or a context offload head of
-    (org, namespace): one
-    committed but not yet delivered to ClickHouse is in no census table there, and a block
-    or a pair is in none.
+    (org, namespace): one committed but not yet delivered to ClickHouse is in no census
+    table there, and a block, a pair or an offload head, never sent there, is in none.
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
     passed: the head reads empty before."""

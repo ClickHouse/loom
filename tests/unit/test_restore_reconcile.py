@@ -3265,6 +3265,29 @@ def test_allow_live_leaves_the_shared_step_out_and_fails_naming_it(
     assert cli_restore.SHARED_NOT_FOLLOWED_LIVE in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("postgres", [True, False])
+def test_allow_live_leaves_the_offload_step_out_and_fails_naming_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], postgres: bool
+) -> None:
+    """An offload written between the bucket listing and the read of the heads would lose
+    its head, so a live reconcile leaves the step out and exits 1. ClickHouse-only has no
+    offload step."""
+    from server.core import pg
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(offload_restore, "reconcile", AsyncMock(side_effect=AssertionError))
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=steps)
+    )
+    err = capsys.readouterr().err
+    names = [step.step for step in steps]
+    assert "context_offloads" not in names and "redactions" in names
+    assert (cli_restore.OFFLOADS_NOT_RECONCILED_LIVE in err) is postgres
+    assert rc == (1 if postgres else 0)
+
+
 def test_the_republication_names_no_shared_table() -> None:
     """No shared commit is a memory revision, so the bulk republication and the delivery
     claim never name one."""

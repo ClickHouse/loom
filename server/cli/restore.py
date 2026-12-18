@@ -51,7 +51,12 @@ SHARED_NOT_FOLLOWED_LIVE = (
     "loom reconcile: the shared copies' projection was not made to follow their heads under "
     "--allow-live; run again with every server and worker stopped"
 )
-# The conversation state step runs only once every step before it completed.
+OFFLOADS_NOT_RECONCILED_LIVE = (
+    "loom reconcile: the context offload heads were not reconciled under --allow-live; run "
+    "again with every server and worker stopped"
+)
+# The conversation state step runs only after the thread projection's rebuild, which waits
+# for the erasures, redactions and index reset.
 STATES_SKIPPED = "  conversation states: not reconciled, since a step before them failed"
 
 
@@ -527,7 +532,7 @@ async def _reconcile(
         )
     # A head queued after a failed erasure or redaction would publish what it left.
     shared = 0 if failed else await _shared_heads(ch, store, live=live, steps=steps)
-    offloads = 0 if failed else await _context_offloads(ch, store, steps=steps)
+    offloads = 0 if failed else await _context_offloads(ch, store, live=live, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
     return max(shared, offloads, conversations)
 
@@ -669,9 +674,9 @@ async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> i
 async def _conversations(
     ch: Any, store: Restored, since: datetime, *, failed: int, live: bool, steps: list[StepTime]
 ) -> int:
-    """Last, once every step before them completed: the conversation thread projection
-    rebuilt, then the message states brought together. 1 when a step failed, before them
-    or here."""
+    """Last, once the erasures, redactions and index reset completed: the conversation
+    thread projection rebuilt, then the message states brought together. 1 when one of those
+    failed, or a step here."""
     from server.core import pg
 
     # The rebuild would copy a head a failed erasure left.
@@ -704,15 +709,20 @@ async def _conversation_states(
     return 0
 
 
-async def _context_offloads(ch: Any, store: Restored, *, steps: list[StepTime]) -> int:
+async def _context_offloads(ch: Any, store: Restored, *, live: bool, steps: list[StepTime]) -> int:
     """Under the Postgres authority, the context offload heads whose bytes the restore left
     in no store deleted once the erasures ran again (`offload_restore`): 0, or 1 with its
-    failure on one line."""
+    failure on one line or when `--allow-live` skips it."""
     from server.core import pg
     from server.memory.app import offload_restore
 
     if not pg.enabled():
         return 0
+    if live:
+        # An offload written between the bucket listing and the read of the heads would lose
+        # its head.
+        print(OFFLOADS_NOT_RECONCILED_LIVE, file=sys.stderr)
+        return 1
     with _timed(steps, "context_offloads") as step:
         try:
             done = await offload_restore.reconcile(store, ch=ch)
