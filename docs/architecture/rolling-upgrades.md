@@ -8475,7 +8475,7 @@ before.
      reaches N (N's callers: the memory drawer's Why section and those rule 449 names).
      It reads `loom.operator_edges` through the sort key and the `to_key` index N-1 reads,
      and writes nothing. **Rollback**: nothing to undo; N-1 serves `decision.chain`, which
-     N does not (rule 455). `tests/unit/test_memory_chain_walk.py` and
+     N does not (rule 453). `tests/unit/test_memory_chain_walk.py` and
      `tests/integration/test_memory_chain.py` check N's side; the mixed-version gate does
      not check this rule.
 
@@ -9115,7 +9115,7 @@ before.
        as `(could not be read)`, and `loom memory chain` exits 1 with the server's
        refusal.
      - N-1's callers that read `decision.chain` get the unknown-operation answer from N
-       (rule 455).
+       (rule 453).
 
      N's callers read no record at a key that holds no served row of type `decision`,
      where `decision.chain` served the active record: `memory.chain` answers 404
@@ -9197,7 +9197,7 @@ before.
      `tests/unit/test_namespace_autoregister.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-455. **`decision.chain` is removed** (no migration, no stored form): N serves no
+453. **`decision.chain` is removed** (no migration, no stored form): N serves no
      `decision.chain`; `memory.chain` (rule 427) is the one chain read. N answers a
      `decision.chain` call as an unknown operation, 404 on `/v1/decision.chain` and the
      unknown-operation catalog through `loom_op`; the Python and TypeScript SDKs raise
