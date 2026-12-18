@@ -11,6 +11,13 @@ boot is not acceptable, so a migration only declares the target:
 That `CREATE TABLE` is the one place the target DDL lives. The runner and the
 operator tool (`scripts/ops/table_rebuild.py`) both read it from the file.
 
+A statement before the target is a step on the table's old layout, for rows the
+new key would read differently (`steps_before`). It runs where the rows are
+copied: the tool runs it on the live table before its copy and on the old table
+after its swap, copying what it writes; the runner runs it only where it copies
+the rows itself (chDB). A step must change no read under the old key, and a rerun
+must write nothing.
+
 What the runner does with each declared table:
 
 - its live sorting and partition key already match the target (the operator
@@ -37,6 +44,7 @@ import json
 import re
 import signal
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -381,6 +389,40 @@ def targets_in(sql: str, stmts: Iterable[str]) -> dict[str, str]:
     """{statement: table} for the statements of `stmts` that are declared targets."""
     tables = set(declared_tables(sql))
     return {s: t for s in stmts if (t := target_table(s)) in tables}
+
+
+def steps_before(stmts: Iterable[str], targets: Mapping[str, str]) -> dict[str, str]:
+    """{statement: table} for the statements of `stmts` before each target of `targets`
+    (`targets_in`) and after the one before it: the steps on that table's old layout."""
+    steps: dict[str, str] = {}
+    pending: list[str] = []
+    for s in stmts:
+        if s in targets:
+            steps |= dict.fromkeys(pending, targets[s])
+            pending = []
+        else:
+            pending.append(s)
+    return steps
+
+
+def statements_to_run(
+    stmts: list[str], targets: Mapping[str, str], states: Mapping[str, tuple[str, int]]
+) -> list[str]:
+    """The statements of a declaring file the runner runs: `stmts` without the steps of a
+    table whose rows it does not copy itself (`states` from `preflight`), since a step runs
+    with the copy. On a server the tool ran them, and N-1 writes on the new key since its
+    swap; an empty or missing table holds no row to step on."""
+    left_out = {s: t for s, t in steps_before(stmts, targets).items() if states[t][0] != "blocked"}
+    for t, n in Counter(left_out.values()).items():
+        print(f"    · loom.{t}: {n} step(s) on the old layout left out; they run with its copy")
+    return [s for s in stmts if s not in left_out]
+
+
+def find_steps(table: str, file: str, mig_dir: Path = MIGRATIONS_DIR) -> list[str]:
+    """The steps on `table`'s old layout in its declaring `file` (`find_target`), in order."""
+    sql = (mig_dir / file).read_text("utf-8")
+    stmts = split_statements(sql)
+    return [s for s, t in steps_before(stmts, targets_in(sql, stmts)).items() if t == table]
 
 
 # -- What the operator rebuild tools share ------------------------------------

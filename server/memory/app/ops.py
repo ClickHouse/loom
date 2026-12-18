@@ -814,7 +814,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
 
 async def _other_authors(row: dict[str, Any]) -> int:
     """How many other authors still hold the edge of the tombstone `row` just written live.
-    Read sequentially, so the read sees the write."""
+    Read sequentially, so a lagging replica does not miss another author's recent row."""
     with own_write_reads():
         return await operator_edges.other_authors(
             row["org"],

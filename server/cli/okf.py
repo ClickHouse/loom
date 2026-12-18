@@ -509,8 +509,8 @@ async def _fetch_evidence(
 async def _fetch_edges(
     client: _Client, org: str, namespace: str, *, page: int = 2000
 ) -> list[dict[str, Any]]:
-    """Every live typed edge of the namespace, paged by the
-    table key through memory.export_evidence kind=edges."""
+    """Every live typed edge of the namespace, paged by edge
+    `(from_key, to_key, relation)` through memory.export_evidence kind=edges."""
     edges: list[dict[str, Any]] = []
     cursor = ""
     while True:
@@ -1110,7 +1110,8 @@ async def _import_links(
 ) -> Counter[str]:
     """Re-create the bundle's `relates_to` edges that are not live yet with memory.link; the
     author is whoever the token names. Entries that name no concept in the bundle (a
-    `loom://` pointer, a file that did not travel) are reported, never written."""
+    `loom://` pointer, a file that did not travel) are reported, never written, and a self
+    link, which memory.link refuses, is counted and skipped."""
     for u in unresolved[:10]:
         print(
             f"  ! {u['path']}: relates_to {u['kind']} → {u['target']} is not in the bundle; "
@@ -1120,8 +1121,11 @@ async def _import_links(
     if len(unresolved) > 10:
         print(f"  ! … {len(unresolved) - 10} more unresolved relates_to entries", file=sys.stderr)
     n: Counter[str] = Counter(links_unresolved=len(unresolved))
-    # One key exported for several writers carries its edges once per concept.
-    wanted = {_edge_key(e): e for e in links}
+    # One key exported for several writers carries its edges once per concept. A self link
+    # stored before memory.link refused them is exported but would fail on every run.
+    edges = {_edge_key(e): e for e in links}
+    wanted = {k: e for k, e in edges.items() if k[0] != k[1]}
+    n["links_self"] = len(edges) - len(wanted)
     new = [e for k, e in wanted.items() if k not in live_edges]
     n["links_unchanged"] = len(wanted) - len(new)
     if args.dry_run:
@@ -1308,6 +1312,8 @@ def _print_import_summary(
         notes = [f"{n['links_unchanged']} unchanged"]
         if n["links_unresolved"]:
             notes.append(f"{n['links_unresolved']} unresolved")
+        if n["links_self"]:
+            notes.append(f"{n['links_self']} self links skipped")
         if n["links_failed"]:
             notes.append(f"{n['links_failed']} failed")
         parts.append(f"{n['links']} typed edges{would} linked ({', '.join(notes)})")

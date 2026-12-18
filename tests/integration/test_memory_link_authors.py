@@ -99,9 +99,6 @@ def test_a_link_from_a_key_to_itself_is_refused_and_stores_nothing(
     assert refused.status_code == 422, refused.text
     detail = refused.json()["detail"]
     assert detail["code"] == "SELF_LINK" and detail["field"] == "to_key", detail
-    # A reversed verb is turned around first; the ends are still one key.
-    flipped = _link(control_plane_url, scope, "alice", to_key=K1, relation="refuted_by")
-    assert flipped.status_code == 422 and flipped.json()["detail"]["code"] == "SELF_LINK"
     stored = ch_client.query(
         "SELECT count() FROM loom.operator_edges WHERE org = {o:String} "
         "AND namespace = {n:String} AND from_key = to_key",

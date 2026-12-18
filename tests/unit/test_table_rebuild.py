@@ -346,6 +346,53 @@ def test_the_runner_routes_the_target_through_the_rebuild(tmp_path: Path) -> Non
     assert ch.tables["t"][0] == "k, path"
 
 
+STEP = "INSERT INTO loom.t SELECT k, path, version FROM loom.t WHERE version = 0"
+STEPPED = f"-- loom: rebuild-if-empty t\n\n{STEP};\n\n{TARGET};\n\nSELECT 1;\n"
+
+
+def test_the_statements_before_a_target_are_its_tables_steps() -> None:
+    stmts = split_statements(STEPPED)
+    assert tr.steps_before(stmts, tr.targets_in(STEPPED, stmts)) == {STEP: "t"}
+    two = f"SELECT 1;\n{TARGET};\nSELECT 2;\n{TARGET.replace('loom.t', 'loom.u')};\n"
+    stmts = split_statements(two)
+    assert tr.steps_before(stmts, {stmts[1]: "t", stmts[3]: "u"}) == {
+        "SELECT 1": "t",
+        "SELECT 2": "u",
+    }
+
+
+@pytest.mark.parametrize(
+    ("storage", "live", "ran"),
+    [
+        ("chdb", ("path, k", "", 7), True),
+        ("clickhouse", ("k, path", "", 7), False),
+        ("clickhouse", ("path, k", "", 0), False),
+    ],
+    ids=["chdb_copies_the_rows", "after_the_tools_swap", "empty"],
+)
+def test_a_step_runs_only_where_the_runner_copies_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    storage: str,
+    live: tuple[str, str, int],
+    ran: bool,
+) -> None:
+    # After the tool's swap N-1 writes on the new key, where the step would misread its rows.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", storage)
+    path = tmp_path / "999_keys.sql"
+    path.write_text(STEPPED)
+    ch = _CH({"t": live})
+    _migrate._apply_file(ch, path, dry=False)
+    assert (STEP in ch.commands) is ran
+    assert "SELECT 1" in ch.commands  # a statement after the target runs as ever
+    if ran:
+        assert ch.commands.index(STEP) < ch.commands.index(
+            next(c for c in ch.commands if c.startswith("INSERT INTO loom.t_rebuild"))
+        )
+
+
 def test_a_dry_run_reports_a_blocked_rebuild_as_a_failure(tmp_path: Path) -> None:
     path = tmp_path / "999_keys.sql"
     path.write_text(FILE)

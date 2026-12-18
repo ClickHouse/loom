@@ -194,7 +194,12 @@ rebuilt, never altered:
 CREATE TABLE loom.code_test_facets ( ...every column, unchanged... ) ... ORDER BY (...);
 ```
 
-That statement is the only copy of the target DDL. The runner
+That statement is the only copy of the target DDL. A statement before it in the file is a
+step on the old layout, for rows the new key would read differently: the tool runs it on
+the live table before its copy and on the old table after its swap, copying what it
+writes, and the runner runs it only where it copies the rows itself (chDB), so it skips it
+after the tool's swap. A step must change no read under the old key, and a rerun must
+write nothing; a statement after the target runs as in any file. The runner
 (`server/core/schema/table_rebuild.py`) compares the live table's `sorting_key` and
 `partition_key` with it: a match records the file, an empty table (a fresh install) is
 exchanged for a twin with the target DDL on the spot, and a table with rows fails the boot

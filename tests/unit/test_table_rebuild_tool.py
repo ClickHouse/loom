@@ -335,9 +335,48 @@ def test_a_table_versioned_by_its_write_time_is_ordered_by_it(tmp_path: Path) ->
     checks = [" ".join(q.split()) for q in ch.queries if "cityHash64(" in q or "DISTINCT" in q]
     assert "SELECT count() FROM (SELECT DISTINCT k FROM loom.edges_rebuild)" in checks
     assert any(q.endswith("GROUP BY k") and "max(toUInt64(`created_at`))" in q for q in checks)
+    # A version in seconds counts the rows of the pass's own second as written since it.
+    assert any(q.endswith("WHERE toUInt64(`created_at`) > 4") for q in ch.queries)
     assert tool.main([*argv, "--rollback", "--yes"], ch=ch) == tool.OK
     copied = [c for c in ch.commands if c.startswith("INSERT INTO loom.edges ")]
     assert copied and copied[-1].endswith("WHERE toUInt64(`created_at`) >= {v:UInt64}")
+
+
+def test_a_version_number_counts_only_the_rows_above_the_pass() -> None:
+    ch = _CH(code_test_facets=_table(OLD, 5))
+    assert _run(ch, "--yes") == tool.OK
+    assert any(q.endswith("WHERE toUInt64(`version`) > 5") for q in ch.queries)
+
+
+def test_a_step_names_the_table_it_runs_on() -> None:
+    stmt = "INSERT INTO loom.t SELECT * FROM loom.t WHERE k IN (SELECT k FROM loom.t_other)"
+    assert tool.on_table(stmt, "t", "t_pre_rebuild") == (
+        "INSERT INTO loom.t_pre_rebuild SELECT * FROM loom.t_pre_rebuild "
+        "WHERE k IN (SELECT k FROM loom.t_other)"
+    )
+
+
+def test_the_steps_run_before_the_copy_and_on_the_old_table_after_the_swap(
+    tmp_path: Path,
+) -> None:
+    # The old table holds the rows written during the copy under the old key; a row
+    # written after the swap is on the new key, which the steps never read.
+    step = "INSERT INTO loom.edges SELECT k, author, created_at FROM loom.edges WHERE 0"
+    (tmp_path / "001_edges.sql").write_text(
+        "-- loom: rebuild-if-empty edges\n"
+        f"{step};\n"
+        "CREATE TABLE loom.edges\n(\n    `k` String,\n    `author` String,\n"
+        "    `created_at` DateTime\n)\nENGINE = ReplacingMergeTree(created_at)\n"
+        "ORDER BY (k, author);\n"
+    )
+    cols = [("k", "String", "", "", ""), ("created_at", "DateTime", "", "", "")]
+    ch = _CH(cols, edges=_table(tr.Layout("k", ""), 5))
+    argv = ["--table", "edges", "--settle-s", "0", "--migrations-dir", str(tmp_path), "--yes"]
+    assert tool.main(argv, ch=ch) == tool.OK
+    heads = [" ".join(c.split()[:3]) for c in _writes(ch)]
+    on_pre = step.replace("loom.edges", "loom.edges_pre_rebuild")
+    assert _writes(ch).index(step) < heads.index("INSERT INTO loom.edges_rebuild")
+    assert heads.index("RENAME TABLE loom.edges_rebuild") < _writes(ch).index(on_pre)
 
 
 def test_a_table_with_no_version_column_is_refused(tmp_path: Path) -> None:

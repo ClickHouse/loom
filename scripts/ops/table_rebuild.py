@@ -24,7 +24,9 @@ and stops. The steps of a rebuild:
    has exactly the live table's columns. The twin is the run's lock: a plain
    CREATE fails when another run made one, and the swap checks the twin is
    still the one this run created.
-2. Copy every row, not FINAL, part by part, a part over `--batch-rows` in
+2. Run the declaring file's statements before the target, steps on the old
+   layout (`server/core/schema/table_rebuild.py`), on the live table. Then copy
+   every row, not FINAL, part by part, a part over `--batch-rows` in
    `_part_offset` ranges, with `--max-insert-threads` threads. The engine's
    version column decides which row wins, in the twin as in the live table.
 3. Writes landing meanwhile sit in parts the copy has not seen: a merge or an
@@ -36,8 +38,8 @@ and stops. The steps of a rebuild:
    A target that appends columns to the live key keeps apart rows the live
    table merges, so there both sides are compared by the live key: the keys
    each holds, and the newest version of each. A key written after the pass
-   is skipped as in flight, and a mismatch gets another delta pass before it
-   fails the run.
+   is skipped as in flight, a version in seconds counting the pass's own second,
+   and a mismatch gets another delta pass before it fails the run.
 5. Refuse to swap when a mutation (an erasure purge) or a lightweight update
    touched the live table after the copy started: the twin may hold rows it
    removed; an `ALTER` that ClickHouse runs as a mutation (dropping, renaming
@@ -51,6 +53,9 @@ and stops. The steps of a rebuild:
 6. A last delta pass, then `EXCHANGE TABLES`, then the old table becomes
    `loom.<t>_pre_rebuild`, and its merges are stopped. Two delta passes
    `--settle-s` apart copy what in-flight writers put into it after the swap.
+   The steps of step 2 then run on that old table, and a last pass copies what
+   they write, so the rows written during the copy get them too; a row written
+   after the swap is on the new key, which they never see.
 7. Check the result: the live table has the target layout and the rollback
    copy exists with the same columns.
 
@@ -78,6 +83,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -153,6 +159,11 @@ def compare_sample(live: list[Row], twin: list[Row], in_flight_above: int) -> li
     return sorted(bad, key=repr)
 
 
+def on_table(stmt: str, table: str, name: str) -> str:
+    """`stmt` reading and writing `loom.<name>` where it names `loom.<table>`. Pure."""
+    return re.sub(rf"\bloom\.{re.escape(table)}\b", f"loom.{name}", stmt)
+
+
 def compared_by(live: list[str], target: list[str]) -> list[str]:
     """The key the check compares the two tables by: the live one when the target appends
     columns to it, since a live row may then split into rows the target keeps apart, else
@@ -182,13 +193,14 @@ class Rebuild:
         self.t = args.table
         self.twin, self.pre = self.t + tr.TWIN_SUFFIX, self.t + tr.PRE_SUFFIX
         self.file, self.stmt = tr.find_target(self.t, Path(args.migrations_dir))
+        self.steps = tr.find_steps(self.t, self.file, Path(args.migrations_dir))
         self.target = tr.layout_of(self.stmt)
         self.key = tr.key_columns(self.target.sorting_key)
         self.compared = self.key  # the live key instead, where the target splits its rows
         self.version = tr.version_column(self.stmt)
         # The engine's version as an integer, a DateTime in seconds: what the check and the
         # rollback order rows by.
-        self.v = f"toUInt64(`{self.version}`)"
+        self.version_int = f"toUInt64(`{self.version}`)"
         self.copied: set[str] = set()
         self.rows_copied = 0
         self.twin_uuid = ""
@@ -221,12 +233,18 @@ class Rebuild:
         return int(self.q(f"SELECT count() FROM (SELECT DISTINCT {key} FROM loom.{name})")[0][0])
 
     def max_version(self, name: str) -> int:
-        return int(self.q(f"SELECT max({self.v}) FROM loom.{name}")[0][0] or 0)
+        return int(self.q(f"SELECT max({self.version_int}) FROM loom.{name}")[0][0] or 0)
 
     def aborted(self) -> bool:
         return bool(self.abort and self.abort.exists())
 
     # -- copy ---------------------------------------------------------------
+    def run_steps(self, name: str) -> None:
+        """The declaring file's steps on the old layout, run on `loom.<name>`."""
+        for step in self.steps:
+            self.ch.command(on_table(step, self.t, name), settings=tr.CONSISTENT)
+        log(f"ran {len(self.steps)} step(s) of {self.file} on loom.{name}")
+
     def copy_part(self, src: str, dst: str, part: str, rows: int) -> None:
         sql = tr.copy_sql(
             src,
@@ -300,22 +318,28 @@ class Rebuild:
         if self.compared == self.key:
             cols = ", ".join(f"`{c}`" for c in tr.columns(self.ch, self.t))
             digest = f"cityHash64(toString(tuple({cols})))"
-            sql = f"SELECT {key}, {self.v}, {digest} FROM loom.{name} FINAL {picked}"
+            sql = f"SELECT {key}, {self.version_int}, {digest} FROM loom.{name} FINAL {picked}"
         else:
             # Each live key's newest version alone: at one version the two engines may keep
             # different rows of a split key, so a row hash would differ.
-            sql = f"SELECT {key}, max({self.v}), 0 FROM loom.{name} {picked} GROUP BY {key}"
+            sql = (
+                f"SELECT {key}, max({self.version_int}), 0 FROM loom.{name} {picked} GROUP BY {key}"
+            )
         rows = self.q(sql, m=self.mod)
         return [(tuple(r[: len(self.compared)]), int(r[-2]), int(r[-1])) for r in rows]
 
     def verified(self) -> bool:
         self.mod = max(1, self.count_final(self.t) // max(1, self.a.sample_keys))
+        # A version in seconds may still take rows in the second the pass starts in: those
+        # count as written since the pass, as in the rollback.
+        tick = int("DateTime" in str(tr.columns(self.ch, self.t)[self.version][0]))
         for attempt in range(1, VERIFY_ATTEMPTS + 1):
-            above = self.max_version(self.t)  # before the pass: rows up to it are copied
+            above = self.max_version(self.t) - tick  # before the pass: rows up to it are copied
             self.copy_new(self.t, self.twin)
             twin_n, twin_s = self.count_final(self.twin), self.sample(self.twin)
             live_s, live_n = self.sample(self.t), self.count_final(self.t)
-            since = int(self.q(f"SELECT count() FROM loom.{self.t} WHERE {self.v} > {above}")[0][0])
+            written = f"SELECT count() FROM loom.{self.t} WHERE {self.version_int} > {above}"
+            since = int(self.q(written)[0][0])
             bad = compare_sample(live_s, twin_s, above)
             log(
                 f"verify {attempt}: FINAL rows live {live_n} twin {twin_n}, {since} rows written "
@@ -386,6 +410,11 @@ class Rebuild:
             f"  {rows} rows in {len(parts)} parts, "
             f"{sum(len(batches(n, self.a.batch_rows)) for n in parts.values())} batches"
         )
+        if self.steps:
+            log(
+                f"  {len(self.steps)} step(s) on the old layout before the target: run on the "
+                "live table before the copy and on the old table after the swap"
+            )
 
     def report_state(self) -> str:
         live, twin, pre = (tr.live_layout(self.ch, n) for n in (self.t, self.twin, self.pre))
@@ -460,6 +489,8 @@ class Rebuild:
             return REFUSED
         started = self.q("SELECT now()")[0][0]
         patches = self.patch_parts()
+        if self.steps:
+            self.run_steps(self.t)
         t0 = time.time()
         n = self.copy_new(self.t, self.twin)
         log(f"copied {n} rows in {time.time() - t0:.1f} s")
@@ -500,6 +531,10 @@ class Rebuild:
         for _ in range(2):
             time.sleep(self.a.settle_s)
             log("post-swap delta rows:", self.copy_new(self.pre, self.t))
+        if self.steps:
+            # The old table, under the old key, holds every row written during the copy.
+            self.run_steps(self.pre)
+            log("post-swap step rows:", self.copy_new(self.pre, self.t))
 
     def check_swapped(self) -> int:
         live = tr.live_layout(self.ch, self.t)
@@ -523,7 +558,10 @@ class Rebuild:
         # The rows at the last version too, which a version in seconds may still have been
         # taking at the exchange; a row copied twice is one the engine collapses.
         sql = tr.copy_sql(
-            self.pre, self.t, tr.insertable_columns(self.ch, self.t), f"{self.v} >= {{v:UInt64}}"
+            self.pre,
+            self.t,
+            tr.insertable_columns(self.ch, self.t),
+            f"{self.version_int} >= {{v:UInt64}}",
         )
         for i in range(2):  # the second pass: writes in flight at the exchange
             if i:

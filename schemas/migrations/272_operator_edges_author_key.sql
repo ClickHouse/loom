@@ -18,10 +18,11 @@
 -- retracted every author's link written before it. A link and a removal by two authors
 -- that had not merged would read as two rows under the new key, the link live again:
 -- this writes, for each author whose newest row is a live one older than the edge's
--- newest removal, a tombstone of that row at the removal's time. It reads only the
--- edges that hold a tombstone, runs on either key (before the copy on chDB, after the
--- operator's rebuild on a server), changes no read under the old key, and a rerun finds
--- nothing left to write.
+-- newest removal, a tombstone of that row at the removal's time. As a statement before
+-- the target it is a step on the old key, run where the rows are copied: by the rebuild
+-- tool on the live table before its copy and on the old table after its swap, or by the
+-- chDB boot before its copy. It reads only the edges that hold a tombstone, changes no
+-- read under the old key, and a rerun finds nothing left to write.
 INSERT INTO loom.operator_edges
     (org, namespace, from_key, to_key, relation, label, explanation, evidence, confidence,
      weight, author, run_id, created_at, tombstoned_at, declared_at)

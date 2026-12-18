@@ -952,27 +952,26 @@ An experiment's `tests` names each hypothesis once with its outcome: `supports` 
 nothing. Each tested key the caller cannot read, or with no live row, is listed in
 `tests_missing` with no link; the record keeps the whole list as sent. A changed outcome
 removes the experiment's other evidence link to that hypothesis in the same insert, every
-author's row of it, and a hypothesis the call leaves out keeps its links. An outcome recorded again with the same
-result writes nothing; a `done` experiment recorded again with a new `result` or
-`evidence_refs` ran again, so each outcome it names is a new assessment, dated now. Each
-link the record writes names in its `evidence`, beside `experiment.record`, the record's
-`assessment_id` after `assessed:`. The server sets that opaque id and keeps it while the
-writer's `result` and `evidence_refs` stay the same, so a link holds no text of the result.
-While they stay the same, whether an outcome is new is read from the record holding the id
-its link names, whichever writer or key wrote it: another writer's record of the same
-result, or one at the key `memory.move` gave the experiment, writes nothing, and the same
-call sent again after its links failed to land still writes them. A link whose record was
-erased or lies outside the caller's read scope is written again, so the answer tells
-nothing of a record the caller cannot read.
-`memory.record.write` under the `experiment` schema refuses `assessment_id`. A
-`planned` experiment takes only `inconclusive`, and is refused over a live `supports`,
-`validates` or `refutes` link of its own (422 `planned_has_outcome`): remove that link
-first with `memory.link(tombstone=true)`, which removes the caller's row of it while
-`other_authors` counts the authors whose rows still hold it, or record the experiment
-`done`. `memory.link`
-refuses the same outcome links from an experiment whose rows the caller can read are all
-`planned`; a link from one it cannot read is written and assesses nothing until the
-experiment is done.
+author's row of it, and a hypothesis the call leaves out keeps its links. An outcome
+recorded again with the same result writes nothing; a `done` experiment recorded again
+with a new `result` or `evidence_refs` ran again, so each outcome it names is a new
+assessment, dated now. Each link the record writes names in its `evidence`, beside
+`experiment.record`, the record's `assessment_id` after `assessed:`. The server sets that
+opaque id and keeps it while the writer's `result` and `evidence_refs` stay the same, so
+a link holds no text of the result. While they stay the same, whether an outcome is new
+is read from the record holding the id its link names, whichever writer or key wrote it:
+another writer's record of the same result, or one at the key `memory.move` gave the
+experiment, writes nothing, and the same call sent again after its links failed to land
+still writes them. A link whose record was erased or lies outside the caller's read scope
+is written again, so the answer tells nothing of a record the caller cannot read.
+`memory.record.write` under the `experiment` schema refuses `assessment_id`. A `planned`
+experiment takes only `inconclusive`, and is refused over a live `supports`, `validates`
+or `refutes` link of its own (422 `planned_has_outcome`): remove that link first with
+`memory.link(tombstone=true)`, which removes the caller's row of it while `other_authors`
+counts the authors whose rows still hold it, or record the experiment `done`.
+`memory.link` refuses the same outcome links from an experiment whose rows the caller can
+read are all `planned`; a link from one it cannot read is written and assesses nothing
+until the experiment is done.
 
 A row that rests on a hypothesis through `depends_on` or `derived_from` hears when the
 hypothesis is refuted: `upstream_changes` lists a `refuted` change whose `cause` names the

@@ -1,8 +1,8 @@
 """Each author's row of an operator edge, as real SQL on clickhouse-local: the rows of two
 authors survive a merge side by side, every read answers an edge once, live while any
 author's row is, and `other_authors` counts the live rows of the caller's namespace only.
-The migration that adds `author` to the sort key first tombstones each author's link that
-a removal under the old key retracted, on either key, and a rerun writes nothing."""
+The migration that adds `author` to the sort key first tombstones, on the old key, each
+author's link that a removal under that key retracted, and a rerun writes nothing."""
 
 from __future__ import annotations
 
@@ -183,25 +183,31 @@ SEEDED = [
 # The rows the data step adds: each author's link older than its edge's newest removal,
 # tombstoned at that removal's time.
 ADDED = [("k1", "k2", "ana", NOV, True), ("k3", "k4", "ana", NOV, True)]
+_ALL = "SELECT * FROM loom.operator_edges"
 
 
-@pytest.mark.parametrize("key", [AUTHOR_KEY, OLD_KEY], ids=["after_the_rebuild", "before_the_copy"])
-async def test_the_data_step_keeps_each_removal_made_under_the_old_key(
-    tmp_path: Path, key: str
-) -> None:
-    # A server runs the file after the operator's rebuild, Loom Lite before its copy.
-    local = KeptCH(tmp_path / "db", ddl("operator_edges").replace(AUTHOR_KEY, key))
-    await local.insert("loom.operator_edges", SEEDED)
-    before = await _rows(local)
-    await local.execute(_data_step())
-    after = await _rows(local)
+async def test_the_data_step_keeps_each_removal_made_under_the_old_key(tmp_path: Path) -> None:
+    # It runs on the old key where the rows are copied: before the copy, and on the old
+    # table after the swap for the rows written during the copy.
+    old = KeptCH(tmp_path / "old", ddl("operator_edges").replace(AUTHOR_KEY, OLD_KEY))
+    await old.insert("loom.operator_edges", SEEDED)
+    before = await _rows(old)
+    await old.execute(_data_step())
+    after = await _rows(old)
     assert sorted(set(after) - set(before)) == ADDED and len(after) == len(before) + len(ADDED)
-    await local.execute(_data_step())
-    assert await _rows(local) == after
+    await old.execute(_data_step())
+    assert await _rows(old) == after
 
     # The rows as the new key holds them: the edges the old key read as live, and no other.
     rebuilt = KeptCH(tmp_path / "rebuilt", ddl("operator_edges"))
-    copied = await local.query_all("SELECT * FROM loom.operator_edges")
-    await rebuilt.insert("loom.operator_edges", copied)
+    await rebuilt.insert("loom.operator_edges", await old.query_all(_ALL))
     live = await operator_edges.list_live("o", "team", limit=10, ch=rebuilt)
     assert [(r["from_key"], r["to_key"]) for r in live] == [("k3", "k4"), ("k5", "k6")]
+
+    # A removal written during the copy, under the old key, retracts every author's link
+    # once the step runs on the old table again and what it wrote is copied.
+    await old.insert("loom.operator_edges", [edge("k5", "k6", "bo", DEC, gone=True)])
+    await old.execute(_data_step())
+    await rebuilt.insert("loom.operator_edges", await old.query_all(_ALL))
+    live = await operator_edges.list_live("o", "team", limit=10, ch=rebuilt)
+    assert [(r["from_key"], r["to_key"]) for r in live] == [("k3", "k4")]

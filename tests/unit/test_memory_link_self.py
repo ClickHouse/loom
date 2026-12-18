@@ -1,9 +1,9 @@
-"""memory.link refuses an edge whose two ends are one key, after a reversed verb is turned
-around and before any read or write, with 422 SELF_LINK, and counts the refusal; a
-successor that is the subject itself is refused the same way. A tombstone of such an edge
-is accepted, so a self link stored before the refusal can still be retracted. A link
-between two keys is written as before, and its tombstone answers how many other authors
-still hold the edge."""
+"""memory.link refuses an edge whose two ends are one key, before any read or write, with
+422 SELF_LINK, and counts the refusal; a successor that is the edge's subject, once a
+reversed verb is turned around, is refused the same way. A tombstone of such an edge is
+accepted, so a self link stored before the refusal can still be retracted. A link between
+two keys is written as before, and its tombstone answers how many other authors still
+hold the edge."""
 
 from __future__ import annotations
 
@@ -81,9 +81,14 @@ def test_equal_ends_are_refused_before_any_read_or_write(kw: dict[str, Any]) -> 
     assert counted == [{"self_link": 1}]
 
 
-def test_a_reversed_verb_is_turned_around_before_the_ends_are_compared() -> None:
-    err, counted = _refused(from_key="k", to_key="k", relation="caused_by")
-    assert err.code == "SELF_LINK" and counted == [{"self_link": 1}]
+def test_a_successor_is_compared_with_the_subject_of_a_reversed_verb_turned_around() -> None:
+    # `b blocked_by a` is stored as `a blocks b`, which a successor `a` makes `a blocks a`;
+    # as sent, the subject `b` differs from the successor.
+    err, counted = _refused(
+        from_key="b", to_key="a", relation="blocked_by", reaffirm=True, successor_key="a"
+    )
+    assert err.code == "SELF_LINK" and err.extra["field"] == "successor_key"
+    assert counted == [{"self_link": 1}]
 
 
 def test_a_reaffirm_with_equal_ends_is_refused_before_any_read() -> None:

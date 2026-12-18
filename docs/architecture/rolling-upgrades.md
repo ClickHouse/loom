@@ -9884,9 +9884,14 @@ in ClickHouse as before.
      `scripts/ops/table_rebuild.py --table operator_edges`, which N-1 serves through,
      the columns being unchanged; `loom migrate --dry-run --strict` fails until then.
      Loom Lite copies the rows at boot. Under the old key a removal replaced every
-     author's row written before it, so before the target the file tombstones, at the
-     removal's time, each author's live row older than its edge's newest tombstone; it
-     changes no read under the old key, and a rerun writes nothing. N reads an edge's
+     author's row written before it, so the file's statement before the target
+     tombstones, at the removal's time, each author's live row older than its edge's
+     newest tombstone. It is a step on the old key: the tool runs it on the live table
+     before its copy and on the old table after its swap, copying what it writes, so a
+     removal written during the copy gets it too, and Loom Lite runs it before its copy;
+     the runner skips it after the tool's swap, where N-1 writes on the new key. It
+     changes no read under the old key, and a rerun writes nothing, so from the swap on
+     every build reads an edge removed under the old key as removed. N reads an edge's
      rows as one edge (`operator_edges.collapse`): live while any author's row is live.
      N's `memory.link` refuses a self link with `SELF_LINK`, and its tombstone rescinds
      the caller's row alone and answers `other_authors`; its re-point and an experiment
@@ -9895,8 +9900,8 @@ in ClickHouse as before.
      Its reads of the edges out of a key take each edge's newest row, so they read as
      removed an edge whose newest row is a tombstone while another author's row is live,
      and its `memory.export_evidence` may list an edge once per author holding it. N-1
-     still accepts a self link. Every write is a row each build reads, so no step is
-     needed once every replica runs N.
+     still accepts a self link. Every write is a row each build reads, so nothing is
+     left to do once every replica runs N.
      **Rollback**: N-1 runs on the rebuilt table as above, or the tool's `--rollback`
      puts the old key back while `loom.operator_edges_pre_rebuild` exists, with the
      rows written since; that key merges an edge's rows into its newest, as N-1 reads
@@ -9904,8 +9909,10 @@ in ClickHouse as before.
      and does not reach the rollback copy, which holds link explanations and evidence:
      drop it with `--drop-pre-rebuild` once the result is checked, before an erasure
      runs. `tests/unit/test_migrations_additive.py` checks the target,
-     `tests/unit/test_operator_edges_authors_sql.py` the data step and the reads on
-     either key, and `tests/unit/test_memory_link_self.py` and
+     `tests/unit/test_operator_edges_authors_sql.py` the step, a removal written during
+     the copy included, and the reads, `tests/unit/test_table_rebuild.py` and
+     `tests/unit/test_table_rebuild_tool.py` where the step runs, and
+     `tests/unit/test_memory_link_self.py` and
      `tests/integration/test_memory_link_authors.py` N's link; the mixed-version gate
      does not check this rule.
 

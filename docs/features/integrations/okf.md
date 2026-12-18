@@ -123,7 +123,8 @@ Before writing, the import reads the live rows under its identity and skips ever
 whose row already holds what the write would send: the value (`content_sha256`), type,
 tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared
 class, else `imported`), and the entities when the bundle carries them. It skips edges
-that are already live. Concepts that land on the same row (one key exported for several
+that are already live, and counts and skips a self link (both ends one key), which
+`memory.link` refuses (422 `SELF_LINK`). Concepts that land on the same row (one key exported for several
 writers) are written once: the most recently updated wins. Re-sending an identical row
 would count as a reinforcement, so importing the same bundle twice writes no concept or
 edge the second time, except a concept with `sources:`, which is written on every run
