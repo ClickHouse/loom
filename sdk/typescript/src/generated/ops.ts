@@ -16319,7 +16319,7 @@ export interface NamespaceRegisterInput {
   owner_email: string;
   description?: string | null;
   kind?: "memory" | "code" | "bench" | null;
-  tags?: string[];
+  tags?: string[] | null;
   traffic_class?: "production" | "interactive" | "bench" | null;
   active?: boolean | null;
   conversation_logging_enabled?: boolean | null;

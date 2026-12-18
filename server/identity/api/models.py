@@ -113,16 +113,14 @@ class NamespaceRegisterInput(BaseModel):
     )
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the
     # default named here, so a re-register that sends only what it changes resets nothing.
-    # `tags` are the exception: the list is replaced whole, since it carries the
-    # `auto-registered` marker the update gate reads.
-    description: str | None = None  # fresh: ''
+    description: str | None = None  # A fresh row takes ''.
     # None = keep the existing row's kind (a fresh row is classified by name:
     # `bench` under a bench prefix, else `memory`), so a settings-only
     # re-register never demotes a code namespace to memory.
     kind: NamespaceKindStr | None = None
-    # Labels on the namespace; the list is replaced whole, so a register that omits it
-    # clears the stored tags.
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces
+    # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
+    tags: list[str] | None = Field(default=None, fail_fast=True)
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
     # `traffic_class:<value>` (the onboarding kit's spelling); a bench class

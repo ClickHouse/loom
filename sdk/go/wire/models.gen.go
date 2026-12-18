@@ -16087,7 +16087,7 @@ type NamespaceRegisterInput struct {
 	OwnerEmail                 string                               `json:"owner_email"`
 	Description                Optional[string]                     `json:"description,omitempty"`
 	Kind                       Optional[string]                     `json:"kind,omitempty"`
-	Tags                       *[]string                            `json:"tags,omitempty"`
+	Tags                       Optional[[]string]                   `json:"tags,omitempty"`
 	TrafficClass               Optional[string]                     `json:"traffic_class,omitempty"`
 	Active                     Optional[bool]                       `json:"active,omitempty"`
 	ConversationLoggingEnabled Optional[bool]                       `json:"conversation_logging_enabled,omitempty"`
