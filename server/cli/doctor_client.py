@@ -1240,46 +1240,147 @@ def _ms(value: float) -> str:
     return f"{value:.15g} ms"
 
 
-def _timeout_beside_exit(timeouts: dict[str, str], labels: list[str]) -> float | None:
-    """The LOOM_HOOK_TIMEOUT_MS the hooks read beside any LOOM_HOOK_EXIT_MS, None when
-    none is set or the hooks ignore it. `timeouts` maps a source to its raw value,
-    `labels` lists the sources as `hook_override_check` builds them. The hooks see one
-    value, so every exit override is judged against the same one: whether the
-    environment or a settings file's `env` wins is not documented, so the environment
-    comes first; among settings files a later one wins."""
-    for where in (labels[0], *reversed(labels[1:])):
-        if where in timeouts:
-            value = _js_number(timeouts[where])
-            return value if math.isfinite(value) and value > 0 else None
-    return None
+def _shown(raw: str) -> str:
+    """`raw` as the doctor prints it: trimmed, and quoted when it would print blank or
+    carry a character that hides or rewrites text."""
+    trimmed = raw.strip(_JS_SPACE)
+    return trimmed if trimmed.isprintable() and trimmed else repr(raw)
 
 
-def _exit_grace_message(setting: str, grace: float, timeout: float | None) -> str:
+def _hook_winners(
+    found: list[tuple[str, str, str]],
+    labels: list[str],
+    skip: tuple[str, str] | None = None,
+) -> dict[str, tuple[str, str]]:
+    """The (raw, source) each hook override name holds in effect, the hooks seeing one
+    value per variable. Claude Code writes each settings `env` entry into the process
+    environment, replacing the value inherited from the shell, so the environment ranks
+    last (`labels[0]`) and, among settings files, a later one wins. `skip` leaves one
+    (name, source) entry out, to see what removing it exposes."""
+    rank = {label: i for i, label in enumerate(reversed(labels))}
+    best: dict[str, tuple[str, str]] = {}
+    for name, raw, source in found:
+        if (name, source) != skip and (name not in best or rank[source] < rank[best[name][1]]):
+            best[name] = (raw, source)
+    return best
+
+
+def _positive_ms(entry: tuple[str, str] | None) -> float | None:
+    """The bound the hooks read from `entry`, None when it is unset or ignored."""
+    value = _js_number(entry[0]) if entry else math.nan
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _hook_bounds(winners: dict[str, tuple[str, str]]) -> tuple[float | None, float | None]:
+    """(request bound, exit grace) the hooks use, None for the measured bound, which
+    the doctor cannot know. The grace is the request bound unless LOOM_HOOK_EXIT_MS is
+    a positive number; an ignored value never falls back to a lower source."""
+    timeout = _positive_ms(winners.get("LOOM_HOOK_TIMEOUT_MS"))
+    exit_ms = _positive_ms(winners.get("LOOM_HOOK_EXIT_MS"))
+    return timeout, timeout if exit_ms is None else exit_ms
+
+
+def _removal(lower: str | None, default: str) -> str:
+    """The closing clause: the next lower entry removal applies when there is one, else
+    `default`, what removal does with none."""
+    return default if lower is None else f". Removing it applies {lower}."
+
+
+def _exit_grace_message(
+    setting: str, grace: float, timeout: float | None, lower: str | None, redundant: bool
+) -> str:
     """What a valid LOOM_HOOK_EXIT_MS does, judged against the grace the hooks use
     without it: the request bound `timeout` when it is known, else the measured one.
     The grace bounds how long a hook stays up after its last send; it leaves the
     request bound alone."""
     bound = "the measured 3–8 s bound" if timeout is None else f"the {_ms(timeout)} bound"
     if timeout is not None and grace == timeout:
-        return (
-            f"{setting} equals the {_ms(timeout)} grace LOOM_HOOK_TIMEOUT_MS gives without "
-            "it; it is redundant — remove it."
-        )
+        if redundant:
+            return (
+                f"{setting} equals the {_ms(timeout)} grace LOOM_HOOK_TIMEOUT_MS gives without "
+                "it; it is redundant — remove it."
+            )
+        return f"{setting} equals the {_ms(timeout)} request bound{_removal(lower, '.')}"
+    if redundant:
+        return f"{setting} repeats {lower}; it is redundant — remove it."
     if grace < (_HOOK_BOUND_DEFAULT_MS if timeout is None else timeout):
         return (
             f"{setting}: a hook exits {_ms(grace)} after its last send, before a request "
-            f"it sent can run out {bound}, so captures over a slow link are dropped — "
-            "remove it."
+            f"it sent can run out {bound}, so captures over a slow link are dropped"
+            f"{_removal(lower, ' — remove it.')}"
         )
     if timeout is None and grace <= _HOOK_BOUND_MAX_MS:
         return (
-            f"{setting} replaces the grace the measured round trip sets (3–8 s) — "
-            "remove it and let the round trip set it."
+            f"{setting} replaces the grace the measured round trip sets (3–8 s)"
+            f"{_removal(lower, ' — remove it and let the round trip set it.')}"
         )
     return (
         f"{setting}: a hook process can stay up to {_ms(grace)} after its last send "
-        f"while its requests still abort at {bound} — remove it."
+        f"while its requests still abort at {bound}{_removal(lower, ' — remove it.')}"
     )
+
+
+def _timeout_message(setting: str, value: float, lower: str | None, redundant: bool) -> str:
+    """What a valid LOOM_HOOK_TIMEOUT_MS does, against the measured 3–8 s bound."""
+    if redundant:
+        return f"{setting} repeats {lower}; it is redundant — remove it."
+    if value == _HOOK_BOUND_DEFAULT_MS:
+        # Not redundant without a lower entry: the measured bound it replaces can be up to 8 s.
+        return (
+            f"{setting} fixes the request bound at 3000 ms"
+            f"{_removal(lower, '. Remove it to use the measured 3–8 s bound.')}"
+        )
+    if value > _HOOK_BOUND_DEFAULT_MS:
+        return (
+            f"{setting}: every blocking hook (session primer, code shunt, file "
+            f"context, blast radius) may hold a tool call for {value / 1000:g} s. The "
+            "bound derives from the round trip measured at session start "
+            f"(5× rtt, 3–8 s){_removal(lower, ' — remove the override.')}"
+        )
+    return (
+        f"{setting} is below the built-in floor; captures over a slow link "
+        "will be dropped"
+        f"{_removal(lower, ' — remove it and let the measured round trip set the bound.')}"
+    )
+
+
+def _timer_message(
+    name: str,
+    raw: str,
+    source: str,
+    setting: str,
+    found: list[tuple[str, str, str]],
+    labels: list[str],
+) -> str:
+    """The line for a LOOM_HOOK_TIMEOUT_MS or LOOM_HOOK_EXIT_MS entry, judged by what
+    the hooks read: a shadowed entry is not read at all, and removing the winner
+    exposes the next lower entry for its name, so its effect is the change in both
+    timers with and without it."""
+    winners = _hook_winners(found, labels)
+    win_raw, win_source = winners[name]
+    if win_source != source:
+        return (
+            f"{setting} is overridden by {name}={_shown(win_raw)} in {win_source}; "
+            "the hooks do not read it — remove it."
+        )
+    rest = _hook_winners(found, labels, skip=(name, source))
+    lower = None
+    if name in rest:
+        low_raw, low_source = rest[name]
+        lower = f"{name}={_shown(low_raw)} in {low_source}"
+        if _positive_ms(rest[name]) is None:
+            lower += ", which the hooks ignore"
+    before, after = _hook_bounds(winners), _hook_bounds(rest)
+    redundant = before == after and None not in before
+    value = _js_number(raw)
+    if not (math.isfinite(value) and value > 0):
+        return (
+            f"{setting} is not a finite positive number; the hooks ignore it"
+            f"{_removal(lower, ' — remove it.')}"
+        )
+    if name == "LOOM_HOOK_EXIT_MS":
+        return _exit_grace_message(setting, value, before[0], lower, redundant)
+    return _timeout_message(setting, value, lower, redundant)
 
 
 def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -> list[Check]:
@@ -1298,43 +1399,17 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
             if raw:
                 found.append((name, raw, source))
     labels = [source for _, source in sources]
-    timeouts = {source: raw for name, raw, source in found if name == "LOOM_HOOK_TIMEOUT_MS"}
     out: list[Check] = []
     for name, raw, source in found:
-        value = _js_number(raw)
-        trimmed = raw.strip(_JS_SPACE)
-        # Quoted when it would print blank, or with a character that hides or rewrites text.
-        shown = trimmed if trimmed.isprintable() and trimmed else repr(raw)
-        setting = f"{name}={shown} in {source}"
+        setting = f"{name}={_shown(raw)} in {source}"
         if name == "LOOM_SHUNT_READ_CAP":
             why = (
                 f"{setting}: the ranged-read cap is a bench arm "
                 "(it measured no effect), not a product default — remove it unless you are "
                 "measuring it."
             )
-        elif not (math.isfinite(value) and value > 0):
-            why = f"{setting} is not a finite positive number; the hooks ignore it — remove it."
-        elif name == "LOOM_HOOK_EXIT_MS":
-            timeout = _timeout_beside_exit(timeouts, labels)
-            why = _exit_grace_message(setting, value, timeout)
-        elif value == _HOOK_BOUND_DEFAULT_MS:
-            # Not redundant: the measured bound it replaces can be up to 8 s.
-            why = (
-                f"{setting} fixes the request bound at 3000 ms. "
-                "Remove it to use the measured 3–8 s bound."
-            )
-        elif value > _HOOK_BOUND_DEFAULT_MS:
-            why = (
-                f"{setting}: every blocking hook (session primer, code shunt, file "
-                f"context, blast radius) may hold a tool call for {value / 1000:.0f} s. The "
-                "bound derives from the round trip measured at session start "
-                "(5× rtt, 3–8 s) — remove the override."
-            )
         else:
-            why = (
-                f"{setting} is below the built-in floor; captures over a slow link "
-                "will be dropped — remove it and let the measured round trip set the bound."
-            )
+            why = _timer_message(name, raw, source, setting, found, labels)
         if source in managed:
             why += " It is in the managed settings: ask whoever sets them."
         out.append(("client:hook-override", WARN, why))

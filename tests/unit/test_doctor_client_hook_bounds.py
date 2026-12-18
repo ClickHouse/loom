@@ -67,6 +67,14 @@ def test_a_timeout_at_the_floor_is_not_named_redundant(tmp_path: Path, raw: str)
     )
 
 
+@pytest.mark.parametrize(("raw", "held"), [("8500", "8.5 s"), ("3200", "3.2 s")])
+def test_a_timeout_above_the_floor_names_the_hold_it_allows(
+    tmp_path: Path, raw: str, held: str
+) -> None:
+    (out,) = _texts(dc.hook_override_check(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": raw}, None))
+    assert f"hold a tool call for {held}." in out
+
+
 def test_a_bound_below_the_floor_is_named_too(tmp_path: Path) -> None:
     out = _texts(dc.hook_override_check(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "500"}, None))
     assert len(out) == 1 and "below the built-in floor" in out[0]
@@ -254,12 +262,14 @@ def test_a_timeout_in_a_settings_file_bounds_a_grace_in_the_environment(tmp_path
     assert "equals the 8000 ms grace LOOM_HOOK_TIMEOUT_MS gives without it" in line
 
 
-def test_the_environment_timeout_bounds_a_grace_whatever_source_holds_it(tmp_path: Path) -> None:
+def test_the_settings_timeout_bounds_a_grace_whatever_source_holds_it(tmp_path: Path) -> None:
+    # A settings `env` entry replaces the value inherited from the shell, and a later
+    # file replaces an earlier one: 8000 ms from the project beats 6000 ms and 4000 ms.
     project = tmp_path / "repo"
     _settings(project, {"LOOM_HOOK_TIMEOUT_MS": "8000", "LOOM_HOOK_EXIT_MS": "5000"})
     _settings(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "4000"})
     line = _exit_line(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "6000"}, project)
-    assert "exits 5000 ms" in line and "the 6000 ms bound" in line
+    assert "exits 5000 ms" in line and "the 8000 ms bound" in line
 
 
 def test_a_later_settings_file_timeout_bounds_a_grace_in_an_earlier_one(tmp_path: Path) -> None:
@@ -273,17 +283,17 @@ def test_a_later_settings_file_timeout_bounds_a_grace_in_an_earlier_one(tmp_path
     assert "stay up to 8000 ms after its last send" in line and "the 4000 ms bound" in line
 
 
-def test_without_one_in_its_source_the_environment_timeout_bounds_the_grace(
+def test_without_one_in_its_source_the_settings_timeout_bounds_the_grace(
     tmp_path: Path,
 ) -> None:
     _settings(tmp_path, {"LOOM_HOOK_EXIT_MS": "9000"})
     project = tmp_path / "repo"
     _settings(project, {"LOOM_HOOK_TIMEOUT_MS": "8000"}, "settings.local.json")
     line = _exit_line(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "6000"}, project)
-    assert "still abort at the 6000 ms bound" in line
+    assert "still abort at the 8000 ms bound" in line
 
 
-def test_without_one_in_its_source_or_the_environment_the_later_settings_file_wins(
+def test_without_one_in_its_source_the_later_settings_file_wins(
     tmp_path: Path,
 ) -> None:
     project = tmp_path / "repo"
@@ -329,3 +339,86 @@ def test_run_from_the_home_directory_an_override_is_named_once(tmp_path: Path) -
     texts = _texts(dc.hook_override_check(tmp_path, {}, tmp_path))
     assert len(texts) == 2
     assert any(str(tmp_path / ".claude" / "settings.local.json") in t for t in texts)
+
+
+def _lines(home: Path, env: dict[str, str], project: Path) -> dict[str, str]:
+    """Each hook-override line keyed by `NAME=value` and a suffix for its source."""
+    out = {}
+    for text in _texts(dc.hook_override_check(home, env, project)):
+        head = text.split(" env")[0]
+        kind = "local" if head.endswith("settings.local.json") else "project"
+        out[f"{text.split(' in ')[0]} {kind}"] = text
+    return out
+
+
+def _project(tmp_path: Path, shared: dict[str, str], local: dict[str, str]) -> Path:
+    project = tmp_path / "repo"
+    _settings(project, shared)
+    _settings(project, local, "settings.local.json")
+    return project
+
+
+def test_a_local_grace_that_hides_a_lower_one_is_not_redundant(tmp_path: Path) -> None:
+    # Removing the local 8000 ms grace leaves the shared 2000 ms one, not the 8000 ms bound.
+    project = _project(
+        tmp_path,
+        {"LOOM_HOOK_TIMEOUT_MS": "8000", "LOOM_HOOK_EXIT_MS": "2000"},
+        {"LOOM_HOOK_EXIT_MS": "8000"},
+    )
+    lines = _lines(tmp_path, {}, project)
+    local = lines["LOOM_HOOK_EXIT_MS=8000 local"]
+    shared = lines["LOOM_HOOK_EXIT_MS=2000 project"]
+    assert "redundant" not in local
+    assert (
+        f"Removing it applies LOOM_HOOK_EXIT_MS=2000 in {project / '.claude' / 'settings.json'}"
+        in local
+    )
+    assert "is overridden by LOOM_HOOK_EXIT_MS=8000" in shared
+    assert "the hooks do not read it" in shared and "redundant" not in shared
+
+
+def test_a_local_timeout_that_hides_a_higher_one_names_it_not_the_measured_bound(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "8000"}, {"LOOM_HOOK_TIMEOUT_MS": "3000"})
+    lines = _lines(tmp_path, {}, project)
+    local = lines["LOOM_HOOK_TIMEOUT_MS=3000 local"]
+    assert "measured 3–8 s bound" not in local
+    assert (
+        f"Removing it applies LOOM_HOOK_TIMEOUT_MS=8000 in {project / '.claude' / 'settings.json'}"
+        in local
+    )
+    assert (
+        "is overridden by LOOM_HOOK_TIMEOUT_MS=3000" in lines["LOOM_HOOK_TIMEOUT_MS=8000 project"]
+    )
+
+
+def test_a_local_timeout_that_repeats_the_shared_one_is_redundant(tmp_path: Path) -> None:
+    project = _project(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "8000"}, {"LOOM_HOOK_TIMEOUT_MS": "8000"})
+    lines = _lines(tmp_path, {}, project)
+    assert "it is redundant — remove it" in lines["LOOM_HOOK_TIMEOUT_MS=8000 local"]
+    assert "is overridden by" in lines["LOOM_HOOK_TIMEOUT_MS=8000 project"]
+
+
+def test_a_settings_timeout_overrides_the_environment_one(tmp_path: Path) -> None:
+    _settings(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "8000"})
+    lines = _texts(dc.hook_override_check(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "6000"}, None))
+    env_line = next(t for t in lines if t.startswith("LOOM_HOOK_TIMEOUT_MS=6000"))
+    assert "is overridden by LOOM_HOOK_TIMEOUT_MS=8000 in ~/.claude/settings.json env" in env_line
+    settings_line = next(t for t in lines if t.startswith("LOOM_HOOK_TIMEOUT_MS=8000"))
+    assert (
+        "overridden" not in settings_line
+        and "Removing it applies LOOM_HOOK_TIMEOUT_MS=6000 in the environment" in settings_line
+    )
+
+
+def test_an_ignored_local_grace_names_the_lower_one_removal_applies(tmp_path: Path) -> None:
+    project = _project(tmp_path, {"LOOM_HOOK_EXIT_MS": "4000"}, {"LOOM_HOOK_EXIT_MS": "abc"})
+    lines = _lines(tmp_path, {}, project)
+    local = lines["LOOM_HOOK_EXIT_MS=abc local"]
+    assert "not a finite positive number; the hooks ignore it" in local
+    assert (
+        f"Removing it applies LOOM_HOOK_EXIT_MS=4000 in {project / '.claude' / 'settings.json'}"
+        in local
+    )
+    assert "is overridden by LOOM_HOOK_EXIT_MS=abc" in lines["LOOM_HOOK_EXIT_MS=4000 project"]
