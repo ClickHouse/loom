@@ -704,8 +704,9 @@ again, send the id, the `owner/name` or a code namespace of the repository. A ru
 its `owner/name` from the value only when neither that name nor a path part after it
 holds an `@`, since the text before an `@` can be a part of a user info. Any other
 value (`https://host/owner/name@v2` is one) files the run under the repository id it
-derives, with no name, and a run's stored name that holds an `@` is answered as an
-empty text. A refusal
+derives, when it derives one, with no name; one that derives no id (`owner/name@v2`
+that the code index does not hold for the caller) leaves the run with no repository;
+and a run's stored name that holds an `@` is answered as an empty text. A refusal
 for a repository this server does not know, or the caller cannot read, names a value
 that holds neither `://` nor an `@` as written and any other as `host/owner/name`, or as
 much of that as the value holds. It names no reference when any part of the reduction

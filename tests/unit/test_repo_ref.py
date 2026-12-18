@@ -58,6 +58,7 @@ def test_a_url_with_user_info_names_the_id_and_owner_name_of_the_url_without_it(
         ),
         ("https://git.example/acme/api@v2", "bfd493ed63"),
         ("acme/api@v2", ""),
+        ("first.last@corp.example@git.example:api", ""),
     ],
     ids=[
         "empty-authority",
@@ -68,6 +69,7 @@ def test_a_url_with_user_info_names_the_id_and_owner_name_of_the_url_without_it(
         "two-urls",
         "at-in-the-name",
         "owner-name-with-at",
+        "at-in-the-first-of-two-parts",
     ],
 )
 def test_a_reference_with_an_at_sign_in_or_after_its_name_names_its_id_and_no_name(
@@ -85,8 +87,9 @@ def test_a_reference_with_an_at_sign_in_or_after_its_name_names_its_id_and_no_na
     ids=["login-no-scheme", "at-in-login"],
 )
 def test_an_at_sign_before_the_name_keeps_the_name(ref: str) -> None:
-    """Fails when the host before the name is judged with it: its `@` ends a login the
-    name is not cut from."""
+    """Fails when an `@` that stands before the name costs the reference its name: the
+    one the reduction drops with its login (`login-no-scheme`), or the one in the host
+    part, which is not judged with the name (`at-in-login`)."""
     assert parse(ref).name == "acme/api"
 
 
@@ -156,6 +159,21 @@ async def test_the_registry_resolves_an_owner_name_and_names_a_known_id(
     assert await repo_ref_app.resolve("o", "code-acme") == RepoRef(ACME_ID, "Acme/API")
     assert await repo_ref_app.resolve("o", f"repo:{ACME_ID}") == RepoRef(ACME_ID, "Acme/API")
     assert await repo_ref_app.resolve("o", "other/repo") == RepoRef("", "other/repo")
+
+
+@pytest.mark.asyncio
+async def test_the_registry_name_of_a_readable_repository_is_kept_with_its_at_sign(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `resolve` drops or cuts the registry's name of a repository the caller
+    reads because it holds an `@`: the name is the registry's own, cut from no reference,
+    whichever form names the repository."""
+    team_id = repo_tag("git.example/team/name@v2").removeprefix("repo:")
+    repo = repo_scope.Repository(team_id, "team/name@v2", "code-team")
+    _registry(monkeypatch, {team_id: repo}, readable=frozenset({"code-team"}))
+    for ref in (f"repo:{team_id}", "ssh://git.example/team/name@v2", "team/name@v2", "code-team"):
+        assert parse(ref).name == "", ref
+        assert await repo_ref_app.resolve("o", ref) == RepoRef(team_id, "team/name@v2"), ref
 
 
 @pytest.mark.asyncio

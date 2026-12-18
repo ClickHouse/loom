@@ -514,14 +514,14 @@ async def _link_ref(
 ) -> RunRef:
     """What the run's links copy of it: its person, client, presence and branch from its
     live state, else the caller, its run row's client, presence off and the branch of its
-    first commit that names one; its repository from its live state (the stored name as
-    `run_repo_name` answers it), else the one `repo` names."""
+    first commit that names one; its repository from its live state, else the one `repo`
+    names, either name as `run_repo_name` answers it."""
     ident = _identity(run)
     held = state or {}
     repo_id, repo_name = str(held.get("repo_id") or ""), run_repo_name(held.get("repo_name"))
     if not repo_id and repo.strip():
         found = await repo_ref.resolve(ident["org"], repo)
-        repo_id, repo_name = found.repo_id, found.name
+        repo_id, repo_name = found.repo_id, run_repo_name(found.name)
     if state:
         actor, client = str(state.get("actor") or ""), str(state.get("client") or "")
         presence, branch = known_presence(state.get("presence")), str(state.get("branch") or "")

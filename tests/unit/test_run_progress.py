@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.code.app.repo_scope import Repository
 from server.core.ch import sequential_reads_active
 from server.core.errors import NotFoundError, RunChecksLimitError
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
@@ -978,6 +979,28 @@ async def test_a_run_with_no_state_row_takes_the_reports_repository(
         "off",
         "fix/1",
     )
+
+
+@pytest.mark.asyncio
+async def test_a_link_copies_no_registry_name_with_an_at_sign_for_a_run_with_no_state_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the link of a run with no state row copies the registry's name of the
+    repository its report names, where that name holds an `@`: the link keeps the
+    repository's id and no name, as a link that copies a stored name does."""
+    ch = _links(_install(monkeypatch, ledger=_ledger("completed"), state=None), monkeypatch)
+    held = Repository("abc1234567", "team/name@v2", "code-team")
+
+    async def readable(org: str, code_namespace: str) -> str:
+        return code_namespace
+
+    registry = {held.repo_id: held}
+    monkeypatch.setattr(run_progress.repo_ref, "repositories_by_id", lambda org: registry)
+    monkeypatch.setattr(run_progress.repo_ref, "readable_repo_namespace", readable)
+    out = await _report(repo="repo:abc1234567", commits=[{"sha": COMMIT_B}])
+    assert out.commits_recorded == 1 and not out.state_recorded
+    (row,) = ch.inserted("code_run_links")
+    assert (row["repo_id"], row["repo_name"]) == ("abc1234567", "")
 
 
 @pytest.mark.asyncio

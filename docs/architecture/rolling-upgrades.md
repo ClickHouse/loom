@@ -8326,14 +8326,20 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      build before them. For the `repo` of `run.begin` and `run.progress`, N stores the
      run's `repo_name` as `""`, beside the repository id the value derives, when the
      `owner/name` of the value, or a path part after it, holds an `@`; N-1 stores the
-     name cut from the value. A repository the code registry holds, and the caller
+     name cut from the value. A value that derives no id (`owner/name@v2` that the
+     code registry does not hold for the caller) leaves the run on N with no
+     repository. A repository the code registry holds, and the caller
      reads, is stored under the registry's name on both builds, a name that holds an
      `@` included. N answers a stored `repo_name` that holds an `@` as `""` (`repo` of
      `run.get` and `run.active`, and in `repos_read` the name of a repository
      `my_repos` asks for, where the registry gives the caller none), names the
-     repository by its id in `visible_to`, and copies `""` into the rows of
-     `loom.code_run_links` it writes for the run's commits and pull request; N-1
-     answers and copies the stored name. No stored row is rewritten: `loom.run_state`
+     repository by its id in `visible_to`, where the run has one, and copies `""`
+     for a name that holds an `@`, the run's stored one or the registry's for the
+     repository a report names, into the rows of `loom.code_run_links` a report or a
+     close writes for the run's commits and pull request; N-1 answers and copies the
+     name unchanged. The PR history pass carries the stored name of a link on both
+     builds, a link row is kept until its run is erased, and no op answers the name of
+     a link. No stored row is rewritten: `loom.run_state`
      drops a row 30 days after its last update. After a rollback N-1 reads an empty
      `repo_name` as one never set. `tests/unit/test_repo_ref.py`,
      `tests/unit/test_run_begin_state.py`, `tests/unit/test_run_progress.py`,

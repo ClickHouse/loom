@@ -1309,7 +1309,8 @@ WHERE client IN ('claude-code', 'codex')
 
 The pull requests merged in the last 30 days that have a linked run, per repository; of
 those, the ones a link by branch name alone resolved, and the ones whose linked runs
-reported a check. `repo_name` is the repository's `owner/name`, as its runs reported it:
+reported a check. `repo_name` is the `owner/name` of the repository, as the links of its
+runs copied it:
 
 ```sql
 SELECT repo_id,
