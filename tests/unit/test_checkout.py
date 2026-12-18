@@ -46,7 +46,7 @@ RULE_IDS = ["sdk", "server"]
 def test_the_canonical_remote_is_the_one_the_server_hashes(url: str) -> None:
     canonical = _checkout.canonical_remote(url)
     assert canonical == "github.com/acme/api" and "s3cret" not in canonical
-    assert reference_tag(url) == reference_tag(canonical)
+    assert reference_tag(url) == reference_tag(canonical) == "repo:e1dcaa3496"
 
 
 def test_a_reference_with_no_host_has_no_canonical_remote() -> None:
@@ -197,6 +197,14 @@ def test_the_host_owner_and_name_of_a_url_are_those_of_the_url_without_its_user_
     assert _checkout.owner_name("https://ci:made-up@git.example/api.git") == "git.example/api"
 
 
+@pytest.mark.parametrize("ref", ["ci:made-up@git.example/api", "git@git.example:api.git"])
+def test_the_owner_name_of_a_reference_holds_no_login(ref: str) -> None:
+    """Fails when the owner/name of a reference whose path has one part is not its host
+    and its name, the last two parts of its reduction: the login before the host is no
+    part of it."""
+    assert _checkout.owner_name(ref) == "git.example/api"
+
+
 def test_a_typed_url_with_a_path_of_one_part_is_named_by_its_host_and_name() -> None:
     """Fails when the owner/name the server reduces a typed URL whose path has one part
     to, once read, is not its host and its name, the name the server lists such a
@@ -273,6 +281,10 @@ WITH_USER_INFO = [
     ),
 ]
 HELPER = WITH_USER_INFO[-1][0]
+# The tag the server derives from each origin, as git prints it and as it is read: the
+# repository's own, but behind a remote-helper prefix, where the prefix leads the
+# reduction.
+TAGS = [*["repo:f838eeb29e"] * 5, "repo:26875bb6bf", "repo:613de2c227"]
 FORMS = [
     "user-and-password",
     "user",
@@ -284,9 +296,13 @@ FORMS = [
 ]
 
 
-@pytest.mark.parametrize(("url", "returned"), WITH_USER_INFO, ids=FORMS)
+@pytest.mark.parametrize(
+    ("url", "returned", "tag"),
+    [(*row, tag) for row, tag in zip(WITH_USER_INFO, TAGS, strict=True)],
+    ids=FORMS,
+)
 def test_the_origin_is_read_without_the_user_info_of_its_url(
-    tmp_path: Path, url: str, returned: str
+    tmp_path: Path, url: str, returned: str, tag: str
 ) -> None:
     """Fails when the origin read holds the user info of a URL with a scheme (its
     authority up to the last `@`, after any remote-helper prefixes too), when anything
@@ -295,7 +311,7 @@ def test_the_origin_is_read_without_the_user_info_of_its_url(
     repository id from it."""
     assert _checkout.origin_repo(str(_origin(tmp_path, url))) == returned
     assert repo_slug(returned) == repo_slug(url) == "acme/api"
-    assert reference_tag(returned) == reference_tag(url)
+    assert reference_tag(returned) == reference_tag(url) == tag
 
 
 def test_an_origin_with_a_path_of_one_part_is_named_by_its_host_and_name(tmp_path: Path) -> None:

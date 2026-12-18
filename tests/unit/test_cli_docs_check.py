@@ -707,6 +707,31 @@ def test_the_checkouts_repository_is_asked_for_and_named_without_its_origins_use
     assert not holds_user_info(server, out, err)
 
 
+NO_IDENTITY = "https://made/up@git.example/acme/api.git"
+
+
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+def test_a_repository_reference_with_no_identity_is_not_sent_or_printed(
+    wired: Wire, branch: Path, capsys: pytest.CaptureFixture[str], named: str
+) -> None:
+    """Fails when the checkout check, for an origin or a `--repo` whose reduction holds
+    an `@` in a part, sends a request, prints a part of the value, says the server does
+    not know the repository, or ends otherwise than with exit 2 and the line that names
+    what `--repo` takes. The server here lists one readable repository."""
+    if named == "origin":
+        subprocess.run(["git", "remote", "set-url", "origin", NO_IDENTITY], cwd=branch, check=True)
+    server = wired(ScriptedServer(code_repos=[_repos()], knowledge_inspect=[_report()]))
+    typed = ("--repo", NO_IDENTITY) if named == "--repo" else ()
+    code, out, err = docs(capsys, "check", "--changed", "main", *typed)
+    assert (code, out) == (2, "")
+    assert err == (
+        "loom docs check: --repo, or without it the origin of this checkout, names no "
+        "repository; pass --repo repo:<id> or a code namespace\n"
+    )
+    assert "made" not in err and "unknown to this server" not in err
+    assert server.bodies == {}
+
+
 def test_a_shallow_clone_without_the_base_exits_2(
     wired: Wire, branch: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

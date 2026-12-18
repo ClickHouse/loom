@@ -789,6 +789,29 @@ def test_a_checkout_of_a_repository_with_no_document_address_lists_the_namespace
     assert listed and not any("repo" in body for body in listed)
 
 
+@pytest.mark.parametrize(
+    "origin", ["https://git.example/team/name@v2.git", "https://made/up@git.example/acme/api.git"]
+)
+def test_a_checkout_whose_origin_has_no_identity_lists_the_namespace(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+) -> None:
+    """Fails when `loom docs stale` in a checkout whose origin has no repository identity
+    asks `code.repos` for the origin, sends `knowledge.list` with a `repo`, prints a part
+    of the origin, or ends otherwise than with exit 0."""
+    checkout(tmp_path / "api", origin, {"docs/a.md": "# A\n"})
+    monkeypatch.chdir(tmp_path / "api")
+    server = wired(NoRepository())
+    code, out, err = docs(capsys, "stale")
+    assert code == 0 and "git.example" not in out + err
+    assert server.sent("code.repos") == []
+    listed = server.sent("knowledge.list")
+    assert listed and not any("repo" in body for body in listed)
+
+
 def test_an_origin_with_a_login_lists_what_the_same_url_without_it_lists(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

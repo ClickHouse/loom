@@ -829,12 +829,16 @@ def test_repo_given_as_a_remote_url_is_its_tag() -> None:
     assert "not a repository" not in str(e.value)
 
 
-def test_a_repo_whose_reduction_holds_an_at_sign_in_a_part_is_refused() -> None:
-    """Fails when a `repo` whose reduction holds an `@` in a part is given a tag, when
-    its refusal holds a part of the value, or when a login that holds an `@` gives the
-    repository another tag than its own."""
+def test_a_login_that_holds_an_at_sign_gives_the_repository_its_own_tag() -> None:
+    """Fails when a `repo` whose login holds an `@` is refused, or gives the repository
+    another tag than its own."""
     login = "first.last@corp.example@git.example:acme/api.git"
     assert instructions.normalise_repo(login) == "repo:f838eeb29e"
+
+
+def test_a_repo_whose_reduction_holds_an_at_sign_in_a_part_is_refused() -> None:
+    """Fails when a `repo` whose reduction holds an `@` in a part is given a tag, or when
+    its refusal holds a part of the value."""
     for repo in ("https://git.example/acme/api@v2", "ci:made/up/more@git.example/acme/api"):
         with pytest.raises(ValidationError) as e:
             instructions.normalise_repo(repo)

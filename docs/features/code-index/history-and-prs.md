@@ -1245,9 +1245,15 @@ repository and the path is sent as given. A remote URL in `--repo` is sent as it
 host/owner/name, and one that names no repository exits 2 unsent: its user info can be a
 credential. So does any value with an `@`, a `?` or a `#` that has no repository identity
 ([how Loom reads a repository reference](repositories.md#how-loom-reads-a-repository-reference)):
-name that repository by its `repo:<id>` or `--namespace`, or by its `owner/name` when
-that holds none of the three.
-`loom catch-up` and `loom runs --repo` read `--repo` the same way.
+name that repository by `--repo repo:<id>`, by its code namespace as `--repo` or
+`--namespace`, or by its `owner/name` when that holds none of the three.
+`loom catch-up` reads `--repo` and `--namespace` the same way. `loom runs --repo` reads
+`--repo` the same way, and takes a code namespace there alone: its `--namespace` names
+the namespaces whose runs are listed. The `loom docs` commands that look a repository
+up send nothing for such a `--repo` or origin, four of them send the value as read for
+the operation to resolve, and `loom pr decisions`, whose `--repo` takes a
+`host/owner/name` or a URL alone, cannot name a repository whose remote has no identity;
+the same section says which command does what.
 When the runs could not be read (`links_unread`), the command still prints the pull
 requests and names the missing part on standard error. In Python,
 `await agent.code.why("src/billing/rounding.py", 40, 60)`.

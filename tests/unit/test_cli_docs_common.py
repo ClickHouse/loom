@@ -147,22 +147,36 @@ def test_an_unknown_typed_repo_is_asked_for_and_named_without_the_user_info_of_i
     assert not holds_user_info(server, out, err)
 
 
-# A `--repo` value that holds a `/` and names no owner and name, with what it is read as.
-NO_OWNER_AND_NAME = [
-    ("https://ci:made-up@", "https://"),
-    ("https://", "https://"),
-    ("/", "/"),
-    ("name/", "name/"),
+# A `--repo` value that holds a `/` and names no owner and name.
+NO_OWNER_AND_NAME = ["https://ci:made-up@", "https://", "/", "name/"]
+
+
+# A `--repo` value, or an origin, whose reduction holds an `@` in a part: it has no
+# repository identity, whether the `@` stands in the repository's own path or follows a
+# user info the reader cannot cut.
+NO_IDENTITY = [
+    "team/name@v2",
+    "git.example/team/name@v2",
+    "https://git.example/team/name@v2.git",
+    "https://made/up@git.example/acme/api.git",
 ]
+# The line for a reference that names no repository: it takes no value to print, and
+# names the two forms `--repo` takes for a repository whose remote has no identity.
+NOT_NAMED = (
+    "loom docs confirm: --repo, or without it the origin of this checkout, names no "
+    "repository; pass --repo repo:<id> or a code namespace\n"
+)
 
 
-@pytest.mark.parametrize(("typed", "read"), NO_OWNER_AND_NAME)
+@pytest.mark.parametrize("typed", NO_OWNER_AND_NAME + NO_IDENTITY)
 def test_a_typed_repo_that_names_no_owner_and_name_names_no_repository(
-    wired: Wire, capsys: pytest.CaptureFixture[str], typed: str, read: str
+    wired: Wire, capsys: pytest.CaptureFixture[str], typed: str
 ) -> None:
     """Fails when `confirm <path> --repo` with a value that holds a `/` and names no owner
-    and name sends a request, or ends otherwise than with exit 2 and the line for a
-    repository the server does not know. The server here lists one readable repository."""
+    and name, one with no repository identity among them, sends a request, prints a part
+    of the value, says the server does not know a repository it was not asked for, or
+    ends otherwise than with exit 2 and the line that names what `--repo` takes. The
+    server here lists one readable repository."""
     server = wired(
         ScriptedServer(
             code_repos=[{"repos": [_trunk()]}],
@@ -171,9 +185,33 @@ def test_a_typed_repo_that_names_no_owner_and_name_names_no_repository(
         )
     )
     args = ["docs/auth.md", "--repo", typed, "--document", "--seen", "a1b2c3d", "--note", "x"]
-    unknown = f"loom docs confirm: {read}: unknown to this server, or you cannot read it\n"
-    assert docs(capsys, "confirm", *args) == (2, "", unknown)
+    assert docs(capsys, "confirm", *args) == (2, "", NOT_NAMED)
     assert server.bodies == {}
+
+
+@pytest.mark.parametrize("repo_id", ["884bf4d01f", "repo:884bf4d01f", "code-team"])
+def test_a_repository_whose_remote_has_no_identity_is_named_by_its_id_or_code_namespace(
+    wired: Wire, capsys: pytest.CaptureFixture[str], repo_id: str
+) -> None:
+    """Fails when `confirm <path> --repo` with the id of a repository, as `repo:<id>` or
+    alone, or with its code namespace does not name the repository the server lists
+    under it, or sends the server a reference to match."""
+    listed = _trunk("code-team", repo_key="git.example/team/name@v2", repo_id="884bf4d01f")
+    server = wired(
+        ScriptedServer(
+            code_repos=[{"repos": [listed]}],
+            knowledge_get=[_found()],
+            knowledge_update_metadata=[{"outcome": "updated", "confirm_results": []}],
+        )
+    )
+    args = ["docs/auth.md", "--repo", repo_id, "--document", "--seen", "a1b2c3d", "--note", "x"]
+    assert docs(capsys, "confirm", *args)[0] == 0
+    assert ["repo" in sent for sent in server.sent("code.repos")] == [False]
+    (body,) = server.sent("knowledge.update_metadata")
+    assert (body["namespace"], body["source_uri"]) == (
+        "code-team",
+        "repo-doc:884bf4d01f:docs/auth.md",
+    )
 
 
 def test_stale_refresh_of_a_typed_repo_that_names_no_owner_and_name_refreshes_nothing(
@@ -258,6 +296,25 @@ def test_an_origin_that_names_no_owner_and_name_keeps_the_target_a_source_uri(
     server here lists one readable repository."""
     root = tmp_path / "widgets"
     checkout(root, "/widgets", {"guide.md": "# Guide\n"})
+    monkeypatch.chdir(root)
+    server = wired(ScriptedServer(code_repos=[{"repos": [_trunk()]}], knowledge_get=[_found()]))
+    assert _read_as(capsys, server, "guide.md") == ("local", "guide.md")
+    assert server.sent("code.repos") == []
+
+
+@pytest.mark.parametrize("origin", NO_IDENTITY[2:])
+def test_an_origin_with_no_identity_keeps_the_target_a_source_uri(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    origin: str,
+) -> None:
+    """Fails when a file of a checkout whose origin has no repository identity is read as
+    a repository's document, or `code.repos` is asked for that origin. The server here
+    lists one readable repository."""
+    root = tmp_path / "widgets"
+    checkout(root, origin, {"guide.md": "# Guide\n"})
     monkeypatch.chdir(root)
     server = wired(ScriptedServer(code_repos=[{"repos": [_trunk()]}], knowledge_get=[_found()]))
     assert _read_as(capsys, server, "guide.md") == ("local", "guide.md")

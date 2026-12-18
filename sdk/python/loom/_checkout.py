@@ -299,18 +299,31 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
     return owner_name(repo) == owner_name(checkout.remote)
 
 
+# What `repo_reference` refuses a value with: the names that work, and none of the value.
+NOT_NAMED = (
+    "--repo names no repository: pass repo:<id>, a code namespace, or an owner/name, "
+    "host/owner/name or URL with no @, ? or #"
+)
+
+
+def unnamed(repo: str) -> bool:
+    """Whether `repo` names no `host/owner/name` (`canonical_remote`) and holds `://`,
+    an `@`, a `?` or a `#`: `repo_reference` refuses such a value, and a command that
+    finds no repository for one prints none of it. Its user info can be a credential,
+    and a query or a fragment is no part of a repository's name."""
+    return not canonical_remote(repo) and ("://" in repo or any(c in repo for c in "@?#"))
+
+
 def repo_reference(repo: str) -> str:
     """The repository a command's `--repo` names, as the command sends it: the
     `host/owner/name` of a remote URL or a host/owner/name reference, read without the
-    user info of a URL, else the value itself (an owner/name or a code namespace); '' for
-    none. ValueError for a URL that names no repository, and for any value with an `@`,
-    a `?` or a `#` that names none, which is never sent: its user info can be a
-    credential, and a query or a fragment is no part of a repository's name."""
-    if full := canonical_remote(repo):
-        return full
-    if "://" in repo or any(c in repo for c in "@?#"):
-        raise ValueError("--repo names no repository: owner/name, host/owner/name or a URL")
-    return repo
+    user info of a URL, else the value itself (an owner/name, a code namespace or a
+    `repo:<id>`); '' for none. ValueError(`NOT_NAMED`) for a value that is `unnamed`: a
+    URL that names no repository, and any value with an `@`, a `?` or a `#` that names
+    none."""
+    if unnamed(repo):
+        raise ValueError(NOT_NAMED)
+    return canonical_remote(repo) or repo
 
 
 def no_repository(checkout: Checkout | None) -> str:
@@ -322,15 +335,12 @@ def no_repository(checkout: Checkout | None) -> str:
 
 
 def owner_name(url: str) -> str:
-    """`owner/name`, lowercased, of a remote URL or a repository name, read without the
-    user info of a URL, so a URL whose path has one part is named by its host and name;
-    '' for one that names no owner and name, and for one with no repository identity
-    (`_identity_parts`)."""
-    if not _identity_parts(url):
-        return ""
-    named = without_user_info(url).rstrip("/").removesuffix(".git")
-    parts = [p for p in re.split(r"[:/]", named) if p]
-    return f"{parts[-2]}/{parts[-1]}".lower() if len(parts) >= 2 else ""
+    """`owner/name` of a remote URL or a repository name: the last two parts of its
+    reduction (`_identity_parts`), so no login is read as a part of it, and a URL whose
+    path has one part is named by its host and name; '' for one that names no owner and
+    name, and for one with no repository identity."""
+    parts = _identity_parts(url)
+    return "/".join(parts[-2:]) if len(parts) >= 2 else ""
 
 
 def file_in_checkout(target: str) -> tuple[str, str] | None:

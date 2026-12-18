@@ -25,6 +25,7 @@ KEYS = {
     "cli.declined",
     "cli.no_such_document",
     "cli.repo_unknown",
+    "cli.repo_not_named",
     "cli.repo_ambiguous",
     "cli.repo_needed",
     "cli.repo_no_address",

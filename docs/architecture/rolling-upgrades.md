@@ -8374,8 +8374,17 @@ before.
      build stored it: a memory tagged `repo:<id>` keeps its tag and is found by it,
      and an `X-Loom-Repo` id is taken as sent. N reads a `host/owner/name` a client
      sends as written; the Python SDK reduces a reference by this rule from the
-     release that carries it, and its commands exit 2 for a `--repo` with no identity
-     that holds `://`, an `@`, a `?` or a `#`. An entry of the code registry has one id
+     release that carries it. Its `loom why`, `loom catch-up`, `loom runs` and
+     `loom pr decisions` exit 2, with nothing sent and a line that holds none of the
+     value, for a `--repo` with no `host/owner/name` that holds `://`, an `@`, a `?` or
+     a `#`; `loom pr decisions` takes a `host/owner/name` or a URL alone, so it names no
+     repository whose remote has no identity. Its `loom docs` commands that look a
+     repository up before they act (`check`, `enable`, a path named with `--repo`, a
+     file of the checkout, `stale` in a checkout) send nothing for a `--repo` or an
+     origin with no identity and name such a repository by `--repo repo:<id>` or its
+     code namespace; `loom docs covering`, `loom docs from-code`,
+     `loom docs confirm --commit` and `loom docs stale --repo` send the value as read,
+     which N resolves by the registry's name. An entry of the code registry has one id
      on both builds, derived from its remote whatever the path of that remote holds,
      so `code.repos`, the repository documents pass, the anchor pass and the run links
      name it alike on both and no pass sees an id change; a repository whose remote
@@ -8396,9 +8405,15 @@ before.
      and `repo_name` as ones never set. `tests/unit/test_checkout.py`,
      `tests/unit/test_code_remote_spec.py`, `tests/unit/test_repo_ref.py`,
      `tests/unit/test_repo_documents.py`, `tests/unit/test_instructions_sync.py`,
+     `tests/unit/test_pr_block_handler.py`, `tests/unit/test_anchor_grammar.py`,
+     `tests/unit/test_cli_ingest_sessions.py`, `tests/unit/test_import_native_memory.py`,
      `tests/unit/test_run_begin_state.py`, `tests/unit/test_run_progress.py`,
      `tests/unit/test_run_active.py` and `tests/unit/test_run_visibility_app.py` check
-     N's side. The mixed-version gate does not check this rule.
+     N's side, and `tests/unit/test_cli_why.py`, `tests/unit/test_cli_catch_up.py`,
+     `tests/unit/test_cli_runs_active.py`, `tests/unit/test_cli_pr_decisions.py`,
+     `tests/unit/test_cli_docs_check.py`, `tests/unit/test_cli_docs_common.py` and
+     `tests/unit/test_cli_docs_stale.py` the commands. The mixed-version gate does not
+     check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
      N, and a holder keeps a share of the kept agents** (`POST /mcp`; no migration, no

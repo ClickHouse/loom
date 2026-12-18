@@ -1430,7 +1430,7 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     it the facts are tied to no repository, and the kept turns carry no
     `metadata.repo` for session search to keep to). A folder that is gone gets
     neither."""
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import reference_tag
 
     checkout, local, plain = tmp_path / "app", tmp_path / "local", tmp_path / "notes"
     (checkout / "src").mkdir(parents=True)
@@ -1448,7 +1448,7 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
     assert tags == {
-        "s1": ["source:claude-code", "project:app", repo_tag(remote), f"import-batch:{batch}"],
+        "s1": ["source:claude-code", "project:app", reference_tag(remote), f"import-batch:{batch}"],
         "s2": ["source:claude-code", "project:local", f"import-batch:{batch}"],
         "s3": ["source:claude-code", "project:notes", f"import-batch:{batch}"],
         "x1": ["source:codex", f"import-batch:{batch}"],
@@ -1506,7 +1506,7 @@ def test_a_window_from_a_checkout_whose_remote_holds_user_info_carries_the_repos
     with its user info: for a user name that holds `@` that is another id than the one
     the plugins stamp on a capture from the same checkout
     (integrations/claude-code-plugin/tests/repo-identity.test.mjs holds the same id)."""
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import reference_tag
 
     checkout = tmp_path / "api"
     checkout.mkdir()
@@ -1516,7 +1516,7 @@ def test_a_window_from_a_checkout_whose_remote_holds_user_info_carries_the_repos
     write_claude_session(home, "s1", _said(4), cwd=str(checkout))
     assert _run("--discover", *EXTRACT) == 0
     tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
-    assert repo_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
+    assert reference_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
     assert tags == {"s1": ["project:api", "repo:f838eeb29e"]}
 
 
@@ -1527,7 +1527,7 @@ def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_start
     checkout it is in (direnv), tags the windows of every project a `--discover` run
     takes, or of a repository nested inside that checkout: their memories would be tied
     to that one project and repository. A subfolder of the checkout takes them."""
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import reference_tag
 
     remotes = {
         "here": "git@github.com:acme/here.git",
@@ -1548,10 +1548,10 @@ def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_start
     assert _run("--discover", *EXTRACT) == 0
     tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
     assert tags == {
-        "here": ["project:renamed", repo_tag(override)],
-        "src": ["project:renamed", repo_tag(override)],
-        "there": ["project:there", repo_tag(remotes["there"])],
-        "lib": ["project:lib", repo_tag(remotes["here/vendor/lib"])],
+        "here": ["project:renamed", reference_tag(override)],
+        "src": ["project:renamed", reference_tag(override)],
+        "there": ["project:there", reference_tag(remotes["there"])],
+        "lib": ["project:lib", reference_tag(remotes["here/vendor/lib"])],
     }
 
 

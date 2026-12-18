@@ -164,8 +164,24 @@ def test_a_repo_url_that_names_no_repository_is_refused_unsent(
     server = _wired(monkeypatch, tmp_path, _Server(FOUND))
     code, out, err = _why(capsys, "src/a.py:10", "--repo", "https://sam:tok@github.com/acme")
     assert (code, out) == (2, "") and not server.sent
-    refusal = "--repo names no repository: owner/name, host/owner/name or a URL"
-    assert err == f"loom why: {refusal}\n"
+    assert err == (
+        "loom why: --repo names no repository: pass repo:<id>, a code namespace, or an "
+        "owner/name, host/owner/name or URL with no @, ? or #\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "named", ["repo:884bf4d01f", "code-team", "acme/api", "git.example/acme/api"]
+)
+def test_each_name_the_refusal_of_a_repo_offers_is_sent_as_given(
+    monkeypatch, tmp_path, outside, capsys, named: str
+) -> None:
+    """Fails when `--repo` with a form the refusal offers is refused, or is sent as
+    another text than the one given."""
+    server = _wired(monkeypatch, tmp_path, _Server(FOUND))
+    code, _, err = _why(capsys, "src/a.py:10", "--repo", named)
+    assert (code, err) == (0, "")
+    assert [sent["repo"] for sent in server.sent] == [named]
 
 
 def test_a_server_without_the_op_exits_2(monkeypatch, tmp_path, outside, capsys) -> None:

@@ -90,6 +90,7 @@
     ["https://git.example/acme/api.git?name=made-up", ""],
     ["https://git.example/acme/api#made-up", ""],
     ["git.example/acme/api?name=made-up", ""],
+    ["git.example/acme/api#made-up", ""],
     ["https://git.example/acme/api/tree?name=made-up", ""],
     ["https://git.example/acme/api@v2", ""],
     ["git.example/acme/api@v2", ""],

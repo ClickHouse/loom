@@ -672,8 +672,16 @@ def test_pr_takes_the_repository_of_the_checkout_or_refuses_with_2(
     # A URL that names no repository is refused before it is sent: it may hold a token.
     code, out, err = _loom(capsys, "--pr", "812", "--repo", "https://sam:tok@github.com/acme")
     assert (code, out) == (2, "")
-    assert err == ("loom runs: --repo names no repository: owner/name, host/owner/name or a URL\n")
+    assert err == (
+        "loom runs: --repo names no repository: pass repo:<id>, a code namespace, or an "
+        "owner/name, host/owner/name or URL with no @, ? or #\n"
+    )
     assert "tok" not in json.dumps(server.calls)
+    # Each name that line offers is sent as given.
+    for named in ("repo:884bf4d01f", "code-team", "acme/api", "git.example/acme/api"):
+        code, _, err = _loom(capsys, "--pr", "812", "--repo", named)
+        assert (code, err) == (0, "")
+        assert server.sent("run.active")[-1]["repos"] == [named]
     for bad in ("0", "x", "-3"):
         with pytest.raises(SystemExit) as refused:
             cli.main(["runs", "--pr", bad, "--repo", "acme/api"])

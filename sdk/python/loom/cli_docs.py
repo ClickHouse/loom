@@ -76,6 +76,11 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.declined": "nothing was changed",
     "cli.no_such_document": "loom docs {cmd}: {address}: no such document",
     "cli.repo_unknown": "loom docs {cmd}: {ref}: unknown to this server, or you cannot read it",
+    # For a reference nothing is sent for, and for one that is not printed: no value.
+    "cli.repo_not_named": (
+        "loom docs {cmd}: --repo, or without it the origin of this checkout, names no "
+        "repository; pass --repo repo:<id> or a code namespace"
+    ),
     "cli.repo_ambiguous": (
         "loom docs {cmd}: {ref} names more than one repository ({names}); name one by its "
         "code namespace"
@@ -890,9 +895,10 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     an owner/name, host/owner/name or remote URL by its owner/name, which may name one
     repository on each of several hosts, so the host a reference states is matched here,
     as are a code namespace and an id. A reference that holds a `/` and names no owner and
-    name names no repository, and nothing is sent for it."""
+    name (`_names_none`), one with no repository identity among them, names no
+    repository, and nothing is sent for it."""
     named = "/" in ref
-    if named and not _checkout.owner_name(ref):
+    if _names_none(ref):
         return []
     answer = await agent.call("code.repos", {"repo": ref} if named else {})
     rows = [
@@ -907,6 +913,11 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
         rid = hashlib.sha256(hosted.encode()).hexdigest()[:10]
         return [r for r in rows if rid == _repo_id(r) or hosted == r.get("repo_key")]
     return rows
+
+
+def _names_none(ref: str) -> bool:
+    """Whether `ref` holds a `/` and names no owner and name."""
+    return "/" in ref and not _checkout.owner_name(ref)
 
 
 def _repo_id(row: Mapping[str, Any]) -> str:
@@ -925,11 +936,15 @@ async def one_repository(agent: Agent, ref: str) -> dict[str, Any] | None:
 
 async def repository(agent: Agent, ref: str, *, cmd: str) -> dict[str, Any]:
     """The trunk row of the one repository `ref` names; an unknown or unreadable one, or a
-    reference that names several, ends the command."""
+    reference that names several, ends the command. A reference the server was not asked
+    for (`_names_none`), or one that is not printed (`_checkout.unnamed`), ends it with
+    a line that holds none of the value."""
     rows = await repositories(agent, ref)
     if len(rows) == 1:
         return rows[0]
-    if rows:
+    if _names_none(ref) or _checkout.unnamed(ref):
+        warn("cli.repo_not_named", cmd=cmd)
+    elif rows:
         warn("cli.repo_ambiguous", cmd=cmd, ref=ref, names=", ".join(r["namespace"] for r in rows))
     else:
         warn("cli.repo_unknown", cmd=cmd, ref=ref)
