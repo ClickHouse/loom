@@ -13,6 +13,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 - [Connect an agent](../getting-started/connect-a-coding-agent.md) through a plugin or MCP.
 - [Best memory MCP server for coding agents in 2026](best-memory-mcp-server-for-coding-agents.md).
+- [Local memory server for coding agents that runs without Docker](local-memory-server-without-docker.md).
+  ClickHouse Loom on embedded chDB (`loom lite`) for one machine.
 - [Share memory across Claude Code, Codex and Cursor](shared-memory-claude-code-codex-cursor.md) on one self-hosted MCP server.
 - [Add ClickHouse Loom to AGENTS.md and CLAUDE.md](../features/integrations/agent-instructions.md).
   Paste the block a repository's instruction file should carry.

@@ -5,9 +5,13 @@ without this most namespaces holding live memory would have no owner, no
 retention policy and no kind.
 
 The first write a principal makes into an unregistered namespace inserts the registry row
-`namespace.register` would have written for it, with that op's defaults: owner = the token
-subject, or none when the name is already in use (`IdentityDirectory.in_use`) or the token
-is of another org (a platform admin's); `kind = 'bench'` when the name is under one of
+`namespace.register` would have written for it, with that op's defaults: owner = the person
+who uses the token (`row_owner`), or none when the name is already in use
+(`IdentityDirectory.in_use`), the token or the subject it acts for is a service account's,
+the token is delegated (it writes only where its creator's grant already puts the name in
+use) or pinned to one end user's rows, or it is of another org (a platform admin's); the
+description names the token that wrote; `kind = 'bench'` when the
+name is under one of
 `namespace_bench_prefixes` (else `memory`); `retention_days = 0`. The row is the only
 write: no TTL clause is touched (a per-namespace retention is a clause in eight tables' TTL
 expressions, and setting one re-issues `MODIFY TTL` on all of them), no ALTER is issued,
@@ -26,8 +30,9 @@ Runs from both transports after authorization, before the handler.
 Best-effort: a registry failure never fails the write, and the process
 cache is filled only on success so the next write retries; a retry that finds
 the earlier write's data records no owner. One point read per (org, namespace) per
-process, plus the in-use check when no row exists (one ClickHouse statement, and a
-Postgres read under the Postgres authority); the hot path is a set lookup.
+process, plus the in-use check when no row exists and `row_owner` names someone (one
+ClickHouse statement, and a Postgres read under the Postgres authority); the hot path is a
+set lookup.
 """
 
 from __future__ import annotations
@@ -35,7 +40,7 @@ from __future__ import annotations
 import logging
 import math
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from server.core.logging_config import log_value
 from server.core.naming import reserved_for_sso
@@ -45,6 +50,9 @@ from server.identity.app.directory import IdentityDirectory
 from server.identity.store.namespace_census import REQUEST_TRACES
 from server.operations.base import Operation, Role
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 log = logging.getLogger("loom.namespace_autoregister")
 
@@ -110,18 +118,45 @@ def forget_all() -> None:
     _known.clear()
 
 
+def row_owner(org: str, auth: AuthInfo) -> str:
+    """The person a first write by `auth` into `org` names as the row's owner, '' for none.
+
+    - A token of another org (a platform admin's): none, as a name in `org` is that org's.
+    - A service account's subject (`sa:` in any case: a bot, one of its agents, a token made
+      in Settings → Tokens, one minted as `--user-token`, whose `sa` claim is the minter's
+      choice), its own or the one a request acts for: none, as an `sa:` subject is never a
+      person's (`principals.has_aliases`).
+    - A request acting for any other subject (`X-Loom-On-Behalf-Of` from a trusted caller,
+      an end user's token from its issuer): that subject, for whom the caller writes.
+      `person_behind` names nobody here, as it decides whose private reads a token may make.
+    - Any other token: `person_behind`, a sign-in's subject, a `--user-token` token's, or a
+      personal token's creator; a service account (`loom mint-token` without
+      `--user-token`) and a minted token pinned to an end user's rows (`--read-user-id`)
+      name nobody.
+
+    A delegated token's first write names nobody whatever this answers: the gate admits it
+    only through its creator's live grant on the name (`authz._check_delegated`), and that
+    grant puts the name in use."""
+    from server.auth.own_namespace import person_behind
+
+    if auth.org not in ("*", org) or auth.subject.lower().startswith("sa:"):
+        return ""
+    if auth.impersonated_by:
+        return str(auth.subject)
+    return person_behind(auth)
+
+
 async def ensure_registered(
     org: str,
     namespace: str,
     *,
-    subject: str,
+    auth: AuthInfo,
     op_name: str,
     ch: Any | None = None,
-    ownerless: bool = False,
 ) -> bool:
     """Insert the registry row for (org, namespace) if none exists. Returns
-    True when a row was inserted. Never raises. `ownerless`: the writer is not of
-    `org` (a platform admin of another org), so the row names no owner."""
+    True when a row was inserted. Never raises. The row names the token `auth` as its first
+    writer and `row_owner(org, auth)` as its owner."""
     from server.auth.authz import identity_write
 
     if (org, namespace) in _known or reserved_for_sso(namespace):
@@ -154,20 +189,20 @@ async def ensure_registered(
         import server.operations  # noqa: F401 — wires handlers before importing one
         from server.identity.app.namespace import registry_row
 
+        owner = row_owner(org, auth)
         # A name that already holds state (data written with auth off, a grant) is not its
         # first writer's to own: the row names no owner, so only an admin completes it.
         # Identity's own directory: the gate's seam takes no `skip`.
-        ownerless = ownerless or await IdentityDirectory().in_use(
-            org, namespace, ch=ch, skip=READ_TRACES
-        )
+        if owner and await IdentityDirectory().in_use(org, namespace, ch=ch, skip=READ_TRACES):
+            owner = ""
         kind = classify_kind(namespace)
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         row = registry_row(
             NamespaceRegisterInput(
                 org=org,
                 namespace=namespace,
-                owner_email="" if ownerless else subject,
-                description=f"Auto-registered on first write ({op_name}) by {subject}.",
+                owner_email=owner,
+                description=f"Auto-registered on first write ({op_name}) by {auth.subject}.",
                 kind=None,  # classified by name (`classify_kind`), as `kind` above
                 tags=[AUTO_REGISTER_TAG] + (["bench"] if kind == "bench" else []),
                 retention_days=0,
@@ -177,7 +212,7 @@ async def ensure_registered(
         )
         # Both versions sit below any explicit row's (a register, a restriction), so an
         # explicit row wins under FINAL, even one another replica wrote a moment ago.
-        row["updated_at"] = OWNERLESS_ROW_VERSION if ownerless else AUTO_ROW_VERSION
+        row["updated_at"] = AUTO_ROW_VERSION if owner else OWNERLESS_ROW_VERSION
         if pg.enabled():
             # Owes its delivery and moves no generation; it never waits for the mirror.
             await pg_registry.autoregister([row])
@@ -220,11 +255,4 @@ async def maybe_autoregister(
     if not should_autoregister(op, org, namespace):
         return False
     assert org is not None and namespace is not None
-    # A name in another org is that org's to own, not an outside writer's.
-    return await ensure_registered(
-        org,
-        namespace,
-        subject=str(auth.subject),
-        op_name=op.name,
-        ownerless=auth.org not in ("*", org),
-    )
+    return await ensure_registered(org, namespace, auth=auth, op_name=op.name)
