@@ -438,12 +438,14 @@ async def _upload(
     *paths: str,
     producer: str = "go",
     files: list[ScipFile] | None = None,
+    deleted: list[str] | None = None,
 ) -> str:
     """The batch the Go producer uploads for a module it built (`run_go_monorepo_delta.sh`
     in upload mode): the module's full index at `commit`, staged as `code.scip_ingest`
-    stages it, with `files` beside a symbol of each of `paths`. Returns the batch's id."""
+    stages it, with `files` beside a symbol of each of `paths`, deleting `deleted`.
+    Returns the batch's id."""
     held = [*(_go_file(p) for p in paths), *(files or [])]
-    payload = ScipDelta(commit=commit, files=held).model_dump_json()
+    payload = ScipDelta(commit=commit, files=held, deleted_files=deleted or []).model_dump_json()
     batch = uuid.uuid4().hex
     digest = hashlib.sha256(payload.encode()).hexdigest()
     await repo.insert_scip_part(org, ns, batch, 0, payload, digest)
@@ -497,6 +499,32 @@ async def test_a_go_module_a_partial_upload_left_out_reads_stale_until_its_batch
     await _upload(repo, org, ns, C2, GO_A)
     await _apply_uploads(org, monkeypatch, _ago(20))
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_go_upload_retires_the_files_a_removed_module_leaves_in_no_module(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both modules uploaded at `1`, and no root module; at `2` the branch removes `a`'s
+    `go.mod`, leaving `a/x.go` as it was, and changes `b/y.go`. The producer's run at `2`
+    builds `b` alone, and uploads before it the batch that deletes the Go files no module
+    holds (`run_go_monorepo_delta.sh`): the time filter reads no change of `a/x.go`, and
+    its rows, `a`'s build, are retired, as the native worker retires them, where they
+    would have read as current. The batches apply in one pass, in either order."""
+    org, ns = unique_org("scip-go-upload-gone"), "code-go-upload-gone"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
+    await _upload(repo, org, ns, C1, GO_A)
+    await _upload(repo, org, ns, C1, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    _fast_tier_writes(ch_client, org, ns, [GO_B], _ago(60))
+    await _upload(repo, org, ns, C2, deleted=[GO_A])
+    await _upload(repo, org, ns, C2, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await repo.get_state(org, ns, "scip_commit_go") == C2
+    assert await repo.scip_rowed_paths(org, ns, [GO_A, GO_B]) == {GO_B}
+    assert await repo.scip_stale_paths(org, ns, [GO_B]) == set()
     assert await repo.scip_stale_marks(org, ns, "go") == set()
 
 

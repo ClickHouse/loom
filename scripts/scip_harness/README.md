@@ -163,6 +163,16 @@ DELTA_OUT_DIR=/tmp/deltas JOBS=4 scripts/scip_harness/run_go_monorepo_delta.sh <
 LOOM_API_KEY=<writer> JOBS=4 scripts/scip_harness/run_go_monorepo_delta.sh <checkout> http://127.0.0.1:7777 <org> <namespace>
 ```
 
+Upload mode runs each module in full at the checkout's `HEAD`. Before it builds
+the first one, it uploads a batch from an empty index that deletes each Go file
+the checkout tracks that no module holds (no `go.mod` in its directory or above
+it, as when a change removed the `go.mod` above it): no build compiles such a
+file, and a module's batch lists only its own files, so the rows the removed
+module's build wrote would read as current once a batch moves `scip_commit_go`.
+A failed upload of that batch fails the run. Under a root module every file is
+in a module, and no such batch is sent. The in-server worker retires those
+files itself, so `DELTA_OUT_DIR` mode writes no such delta.
+
 With a base commit instead of `--full` each module's delta carries only the
 Go files the window changed or deleted, and a module the window did not touch
 is skipped. A module with fewer files of its own the Go toolchain compiles than

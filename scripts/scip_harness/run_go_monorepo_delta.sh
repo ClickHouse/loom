@@ -10,6 +10,8 @@
 # `<name>.scip-go`.
 #
 #   upload mode    run_go_monorepo_delta.sh <checkout> <loom_url> <org> <namespace>
+#                  (each module it runs in full, after a batch that deletes the Go
+#                  files no module holds, when the checkout tracks any)
 #   DELTA_OUT_DIR  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> --full <head>
 #                  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> <base> <head>
 #                  (per module, only the Go files the window
@@ -69,7 +71,22 @@ fi
 # A module directory is a path: it may end in a newline, and `$(dirname ...)` would
 # strip it, so the `cd` would miss and the module would be skipped while the worker
 # advanced the watermark without its delta. `${m%/*}` keeps every byte; a module at the
-# checkout root has no separator and is `.`, as dirname spells it.
+# checkout root has no separator and is `.`, as dirname spells it. Upload mode lists every
+# module whatever the run selects: it retires the Go files none of them holds (below).
+TRACKED=()
+if [[ -z "${MODULES_FILE:-}${MODULES:-}" || -z "${DELTA_OUT_DIR:-}" ]]; then
+  # Read as no module, a failed listing would run the checkout as one root module.
+  (cd "$CHECKOUT" && git_paths ls-files -z -- '**/go.mod' 'go.mod') >"$WORK/go_mods.txt" || {
+    echo "git ls-files of the checkout's go.mod files failed" >&2
+    exit 1
+  }
+  mapfile -t -d '' TRACKED < <(while IFS= read -r -d '' m; do
+    case "$m" in
+      */*) printf '%s\0' "${m%/*}" ;;
+      *) printf '%s\0' . ;;
+    esac
+  done <"$WORK/go_mods.txt" | sort -zu)
+fi
 if [[ -n "${MODULES_FILE:-}" ]]; then
   [[ -r "$MODULES_FILE" ]] || {
     echo "MODULES_FILE is not readable: $MODULES_FILE" >&2
@@ -79,17 +96,7 @@ if [[ -n "${MODULES_FILE:-}" ]]; then
 elif [[ -n "${MODULES:-}" ]]; then
   mapfile -t DIRS <<<"$MODULES"
 else
-  # Read as no module, a failed listing would run the checkout as one root module.
-  (cd "$CHECKOUT" && git_paths ls-files -z -- '**/go.mod' 'go.mod') >"$WORK/go_mods.txt" || {
-    echo "git ls-files of the checkout's go.mod files failed" >&2
-    exit 1
-  }
-  mapfile -t -d '' DIRS < <(while IFS= read -r -d '' m; do
-    case "$m" in
-      */*) printf '%s\0' "${m%/*}" ;;
-      *) printf '%s\0' . ;;
-    esac
-  done <"$WORK/go_mods.txt" | sort -zu)
+  DIRS=("${TRACKED[@]}")
 fi
 
 # A module directory is written to the harness output as a token that holds only
@@ -285,6 +292,36 @@ run_module() {
   fi
   echo "done $(dir_token "$dir")"
 }
+
+# retire_unowned: upload a delta from an empty index that deletes each Go file the
+# checkout tracks (the suffix in upper or lower case, as compiler_tiers.owns_path reads
+# it) that no module holds, with no `go.mod` in its directory or above it, as when a
+# change removed the `go.mod` above it. No build compiles such a file, and a module's
+# batch lists only its own files, so the rows the removed module's build wrote would read
+# as current once a batch moves the watermark. The worker retires such files itself
+# (`scip_go_delta._runs`), so DELTA_OUT_DIR mode writes no such delta.
+retire_unowned() {
+  local m outside=()
+  for m in "${TRACKED[@]}"; do
+    [[ "$m" == "." ]] && return 0 # the root module holds every file
+    outside+=(":(exclude,literal)$m")
+  done
+  (cd "$CHECKOUT" && git_paths ls-files -z -- '*.[gG][oO]' "${outside[@]}") >"$WORK/unowned.txt" || {
+    echo "git ls-files of the Go files no module holds failed" >&2
+    return 1
+  }
+  [[ -s "$WORK/unowned.txt" ]] || return 0
+  : >"$WORK/unowned.scip"
+  convert_delta --index "$WORK/unowned.scip" --commit "$HEAD_SHA" --producer scip-go \
+    --deleted-files "$WORK/unowned.txt" | tail -1 || return 1
+  echo "retired $(path_count "$WORK/unowned.txt") Go files no module holds"
+}
+# First, so it applies before the modules' batches move the watermark, and a failed upload
+# of it fails the run before any of them.
+if [[ -z "${DELTA_OUT_DIR:-}" ]]; then
+  retire_unowned || exit 1
+fi
+
 export -f run_module dir_token literal_pathspec output_name nothing_to_build module_failed \
   handed_on git_paths path_count window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED

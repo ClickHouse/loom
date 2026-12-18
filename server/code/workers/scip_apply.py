@@ -794,9 +794,11 @@ async def _mark_unlisted(
     before this batch applied. A delta that applies the file ends the mark, and a mark in
     force stands. The reads see what the batches before this one wrote, or they would mark
     the files those applied. A file an earlier batch applied that the fast tier wrote
-    again since is marked too. With `held_to`, the stamp the batch read before its apply,
-    the rows are read from the earlier of it and the watermark's stamp
-    (`mark_uncovered`). The paths are read `MARKS_PAGE` at a time."""
+    again since is marked too. A file whose module the branch removed while its bytes
+    stayed is not in the read: the producer deletes each Go file no module holds in a
+    batch of its own, before its modules' batches. With `held_to`, the stamp the batch
+    read before its apply, the rows are read from the earlier of it and the watermark's
+    stamp (`mark_uncovered`). The paths are read `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import uncovered_of
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads

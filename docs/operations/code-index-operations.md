@@ -2901,6 +2901,15 @@ of a module the producer could not build, or of one whose batch has not applied 
 Such a file already reads stale, and the mark keeps it so after the batch moves the
 watermark.
 
+That read misses a file whose module the branch removed while the file stayed as it
+was. Before it builds a module, the producer uploads a batch that deletes each Go file
+the checkout tracks that no module holds (no `go.mod` in its directory or above it),
+which retires the rows the removed module's build wrote, as the native worker does; a
+failed upload of it fails the run before any module's batch. A file the removed module
+hands to a module above it is in that module's full run, and a run whose `MODULES` or
+`MODULES_FILE` leaves that module out leaves the file's rows as the removed module's
+build wrote them.
+
 A file an earlier batch of the upload applied, whose row the fast tier wrote again since
 (it indexed the upload's commit after that batch, or healed the file), is marked as well
 and reads stale until its module's next batch. So is a changed file that its module's

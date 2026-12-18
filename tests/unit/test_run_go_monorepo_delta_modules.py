@@ -59,6 +59,31 @@ while [[ $# -gt 0 ]]; do
 done
 """
 
+_FAKE_UPLOADER = """#!/usr/bin/env bash
+# The path filter runs for real; each converter call appends a line to UPLOADS, in the
+# order the harness uploads its batches: the path prefix (`.` for none), `full` for a full
+# index, and the files the batch deletes. With RETIRE_FAILS set, a batch that deletes
+# files fails.
+case "${1-}" in
+  *utf8_paths.py) exec "$REAL_PYTHON" "$@" ;;
+esac
+line=upload prefix='' deleted=()
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == --path-prefix ]] && prefix=$2
+  [[ "$1" == --full ]] && full=1
+  [[ "$1" == --deleted-files ]] && mapfile -t -d '' deleted <"$2"
+  shift
+done
+line+=" ${prefix:-.}${full:+ full}"
+if ((${#deleted[@]})); then
+  printf -v list ' %s' "${deleted[@]}"
+  line+=" deletes$list"
+fi
+echo "$line" >>"$UPLOADS"
+[[ -n "${RETIRE_FAILS:-}" ]] && ((${#deleted[@]})) && exit 1
+exit 0
+"""
+
 
 def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
@@ -85,19 +110,21 @@ def _commit(repo: Path, message: str) -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
-def _run(
-    tmp_path: Path, repo: Path, extra_env: dict[str, str] | None = None, base: str = "--full"
-) -> tuple[subprocess.CompletedProcess[str], Path]:
+def _stubs(tmp_path: Path, python: str) -> Path:
+    """The directory of the go, scip-go and converter (`python`) stubs."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    for name, body in (
-        ("go", _FAKE_GO),
-        ("scip-go", _FAKE_SCIP_GO),
-        ("python", _FAKE_PYTHON),
-    ):
+    for name, body in (("go", _FAKE_GO), ("scip-go", _FAKE_SCIP_GO), ("python", python)):
         dest = bin_dir / name
         dest.write_text(body)
         dest.chmod(0o755)
+    return bin_dir
+
+
+def _run(
+    tmp_path: Path, repo: Path, extra_env: dict[str, str] | None = None, base: str = "--full"
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    bin_dir = _stubs(tmp_path, _FAKE_PYTHON)
     indexed = tmp_path / "indexed"
     indexed.unlink(missing_ok=True)
     out_dir = tmp_path / "deltas"
@@ -510,3 +537,104 @@ def test_a_module_converts_the_files_a_go_mod_deleted_below_it_hands_to_it(
         b"svc/main.go",
         b"svc/util.go",
     ]
+
+
+def _tree(tmp_path: Path, paths: list[str]) -> Path:
+    """A repository holding `paths`, a `go.mod` naming a module and any other a package
+    clause, committed."""
+    repo = tmp_path / "repo"
+    for path in paths:
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(
+            "module example.com/m\n" if path.endswith("go.mod") else "package m\n"
+        )
+    _git(tmp_path, "init", "-q", str(repo))
+    _commit(repo, "init")
+    return repo
+
+
+def _upload(
+    tmp_path: Path, repo: Path, extra_env: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
+    """The harness in upload mode over the checkout's HEAD, and the batches it uploaded,
+    in order, as `_FAKE_UPLOADER` logs them."""
+    bin_dir = _stubs(tmp_path, _FAKE_UPLOADER)
+    indexed, uploads = tmp_path / "indexed", tmp_path / "uploads"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "INDEXED": str(indexed),
+        "UPLOADS": str(uploads),
+        "PYTHON": str(bin_dir / "python"),
+        "REAL_PYTHON": sys.executable,
+        "SCIP_GO": str(bin_dir / "scip-go"),
+        "LOOM_API_KEY": "writer",
+        "JOBS": "1",
+    }
+    for name in ("DELTA_OUT_DIR", "MODULES", "MODULES_FILE"):
+        env.pop(name, None)
+    env.update(extra_env or {})
+    proc = subprocess.run(
+        ["bash", str(_SCRIPT), str(repo), "http://loom.invalid", "o", "n"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return proc, (uploads.read_text().splitlines() if uploads.exists() else []), indexed
+
+
+def _remove_module_a(repo: Path) -> None:
+    """The branch deletes `a/go.mod`, keeps `a/x.go` as it was and edits `b/y.go`."""
+    _git(repo, "rm", "-q", "a/go.mod")
+    (repo / "b" / "y.go").write_text("package m\n\nfunc Y() {}\n")
+    _commit(repo, "remove module a")
+
+
+@pytest.mark.parametrize("selected", [False, True], ids=["every module", "b selected"])
+def test_an_upload_retires_the_go_files_a_removed_module_leaves_in_no_module(
+    tmp_path: Path, selected: bool
+) -> None:
+    """`a/go.mod` and `b/go.mod`, no root module, and the branch removes `a`'s. The upload
+    runs `b`, whose batch lists only its own files, and no build compiles a file no
+    module holds: the rows `a`'s build wrote for `a/x.go` would read as current once
+    `b`'s batch moved the watermark past them. A batch from an empty index goes first and
+    deletes each Go file no module holds, the suffix in either case, as the native worker
+    retires them, whatever modules the run selects. `a/README.md` is no Go file."""
+    repo = _tree(tmp_path, ["a/go.mod", "a/README.md", "a/old.GO", "a/x.go", "b/go.mod", "b/y.go"])
+    _remove_module_a(repo)
+    env: dict[str, str] = {}
+    if selected:
+        (tmp_path / "selected").write_bytes(b"b\0")
+        env["MODULES_FILE"] = str(tmp_path / "selected")
+    proc, uploads, indexed = _upload(tmp_path, repo, env)
+    assert proc.returncode == 0, proc.stderr
+    assert uploads == ["upload . deletes a/old.GO a/x.go", "upload b full"]
+    assert _indexed_dirs(indexed, repo) == ["b"]
+
+
+def test_an_upload_runs_the_files_a_removed_module_hands_to_the_root_module_with_it(
+    tmp_path: Path,
+) -> None:
+    """Under a root module, removing `a/go.mod` hands `a/x.go` to the root, whose full run
+    converts it with its other files: every Go file is in a module, and no batch deletes
+    one."""
+    repo = _tree(tmp_path, ["go.mod", "main.go", "a/go.mod", "a/x.go", "b/go.mod", "b/y.go"])
+    _remove_module_a(repo)
+    proc, uploads, indexed = _upload(tmp_path, repo)
+    assert proc.returncode == 0, proc.stderr
+    assert uploads == ["upload . full", "upload b full"]
+    assert _indexed_dirs(indexed, repo) == [".", "b"]
+
+
+def test_an_upload_whose_batch_of_files_in_no_module_fails_uploads_no_module(
+    tmp_path: Path,
+) -> None:
+    """The batch that deletes the Go files no module holds fails to upload: the run fails
+    before it builds a module, so no batch moves the watermark past those files' rows."""
+    repo = _tree(tmp_path, ["a/go.mod", "a/x.go", "b/go.mod", "b/y.go"])
+    _remove_module_a(repo)
+    proc, uploads, indexed = _upload(tmp_path, repo, {"RETIRE_FAILS": "1"})
+    assert proc.returncode != 0
+    assert uploads == ["upload . deletes a/x.go"]
+    assert _indexed_dirs(indexed, repo) == []
