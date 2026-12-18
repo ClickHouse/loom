@@ -22,7 +22,10 @@ HTTPS connections negotiate HTTP/2 over ALPN, with a fallback to HTTP/1.1.
 Plain HTTP uses HTTP/1.1.
 The SDK has its own version in the
 [crate manifest](https://github.com/ClickHouse/loom/blob/main/sdk/rust/Cargo.toml).
-See the [operation reference](operations.md) for the server's current contracts.
+See the [operation reference](operations.md) for the server's current contracts. The
+server does not gate on the SDK's version, but an op it removed answers as unknown:
+`decision.chain` is removed, so an older crate's `decision_chain` fails with a 404 API
+error against a server without it; call `memory_chain` instead.
 
 ## Save and read memory
 

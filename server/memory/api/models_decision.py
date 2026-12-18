@@ -3,11 +3,8 @@
 `decision.record` writes a typed `decision` record (built-in schema), a
 searchable memory row under the same key, and causal edges to what led to it.
 `decision.precedents` is semantic search over past decisions, optionally
-within a category. `decision.chain` walks caused / influenced / derived_from /
-depends_on edges upstream (what led here or what it rests on) and downstream (what
-this led to or what rests on it).
-`decision.outcome` records what actually happened and credits the memories
-the deciding run relied on. `decision.review` is a person's confirmation, correction or
+within a category. `decision.outcome` records what actually happened and credits
+the memories the deciding run relied on. `decision.review` is a person's confirmation, correction or
 mark of a decision, or its withdrawal; `decision.review_queue` lists the meeting and chat
 decisions that wait for one, and the decisions marked wrong. Handlers:
 server/memory/app/decision.py, server/memory/app/decision_review.py for decision.review
@@ -127,7 +124,7 @@ class RestingDocumentOut(BaseModel):
 
 class DecisionRecordOutput(BaseModel):
     # The decision's key, derived from category + scenario; pass it to
-    # `decision.outcome` and `decision.chain`.
+    # `decision.outcome` and `memory.chain`.
     memory_key: str
     # The id of the `decision` record version written.
     record_id: str
@@ -240,39 +237,6 @@ class DecisionPrecedentsOutput(BaseModel):
     precedents: list[DecisionRow]
     # The embedder the underlying memory search used.
     embedding_model: str = ""
-
-
-class DecisionChainInput(BaseModel):
-    org: str
-    namespace: str
-    # The key to start the walk from, usually a decision's.
-    memory_key: str = Field(min_length=1)
-    # `upstream` follows what led here and what it rests on, `downstream` what it led to
-    # and what rests on it, `both` walks each.
-    direction: Literal["upstream", "downstream", "both"] = "both"
-    # How many edges away to walk, 1-4.
-    max_hops: int = Field(default=3, ge=1, le=4)
-
-
-class ChainNodeRow(BaseModel):
-    memory_key: str
-    hop: int
-    relation: str
-    direction: str
-    via: str
-    # Populated when the node is itself a decision.
-    decision: DecisionRow | None = None
-
-
-class DecisionChainOutput(BaseModel):
-    # The starting key, echoed.
-    seed: str
-    # The seed's decision record; null when the seed is not an active decision.
-    seed_decision: DecisionRow | None = None
-    # Every key reached over `caused`, `influenced`, `derived_from` or `depends_on` edges,
-    # each once, nearest hop first. Upstream of a `derived_from` or `depends_on` edge is
-    # its to_key: the memory the from_key rests on.
-    nodes: list[ChainNodeRow]
 
 
 class DecisionOutcomeInput(BaseModel):
