@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 
 from server.code.domain.index.remote import parse_remote, repo_key, written_ref
+
+SERVER = Path(__file__).resolve().parents[2] / "server"
+REMOTE = "server.code.domain.index.remote"
+# What reduces and hashes the remote of a registry entry.
+OF_AN_ENTRY = {"repo_tag", "host_owner_name"}
 
 
 @pytest.mark.parametrize(
@@ -163,7 +171,8 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
         ("ci:made/up@git.example/acme/api", ""),
         ("ci:tok/en/more@git.example/acme/api", ""),
         ("https://proxy.example/https://ci:made-up@git.example/acme/api.git", ""),
-        ("first.last@corp.example@git.example:acme/api.git", ""),
+        # the host part of three parts is read after its last `@`
+        ("first.last@corp.example@git.example:acme/api.git", "git.example/acme/api"),
         # a value with a query or a fragment names nothing, with a scheme or without one
         ("https://git.example/acme/api.git?name=value", ""),
         ("https://git.example/acme/api.git#name=value", ""),
@@ -175,5 +184,56 @@ def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> Non
     owner/name, when its user info holds an `@` or a raw `/`, behind a remote-helper
     prefix, and after a character that renders as nothing; one whose reduction holds an
     `@`, in a part it shows or past them, is not named, nor is one that holds a `?` or
-    a `#`."""
+    a `#`. An `@` in the host part of three parts is read as the end of a login."""
     assert written_ref(ref) == shown
+
+
+def _entry_reductions(tree: ast.Module) -> list[ast.Call]:
+    """The calls in `tree` of a function of OF_AN_ENTRY: by a name the module imports
+    from REMOTE, or through a name it imports that module under."""
+    names: set[str] = set()
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == REMOTE:
+            names |= {a.asname or a.name for a in node.names if a.name in OF_AN_ENTRY}
+        elif isinstance(node, ast.ImportFrom) and f"{node.module}.remote" == REMOTE:
+            modules |= {a.asname or a.name for a in node.names if a.name == "remote"}
+        elif isinstance(node, ast.Import):
+            modules |= {a.asname for a in node.names if a.name == REMOTE and a.asname}
+    calls = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        by_name = isinstance(f, ast.Name) and f.id in names
+        by_module = (
+            isinstance(f, ast.Attribute)
+            and f.attr in OF_AN_ENTRY
+            and isinstance(f.value, ast.Name)
+            and f.value.id in modules
+        )
+        if by_name or by_module:
+            calls.append(node)
+    return calls
+
+
+def test_the_registry_reduction_is_called_with_the_remote_of_an_entry_alone() -> None:
+    """Fails when a module of server/ other than remote.py calls `repo_tag` or
+    `host_owner_name` with an argument that names no `git_remote`: the two reduce and
+    hash the remote of a registry entry, whose id they keep whatever its path holds. A
+    reference a request, a document, a command or a checkout names is reduced by
+    `identity_parts` and hashed by `reference_tag`."""
+    found = 0
+    other: list[str] = []
+    for path in sorted(SERVER.rglob("*.py")):
+        if path == SERVER / "code" / "domain" / "index" / "remote.py":
+            continue
+        text = path.read_text(encoding="utf-8")
+        if not any(name in text for name in OF_AN_ENTRY):
+            continue
+        for call in _entry_reductions(ast.parse(text)):
+            found += 1
+            if "git_remote" not in ast.unparse(call.args[0]):
+                other.append(f"{path.relative_to(SERVER.parent)}:{call.lineno}")
+    assert other == []
+    assert found >= 10, "the walk reads the registry's own call sites"

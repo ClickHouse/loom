@@ -11,6 +11,7 @@ rule."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -22,7 +23,7 @@ from loom import _checkout, cli
 
 from server.code.app.repos import repo_slug
 from server.code.domain.index import remote as server_remote
-from server.code.domain.index.remote import host_owner_name, repo_tag
+from server.code.domain.index.remote import identity_parts, reference_tag, repo_id_of
 from tests.unit.code_fixtures import assert_linear
 from tests.unit.git_repo import git
 
@@ -45,7 +46,7 @@ RULE_IDS = ["sdk", "server"]
 def test_the_canonical_remote_is_the_one_the_server_hashes(url: str) -> None:
     canonical = _checkout.canonical_remote(url)
     assert canonical == "github.com/acme/api" and "s3cret" not in canonical
-    assert repo_tag(url) == repo_tag(canonical)
+    assert reference_tag(url) == reference_tag(canonical)
 
 
 def test_a_reference_with_no_host_has_no_canonical_remote() -> None:
@@ -81,9 +82,20 @@ NAMED = "https://git.example/acme/api.git"
 # A repository reference as a person types it, or as an op takes it, and as it is read:
 # the rows the plugins' port reads too (integrations/claude-code-plugin/tests).
 _ROWS = Path(__file__).resolve().parents[1] / "fixtures" / "repo_reference_rows.json"
-TYPED: list[tuple[str, str]] = [
-    (typed, read) for typed, read in json.loads(_ROWS.read_text(encoding="utf-8"))["rows"]
+_TABLE = json.loads(_ROWS.read_text(encoding="utf-8"))
+TYPED: list[tuple[str, str]] = [(typed, read) for typed, read in _TABLE["rows"]]
+# A reference and the host/owner/name it names, '' for one that names none.
+IDENTITIES: list[tuple[str, str]] = [(ref, named) for ref, named in _TABLE["identities"]]
+# The references of the table that name none and are no plain owner/name or namespace.
+UNNAMED = [
+    ref for ref, named in IDENTITIES if not named and any(c in ref for c in ("://", "@", "?", "#"))
 ]
+
+
+def _server_reduction(ref: str) -> str:
+    """The host/owner/name the server derives the id of a reference from; '' for none."""
+    parts = identity_parts(ref)
+    return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
 @pytest.mark.parametrize("rule", RULES, ids=RULE_IDS)
@@ -105,9 +117,49 @@ def test_a_typed_reference_is_read_without_the_user_info_of_a_url(
 
 @pytest.mark.parametrize("value", [v for row in TYPED for v in row])
 def test_the_server_and_the_sdk_reduce_a_reference_alike(value: str) -> None:
-    """Fails when the host/owner/name the server derives a repository's id from differs
-    from the one the SDK sends, for a reference as typed or as read."""
-    assert host_owner_name(value) == _checkout.canonical_remote(value)
+    """Fails when the host/owner/name the server derives the id of a reference from
+    differs from the one the SDK sends, for a reference as typed or as read."""
+    assert _server_reduction(value) == _checkout.canonical_remote(value)
+
+
+@pytest.mark.parametrize(("ref", "named"), IDENTITIES)
+def test_a_reference_names_one_host_owner_name_on_the_server_and_in_the_sdk(
+    ref: str, named: str
+) -> None:
+    """Fails when the server or the SDK reduces a reference to another host/owner/name
+    than its row: a reduction with an `@`, a `?` or a `#` in any part names none, the
+    host part of three parts or more is read after its last `@`, and an empty host names
+    none. The id is 10 hex of sha256 over that text, and '' where there is none."""
+    assert _server_reduction(ref) == named == _checkout.canonical_remote(ref)
+    tag = "repo:" + hashlib.sha256(named.encode()).hexdigest()[:10] if named else ""
+    assert reference_tag(ref) == tag
+    assert repo_id_of(ref) == tag.removeprefix("repo:")
+
+
+@pytest.mark.parametrize("ref", UNNAMED)
+def test_a_reference_that_names_no_host_owner_name_is_not_sent(ref: str) -> None:
+    """Fails when `--repo` sends a value that names no host/owner/name and holds `://`,
+    an `@`, a `?` or a `#`, or when an owner/name is read from it."""
+    with pytest.raises(ValueError, match="--repo names no repository"):
+        _checkout.repo_reference(ref)
+    assert _checkout.owner_name(ref) == ""
+
+
+@pytest.mark.parametrize(
+    "reduce", [_server_reduction, _checkout.canonical_remote], ids=["server", "sdk"]
+)
+def test_a_reference_is_judged_in_one_pass(reduce: Callable[[str], str]) -> None:
+    """Fails when reducing a reference whose host part holds many `@` costs more than one
+    pass over it. The larger value is long enough that a spelling that reads the part
+    again for each `@` costs several times the floor."""
+
+    def cost(size: int) -> float:
+        value = "a@" * (size // 2) + "h/o/n"
+        started = time.process_time()
+        assert reduce(value) == "h/o/n"
+        return time.process_time() - started
+
+    assert_linear(cost, 100_000, 400_000, floor=0.1)
 
 
 @pytest.mark.parametrize("rule", RULES, ids=RULE_IDS)
@@ -243,7 +295,7 @@ def test_the_origin_is_read_without_the_user_info_of_its_url(
     repository id from it."""
     assert _checkout.origin_repo(str(_origin(tmp_path, url))) == returned
     assert repo_slug(returned) == repo_slug(url) == "acme/api"
-    assert repo_tag(returned) == repo_tag(url)
+    assert reference_tag(returned) == reference_tag(url)
 
 
 def test_an_origin_with_a_path_of_one_part_is_named_by_its_host_and_name(tmp_path: Path) -> None:
@@ -316,6 +368,15 @@ def test_the_remote_find_reads_holds_no_user_info(tmp_path: Path) -> None:
     git(work, "remote", "set-url", "origin", HELPER)
     found = _checkout.find(str(work))
     assert found is not None and "made-up" not in found.remote
+
+
+def test_a_checkout_whose_origin_names_no_host_owner_name_has_no_remote(tmp_path: Path) -> None:
+    """Fails when `find` reads a remote from an origin whose reduction holds an `@` in a
+    part: the checkout is read as one with no origin that names a repository."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", "ci:made/up/more@git.example/acme/api")
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == ""
 
 
 def test_the_push_remote_is_the_one_git_pushes_the_branch_to(

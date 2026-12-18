@@ -26,7 +26,7 @@ from dataclasses import replace
 
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.code.domain.index.remote import repo_tag, stored_reference
+from server.code.domain.index.remote import reference_tag, stored_reference
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.memory.api.models_instructions import (
@@ -67,11 +67,11 @@ Key = tuple[str, str]  # (namespace, memory_id)
 
 def normalise_repo(repo: str) -> str:
     """The repository's `repo:<10 hex>` tag: `repo` itself when it is one, else the tag of
-    `repo` as a remote URL. Refused (422) when it names no repository; the refusal never
-    repeats the value, which may hold a credential."""
+    `repo` as a remote URL (`reference_tag`). Refused (422) when it names no repository;
+    the refusal never repeats the value, which may hold a credential."""
     if _REPO_TAG.match(repo):
         return repo
-    tag = repo_tag(repo)
+    tag = reference_tag(repo)
     if not _REPO_TAG.match(tag):
         raise ValidationError("repo: send the repository's repo:<id> tag or its remote URL")
     return tag

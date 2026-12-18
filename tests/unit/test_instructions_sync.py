@@ -819,14 +819,26 @@ async def test_a_marker_whose_ref_sits_here_is_never_unwritable(world: World) ->
 
 
 def test_repo_given_as_a_remote_url_is_its_tag() -> None:
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import reference_tag
 
     url = "https://user:secret@github.com/Owner/App.git"
-    assert instructions.normalise_repo(url) == repo_tag(url)
+    assert instructions.normalise_repo(url) == reference_tag(url)
     assert instructions.normalise_repo(TAG) == TAG
     with pytest.raises(ValidationError) as e:
         instructions.normalise_repo("not a repository")
     assert "not a repository" not in str(e.value)
+
+
+def test_a_repo_whose_reduction_holds_an_at_sign_in_a_part_is_refused() -> None:
+    """Fails when a `repo` whose reduction holds an `@` in a part is given a tag, when
+    its refusal holds a part of the value, or when a login that holds an `@` gives the
+    repository another tag than its own."""
+    login = "first.last@corp.example@git.example:acme/api.git"
+    assert instructions.normalise_repo(login) == "repo:f838eeb29e"
+    for repo in ("https://git.example/acme/api@v2", "ci:made/up/more@git.example/acme/api"):
+        with pytest.raises(ValidationError) as e:
+            instructions.normalise_repo(repo)
+        assert "git.example" not in str(e.value) and "made" not in str(e.value)
 
 
 def test_audit_subject_compact() -> None:

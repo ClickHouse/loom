@@ -1454,6 +1454,24 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     }
 
 
+def test_a_window_from_a_checkout_whose_remote_names_no_repository_carries_its_project_tag_alone(
+    home: Path, srv: Server, tmp_path: Path
+) -> None:
+    """Fails when an imported window carries a `repo:<id>` for a checkout whose remote
+    reduces with an `@` in a part: such a remote names no host/owner/name, so the window
+    is tagged as one from a checkout with no remote."""
+    checkout = tmp_path / "api"
+    checkout.mkdir()
+    remote = "ci:made/up/more@git.example/acme/api"
+    for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
+        subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
+    write_claude_session(home, "s1", _said(4), cwd=str(checkout))
+    assert _run("--discover", *EXTRACT) == 0
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
+    assert tags == {"s1": ["source:claude-code", "project:api", f"import-batch:{batch}"]}
+
+
 def test_the_import_reads_a_checkouts_remote_without_the_user_info_of_its_url(
     tmp_path: Path,
 ) -> None:

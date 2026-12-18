@@ -55,7 +55,7 @@ from server.cli.native_memory import (
     native_mark,
     native_memory_line,
 )
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import reference_tag
 from server.core.hashing import sha256_text, sha256_value
 
 # not a setting: one op call
@@ -611,7 +611,7 @@ def project_scope(project: Path, me: str) -> tuple[str, str]:
     root = os.path.realpath(native_memory.main_root(project).path)
     digest = sha256_text(f"{me}\0{root}")[:8]
     scope = f"{slug(Path(root).name or 'default')}-{digest}"
-    if tag := repo_tag(native_memory.checkout_remote(project, os.environ)):
+    if tag := reference_tag(native_memory.checkout_remote(project, os.environ)):
         return scope, tag
     override = os.environ.get("LOOM_PROJECT_NAME", "").strip()
     return scope, f"project:{override or project.name or 'default'}"

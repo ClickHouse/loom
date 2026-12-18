@@ -216,7 +216,7 @@ both under `state`, with the state computed from them ([states](#states)):
 
 | Field                               | Set by                                              | Holds                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ----------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `repo`                              | `run.begin`, `run.progress`, while the run has none | the repository: `host/owner/name`, a remote URL ([read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference)), `repo:<id>`, the 10-hex id, `owner/name` or a code namespace. Loom stores the 10-hex id a remote names, in the code index or not, and `owner/name`, which `state` answers as `repo` unless it holds an `@`                                                 |
+| `repo`                              | `run.begin`, `run.progress`, while the run has none | the repository: `host/owner/name`, a remote URL ([read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference)), `repo:<id>`, the 10-hex id, `owner/name` or a code namespace. Loom stores the 10-hex id a remote names, in the code index or not, and `owner/name`, which `state` answers as `repo` unless it holds an `@`, a `?` or a `#`                                 |
 | `branch`, `head_sha`, `base_commit` | `run.begin`, `run.progress`                         | the branch, the commit the checkout is at and the commit the work started from (hex)                                                                                                                                                                                                                                                                                                                         |
 | `task_id`                           | `run.begin`, `run.progress`                         | the task the run works on: a Loom task id or the team's own                                                                                                                                                                                                                                                                                                                                                  |
 | `presence`                          | `run.begin`                                         | `on` or `off`, the run's choice of whether people outside its namespace may see that it runs: the stored choice when a begin sends none, and `off` when no begin of the run sent one or the run's metadata says `off_record`. The Python SDK sends `on` unless told otherwise. `on` shows the run's presence, never its goal or replies, to its repository's maintainers ([who sees a run](#who-sees-a-run)) |
@@ -251,8 +251,10 @@ caller's own: its principal is one of the caller's spellings.
   and the repository's `owner/name` are cleaned the same way and never emptied.
 - **Repository.** An `owner/name` or a code namespace gets the repository's id, and an
   id gets the code index's `owner/name`, only when the caller may read the repository:
-  any other reference is stored as it reads, as one the code index does not hold, with
-  no name when its `owner/name`, or a path part after it, holds an `@`
+  any other reference is stored as it reads, as one the code index does not hold. A
+  reference with no repository identity (an `@`, a `?` or a `#` in a part of its
+  reduction) gives the run no id and no name of its own: the run is filed under the
+  repository the code index holds for the caller under its `owner/name`, else under none
   ([how Loom reads a repository reference](code-index/repositories.md#how-loom-reads-a-repository-reference)).
   Once the run has a repository id, a later `run.begin` or `run.progress` keeps it.
 - **Retries and closes.** A `run.begin` sent again keeps what the run reported (its turn,
@@ -925,7 +927,7 @@ the namespace (`namespace_readers`), and, while the run shows its presence, the 
 not `off` and the namespace is not restricted, the repository's maintainers
 (`repo_maintainers`) or every reader of its code index (`repo_readers`). The repository
 is named by the run's stored name, or by its id when the run has none or the name holds
-an `@`, whether or not you read its code index. A repository the code index does not
+an `@`, a `?` or a `#`, whether or not you read its code index. A repository the code index does not
 hold has no such audience, so for its runs `visible_to` names more people than see them,
 never fewer.
 
@@ -1001,7 +1003,8 @@ row a commit under the run's identity, and `run.get` answers them under `code`:
   `skipped`, as `commits: run has no repository` and
   `pr_number: run has no repository`. The links take the repository of the run's live
   state, else the `repo` sent in the same call, even when the call may not set the live
-  state.
+  state. A `repo` with no repository identity that the code index does not hold for the
+  caller names none.
 - **Once a sha.** A sha the run reported before is not stored again, and
   `commits_recorded` counts the new ones. A later `pr_number` still links it, when the
   commit was made before that pull request merged.

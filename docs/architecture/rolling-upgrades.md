@@ -8326,9 +8326,10 @@ before.
      unchanged write by a reader does not parse again a record whose warning N stored,
      and a write that changes the text does. N words the refusal of an unknown
      repository (`document_repo`, a source's `repo`, `code.draft_doc`,
-     `code.draft_targets`) with no reference when any part of the reduction of the
-     value to `host/owner/name` holds an `@`, also one past the three shown, and when
-     the value holds a `?` or a `#`: a refusal names no reference that holds one. A
+     `code.draft_targets`) with no reference when the value has no repository
+     identity, an `@` in a part of its reduction to `host/owner/name` past the three
+     shown included, and when the value holds a `?` or a `#`: a refusal names no
+     reference that holds one. A
      parse record's rules digest holds no reference, so neither build parses the
      other's records again, and no stored row is rewritten. After a rollback N-1 reads
      an empty `document_repo_ref`, `scope_ref` and `declared` as one never set, and
@@ -8337,26 +8338,49 @@ before.
      `tests/unit/test_automatic_anchor_switches.py`, `tests/unit/test_marks_read.py`,
      `tests/unit/test_anchoring.py` and `tests/unit/test_code_remote_spec.py` check
      N's side.
-     A run's repository name holds no part with an `@`. In these sentences N-1 is the
-     build before them. For the `repo` of `run.begin` and `run.progress`, N stores the
-     run's `repo_name` as `""`, beside the repository id the value derives, when the
-     `owner/name` of the value, or a path part after it, holds an `@`; N-1 stores the
-     name cut from the value. A value that derives no id (`owner/name@v2` that the
-     code registry does not hold for the caller) leaves the run on N with no
-     repository. A repository the code registry holds, and the caller
-     reads, is stored under the registry's name on both builds, a name that holds an
-     `@` included. N answers a stored `repo_name` that holds an `@` as `""` (`repo` of
-     `run.get` and `run.active`, and in `repos_read` the name of a repository
-     `my_repos` asks for, where the registry gives the caller none), names the
-     repository by its id in `visible_to`, where the run has one, and copies `""`
-     for a name that holds an `@`, the run's stored one or the registry's for the
-     repository a report names, into the rows of `loom.code_run_links` a report or a
-     close writes for the run's commits and pull request; N-1 answers and copies the
-     name unchanged. The PR history pass carries the stored name of a link on both
-     builds, a link row is kept until its run is erased, and no op answers the name of
-     a link. No stored row is rewritten: `loom.run_state`
-     drops a row 30 days after its last update. After a rollback N-1 reads an empty
-     `repo_name` as one never set. `tests/unit/test_repo_ref.py`,
+     A reference with no repository identity names no repository id and no name. In
+     these sentences N-1 is the build before them. A reference has an identity when
+     its reduction to `host/owner/name` names a host and holds no `@`, `?` or `#` in
+     any part, the first three or one past them; in a reduction of three parts or more
+     the host part is read after its last `@`, so for `login@host:path` with an `@` in
+     its login N derives the id of the `host/owner/name` after it. From a reference
+     with none N derives no `host/owner/name`, no id and no name, wherever it reads
+     one: the `repo` of `run.begin` and `run.progress`, of `instructions.sync`
+     (refused with its 422) and of `decision.pr_block`, a `loom-repo:` value, a
+     repository URL in a memory's text, and the remote of a checkout that
+     `loom ingest-sessions` and `loom import-native-memory` tag by, which then carries
+     its `project:` tag alone. N resolves such a reference as it resolves an
+     `owner/name`, by the name the code registry holds for the caller: a run is stored
+     under that repository's id and name, else with no repository, and
+     `decision.pr_block` answers its 404 for one the registry does not hold. A replica
+     of N-1 reads such a reference by its own rule, so while both builds serve one
+     request can be filed under an id by one replica and under the registry's, or
+     under none, by the other. N answers a stored repository id as stored, whichever
+     build stored it: a memory tagged `repo:<id>` keeps its tag and is found by it,
+     and an `X-Loom-Repo` id is taken as sent. N reads a `host/owner/name` a client
+     sends as written; the Python SDK reduces a reference by this rule from the
+     release that carries it, and its commands exit 2 for a `--repo` with no identity
+     that holds `://`, an `@`, a `?` or a `#`. An entry of the code registry has one id
+     on both builds, derived from its remote whatever the path of that remote holds,
+     so `code.repos`, the repository documents pass, the anchor pass and the run links
+     name it alike on both and no pass sees an id change; a repository whose remote
+     has no identity is named by its `repo:<id>`, its code namespace or its
+     `owner/name`. A repository the code registry holds, and the caller reads, is
+     stored under the registry's name on both builds, a name that holds an `@`
+     included. N answers a stored `repo_name` that holds an `@`, a `?` or a `#` as
+     `""` (`repo` of `run.get` and `run.active`, and in `repos_read` the name of a
+     repository `my_repos` asks for, where the registry gives the caller none), names
+     the repository by its id in `visible_to`, where the run has one, and copies `""`
+     for such a name, the run's stored one or the registry's for the repository a
+     report names, into the rows of `loom.code_run_links` a report or a close writes
+     for the run's commits and pull request; a replica of N-1 answers and copies a
+     stored name by its own rule. The PR history pass carries the stored name of a
+     link on both builds, a link row is kept until its run is erased, and no op
+     answers the name of a link. No stored row is rewritten: `loom.run_state` drops a
+     row 30 days after its last update. After a rollback N-1 reads an empty `repo_id`
+     and `repo_name` as ones never set. `tests/unit/test_checkout.py`,
+     `tests/unit/test_code_remote_spec.py`, `tests/unit/test_repo_ref.py`,
+     `tests/unit/test_repo_documents.py`, `tests/unit/test_instructions_sync.py`,
      `tests/unit/test_run_begin_state.py`, `tests/unit/test_run_progress.py`,
      `tests/unit/test_run_active.py` and `tests/unit/test_run_visibility_app.py` check
      N's side. The mixed-version gate does not check this rule.

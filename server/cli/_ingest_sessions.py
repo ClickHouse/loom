@@ -87,7 +87,7 @@ from server.cli._transcripts.model import (
     turn_msg_ids,
 )
 from server.cli.native_memory import checkout_remote
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import reference_tag
 
 BATCH_RE: Final = re.compile(r"^imp_[0-9a-f]{16}$")
 # not a setting: a scan or check that ends sooner needs no status line
@@ -746,7 +746,7 @@ class _Run:
                 env = self.env if ours else {}
                 name = env.get("LOOM_PROJECT_NAME", "").strip() or root.name
                 tags.append(f"project:{name or 'default'}")
-                if repo := repo_tag(checkout_remote(folder, env)):
+                if repo := reference_tag(checkout_remote(folder, env)):
                     tags.append(repo)
             self.scopes[info.project] = tags
         return self.scopes[info.project]

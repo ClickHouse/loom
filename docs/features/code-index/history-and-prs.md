@@ -1243,7 +1243,10 @@ Outside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that 
 another repository than the checkout's origin, `--repo` or `--namespace` names the
 repository and the path is sent as given. A remote URL in `--repo` is sent as its
 host/owner/name, and one that names no repository exits 2 unsent: its user info can be a
-credential. `loom catch-up` and `loom runs --repo` read `--repo` the same way.
+credential. So does any value with an `@`, a `?` or a `#` that has no repository identity
+([how Loom reads a repository reference](repositories.md#how-loom-reads-a-repository-reference)):
+name that repository by its `repo:<id>`, its `owner/name` or `--namespace`.
+`loom catch-up` and `loom runs --repo` read `--repo` the same way.
 When the runs could not be read (`links_unread`), the command still prints the pull
 requests and names the missing part on standard error. In Python,
 `await agent.code.why("src/billing/rounding.py", 40, 60)`.
