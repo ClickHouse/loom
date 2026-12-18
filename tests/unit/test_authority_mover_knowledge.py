@@ -216,15 +216,17 @@ _ADVICE = (
 
 
 @pytest.mark.asyncio
-async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_it() -> None:
+async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can_be_it() -> None:
     """Fails when Postgres's refusal of an index entry's size, which names no row, reaches
     the operator without the scope and the row, or with the driver's detail and hint to
-    change the schema; when it names a row whose index text is within `pg.KEY_MAX_BYTES`, a
-    text twice, two addresses alike in their first 100 characters and bytes once, a row's
-    text over the bound or its bytes wrongly, or one text of a row over the bound in both;
-    or when it counts characters for bytes, or names more than five or miscounts the rest.
-    With the scope's text, each named text but the multi-byte address is one byte over the
-    bound, and the first row is at it in both indexes."""
+    change the schema; when it names a row whose index text is within `pg.KEY_MAX_BYTES`, an
+    address twice, two addresses alike in their first 100 characters and bytes once, by
+    their address or their user id, a row's text over the bound or its bytes wrongly, a
+    shorter dataset's bytes for a document's longest, or one text of a row over the bound in
+    both; or when it counts characters for bytes, or names more than five addresses or
+    miscounts the rest. With the scope's text, each named text but the multi-byte address
+    and the longer dataset is one byte over the bound, and the first row is at it in both
+    indexes."""
 
     class _Conn:
         async def execute(self, *_: Any) -> None:
@@ -241,29 +243,37 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
         # Another address alike in its first 100 characters and its bytes: named apart.
         {"source_uri": "address" + "u" * 2_551 + "v", "user_id": "x"},
         {"source_uri": "dataset", "dataset_id": "d" * 2_552, "user_id": "x"},
-        # Another version of the same dataset: the same text, named once.
+        # A longer dataset of the same document, between two versions of the shorter one:
+        # the document is named once, with the longest.
+        {"source_uri": "dataset", "dataset_id": "e" * 2_560, "user_id": "x"},
         {"source_uri": "dataset", "dataset_id": "d" * 2_552, "user_id": "x", "version": 2},
         # Fewer characters than the bound, more bytes.
         {"source_uri": "user", "user_id": "é" * 1_280},
+        # Two more documents of that user, alike in their first 100 characters: named apart.
+        {"source_uri": "person" + "p" * 150, "user_id": "é" * 1_280},
+        {"source_uri": "person" + "p" * 149 + "q", "user_id": "é" * 1_280},
         {"source_uri": "地" * 900, "user_id": "x"},
         {"source_uri": "both" + "u" * 2_555, "user_id": "x" * 2_560},
     ]
     with pytest.raises(mover.Refused) as refused:
         await mover._insert(_Conn(), "INSERT", ("o", "n"), rows, ("source_uri",))
     text = str(refused.value)
+    both = "its address, 2,561 bytes of index text; its user id, 2,561 bytes of index text"
+    person = f"{'person' + 'p' * 94!r} (its user id, 2,561 bytes of index text)"
     named = [
         f"{rows[1]['source_uri'][:100]!r} (its address, 2,561 bytes of index text)",
         f"{rows[2]['source_uri'][:100]!r} (its address, 2,561 bytes of index text)",
-        "'dataset' (its address and dataset, 2,561 bytes of index text)",
+        "'dataset' (its address and dataset, 2,569 bytes of index text)",
         "'user' (its user id, 2,561 bytes of index text)",
+        person,
+        person,
         f"{'地' * 100!r} (its address, 2,702 bytes of index text)",
-        f"{rows[-1]['source_uri'][:100]!r} (its address, 2,561 bytes of index text)",
-        f"{rows[-1]['source_uri'][:100]!r} (its user id, 2,561 bytes of index text)",
+        f"{rows[-1]['source_uri'][:100]!r} ({both})",
     ]
     assert mover.overlong(("o", "n"), rows) == named
     error = 'index row size 2720 exceeds btree version 4 maximum 2704 for index "k"'
     listed = ", ".join(named[:5])
-    expected = f"scope o/n: {error}; {_DOCUMENT_KEY}; it is among {listed} and 2 more; {_ADVICE}"
+    expected = f"scope o/n: {error}; {_DOCUMENT_KEY}; it is among {listed} and 3 more; {_ADVICE}"
     assert text == expected, text
 
     def among(n: int) -> str:

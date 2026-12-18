@@ -1350,33 +1350,39 @@ def _bytes(*texts: str) -> int:
     return sum(len(t.encode()) for t in texts)
 
 
-def _over_bound(scope: Scope, row: Mapping[str, Any]) -> dict[tuple[str, str], str]:
+def _over_bound(scope: Scope, row: Mapping[str, Any]) -> dict[str, tuple[int, str]]:
     """The texts of a document or catalog row's indexes over `pg.KEY_MAX_BYTES`, the bound
-    within which an index entry holds them uncompressed, each named by the row's address and
-    the text's bytes and keyed by the address and the index: the scope with the address (and
-    the dataset), and the org with the user id."""
+    within which an index entry holds them uncompressed, by index, each with its bytes and
+    what it holds: the scope with the address (and the dataset), and the org with the user
+    id."""
     org, namespace = scope
     uri, dataset = row["source_uri"], row.get("dataset_id", "")
     key, user = _bytes(org, namespace, uri, dataset), _bytes(org, row["user_id"])
-    named = {}
+    over = {}
     if key > pg.KEY_MAX_BYTES:
-        what = "address and dataset" if dataset else "address"
-        named[(uri, "key")] = f"{uri[:100]!r} (its {what}, {key:,} bytes of index text)"
+        over["key"] = (key, "address and dataset" if dataset else "address")
     if user > pg.KEY_MAX_BYTES:
-        named[(uri, "user")] = f"{uri[:100]!r} (its user id, {user:,} bytes of index text)"
-    return named
+        over["user"] = (user, "user id")
+    return over
 
 
 def overlong(scope: Scope, rows: list[dict[str, Any]]) -> list[str]:
-    """The index texts over the bound of the document or catalog rows `rows`, each named
-    once (`_over_bound`). A row Postgres refuses as too long for an index has one; a row
-    that has one may fit, as Postgres compresses an entry before it judges its size."""
+    """The addresses of the document or catalog rows `rows` with an index text over the
+    bound (`_over_bound`), each named once, with the longest such text of each index. A row
+    Postgres refuses as too long for an index has one; a row that has one may fit, as
+    Postgres compresses an entry before it judges its size."""
     # By the whole address: two addresses alike in their first 100 characters are named
     # apart, and a document's datasets and their versions, which its delete clears, once.
-    named: dict[tuple[str, str], str] = {}
+    longest: dict[str, dict[str, tuple[int, str]]] = {}
     for r in rows:
-        named.update(_over_bound(scope, r))
-    return list(named.values())
+        for index, text in _over_bound(scope, r).items():
+            texts = longest.setdefault(r["source_uri"], {})
+            texts[index] = max(texts.get(index, text), text)
+    named = []
+    for uri, texts in longest.items():
+        said = [f"its {what}, {size:,} bytes of index text" for size, what in texts.values()]
+        named.append(f"{uri[:100]!r} ({'; '.join(said)})")
+    return named
 
 
 def _too_long(where: str, e: Exception, what: str, named: list[str], then: str) -> Refused:
@@ -1394,11 +1400,11 @@ async def _insert(
 ) -> int:
     """Insert a page of the scope's document heads or catalog rows; the sum of their
     `digest`s. A key longer than a Postgres index entry holds refuses the pass, naming the
-    scope and the rows that can be it: under the Postgres authority every write of a head's
-    key fails, a delete included, as does a catalog row's next version (an approval or an
-    edit), and every pass would fail on it. A delete under the ClickHouse authority clears
-    it: it forgets the catalog rows of the version it retires, and the copy leaves out the
-    deleted head (`storable_document`)."""
+    scope and the addresses that can be it: under the Postgres authority every write of a
+    head's key fails, a delete included, as does a catalog row's next version (an approval
+    or an edit), and every pass would fail on it. A delete under the ClickHouse authority
+    clears it: it forgets the catalog rows of the version it retires, and the copy leaves
+    out the deleted head (`storable_document`)."""
     import asyncpg
 
     try:
