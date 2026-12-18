@@ -956,10 +956,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   removal. Any other is a delete when the store's audit log holds a call that asked for
   it, from the tombstone's second on: a `memory.delete` naming its namespace, user and key,
   or a `memory.clear` of its namespace whose user and agent, where it names them, are the
-  tombstone's. Without one its entry says `unproven`: the apply leaves the copy's head of
-  its key, names its agent, user, session and key, and exits 3; delete it if its writer
-  did. A delete made by another path (`memory.apply`), or older than the audit log keeps,
-  is unproven too. A delete of a row stored with no hash is told by the hash of its value;
+  tombstone's. A delete call counts under its own agent and session, or under another of
+  its user's when the call's own wrote no tombstone of the key then, as the call then
+  looked there. Without one its entry says `unproven`: the apply leaves the copy's head of
+  its key, names the line of the file that holds the entry, and exits 3; delete the key if
+  its writer did. A delete no op call made (the extraction's forget, a procedure's
+  supersession), or older than the audit log keeps, is unproven too. A delete of a row stored with no hash is told by the hash of its value;
   once a redaction replaced that value, any such tombstone in a scope with a point refusal
   is matched, and needs a call as above. Neither holds for the tombstone `memory.move`
   wrote of the key it moved, whose row names the row it moved to (`duplicate_of`) where
@@ -969,12 +971,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   store still serves: the writer deleted no value of that key, and a copy from before the
   move keeps the key, whatever value it holds there. A delete of a duplicate, or of the
   redirect a move left, whatever its status since, keeps the row's `duplicate_of` on both
-  versions and reads as
-  a delete; nothing stored tells the two apart, so a move whose row was deleted so is
+  versions and is matched as a delete; nothing stored tells the two apart, so a move whose row was deleted so is
   followed on only to a live head that serves the deleted row's own value, by its hash. A
   row a fresh row took the key of since, after it moved on, is read from its last version
-  in the history. A move whose row leads to no such head, deleted or gone, is read as a
-  delete. A redaction of a version whose key moved, its last version there a move's
+  in the history. A move whose row leads to no such head, deleted or gone, is matched,
+  and needs a call naming its own key as any other. A redaction of a version whose key moved, its last version there a move's
   tombstone, compares the copy's head with the live head the move leads to. It holds each
   redaction, the live blacklist patterns, the completed erasures of the ledger's last 89
   days and the grant revocations, each with its time. In a copy an earlier apply wrote to,

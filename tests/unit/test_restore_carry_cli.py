@@ -186,7 +186,7 @@ def _store(
     ch.on("duplicate_of AS moved_to FROM loom.memory_versions", [])
     # The calls that asked for the tombstones: a `memory.delete` of the store's one.
     deleted = [{"namespace": "n", "user_id": "u1", "memory_key": "k1"}]
-    deleted[0]["last"] = "2000-01-01 00:00:01.000"
+    deleted[0] |= {"agent": "a", "session_id": "-", "last": "2000-01-01 00:00:01.000"}
     ch.on("event_type = 'memory.delete'", calls if calls is not None else deleted)
     ch.on("event_type = 'memory.clear'", [])
     redacted = {
@@ -1034,6 +1034,13 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
     )
     late = _iso(end + timedelta(seconds=CLOCK_MARGIN_S + 1))
     assert applied(done | {"requested_at": late}) == ["erasure"]
+    # The copy's ledger holds it unfinished: the line says the recovery worker runs it.
+    copy.open.append(during)
+    assert applied(during, rc=3) == []
+    assert "the recovery worker of a server started on the copy runs it again" in (
+        capsys.readouterr().out
+    )
+    copy.open.clear()
     # A copy that holds no row of its scope holds no write since: every step runs.
     copy.scopes["u1"] = 0
     assert applied(during) == ["erasure"]
@@ -1278,7 +1285,8 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     ch.on("SELECT DISTINCT org FROM (", [{"org": "o"}])
     ch.on("AS fingerprints", [])
     called: list[dict[str, Any]] = []
-    calls = [{"namespace": "n", "user_id": "u1", "memory_key": "k1", "last": "2000-01-01 00:00:00"}]
+    calls = [{"namespace": "n", "user_id": "u1", "memory_key": "k1", "agent": "a"}]
+    calls[0] |= {"session_id": "-", "last": "2000-01-01 00:00:00"}
 
     def delete_calls(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         called.append(params)
@@ -1355,11 +1363,12 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
 def test_a_delete_the_record_does_not_prove_leaves_its_key_and_exits_3(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A tombstone read as a delete by its value's refusal alone, when its identity removed
-    the value at another key too and no refusal of its own proves it, may be an expiry's
-    or a supersession's, which keep the value: the apply leaves the copy's head of its key,
-    dry run included, says so, and exits 3. A proven delete of another key in the same
-    record is carried, and the unproven one names no trace of the apply's tombstones."""
+    """A tombstone matched by its value's refusal alone, with no mark and no call of its
+    writer's that asked for it, may be an expiry's or a supersession's, which keep the
+    value: the apply leaves the copy's head of its key, dry run included, names the
+    record's line, and exits 3. A proven delete of another key in the same record is
+    carried, the unproven one names no trace of the apply's tombstones, and a proven
+    delete of the same key that removes its head still carries."""
     copy = _Copy(monkeypatch, _copy())
     copy.heads = {"k1": _head(1), "k2": _head(1)}
     unproven = _delete(AFTER, "k1", version=12) | {"unproven": True}
@@ -1369,7 +1378,7 @@ def test_a_delete_the_record_does_not_prove_leaves_its_key_and_exits_3(
         assert _run(path, apply=apply, ch=copy.ch) == 3
         out, err = capsys.readouterr()
         assert "not carried: no mark and no call of its writer's in the store's audit" in out
-        assert "delete it (agent a, user_id u1, session_id -, memory_key k1) if its" in out
+        assert "delete the key line 2 of the record names if its writer did" in out
         assert "1 keys are left that the record does not prove a delete of" in err
         assert copy.names() == (["memory.delete"] if apply else [])
     ((_, head),) = copy.issued
@@ -4162,8 +4171,10 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     whose audit row names B and proves it; by `memory.delete_version`, a sweep or an apply,
     whose marks name their own removal; or with B's versions gone from the history, so
     that A's is the one tombstone of the value. A `memory.clear` of the identity's user, or
-    of its agent, after a tombstone proves it, and one of another user, or one before the
-    tombstone, does not."""
+    of its agent, or of any user (`*`), after a tombstone proves it, and one of another
+    user, or one before the tombstone, does not. A delete from another agent and session
+    proves it only when that call's own identity wrote no tombstone of the key, so that
+    the call looked under the user's other ones."""
     from server.core.hashing import sha256_value
     from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -4203,6 +4214,18 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     for agent, key in (("g", "K"), ("h", "L"), ("g", "M")):
         at = {"tombstoned_at": removed, "user_id": "w"}
         versions.append(_version_row("n", key, next(ids), 2, beta, agent=agent, **at))
+    # Under user x, agent p in session s1: P and R expired. Agent q in session s2 deleted
+    # its own P, which proves nothing of p's; its delete of R found no row of its own and
+    # looked under the user's. T, of agent k, went with a clear of agent k for any user.
+    in_s1 = {"user_id": "x", "session_id": "s1", "tombstoned_at": expired}
+    versions.append(_version_row("n", "P", next(ids), 2, beta, agent="p", **in_s1))
+    versions.append(_version_row("n", "R", next(ids), 2, beta, agent="p", **in_s1))
+    in_s2 = {"user_id": "x", "session_id": "s2", "tombstoned_at": removed}
+    versions.append(_version_row("n", "P", next(ids), 2, alpha, agent="q", **in_s2))
+    t = {"user_id": "y", "tombstoned_at": removed}
+    versions.append(_version_row("n", "T", next(ids), 2, beta, agent="k", **t))
+    refusals += [json.dumps(refusal | {"agent": "p", "user_id": "x", "session_id": "s1"})]
+    refusals += [json.dumps(refusal | {"agent": "k", "user_id": "y"})]
 
     def call(event: str, at: str, **subject: Any) -> str:
         when = datetime.fromisoformat(at).replace(tzinfo=UTC)
@@ -4215,6 +4238,9 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         call("memory.clear", later, user_id="v", agent=None),
         call("memory.clear", later, user_id=None, agent="h"),
         call("memory.clear", "2026-01-01 00:05:00", user_id="w", agent=None),
+        call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="P"),
+        call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="R"),
+        call("memory.clear", later, user_id="*", agent="k"),
     ]
     setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals")]
     setup += [clickhouse_local.ddl("audit_log")]
@@ -4241,10 +4267,10 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         return sorted((e["agent"], e["memory_key"]) for e in got if e.get("unproven"))
 
     every_a = [(agent, "A") for agent in removals]
-    assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M")])
+    assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), ("p", "P")])
     # A clear of user w from after the tombstones proves K and M.
     audits.append(call("memory.clear", later, user_id="w", agent=None))
-    assert unproven() == every_a
+    assert unproven() == sorted([*every_a, ("p", "P")])
 
 
 @pytest.mark.skipif(
@@ -5187,6 +5213,9 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     expected = ["kAC", "kAF", "kAI", "kB", "kD", "kE", "kF", "kH", "kI", "kN", "kO", "kP"]
     expected += ["kY", "kZ", "kZ2"]
     assert deleted == expected
+    # The store's audit log holds no call: every one, a move's to a dead end included, is
+    # unproven (`_proofs`).
+    assert all(e.get("unproven") for e in got if e["kind"] == "memory_delete")
 
 
 @pytest.mark.skipif(

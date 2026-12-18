@@ -29,6 +29,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
 from dataclasses import dataclass, field
@@ -124,21 +125,31 @@ _NAMED_DELETES = (
     "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version "
     "LIMIT {page:UInt32}"
 )
-# The latest `memory.delete` call that named each of a list of a namespace, a user and a
-# key, and the latest `memory.clear` call of each scope in a list of namespaces: an op's
-# transport writes its audit row once the handler returned, after its tombstones, and its
-# subject names the call's input. A delete names a key of a user, whichever agent and
-# session wrote it; a clear names a user, an agent or both, '' for either it leaves open.
-# They prove a tombstone that no mark names was a removal its writer asked for
-# (`_proofs`): a refusal names its identity and a value, never a key, and no time ties it
-# to a key (a clear stamps every tombstone with its start and records each page's
-# refusals as it writes them).
+# The `memory.delete` calls that named each of a list of a namespace, a user and a key,
+# the latest of each agent and session, and the latest `memory.clear` call of each scope
+# in a list of namespaces: an op's transport writes its audit row once the handler
+# returned, after its tombstones, and its subject names the call's input. A delete looks
+# for its key under the call's own agent and session, then, when that holds no live row,
+# under any of its user's (`handle_memory_delete`); `*` names any. A clear names a user,
+# an agent or both, either '' or `*` when it names any. They prove a tombstone that no
+# mark names was a removal its writer asked for (`_proofs`): a refusal names its identity
+# and a value, never a key, and no time ties it to a key (a clear stamps every tombstone
+# with its start and records each page's refusals as it writes them).
 _DELETE_CALLS = (
     "SELECT namespace, JSONExtractString(subject, 'user_id') AS user_id, "
-    "JSONExtractString(subject, 'memory_key') AS memory_key, max(ts) AS last "
+    "JSONExtractString(subject, 'memory_key') AS memory_key, "
+    "JSONExtractString(subject, 'agent') AS agent, "
+    "JSONExtractString(subject, 'session_id') AS session_id, max(ts) AS last "
     "FROM loom.audit_log WHERE org = {org:String} AND event_type = 'memory.delete' "
     "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))} "
-    "GROUP BY namespace, user_id, memory_key"
+    "GROUP BY namespace, user_id, memory_key, agent, session_id"
+)
+# The tombstones of each of a list of a namespace, a user and a key, under every agent and
+# session, with their times: a call's own identity's tells the call removed its own row.
+_KEY_TOMBSTONES = (
+    "SELECT DISTINCT namespace, user_id, memory_key, agent, session_id, tombstoned_at "
+    "FROM loom.memory_versions WHERE org = {org:String} AND tombstoned_at IS NOT NULL "
+    "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))}"
 )
 _CLEAR_CALLS = (
     "SELECT namespace, JSONExtractString(subject, 'user_id') AS user_id, "
@@ -151,11 +162,11 @@ _PROOF_PAGE = 500  # not a setting: the keys one read of a stopped store names
 # The tombstones of rows stored with no hash of their value (written before the column, or
 # restored from a snapshot entry without one) in a scope with a point refusal: the
 # delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of one
-# replaces the value the refusal's hash names, and keeps the empty hash: it is read as a
-# delete whatever its value. Either is not, as in `_named_deletes`, when it is a move's
-# own tombstone and the row it moved to (`moved_to`) leads to a live head the store still
-# serves (`_moved_live`). An apply removes more than the store did rather than serve what
-# it removed. An apply's tombstone and a sweep's are read by `_DELETES`.
+# replaces the value the refusal's hash names, and keeps the empty hash: it is matched
+# whatever its value. Either is no delete, as in `_named_deletes`, when it is a move's own
+# tombstone and the row it moved to (`moved_to`) leads to a live head the store still
+# serves (`_moved_live`), and either needs a call as any other (`_proofs`). An apply's
+# tombstone and a sweep's are read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
@@ -930,15 +941,16 @@ def _marked(r: dict[str, Any]) -> bool:
 async def _proofs(
     ch: Any, org: str, deletes: AsyncIterator[dict[str, Any]]
 ) -> AsyncIterator[dict[str, Any]]:
-    """The entries of `deletes`, a page at a time. A tombstone that a mark names
-    (`_marked`), or that a move wrote of the key it moved (`move`, `_moves`), is a delete
-    as it is read. Any other one the refusal of its value matched may be an expiry's or a
+    """The entries of `deletes`, a page at a time, read to their end first (`_spooled`). A
+    tombstone that a mark names (`_marked`) is a delete as it is read. Any other one, a
+    move's own included, the refusal of its value matched may be an expiry's or a
     supersession's, which keep the value a delete of another key refused: it is a delete
-    when a call of its writer's asked for it, a `memory.delete` naming its key or a
-    `memory.clear` of a scope that holds its identity, at or after its second, and is
-    `unproven` otherwise. The audit log's retention bounds the calls it holds."""
+    when a call of its writer's asked for it, a `memory.delete` naming its key (`_called`)
+    or a `memory.clear` of a scope that holds its identity, at or after its second, and is
+    `unproven` otherwise. The audit log's retention bounds the calls it holds; a delete no
+    op call made (the extraction's forget, a procedure's supersession) has none."""
     page: list[dict[str, Any]] = []
-    async for r in deletes:
+    async for r in _spooled(deletes):
         page.append(r)
         if len(page) == _PROOF_PAGE:
             for entry in await _proved(ch, org, page):
@@ -948,35 +960,75 @@ async def _proofs(
         yield entry
 
 
+async def _spooled(rows: AsyncIterator[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+    """`rows` read to their end into an owner-only temporary file, then given back: a
+    streamed response left unread while each page's calls are read would be closed by
+    ClickHouse (`http_send_timeout`)."""
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as spool:
+        async for r in rows:
+            spool.write(json.dumps(r, default=str) + "\n")
+        spool.seek(0)
+        for line in spool:
+            yield json.loads(line)
+
+
+_Called = tuple[str, str, str]  # (namespace, user, key)
+
+
 async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """`_proofs` of one page, its calls read at once."""
+    """`_proofs` of one page, its calls and its keys' tombstones read at once."""
     from server.core.repo_base import query_all_sliced
 
-    asked = [r for r in page if not _marked(r) and not r.get("move")]
-    deleted: dict[tuple[str, str, str], datetime] = {}
+    asked = [r for r in page if not _marked(r)]
+    deletes: dict[_Called, list[tuple[str, str, datetime]]] = {}
+    tombs: dict[_Called, list[tuple[str, str, datetime]]] = {}
     cleared: dict[tuple[str, str, str], datetime] = {}
     if asked:
         named = {(str(r["namespace"]), str(r["user_id"]), str(r["memory_key"])) for r in asked}
         params = {"org": org, "keys": sorted(named)}
-        for c in await query_all_sliced(ch, _DELETE_CALLS, params, "keys"):
-            key = (str(c["namespace"]), str(c["user_id"]), str(c["memory_key"]))
-            deleted[key] = _at(c["last"])
+        for read, into in ((_DELETE_CALLS, deletes), (_KEY_TOMBSTONES, tombs)):
+            for c in await query_all_sliced(ch, read, params, "keys"):
+                at = _at(c["last"] if read is _DELETE_CALLS else c["tombstoned_at"])
+                key = (str(c["namespace"]), str(c["user_id"]), str(c["memory_key"]))
+                into.setdefault(key, []).append((str(c["agent"]), str(c["session_id"]), at))
         params = {"org": org, "namespaces": sorted({str(r["namespace"]) for r in asked})}
         for c in await query_all_sliced(ch, _CLEAR_CALLS, params, "namespaces"):
-            cleared[(str(c["namespace"]), str(c["user_id"]), str(c["agent"]))] = _at(c["last"])
+            user, agent = (str(c[k]).replace("*", "") for k in ("user_id", "agent"))
+            scope = (str(c["namespace"]), user, agent)
+            cleared[scope] = max(_at(c["last"]), cleared.get(scope, UNIX_EPOCH))
 
     def called(r: dict[str, Any]) -> bool:
         at = _at(r["tombstoned_at"])
         ns, user, agent = str(r["namespace"]), str(r["user_id"]), str(r["agent"])
-        calls = [deleted.get((ns, user, str(r["memory_key"])))]
-        calls += [cleared.get((ns, u, a)) for u in ("", user) for a in ("", agent)]
+        key: _Called = (ns, user, str(r["memory_key"]))
+        if _called(r, at, deletes.get(key, []), tombs.get(key, [])):
+            return True
+        calls = [cleared.get((ns, u, a)) for u in ("", user) for a in ("", agent)]
         return any(last is not None and last >= at for last in calls)
 
-    out = []
-    for r in page:
-        move = bool(r.pop("move", False))
-        out.append(_delete_entry(org, r, _marked(r) or move or called(r)))
-    return out
+    return [_delete_entry(org, r, _marked(r) or called(r)) for r in page]
+
+
+def _called(
+    r: dict[str, Any],
+    at: datetime,
+    calls: list[tuple[str, str, datetime]],
+    tombs: list[tuple[str, str, datetime]],
+) -> bool:
+    """Whether a `memory.delete` call of its key, from the tombstone's second `at` on,
+    asked for the tombstone `r`: one under its own agent and session, or naming any (`*`),
+    or one whose own agent and session wrote no tombstone of the key from `at` to the
+    call, which then looked under any of the user's."""
+    agent, session = str(r["agent"]), str(r["session_id"])
+    for by_agent, by_session, last in calls:
+        if last < at:
+            continue
+        if by_agent in (agent, "*") and (by_session in (session, "*") or by_agent == "*"):
+            return True
+        own = (by_agent, by_session)
+        if not any((a, s) == own and at <= t <= last for a, s, t in tombs):
+            return True
+    return False
 
 
 def _record_key(r: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -1187,20 +1239,17 @@ async def _hops(
 
 
 async def _moved_live(
-    ch: Any,
-    org: str,
-    tombstones: Collection[tuple[_KeyVersion, str]],
-    moves: set[_KeyVersion] | None = None,
+    ch: Any, org: str, tombstones: Collection[tuple[_KeyVersion, str]]
 ) -> dict[_KeyVersion, dict[str, Any]]:
     """Of `tombstones`, each a key, its version and its `duplicate_of`, those a move wrote
     of the key it moved (`_moves`) to a row that leads to a live head the store still
     serves (`_moved_heads`), each with that head: that move removed nothing, so a copy
     from before it keeps the key, whatever value it holds there. A delete of a duplicate,
     a redirect's included, whatever its status since, carries the row's own
-    `duplicate_of`: it is no move. `moves`, when given, is `_moves` of `tombstones`."""
+    `duplicate_of`: it is no move."""
     if not tombstones:
         return {}
-    moves = await _moves(ch, org, tombstones) if moves is None else moves
+    moves = await _moves(ch, org, tombstones)
     named = dict(tombstones)
     starts = {at: (*at[:4], named[at]) for at in moves}
     heads = await _moved_heads(ch, org, set(starts.values())) if starts else {}
@@ -1210,7 +1259,7 @@ async def _moved_live(
 async def _named_deletes(ch: Any, marks: dict[str, str]) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_NAMED_DELETES` reads, which name another row, a page at a time,
     less those a move wrote to a row that leads to a live head (`_moved_live`), which are
-    no delete, each saying whether a move wrote it (`move`, `_proofs`)."""
+    no delete."""
     after: tuple[str | int, ...] = ("", "", "", "", "", 0)
     while True:
         params = {**marks, "after": after, "page": _NAMED_PAGE}
@@ -1218,11 +1267,10 @@ async def _named_deletes(ch: Any, marks: dict[str, str]) -> AsyncIterator[dict[s
         named: list[tuple[_KeyVersion, str]] = []
         for r in page:
             named.append((_key_version(r, r["version"]), str(r.pop("moved_to"))))
-        moves = await _moves(ch, marks["org"], named) if named else set()
-        live = await _moved_live(ch, marks["org"], named, moves)
+        live = await _moved_live(ch, marks["org"], named)
         for r, (at, _) in zip(page, named, strict=True):
             if at not in live:
-                yield r | {"move": at in moves}
+                yield r
         if len(page) < _NAMED_PAGE:
             return
         after = named[-1][0]
@@ -1233,8 +1281,8 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     holds, or whose value a redaction replaced, a page at a time, each page's refusals
     read once the page is read. A redacted one cannot tell its value: it reads as a
     delete. Neither is one a move wrote to a row that leads to a live head in the store
-    (`_moved_live`), which removed nothing. Each says whether a move wrote it (`move`,
-    `_proofs`)."""
+    (`_moved_live`), which removed nothing. A redacted one cannot tell its value: it is
+    matched whatever its value, and needs a call as any other (`_proofs`)."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -1268,12 +1316,10 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
             if scrubbed or k in held:
                 deletes.append(r)
                 named.append((_key_version(r, r["version"]), to))
-        moving = [(at, to) for at, to in named if to]
-        moves = await _moves(ch, org, moving) if moving else set()
-        kept = await _moved_live(ch, org, moving, moves)
+        kept = await _moved_live(ch, org, [(at, to) for at, to in named if to])
         for r, (at, _) in zip(deletes, named, strict=True):
             if at not in kept:
-                yield {**r, "memory_id": str(r["memory_id"]), "move": at in moves}
+                yield {**r, "memory_id": str(r["memory_id"])}
         if len(page) < _UNHASHED_PAGE:
             return
         last = page[-1][1]
@@ -1840,12 +1886,15 @@ async def _steps(path: Path, run: _Apply) -> int:
     would delete what its user wrote after it. Lines are printed from `since` on, and for
     any earlier entry issued or failed."""
     from server.core.error_summary import error_with_code
+    from server.memory.store.rows import identity_key
 
     since = run.since
     before = earlier = failed = 0
     for step in _STEPS:
-        for batch in batched(_read(path, step.kind), _BATCH):
-            entries = list(batch)
+        for batch in batched(_numbered(path, step.kind), _BATCH):
+            entries = [e for _, e in batch]
+            if step.kind == "memory_delete":
+                run.lines.update(((*identity_key(e), int(e["version"])), n) for n, e in batch)
             if step.kind == "erasure":
                 kept = [e for e in entries if _runs_again(run.point, e)]
                 before, entries = before + len(entries) - len(kept), kept
@@ -2087,8 +2136,11 @@ class _Apply:
     # operator's to send again.
     not_carried: set[str] = field(default_factory=set)
     # The keys of the delete entries the record does not prove (`_delete_entry`) whose
-    # head this run left: whether to delete each is the operator's call.
+    # head this run left: whether to delete each is the operator's call. With the line of
+    # the record that holds each delete entry, by key and version, which the line names
+    # in place of the key, the record's own.
     deletes_left: set[tuple[str, ...]] = field(default_factory=set)
+    lines: dict[tuple[Any, ...], int] = field(default_factory=dict)
 
 
 async def _status(carry: Awaitable[str]) -> str:
@@ -2261,11 +2313,12 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
         ):
             return "skipped: a delete of the key the record proves removes the copy's head"
         run.deletes_left.add(identity_key(e))
-        who = ", ".join(f"{c} {e[c]}" for c in ("agent", "user_id", "session_id", "memory_key"))
+        line = run.lines.get((*identity_key(e), int(e["version"])), 0)
         return (
             "not carried: no mark and no call of its writer's in the store's audit log proves "
             "it a delete, and an expiry or a supersession keeps a value another key's delete "
-            f"refused: the key is left; delete it ({who}) if its writer did"
+            f"refused: the key is left; delete the key line {line} of the record names if its "
+            "writer did"
         )
     over = " over the copy's lock" if lock.effective_mode(head) else ""
     return await _carried(run, e, head, finish=False) + over
@@ -2728,7 +2781,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             f"not carried: {when} and the copy holds {rows} rows of the session, which the "
             "backup may have copied before that run deleted them or which were written "
             "since: no step runs; send `erasure.request` again for the session its line in "
-            "the record names, which deletes them all"
+            "the record names, which deletes them all" + await _resumed(run, erasure_id)
         )
     # A speaker's saga fences no write (`scopes.may_cover_intake`): from its request on.
     speaker = e["scope_type"] == "speaker"
@@ -2749,7 +2802,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             f"wrote since, which the store kept, and the copy holds {rows} rows of its scope, "
             "which no time in them tells from those it deleted: no step runs; send "
             "`erasure.request` again for the scope its line in the record names, which "
-            "deletes them all"
+            "deletes them all" + await _resumed(run, erasure_id)
         )
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     verified_at = None if unproven else census
@@ -2771,6 +2824,21 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if out.status != "completed":
         return f"failed: the saga ended {out.status}: {out.failure_reason[:160]}"
     return f"{ISSUED}, residue {out.residue_count}"
+
+
+async def _resumed(run: _Apply, erasure_id: str) -> str:
+    """What a not-carried erasure the copy's ledger holds unfinished adds to its line: the
+    recovery worker of a server started on the copy runs it again, which deletes them as
+    well; '' when the copy holds none."""
+    held = await run.ch.query_one(
+        f"{_COPY_UNFINISHED} AND id = {{id:UUID}} LIMIT 1", params={"id": erasure_id}
+    )
+    if held is None:
+        return ""
+    return (
+        "; the copy's ledger holds it unfinished, and the recovery worker of a server "
+        "started on the copy runs it again, which deletes them too"
+    )
 
 
 def _trusted_before(run: _Apply, e: dict[str, Any]) -> datetime:
