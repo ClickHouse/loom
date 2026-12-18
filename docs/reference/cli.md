@@ -871,6 +871,8 @@ python scripts/codegen/docs_reference.py
 | `loom questions show` | one question with its options, status and answer | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>` |
 | `loom questions answer` | answer an open question | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `<CHOICE>`, `--text`, `--note` |
 | `loom questions dismiss` | close an open question with no answer | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--reason` |
+| `loom parity` | Replay a baseline system's recorded queries under read-only tokens and report coverage, recall and identifier parity (`loom parity --help`). |  |
+| `loom parity run` | replay the recording and write the report | `--recording`, `--map`, `--principal-token`, `--k`, `--classes`, `--as-of`, `--sample`, `--seed`, `--identifier-gate`, `--show-queries`, `--server`, `--out`, `--json` |
 | `loom code` | Code intelligence plane operations. |  |
 | `loom code init` | Create the bare clone + seed state. | `--org`, `--namespace` |
 | `loom code backfill` | Full-tree indexing (resumable). | `--org`, `--namespace`, `--phase`, `--embed`, `--include-poisoned`, `--allow-fake-embedder`, `--no-fetch`, `--limit`, `--commit`, `--paths-file`, `--languages`, `--contract-facets`, `--concurrency`, `--workers`, `--edges-second-pass`, `--no-edges-second-pass`, `--dialect-folder-pass`, `--embedding-model-suffix`, `--context-callees`, `--callers-from` |

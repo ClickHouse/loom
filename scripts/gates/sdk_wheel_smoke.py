@@ -7,9 +7,11 @@ hides stdlib the SDK's Python floor lacks. This script runs in a clean venv
 holding only the wheel and its declared deps, on any supported Python: it
 imports every submodule (an adapter whose framework is an absent extra must
 fail with an ImportError naming it), sends a `memory.search` and a failing `memory.get`
-through a mocked transport, hashes the section corpus of `tests/fixtures/doc_sections/`
-with the SDK's copy of the section split as its `expected.json` pins, and, given the
-wheel file, checks it ships `py.typed` and the license.
+through a mocked transport, runs `loom parity run` over the parity fixture of
+`tests/unit/fixtures/parity/` against a mocked server and compares its report with the
+fixture's, hashes the section corpus of `tests/fixtures/doc_sections/` with the SDK's
+copy of the section split as its `expected.json` pins, and, given the wheel file, checks
+it ships `py.typed` and the license.
 
     python scripts/gates/sdk_wheel_smoke.py [dist/clickhouse_loom-*.whl]
 
@@ -20,13 +22,20 @@ the smoke test into a pass.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import importlib
+import io
 import json
+import os
 import pkgutil
 import sys
+import tempfile
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 import httpx
 import loom
@@ -42,8 +51,19 @@ HIT = {
 }
 
 
+ROOT = Path(__file__).resolve().parents[2]
 # The documents whose sections both the server and the SDK's copy must find.
-CORPUS = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "doc_sections"
+CORPUS = ROOT / "tests" / "fixtures" / "doc_sections"
+# The parity replay's recording, id map, the server's answers and the report they give.
+PARITY = ROOT / "tests" / "unit" / "fixtures" / "parity"
+# Each principal label of the fixture: the variable holding its token, and the token.
+PARITY_TOKENS = {
+    "bot": ("BOT_TOKEN", "bot-viewer-token"),
+    "person": ("PERSON_TOKEN", "person-viewer-token"),
+    "reference": ("REF_TOKEN", "reference-viewer-token"),
+}
+# The coverage block an answer read at a past time carries.
+PAST_TIME = {"complete": True, "clock": "record"}
 
 
 class SmokeFailure(Exception):
@@ -90,6 +110,85 @@ async def exercise() -> None:
             raise SmokeFailure("a 404 did not raise NotFound")
 
 
+def parity_handler(answers: dict[str, Any]) -> Callable[[httpx.Request], httpx.Response]:
+    """The server the parity fixture's answers describe: `whoami` by token; `get` and
+    `search` by token, namespace and the body's `source_uri` or `query`."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        token = req.headers.get("authorization", "").removeprefix("Bearer ")
+        body = json.loads(req.content) if req.content else {}
+        path = req.url.path
+        if path == "/v1/whoami" and token in answers["whoami"]:
+            return httpx.Response(200, json=answers["whoami"][token])
+        if path == "/v1/knowledge.get":
+            held = answers["get"].get(token, {}).get(body["namespace"], {})
+            uri = body["source_uri"]
+            if uri in held.get("found", ()) or uri in held.get("missing", ()):
+                found = uri in held["found"]
+                return httpx.Response(
+                    200, json={"found": found, "source_uri": uri, "history_coverage": PAST_TIME}
+                )
+        if path == "/v1/knowledge.search":
+            searched = answers["search"].get(token, {}).get(body["namespace"], {})
+            if body["query"] in searched:
+                answer = {"reranked_by": "", "coverage": PAST_TIME, **searched[body["query"]]}
+                return httpx.Response(200, json=answer)
+        return httpx.Response(500, json={"detail": {"code": "UNSCRIPTED", "message": path}})
+
+    return handler
+
+
+def parity_run(out: Path, expected: int, *extra: str) -> None:
+    """`loom parity run` over the fixture into `out`, which must exit `expected`; what the
+    run printed goes into the failure's message."""
+    from loom.cli import main
+
+    tokens = [
+        ("--principal-token", f"{label}=env:{var}") for label, (var, _) in PARITY_TOKENS.items()
+    ]
+    argv = [
+        "parity",
+        "run",
+        "--recording",
+        str(PARITY / "recording.jsonl"),
+        "--map",
+        str(PARITY / "idmap.csv"),
+        "--server",
+        "http://parity.test",
+        *(word for pair in tokens for word in pair),
+        "--k",
+        "3",
+        "--out",
+        str(out),
+        *extra,
+    ]
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+        code = main(argv, prog="python -m loom")
+    check(code == expected, f"loom parity run exited {code}: {printed.getvalue()[-500:]}")
+
+
+def exercise_parity() -> None:
+    handler = parity_handler(json.loads((PARITY / "answers.json").read_text(encoding="utf-8")))
+    real = httpx.AsyncClient
+
+    def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real(*args, **kwargs)
+
+    with (
+        mock.patch.object(httpx, "AsyncClient", client),
+        mock.patch.dict(os.environ, dict(PARITY_TOKENS.values())),
+        tempfile.TemporaryDirectory() as tmp,
+    ):
+        # The whole fixture fails some gates, and its report is the one computed by hand.
+        parity_run(Path(tmp, "all"), 1)
+        written = Path(tmp, "all", "parity-report.json").read_text(encoding="utf-8")
+        expected = (PARITY / "expected_report.json").read_text(encoding="utf-8")
+        check(written == expected, "loom parity run wrote a report unlike expected_report.json")
+        parity_run(Path(tmp, "passing"), 0, "--classes", "semantic,all_words,chat_history")
+
+
 def check_section_split() -> None:
     from loom._section_split import hashed_sections
 
@@ -121,6 +220,7 @@ def main(argv: list[str]) -> int:
         import_submodules()
         check_section_split()
         asyncio.run(exercise())
+        exercise_parity()
     except SmokeFailure as e:
         print(f"sdk-wheel-smoke: FAIL — {e}", file=sys.stderr)
         return 1
