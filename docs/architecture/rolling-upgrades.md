@@ -9469,18 +9469,25 @@ before.
      `frontend/src/lib/role.test.ts` and `frontend/src/lib/callReason.test.ts` check N's
      side; the mixed-version gate does not check this rule.
 
-463. **A search of a collection under `this` reads the collections inside it** (no
+462. **A search of a collection under `this` reads the collections inside it** (no
      migration, no stored form): N's `knowledge.search` addressed to a collection under
      `namespace_scope: "this"`, with no `namespaces` and no `known_as_of`, reads the
      collection and the collections inside it the caller reads, up to
-     `knowledge_search_max_namespaces`, and names the rest in `namespaces_skipped`. N-1
-     reads the collection alone, so while both builds serve, the same search can answer
-     with the collections inside it from one replica and without them from another. N's
-     dashboard sends the collection alone and draws whatever the answer holds; it names a
-     hit's place when the answer spans several, and offers **Report missing knowledge…**
-     on a collection's search. Nothing is stored, so a rollback needs no step.
-     `tests/unit/test_source_search_request.py` and `tests/unit/test_sharing.py` check
-     N's side; the mixed-version gate does not check this rule.
+     `knowledge_search_max_namespaces`, and names the rest in `namespaces_skipped`. N's
+     `memory.ask`, for its knowledge passages and its summary route, and the knowledge leg
+     of N's `search.query` read the same places. N-1 reads the collection alone in all
+     three, so while both builds serve, the same call can answer with the collections
+     inside from one replica and without them from another. N's dashboard sends the
+     collection alone, and its hint says the search reads the collections inside whenever
+     its list of collections shows one, which over-promises when an N-1 replica answers. N's
+     dashboard names a hit's place when the answer spans several, and its report of missing
+     knowledge names the collection's own hits. N-1's dashboard against an N replica shows
+     a hit of a collection inside without its place, and its report names that hit by its
+     address alone, which the report's namespace reads as its own document of that
+     address. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_source_search_request.py`, `tests/unit/test_sharing.py` and
+     `tests/unit/test_ask_synthesize_route.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

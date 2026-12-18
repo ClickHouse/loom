@@ -856,7 +856,8 @@ The states of a filtered search:
 
 An answered search has **Report missing knowledge…** in its status row, with passages or
 with none, which files the search as Recall's button does. A collection's search, the
-collections inside it included, is one place. Under a search **Everywhere** the entry is
+collections inside it included, is one place, and the report names the collection's own
+hits. Under a search **Everywhere** the entry is
 unavailable with "A report is filed in one place. Search one place to report what is
 missing from it." The entry is not drawn before the first answer, after a
 search that failed, for an answer whose response carried no request id, or for a search
@@ -1821,9 +1822,9 @@ page, with its query string. There a person can:
 - review the typed tables a document's file became from its preview's **Tables** and
   approve their column types (`knowledge.dataset_get`, `knowledge.dataset_approve`);
 - find a passage inside the documents with **Find a passage** (`knowledge.search`): on a
-  collection the server also reads the collections inside it that the person reads, the
-  panel says how many it left out past the server's cap, and a hit of one of them says
-  which one it is in; each hit is cited by its revision and place, in lines, a key, pages
+  collection the server also reads the collections inside it that the person reads, which
+  the panel's hint names when the Library lists one, the panel says how many it left out
+  past the server's cap, and a hit of one of them says which one it is in; each hit is cited by its revision and place, in lines, a key, pages
   or slides, or rows, and opens its document.
 
 Where the page is at least 1036 px wide (from a 1280 px window with the sidebar open;

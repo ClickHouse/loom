@@ -57,7 +57,6 @@ import {
   refusedSearchControl,
 } from "../lib/errorWords";
 import { citation } from "../lib/locator";
-import { isCollectionName } from "../lib/namespace";
 import { NO_MATCH, SEVERAL_PLACES, TIE_LINE } from "../lib/passageWords";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowNav } from "../lib/useRowNav";
@@ -238,6 +237,7 @@ export function LibraryPassages({
   everywhere = false,
   unavailable = null,
   notSearched = 0,
+  nested = false,
   placeLabel,
   navEnabled,
   knownAsOf = null,
@@ -257,6 +257,9 @@ export function LibraryPassages({
   unavailable?: string | null;
   /** Places a search everywhere leaves out (refused, past the most one read takes). */
   notSearched?: number;
+  /** The place is a collection with collections inside it the person reads: its search
+   *  reads them too. */
+  nested?: boolean;
   /** A place's name, for the hits of a search of several: each says where it is. */
   placeLabel?: (namespace: string) => string;
   /** The arrows move through the hits (off while a dialog is open). */
@@ -449,7 +452,15 @@ export function LibraryPassages({
             : found,
         );
         // The last response alone: after a page by cursor, that page's id, notes and hits.
-        if (requestId && !knownAsOf) setUnfound(searchReference(requestId, "knowledge.search", found));
+        // A report is filed in this place, and a hit's address names no namespace: a hit of a
+        // collection inside would be read as this place's document of that address.
+        if (requestId && !knownAsOf)
+          setUnfound(
+            searchReference(requestId, "knowledge.search", {
+              ...found,
+              results: found.results.filter((h) => !h.namespace || h.namespace === home),
+            }),
+          );
         else dropUnfound();
         setAsked({
           query: q,
@@ -573,6 +584,7 @@ export function LibraryPassages({
                       from,
                       h.section,
                       said ? discussionLabel(said) : "",
+                      placeOf && h.namespace ? `in ${placeOf(h.namespace)}` : "",
                       cited,
                       matched.length ? `matched ${matched.join(", ")}` : "",
                       h.since === "changed" ? SINCE.changed.text : "",
@@ -664,7 +676,7 @@ export function LibraryPassages({
                   namespaces.length + 1,
                   everywhere ? notSearched : (answer?.namespaces_skipped?.length ?? 0),
                   !!sent.tagsEvery?.length,
-                  isCollectionName(home),
+                  nested,
                 )} `)}
           Each passage is cited by the revision it was read from and its place.
         </p>
@@ -709,7 +721,7 @@ export function LibraryPassages({
           <LiveSourcePicker
             org={org}
             places={[home, ...namespaces]}
-            placeLabel={placeOf}
+            placeLabel={placeLabel}
             // The picks held count toward the most, and a change keeps them.
             picked={kept}
             onChange={(sources) => setPicked({ org, sources })}
@@ -765,7 +777,7 @@ export function LibraryPassages({
             Show more
           </BusyButton>
         )}
-        {answer?.live !== undefined && <LiveSourceResults live={answer.live} placeLabel={placeOf} />}
+        {answer?.live !== undefined && <LiveSourceResults live={answer.live} placeLabel={placeLabel} />}
       </div>
     </section>
   );

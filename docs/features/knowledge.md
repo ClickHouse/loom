@@ -3505,10 +3505,11 @@ Search finds a passage; three other reads cover the rest of the work with a long
   It needs a real LLM provider.
 
 `memory.ask` also reads knowledge: it runs one hybrid knowledge search over the same
-namespace and appends the passages as a citable block (per request `knowledge=false`
-opts out), and routes a summary-shaped question to `knowledge.synthesize` when the
-knowledge search concentrates on a few documents. See
-[search and ask](./memory/search-and-ask.md).
+namespace, a collection with the collections inside it, and appends the passages as a
+citable block, each named by its namespace when they come from several (per request
+`knowledge=false` opts out). It routes a summary-shaped question to
+`knowledge.synthesize` when the knowledge search concentrates on a few documents of one
+namespace, and reads them there. See [search and ask](./memory/search-and-ask.md).
 
 ### Hidden text
 

@@ -980,9 +980,10 @@ or with none. Its `search` holds the `X-Request-Id` of that response, `op`
 served, one hit a document, each with its address and the revision the passage was read
 from, and no verdict field. The query and the filters are in no field. The report is
 filed in the namespace searched. A collection's search, the collections inside it
-included, is one place: a hit of a collection inside is served to the reporter, and left
-out for an admin as any hit of another namespace is. In a search of several places the
-control is unavailable and says to search one place. No entry is offered for a search at a record time, after a
+included, is one place, and its report names only the collection's own hits: a hit's
+address names no namespace, so a hit of a collection inside would read as the collection's
+document of that address. In a search of several places the control is unavailable and
+says to search one place. No entry is offered for a search at a record time, after a
 search that failed, or for an answer whose response carried no request id.
 
 A correction request in the [stewardship](stewardship.md#reviewing) review dialog

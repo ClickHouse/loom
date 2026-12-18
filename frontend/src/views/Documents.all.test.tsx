@@ -869,10 +869,8 @@ describe("The Library's search scope", () => {
     render(<Documents />);
     await screen.findByText("Drain a lane");
     fireEvent.click(screen.getAllByRole("button", { name: "Find a passage" })[0]);
-    // The place shown is a collection: its search reads the collections inside it.
-    expect(
-      screen.getByText(/Searches every document in this collection and the collections inside it/),
-    ).toBeInTheDocument();
+    // The place shown is a collection with none inside: its search reads it alone.
+    expect(screen.getByText(/Searches every document in this place,/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Search documents"), { target: { value: "a" } });
     await settle();
     fireEvent.click(

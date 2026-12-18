@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import sharing
 from server.auth.fanout import namespaces_to_search
-from server.auth.sharing import is_collection
 from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
@@ -523,7 +522,7 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     elif (
         input.namespace_scope == "this"
         and input.known_as_of is None
-        and is_collection(input.namespace)
+        and sharing.is_collection(input.namespace)
     ):
         namespaces, skipped = await _collection_and_inside(input.org, input.namespace)
     else:
