@@ -1,7 +1,17 @@
+import { useCallback } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
 import { adminEverywhere, rolePerRow, wieldedRoles } from "./role";
-import { needsRole, serverDecides, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
+import {
+  canWrite,
+  needsRole,
+  roleOnNamespace,
+  serverDecides,
+  useNamespaceRoleRead,
+  type NamespaceRole,
+  type NamespaceRoleRead,
+} from "./namespaceRole";
+import { useStore } from "./state";
 
 // Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
 // the assistant's cards and the namespace picker's lazy panel read it, so it stays out of
@@ -449,5 +459,21 @@ export function codeMember(read: NamespaceRoleRead, namespace: string): boolean 
   // A claim-only row (`jwt`) is no grant: the member rule wants a live one.
   return !!read.rows?.some(
     (m) => m.namespace === namespace && m.kind === "code" && m.status !== "pending" && m.role !== "jwt",
+  );
+}
+
+/** Why the caller cannot write each namespace, for controls that send a write to documents
+ *  of several (a group confirm): `needsRole("writer", …)` for a known viewer, else null, so
+ *  an unknown role never locks a control. `name` and `isCode` name a repository's trunk by
+ *  its label, in its words. */
+export function useWriterReason(): (namespace: string, name?: string, isCode?: boolean) => string | null {
+  const whoami = useStore((s) => s.whoami);
+  const { rows } = useNamespaceRoleRead(undefined);
+  return useCallback(
+    (namespace: string, name = namespace, isCode = false) => {
+      const role = roleOnNamespace(whoami, rows, namespace);
+      return canWrite(role) ? null : needsRole("writer", name, whoami, role, isCode);
+    },
+    [whoami, rows],
   );
 }

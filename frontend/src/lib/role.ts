@@ -21,8 +21,6 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  * - `readsOrg`: the server admits the token past its claim and grants in its own org
  *   (whoami's `reads_org`); links and the picker reach those namespaces (`lib/ownReach.ts`).
  * - `canAdministerOrgs`: that, on a server with auth on, the gate on the org ops.
- * - `canChangeOrgAdmins`: who makes and removes an org's org admins: a platform admin, or an
- *   org admin of that org (`server/identity/app/org_admin_changes.py`).
  * - `adminRoleLabel`: the role the account menu names, "Platform admin" or "Org admin".
  * - `adminEverywhere`: an admin claim read as admin on every namespace the dashboard shows —
  *   `hasAdminClaim`, but not on a delegated token, whose claim the gate caps at its creator's
@@ -32,10 +30,12 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  *   whose role there is `admin` (`rowRole`).
  *   Registry ops gate on the grant, so a password-login user whose token
  *   carries WRITER but who owns the namespace is still its admin.
- *   `holdsAdminGrant` is the rule for a screen that read the namespace's own grant list
- *   (`grants.list`) rather than `namespace.list_mine`: an admin claim that reaches every
- *   namespace, or an active admin grant row. That list does not carry a scoped or delegated token's own role.
- * - `canUpdateNamespace` and the restricted gate's misses live in `lib/namespaceUpdate.ts`.
+ * - Gates only lazy pages read live in `lib/namespaceUpdate.ts`, out of the boot chunk:
+ *   `hasWriterClaim`, `holdsAdminGrant` (the rule for a screen that read the namespace's own
+ *   grant list, `grants.list`), `canEditGuide`, `canUpdateNamespace`, the restricted
+ *   gate's misses, `canCallOn` (an op on one repository row's namespace) and
+ *   `canChangeOrgAdmins` (who makes and removes an org's org admins: a platform admin, or an
+ *   org admin of that org, `server/identity/app/org_admin_changes.py`).
  *
  * An `org_admin` claim administers every standard namespace of its org
  * (`server/auth/authz.py::org_reach`); a restricted namespace keeps its own gate
@@ -53,7 +53,6 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  * vanishing on a transient failure.
  */
 
-const WRITER_CLAIMS = new Set(["writer", "admin", "org_admin", "platform_admin"]);
 const ADMIN_CLAIMS = new Set(["admin", "org_admin", "platform_admin"]);
 const ORG_ADMIN_CLAIMS = new Set(["org_admin", "platform_admin"]);
 const PLATFORM_ADMIN_CLAIMS = new Set(["platform_admin"]);
@@ -67,16 +66,11 @@ export function wieldedRoles(whoami: Pick<WhoAmI, "roles" | "wielded_roles">): s
   return whoami.wielded_roles ?? whoami.roles ?? [];
 }
 
-function claimIn(whoami: WhoAmI | null, claims: ReadonlySet<string>): boolean {
+/** Whether the flat roles the server counts hold one of `claims`; auth off holds them all. */
+export function claimIn(whoami: WhoAmI | null, claims: ReadonlySet<string>): boolean {
   if (!whoami) return false;
   if (!whoami.authenticated) return true;
   return wieldedRoles(whoami).some((r) => claims.has(r.toLowerCase()));
-}
-
-/** The flat claim reaches WRITER: what an op authorized for the org (`skip_namespace_authz`)
- *  at WRITER checks before its handler reads any grant. */
-export function hasWriterClaim(whoami: WhoAmI | null): boolean {
-  return claimIn(whoami, WRITER_CLAIMS);
 }
 
 export function hasAdminClaim(whoami: WhoAmI | null): boolean {
@@ -141,24 +135,11 @@ export function canAdministerOrgs(whoami: WhoAmI | null): boolean {
   return !!whoami?.authenticated && hasPlatformAdminClaim(whoami);
 }
 
-/** A platform admin, or an org admin of `org`, on a server with auth on. */
-export function canChangeOrgAdmins(whoami: WhoAmI | null, org: string): boolean {
-  return canAdministerOrgs(whoami) || (!!whoami?.authenticated && whoami.org === org && hasOrgAdminClaim(whoami));
-}
-
 /** The admin role a signed-in token wields, as the account menu names it. */
 export function adminRoleLabel(whoami: WhoAmI | null): "Platform admin" | "Org admin" | null {
   if (!whoami?.authenticated) return null;
   if (hasPlatformAdminClaim(whoami)) return "Platform admin";
   return hasOrgAdminClaim(whoami) ? "Org admin" : null;
-}
-
-export function holdsAdminGrant(
-  whoami: WhoAmI | null,
-  grant: { role: string; status?: "active" | "pending" } | undefined,
-): boolean {
-  if (adminEverywhere(whoami)) return true;
-  return grant?.role === "admin" && grant.status !== "pending";
 }
 
 export function isNamespaceAdmin(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null, namespace: string): boolean {

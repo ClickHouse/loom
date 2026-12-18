@@ -6,13 +6,11 @@ import {
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
   hasOwnReach,
-  hasWriterClaim,
-  holdsAdminGrant,
   isNamespaceAdmin,
   readsOrg,
   wieldedRoles,
 } from "./role";
-import { canUpdateNamespace, restrictedMisses } from "./namespaceUpdate";
+import { canUpdateNamespace, hasWriterClaim, holdsAdminGrant, restrictedMisses } from "./namespaceUpdate";
 
 // Who sees the Admin drawer, and which claim each admin surface and /v1/admin/* route takes.
 

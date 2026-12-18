@@ -21,7 +21,8 @@ import {
 import { useIdentity, useStore, type SpeakerErasureStart } from "../../lib/state";
 import { collectionTitleOf, useSharedCollections } from "../../lib/collectionPlaces";
 import { kindLabel } from "../../lib/knowledgeSources";
-import { hasAdminClaim, hasOrgAdminClaim, hasWriterClaim } from "../../lib/role";
+import { hasAdminClaim, hasOrgAdminClaim } from "../../lib/role";
+import { hasWriterClaim } from "../../lib/namespaceUpdate";
 import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
