@@ -5,24 +5,35 @@ The parts are the uploaded file's bytes in order, each a stored original
 (`server/knowledge/store/blobs.py`) read by hash, because the upload rows may have expired
 by the time the archive is read; all of them are located in one store read. Every read is
 scoped by the caller's org and namespace, so a part held only in another namespace reads
-as missing. A part the store cannot read whole is `archive_parts_missing`; a store that
-fails raises its own error, never one that reads as a bad file.
+as missing. A part past `PART_MAX_BYTES` is `archive_unreadable` and a part the store
+cannot read whole is `archive_parts_missing`; a store that fails raises its own error,
+never one that reads as a bad file.
 
 `zipfile` reads the parts through `_PartsView`, one seekable file over them that loads
 each covering part whole (an object read is whole-object only) and holds at most
 `PARTS_CACHED` of them, the one loading included. The end records are checked by hand
 first: one disk, and a central directory of at most `CD_MAX_BYTES` holding at most
 `MEMBERS_MAX` entries, because `zipfile` reads the whole directory and builds every entry
-before a caller sees how many there are. The record checked is the one `zipfile` reads,
-and a ZIP64 record is taken over the plain one whenever its locator is present.
+before a caller sees how many there are. The directory must end where the end records
+start, as an export has no bytes before its first entry. The record checked is the one
+`zipfile` reads, and a ZIP64 record is taken over the plain one whenever its locator is
+present. From the directory alone, before any member is read, the members' compressed
+sizes must add up to no more than the bytes before the directory, and no member may
+declare more than `INFLATE_RATIO_MAX` times its compressed size: members, even entries
+that share bytes, then inflate to at most that many times the archive's size in all.
 
-Every `zipfile` call, inflation and parse runs on a worker thread, and the view reaches
-the store on the event loop. A member past `MEMBER_MAX_BYTES` by its directory sizes is
-refused before any of it is read. The rest is inflated `FEED_BYTES` at a time: `zipfile`
-stops at the declared size and checks the CRC, so a member that inflates past its size
-ends as `bad_zip` with bounded memory. Peak memory is the central directory while it is
-parsed, one entry per member, two parts, and one member with, in `read_json`, its parse
-tree (about 8 times its bytes while `json.loads` builds it).
+Every `zipfile` call, inflation and parse runs on the module's one worker thread, so at
+most one archive step runs in a process and a part read that waits on the store holds no
+thread of the default executor; the view reaches the store on the event loop. A member
+past `MEMBER_MAX_BYTES` by its directory sizes is refused before any of it is read. The
+rest is inflated `FEED_BYTES` at a time: `zipfile` stops at the declared size and checks
+the CRC, so a member that inflates past its size ends as `bad_zip` with bounded memory.
+`read_json` counts a member's JSON values before it parses them, as
+`server/core/admission.py` does, and refuses a member past `MEMBER_VALUES_MAX`. Peak
+memory is the central directory while it is parsed, one entry per member, two parts of
+at most `PART_MAX_BYTES`, and one member with, in `read_json`, its parse tree: up to 8
+times its bytes for its text and about 110 bytes for each of its values, as measured
+beside `slack_archive.MEMBER_MAX_BYTES`.
 
 Member names are keys only: nothing is written to disk, and no reason code, exception
 text or log line holds a member name, which can carry a channel's name.
@@ -32,6 +43,8 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import contextvars
+import functools
 import io
 import itertools
 import logging
@@ -40,10 +53,12 @@ import zipfile
 import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
+from server.core.admission import json_values
 from server.knowledge.domain import slack_archive
 from server.knowledge.store import blobs
 
@@ -55,8 +70,13 @@ TAIL_MAX: Final = 22 + 65_535
 CD_MAX_BYTES: Final = 64 * 2**20
 # not a setting: bounds the member list (about 1,400 channel-years of day files)
 MEMBERS_MAX: Final = 500_000
-PARTS_CACHED: Final = 2  # not a setting: the parts held at once, each up to the upload bound
+PARTS_CACHED: Final = 2  # not a setting: the parts held at once
+# One part's stored size, as large as the default upload bound: a part is held whole
+PART_MAX_BYTES: Final = 64 * 2**20  # not a setting: the reader's stated memory bound
 FEED_BYTES: Final = 2**20  # not a setting: the bytes asked of a member per read call
+# A member's inflated size over its compressed size: an export's JSON deflates about 10 to
+# 20 times, a day file of one repeated message about 60, and a zero-filled one about 1,000
+INFLATE_RATIO_MAX: Final = 100  # not a setting: bounds what an archive can inflate to
 
 # The end record: signature, disk, directory disk, entries on this disk, entries,
 # directory size, directory offset, comment length.
@@ -72,8 +92,20 @@ _EOCD64_SIG = b"PK\x06\x06"
 _ENTRY_SIG = b"PK\x01\x02"  # starts every directory entry
 _ENCRYPTED = 0x1
 _METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
-# What zipfile raises for a file that is no readable ZIP: the file's fault, never a store's.
-_BAD_ZIP = (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError, NotImplementedError)
+# What zipfile raises for a file that is no readable ZIP: the file's fault, never a store's,
+# whose errors reach zipfile as _StoreFault. An OSError is a seek or a read the file's
+# offsets make fail.
+_BAD_ZIP = (
+    zipfile.BadZipFile,
+    zlib.error,
+    EOFError,
+    UnicodeDecodeError,
+    NotImplementedError,
+    OSError,
+)
+# Runs every archive step: one at a time in a process, and a part read waiting on the
+# store holds this thread, never one of the default executor's
+_STEPS: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-archive")
 
 Code = Literal["archive_unreadable", "archive_parts_missing"]
 
@@ -104,7 +136,8 @@ class ArchiveUnreadable(Exception):
 
 
 class MemberTooLarge(Exception):
-    """A member past `MEMBER_MAX_BYTES` by its directory sizes; its text names no member."""
+    """A member past `MEMBER_MAX_BYTES` by its directory sizes, or one `read_json` finds
+    past `MEMBER_VALUES_MAX` JSON values; its text names no member."""
 
     def __init__(self, name: str, size: int) -> None:
         super().__init__(f"a member of {size} bytes is past the member bound")
@@ -123,11 +156,15 @@ class _StoreFault(Exception):
 
 async def locate_parts(org: str, namespace: str, shas: Sequence[str]) -> list[ArchivePart]:
     """The parts in the given order, located in one store read whatever their number;
-    `archive_parts_missing` when one is not stored in the namespace."""
+    `archive_parts_missing` when one is not stored in the namespace, `archive_unreadable`
+    when one is past `PART_MAX_BYTES`."""
     found = await blobs.locate_many(org, namespace, shas)
     if not found.keys() >= set(shas):
         log.warning("archive %s unreadable: %s", _label(shas), "part_not_found")
         raise ArchiveUnreadable("archive_parts_missing", "part_not_found")
+    if any(stored.size > PART_MAX_BYTES for stored in found.values()):
+        log.warning("archive %s unreadable: %s", _label(shas), "part_too_large")
+        raise ArchiveUnreadable("archive_unreadable", "part_too_large")
     return [ArchivePart(sha256=sha, size=found[sha].size, stored=found[sha]) for sha in shas]
 
 
@@ -142,7 +179,7 @@ async def open_archive(org: str, namespace: str, parts: Sequence[ArchivePart]) -
 
 class ArchiveReader:
     """An open archive: `members` is read once, at open, and each read inflates one member
-    on a worker thread."""
+    on the archive thread."""
 
     def __init__(self, zf: zipfile.ZipFile, members: tuple[ArchiveMember, ...], label: str) -> None:
         self.members = members
@@ -159,10 +196,17 @@ class ArchiveReader:
         return await _off_loop(self._label, self._pull, m)
 
     async def read_json[T](self, m: ArchiveMember, parse: Callable[[bytes], T]) -> T:
-        """`parse` of the member's bytes, read and parsed on one worker thread, so only
-        what `parse` keeps comes back to the event loop."""
+        """`parse` of the member's bytes, read and parsed on the archive thread, so only
+        what `parse` keeps comes back to the event loop; `MemberTooLarge` before the parse
+        when the bytes hold more than `MEMBER_VALUES_MAX` JSON values."""
         _check_size(m)
-        return await _off_loop(self._label, lambda: parse(self._pull(m)))
+        return await _off_loop(self._label, lambda: parse(self._pull_json(m)))
+
+    def _pull_json(self, m: ArchiveMember) -> bytes:
+        raw = self._pull(m)
+        if json_values(raw) > slack_archive.MEMBER_VALUES_MAX:
+            raise MemberTooLarge(m.name, m.size)
+        return raw
 
     def _pull(self, m: ArchiveMember) -> bytes:
         chunks: list[bytes] = []
@@ -184,8 +228,9 @@ def _label(shas: Sequence[str]) -> str:
 
 
 async def _off_loop[T](label: str, fn: Callable[..., T], *args: Any) -> T:
+    call = functools.partial(contextvars.copy_context().run, fn, *args)
     try:
-        return await asyncio.to_thread(fn, *args)
+        return await asyncio.get_running_loop().run_in_executor(_STEPS, call)
     except ArchiveUnreadable as e:
         log.warning("archive %s unreadable: %s", label, e.reason)
         raise
@@ -205,7 +250,7 @@ def _unzipping() -> Iterator[None]:
 
 def _open(view: _PartsView) -> tuple[zipfile.ZipFile, tuple[ArchiveMember, ...]]:
     with _unzipping():
-        _check_end(view)
+        cd_offset = _check_end(view)
         zf = zipfile.ZipFile(view)
     infos = [i for i in zf.infolist() if not i.is_dir()]
     if len({i.filename for i in infos}) != len(infos):
@@ -214,12 +259,18 @@ def _open(view: _PartsView) -> tuple[zipfile.ZipFile, tuple[ArchiveMember, ...]]
         raise ArchiveUnreadable("archive_unreadable", "encrypted")
     if any(i.compress_type not in _METHODS for i in infos):
         raise ArchiveUnreadable("archive_unreadable", "method_unsupported")
+    # Members that lie apart fit before the directory: a sum past its offset means entries
+    # share bytes, refused here at open rather than when zipfile reads one.
+    if sum(i.compress_size for i in infos) > cd_offset:
+        raise ArchiveUnreadable("archive_unreadable", "members_overlap")
+    if any(i.file_size > INFLATE_RATIO_MAX * i.compress_size for i in infos):
+        raise ArchiveUnreadable("archive_unreadable", "ratio_too_high")
     return zf, tuple(ArchiveMember(i.filename, i.file_size, i.compress_size, i) for i in infos)
 
 
-def _check_end(view: _PartsView) -> None:
+def _check_end(view: _PartsView) -> int:
     """Checks the end records zipfile is about to read, and bounds the directory they
-    name, before zipfile reads it."""
+    name, before zipfile reads it; the directory's offset."""
     size = view.size
     start = max(0, size - TAIL_MAX)
     tail = _read_at(view, start, size - start)
@@ -242,19 +293,22 @@ def _check_end(view: _PartsView) -> None:
         record = _read_at(view, cd_end, _EOCD64.size) if cd_end >= 0 else b""
         if record_at != cd_end or not record.startswith(_EOCD64_SIG):
             raise ArchiveUnreadable("archive_unreadable", "no_end_record")
-        _, _, _, _, disk, cd_disk, here, entries, cd_size, _ = _EOCD64.unpack(record)
+        _, _, _, _, disk, cd_disk, here, entries, cd_size, cd_offset = _EOCD64.unpack(record)
     elif 0xFFFF in (disk, cd_disk, here, entries) or 0xFFFFFFFF in (cd_size, cd_offset):
         raise ArchiveUnreadable("archive_unreadable", "zip64_locator_missing")
     if disk != 0 or cd_disk != 0 or here != entries:
         raise ArchiveUnreadable("archive_unreadable", "multi_disk")
     if cd_size > CD_MAX_BYTES or entries > MEMBERS_MAX:
         raise ArchiveUnreadable("archive_unreadable", "too_many_members")
-    if cd_size > cd_end:
-        raise ArchiveUnreadable("archive_unreadable", "bad_zip")
+    # zipfile reads bytes before the directory's offset as a prefix and adds its length to
+    # every entry's offset; an export has none.
+    if cd_offset + cd_size != cd_end:
+        raise ArchiveUnreadable("archive_unreadable", "directory_misplaced")
     # zipfile parses entries until the directory's size is spent, whatever the end record
     # counts, so the entries are counted too.
-    if _entries_at(view, cd_end - cd_size, cd_size) > MEMBERS_MAX:
+    if _entries_at(view, cd_offset, cd_size) > MEMBERS_MAX:
         raise ArchiveUnreadable("archive_unreadable", "too_many_members")
+    return int(cd_offset)
 
 
 def _end_at(tail: bytes) -> int:
@@ -286,8 +340,8 @@ def _entries_at(view: _PartsView, at: int, n: int) -> int:
 
 
 class _PartsView(io.RawIOBase):
-    """The ordered parts as one read-only, seekable file for zipfile. Used only on a
-    worker thread: a part it does not hold is read on the event loop, and it holds at
+    """The ordered parts as one read-only, seekable file for zipfile. Used only on the
+    archive thread: a part it does not hold is read on the event loop, and it holds at
     most `PARTS_CACHED` of them, the one loading included."""
 
     def __init__(

@@ -36,9 +36,13 @@ from server.knowledge.domain.slack import (
 
 ARCHIVE_KINDS: Final = ("slack",)  # the source kinds whose export format this reads
 MAX_ARCHIVE_PARTS: Final = 1024  # not a setting: the wire bound on an import's upload parts
-# One member's compressed and inflated size: a member is parsed at up to about 8 times its
-# bytes while json.loads builds it, so this bounds the reader's memory.
+# One member's compressed and inflated size, and the JSON values (arrays, objects, keys and
+# scalars) it may hold. While json.loads builds a member, its text takes up to 8 times its
+# bytes (once decoded and once in its strings, at 4 bytes a character when one is past
+# U+FFFF) and each value up to about 110 bytes more: the two bound the reader's memory.
 MEMBER_MAX_BYTES: Final = 64 * 2**20  # not a setting: the reader's stated memory bound
+# About 0.2 GiB of parsed objects, or a users.json of about 20,000 people (100 values each).
+MEMBER_VALUES_MAX: Final = 2_000_000  # not a setting: the reader's stated memory bound
 BY_CHANNEL_MAX: Final = 500  # not a setting: the channels one answer lists
 
 SkipReason = Literal[
