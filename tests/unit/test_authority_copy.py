@@ -314,8 +314,10 @@ async def test_the_saga_steps_reach_the_copy_while_it_exists(
 
 
 def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
-    """Only the user saga's last step, or the namespace saga's steps over source
-    listings, group members, mirrors and copy rules (no memory content), follow it."""
+    """Only the user saga's rewrite of the user's name on other writers' documents (it
+    deletes no row, and a copy's rows are found by `user_id`), or the namespace saga's
+    steps over source listings, group members, mirrors and copy rules (no memory
+    content), follow it."""
     after = {
         "user": [n for n, _ in saga_steps.USER_STEPS],
         "namespace": [n for n, _ in saga_steps.NAMESPACE_STEPS],
@@ -323,7 +325,7 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
     for saga, names in after.items():
         later = names[names.index("authority_copy.forget") + 1 :]
         expected = (
-            []
+            ["document_people.erase"]
             if saga == "user"
             else [
                 "knowledge_source_listings.delete",

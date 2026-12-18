@@ -961,6 +961,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # blocking keys and the identity decisions) and fails while any of the rows it deleted
     # is still stored.
     "entity_names.prune": (),
+    # Rewrites a user's name on rows of `loom.documents`, which `documents.tombstone`
+    # owns in the census and whose count includes the versions that name the user, and
+    # fails while a version still names them.
+    "document_people.erase": (),
     "agent_events.scrub": (
         "loom.agent_events",
         "loom.agent_events_private",

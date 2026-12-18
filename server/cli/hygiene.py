@@ -959,11 +959,11 @@ async def _document_people_left(
     its census, as the person who published them from a draft, protected them or chose
     their hidden passages (`PERSON_COLUMNS`), which an erasure run by a build with no
     rewrite for them leaves: counted, and with `resume` rewritten under the saga's
-    documents step, in the Postgres authority's heads and owed rows first, as the step
-    does: a head still naming the user would carry the name into the next version written
-    from it. A document under legal hold keeps the name, as the step keeps it. How many
-    are left; 0 for a namespace, whose documents are erased whole."""
-    from server.erasure.app.saga_steps import beside_holds
+    `document_people.erase`, in the Postgres authority's heads and owed rows first, as
+    the step does: a head still naming the user would carry the name into the next
+    version written from it. A document under legal hold keeps the name, as the step
+    keeps it. How many are left; 0 for a namespace, whose documents are erased whole."""
+    from server.erasure.app.saga_steps import DOCUMENT_PEOPLE_STEP, beside_holds
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents, steps_pg
 
@@ -987,7 +987,7 @@ async def _document_people_left(
 
     with (
         erasure_mutations.saga_scope(str(row["id"])),
-        erasure_mutations.step_scope("documents.tombstone"),
+        erasure_mutations.step_scope(DOCUMENT_PEOPLE_STEP),
     ):
         rewritten = await beside_holds(
             org, scope_type, scope, scrub, user_id=_held_user(scope_type, scope), ch=ch

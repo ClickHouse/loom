@@ -5,7 +5,9 @@ that, and the resume that finds the claim free completes. Held by a retraction, 
 attempt counts, so steady retraction traffic still ends the saga abandoned; another
 failure of the same step counts too. A run that finds the claim held by another run of
 its own saga leaves the row to that run. A worker-credential pass that deleted rows and
-left more gives its attempt back as well. CH-free."""
+left more gives its attempt back as well. A user saga's rewrite of the user's name on
+other writers' documents that still finds a name counts its attempt, and every resume
+runs it. CH-free."""
 
 from __future__ import annotations
 
@@ -15,8 +17,8 @@ from typing import Any
 import pytest
 
 from server.core import leases
-from server.erasure.app import saga
-from server.erasure.app.saga_steps import NAMESPACE_STEPS, authority_steps
+from server.erasure.app import saga, saga_steps
+from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS, authority_steps
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import recovery
 from tests.unit.erasure_saga_stub import saga_runner
@@ -269,3 +271,92 @@ async def test_a_bounded_pass_names_whether_it_deleted_rows(
         await credentials._revoke_pages("o", page, before=None, until=until)
     assert isinstance(failed.value, credentials.CleanupProgressed) is bool(confirmed)
     assert failed.value.extra == {"retry_after_s": 1}
+
+
+PEOPLE = "document_people.erase"  # the rewrite of a user's name on other writers' documents
+STILL_NAMED = f"{PEOPLE}: BACKEND_UNAVAILABLE: documents still name the user after 3 rewrites"
+
+
+def _before_the_name_rewrite() -> list[str]:
+    """A user saga's steps ahead of the name rewrite, all checkpointed: every other Loom
+    step and each external backend's."""
+    names = [name for name, _ in authority_steps(USER_STEPS) if name != PEOPLE]
+    return [*names, "langfuse.delete_user", "clickstack.delete_user"]
+
+
+def _user_row(*, attempts: int) -> dict[str, Any]:
+    row = _ledger_row(attempts=attempts, requested_at=_now(), done=_before_the_name_rewrite())
+    return {**row, "scope_type": "user_id", "scope_value": "alice"}
+
+
+def _names_read(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """The read of the documents that name the user: one address while `stored`."""
+    named = {"stored": True}
+
+    async def documents_naming(org: str, spellings: Any, **kw: Any) -> list[tuple[str, str]]:
+        return [("docs", "kb://a.md")] if named["stored"] else []
+
+    monkeypatch.setattr(saga_steps.living_steps, "documents_naming", documents_naming)
+    return named
+
+
+async def test_a_name_still_stored_fails_the_name_rewrite_with_a_counted_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user saga whose checkpoint names every step ahead of the name rewrite, resumed
+    while a read after the last rewrite still finds a name: the row is `failed` naming
+    `document_people.erase`, the attempt counts, and neither the record of held documents
+    nor the saga's census is checkpointed. The attempt that spends the budget abandons
+    the saga with that step as its last reason. Fails when a resume skips the rewrite, or
+    gives its attempt back."""
+    rows, audits = _recorded(monkeypatch)
+    _names_read(monkeypatch)
+    row = _user_row(attempts=3)
+    cfg = recovery.RecoveryConfig(max_attempts=5)
+    result = recovery.RecoveryResult()
+    await recovery._recover_one(row=row, cfg=cfg, result=result)  # type: ignore[arg-type]
+    failed = rows[-1]
+    assert failed["status"] == "failed" and failed["attempts"] == 4
+    assert failed["failure_reason"].startswith(STILL_NAMED)
+    assert set(failed["steps_completed"]) == set(row["steps_completed"])
+    assert not {PEOPLE, "erasure_hold_waits.record", "verify.residue"} & set(
+        failed["steps_completed"]
+    )
+    assert result.failed_permanently == 0 and "erasure.abandoned" not in audits
+    row = {
+        **row,
+        "attempts": failed["attempts"],
+        "failure_reason": failed["failure_reason"],
+        "steps_completed": failed["steps_completed"],
+    }
+    result = recovery.RecoveryResult()
+    await recovery._recover_one(row=row, cfg=cfg, result=result)  # type: ignore[arg-type]
+    assert result.failed_permanently == 1 and audits[-1] == "erasure.abandoned"
+    abandoned = rows[-1]
+    assert abandoned["status"] == "failed" and abandoned["attempts"] == 5
+    assert abandoned["failure_reason"].startswith(f"max_attempts (5) exceeded; last: {STILL_NAMED}")
+    assert PEOPLE not in abandoned["steps_completed"]
+
+
+async def test_a_resume_that_finds_no_name_completes_with_the_rewrite_checkpointed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same saga resumed once no document names the user: the rewrite, the record of
+    held documents and the census run, in that order, and the saga completes with the
+    three checkpointed. Fails when the rewrite is left out of `steps_completed`, or runs
+    after the record of held documents."""
+    rows, audits = _recorded(monkeypatch)
+    _names_read(monkeypatch)["stored"] = False
+    row = _user_row(attempts=1)
+    result = recovery.RecoveryResult()
+    cfg = recovery.RecoveryConfig(max_attempts=5)
+    await recovery._recover_one(row=row, cfg=cfg, result=result)  # type: ignore[arg-type]
+    assert result.completed == 1 and rows[-1]["status"] == "completed"
+    assert rows[-1]["attempts"] == 2 and "erasure.abandoned" not in audits
+    # Each checkpoint adds the step that just ran: the order the three ran in.
+    ran = [
+        (set(after["steps_completed"]) - set(before["steps_completed"])).pop()
+        for before, after in zip([row, *rows], rows, strict=False)
+        if set(after["steps_completed"]) - set(before["steps_completed"])
+    ]
+    assert ran == [PEOPLE, "erasure_hold_waits.record", "verify.residue"]

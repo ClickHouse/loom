@@ -391,6 +391,10 @@ async def test_a_users_name_on_a_held_document_stays_until_the_hold_is_released(
 
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
     assert out["status"] == "completed", out
+    # The rewrite of the name is a step of its own, run after the documents step.
+    assert {"documents.tombstone", "document_people.erase"} <= set(out["steps_completed"])
+    ran = [step["step"] for step in out["steps"]]
+    assert ran[-3:] == ["document_people.erase", "erasure_hold_waits.record", "verify.residue"]
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
     assert status["waiting_on_holds"] == [
         {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
@@ -529,7 +533,7 @@ async def _step_beside_a_write(
     api: _Api, user: str, uri: str, monkeypatch: Any, rewritten_once: Callable[[], Awaitable[None]]
 ) -> tuple[Any, int]:
     """A person's write of `uri` held under its document's claim, with the row read
-    under it, while `user`'s documents step runs in this process. Once the step waits on
+    under it, while the rewrite of `user`'s name runs in this process. Once the step waits on
     that claim `rewritten_once` runs, inside this process's stores, and the write is let
     go. (the write's answer, the versions the step rewrote)."""
     from server.erasure.app import saga_steps
@@ -553,7 +557,7 @@ async def _step_beside_a_write(
         write = asyncio.create_task(_upsert_as(api, "bo@acme.com", uri)())
         await asyncio.wait_for(claimed.wait(), 120)
         step = asyncio.create_task(
-            saga_steps._step_delete_documents_by_user(api.org, user, sleep=polled)
+            saga_steps._step_erase_document_people_by_user(api.org, user, sleep=polled)
         )
         await asyncio.wait_for(waiting.wait(), 120)
         # The first rewrite is in, and the step does not end while the write runs.
@@ -570,8 +574,8 @@ async def test_a_users_document_step_waits_for_a_write_under_its_claim_and_rewri
     control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A write holds its document's claim, with the row read under it, while a user's
-    documents step rewrites the protector's name in place: the write then stores the name
-    it read. The step waits for that claim, finds the name again and rewrites it, so it
+    `document_people.erase` rewrites the protector's name in place: the write then stores
+    the name it read. The step waits for that claim, finds the name again and rewrites it, so it
     ends only after the write and leaves no version that names the user. Under the
     Postgres authority the case below runs the same step and asserts the head too."""
     from server.core import pg
@@ -611,7 +615,7 @@ async def test_under_postgres_a_users_document_step_waits_for_a_write_under_its_
     control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under the Postgres authority a write holds its document's claim, with the head
-    read under it, while a user's documents step rewrites the protector's name in the
+    read under it, while a user's `document_people.erase` rewrites the protector's name in the
     head and on ClickHouse's versions: the write then commits the name it read as the
     document's head. The step waits for that claim, finds the name in the head again and
     rewrites it, so it ends only after the write, and the head and every ClickHouse
@@ -643,7 +647,7 @@ async def test_under_postgres_a_users_document_step_waits_for_a_write_under_its_
 async def test_a_users_document_step_in_pages_blanks_the_name_on_unheld_documents_only(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Where the held documents do not fit one filter, a user's document step runs outside
+    """Where the held documents do not fit one filter, a user's name rewrite runs outside
     the held namespaces and then over pages of their erasable documents: in a held
     namespace the unheld document loses the user's name, the held one keeps it, and the
     documents' census counts nothing of the user. In this process, so ClickHouse only:
@@ -664,7 +668,7 @@ async def test_a_users_document_step_in_pages_blanks_the_name_on_unheld_document
             api.org,
             "user_id",
             user,
-            lambda: saga_steps._step_delete_documents_by_user(api.org, user),
+            lambda: saga_steps._step_erase_document_people_by_user(api.org, user),
             user_id=user,
         )
         residue = await census.table_residue(api.org, "user", user, spellings=[user])

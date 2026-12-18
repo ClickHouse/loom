@@ -543,8 +543,12 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
 
 
 _Sleep = Callable[[float], Awaitable[None]]
-# The most rewrites of the names on other writers' documents one run of a user's documents
-# step makes: each one after the first answers a write that stored a name back.
+# The user saga's step that rewrites the user's name on other writers' documents. The
+# ledger's `steps_completed` stores the name: renaming it makes a resumed saga's
+# checkpoint name a step no build runs.
+DOCUMENT_PEOPLE_STEP = "document_people.erase"
+# The most rewrites of the names on other writers' documents one run of that step makes:
+# each one after the first answers a write that stored a name back.
 _PEOPLE_PASSES = 3  # not a setting: a run that still finds a name fails, and the saga retries
 # Past the source claim's TTL, what the store's clock and this process's may differ by.
 _CLAIM_MARGIN_S = 5.0  # not a setting: bounds a clock difference, not a workload
@@ -622,16 +626,20 @@ async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     )
 
 
-async def _step_delete_documents_by_user(
-    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
-) -> int:
+async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
     """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
-    they wrote, then their name on the documents of other writers
-    (`_erase_document_people`)."""
+    they wrote. Their name on the documents of other writers is
+    `_step_erase_document_people_by_user`'s."""
     await memory_steps.erase_blobs_by_user(org, user_id)
     await memory_steps.delete_ingestions_by_user(org, user_id)
-    n = await memory_steps.delete_documents_by_user(org, user_id)
-    return n + await _erase_document_people(org, await folded_spellings(org, user_id), sleep)
+    return await memory_steps.delete_documents_by_user(org, user_id)
+
+
+async def _step_erase_document_people_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The user's name on the documents of other writers (`_erase_document_people`)."""
+    return await _erase_document_people(org, await folded_spellings(org, user_id), sleep)
 
 
 async def _step_delete_pg_document_catalog_by_user(org: str, user_id: str) -> int:
@@ -826,9 +834,10 @@ async def rebuild_document_index(
     return dropped
 
 
-# The steps that delete rows of a document table (`mutations.DOC_FILTER_KINDS`): every one
-# runs beside legal holds, and the release runner runs exactly these for released
-# documents (`chunk_vectors.drop` aside, which keeps a held namespace's index state).
+# The steps that delete rows of a document table (`mutations.DOC_FILTER_KINDS`) or
+# rewrite a user's name on them: every one runs beside legal holds, and the release
+# runner runs exactly these for released documents (`chunk_vectors.drop` aside, which
+# keeps a held namespace's index state).
 DOCUMENT_STEPS: frozenset[str] = frozenset(
     {
         "pg_knowledge.delete",
@@ -836,6 +845,7 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "chunk_terms.erase",
         "chunk_vectors.drop",
         "documents.tombstone",
+        DOCUMENT_PEOPLE_STEP,
         "pg_document_catalog.delete",
         "living_documents.delete",
         "document_drafts.delete",
@@ -1262,6 +1272,12 @@ USER_STEPS: tuple[UserStep, ...] = (
     # After every step that removes memory content: the pre-copy's next pass copies the
     # user's namespaces again from what they left.
     ("authority_copy.forget", _step_forget_copy_by_user),
+    # Last, and the saga runs it after the external backends too: it fails while a read
+    # after its last rewrite still finds a name, so only the record of held documents
+    # and the census stand behind it. Every run of the saga runs it, whatever the
+    # checkpoint holds: a name stored after a checkpointed rewrite is counted under
+    # `documents.tombstone`, which rewrites none.
+    (DOCUMENT_PEOPLE_STEP, _step_erase_document_people_by_user),
 )
 
 # The loom-side steps of a namespace erasure over (org, namespace or list), in

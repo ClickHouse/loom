@@ -9688,6 +9688,26 @@ before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
+472. **A user erasure rewrites the user's name on other writers' documents in a step of
+     its own** (`document_people.erase` in `steps_completed` and among the steps
+     `erasure.request` answers; no migration, no stored form): N's user erasure runs the
+     step after every other step and the external backends, and at every run of the
+     erasure, whatever its checkpoint names. A build without the step ignores its name
+     in `steps_completed`. An erasure such a build began and N resumes runs the step:
+     where that build's `documents.tombstone` rewrote the names, the step reads them
+     once and finds none. An erasure N began and such a build resumes is completed by
+     that build's own steps. A build whose `documents.tombstone` rewrites the names
+     skips that step where N checkpointed it, counts the versions that name the user in
+     its census, spends that attempt, and rewrites them in the next, which the count
+     reopens. A build with no rewrite of these names completes the erasure without
+     one, and `loom erasure-re-verify --completed-since <start of the roll> --resume`,
+     run once every server runs N, rewrites them. A rollback needs no step.
+     `tests/unit/test_erasure_document_people_step.py`,
+     `tests/unit/test_erasure_resume_reopens_steps.py`,
+     `tests/unit/test_erasure_step_order.py` and
+     `tests/unit/test_erasure_claim_busy_retry.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

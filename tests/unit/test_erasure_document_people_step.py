@@ -1,10 +1,13 @@
-"""A user erasure's documents step and the document writes it meets: the step rewrites
-the user's name on other writers' documents in place, waits out the writes that held a
-rewritten address's claim, looks again, and rewrites again until a read finds no name."""
+"""A user erasure's rewrite of the user's name on other writers' documents
+(`document_people.erase`) and the document writes it meets: the step rewrites the names
+in place, waits out the writes that held a rewritten address's claim, looks again, and
+rewrites again until a read finds no name. The saga runs it after every other Loom step
+and the external backends, and before it records its held documents and counts."""
 
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,6 +24,7 @@ from server.knowledge.app.source_claims import SOURCE_CLAIM_S, claim_name
 from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
+STEP = "document_people.erase"  # stored in the ledger's `steps_completed`
 A, B = ("docs", "kb://a.md"), ("team", "kb://b.md")
 WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
 
@@ -87,7 +91,7 @@ class _Stores:
         monkeypatch.setattr(steps.time, "monotonic", self.clock.monotonic)
 
     async def run(self) -> int:
-        return await saga_steps._step_delete_documents_by_user(
+        return await saga_steps._step_erase_document_people_by_user(
             ORG, "ana", sleep=self.clock.async_sleep
         )
 
@@ -206,10 +210,10 @@ async def test_each_rewrite_of_a_run_tags_its_own_mutation(
     step's own tag, which a run that is repeated finds its pending mutation by."""
     stores = _Stores(monkeypatch)
     stores.found = [[A], [A], [A]]
-    with mutations.saga_scope("e1"), mutations.step_scope("documents.tombstone"):
+    with mutations.saga_scope("e1"), mutations.step_scope(STEP):
         own = mutations.mutation_tag("loom.documents", "UPDATE", "1", {})
         assert await stores.run() == 6
-        assert mutations.current_saga() == ("e1", "documents.tombstone")
+        assert mutations.current_saga() == ("e1", STEP)
     assert stores.tags[0] == own and len(set(stores.tags)) == 3
 
 
@@ -227,7 +231,7 @@ async def test_a_name_still_found_after_the_last_rewrite_fails_the_step(
     assert stores.did() == ["read", "rewrite", "free"] * passes + ["read"]
     assert isinstance(busy.value, BackendUnavailableError)  # transient: one warning line
     assert (busy.value.by_erasure, busy.value.same_saga) == (False, False)
-    failed = ErasureStepError("documents.tombstone", busy.value)
+    failed = ErasureStepError(STEP, busy.value)
     assert not saga._gives_back_attempt(failed) and not saga._held_by_another_run(failed)
     assert "acme" not in str(busy.value) and "ana" not in str(busy.value)
 
@@ -322,3 +326,102 @@ async def test_under_postgres_a_claim_it_cannot_store_is_not_read(
     stores.found = [[A, ("docs", "kb://nul\x00.md")]]
     assert await stores.run() == 2
     assert stores.log == ["read", "rewrite", ("claims", _claims(A), False), "read"]
+
+
+async def test_the_documents_step_of_a_user_rewrites_no_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `documents.tombstone` of a user erasure reads or rewrites the names on
+    other writers' documents: the step deletes the user's originals, ingestion rows and
+    documents, and the rewrite is `document_people.erase` alone."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A]]
+    assert await saga_steps._step_delete_documents_by_user(ORG, "ana") == 0
+    assert stores.log == []
+    assert saga_steps.DOCUMENT_PEOPLE_STEP == STEP
+
+
+def _saga_over(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> list[str]:
+    """A user saga whose two document steps of this file run for real over `_Stores`
+    and whose other steps are recorded and checkpointed without running, with two
+    external backends and no legal hold. The step names, in the order the saga ran them."""
+    from server.core import pg
+
+    ran: list[str] = []
+    real = saga._do_step
+
+    async def nothing(*a: Any, **kw: Any) -> int:
+        return 0
+
+    async def no_holds(*a: Any, **kw: Any) -> list[str]:
+        return []
+
+    async def do_step(*, step_name: str, completed: set[str], **kw: Any) -> Any:
+        ran.append(step_name)
+        if step_name in ("documents.tombstone", STEP):
+            return await real(step_name=step_name, completed=completed, **kw)
+        completed.add(step_name)
+        return SimpleNamespace(step=step_name, rows_affected=0, notes="")
+
+    backends = [
+        SimpleNamespace(name=name, delete_user_id=nothing) for name in ("langfuse", "clickstack")
+    ]
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(saga, "_do_step", do_step)
+    monkeypatch.setattr(saga, "_checkpoint_running", nothing)
+    monkeypatch.setattr(saga.erasure_backends, "all_backends", lambda: backends)
+    monkeypatch.setattr(saga_steps.held_steps, "held_namespaces", no_holds)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", nothing)
+    return ran
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_name_that_stays_fails_the_saga_after_every_other_step_and_backend(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when a name still found after the last rewrite stops a user erasure with
+    another Loom step or an external backend's step not run, or when the record of held
+    documents or the census runs after it: the rewrite fails while a name is still
+    stored, so only the two steps that must follow it stand behind it."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A]] * (saga_steps._PEOPLE_PASSES + 1)
+    ran = _saga_over(monkeypatch, postgres=postgres)
+    completed: set[str] = set()
+    with mutations.saga_scope("e1"), pytest.raises(ErasureStepError) as failed:
+        await saga._saga_user_id("o", "alice", completed=completed, row={})
+    assert failed.value.step == STEP and isinstance(failed.value.cause, StepClaimBusy)
+    assert str(failed.value).startswith(f"{STEP}: BACKEND_UNAVAILABLE: documents still name")
+    assert not saga._gives_back_attempt(failed.value)  # the attempt counts
+    others = [n for n, _ in saga_steps.authority_steps(saga_steps.USER_STEPS) if n != STEP]
+    assert ("pg_knowledge.delete" in others) == postgres
+    assert ran == [*others, "langfuse.delete_user", "clickstack.delete_user", STEP]
+    assert completed == set(ran[:-1])  # every step that ran but the rewrite
+    principal = {
+        "grants.revoke",
+        "groups.remove_member",
+        "personal.retire",
+        "collections.forget_owner",
+    }
+    assert principal <= completed and "documents.tombstone" in completed
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_saga_whose_checkpoint_holds_every_other_step_runs_the_rewrite(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when the saga runs the rewrite before a backend's step, or the record of
+    held documents or the census before the rewrite: with no name left the three run in
+    that order, and the rewrite reads the names once and waits for nothing."""
+    stores = _Stores(monkeypatch)
+    ran = _saga_over(monkeypatch, postgres=postgres)
+    completed: set[str] = set()
+    await saga._saga_user_id("o", "alice", completed=completed, row={})
+    assert ran[-5:] == [
+        "langfuse.delete_user",
+        "clickstack.delete_user",
+        STEP,
+        "erasure_hold_waits.record",
+        "verify.residue",
+    ]
+    assert stores.log == ["read"] and stores.clock.sleeps == []
+    assert STEP in completed

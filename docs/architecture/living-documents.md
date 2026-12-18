@@ -1127,7 +1127,7 @@ under the Postgres memory authority they trail a commit by its publication, whic
 next read corrects. Erasure deletes a draft whole, every version in one statement, for a
 namespace and for a user who wrote, decided or authorized it (`document_drafts.delete`,
 predicate `DRAFT_PERSON`); `loom erasure-re-verify` deletes the versions written before
-a completed erasure's census. A user erasure's `documents.tombstone` also rewrites the
+a completed erasure's census. A user erasure's `document_people.erase` rewrites the
 documents other people wrote that name the user as `published_by`, `protected_by` or
 `hidden_visible_by` (`PERSON_COLUMNS`, predicate `DOCUMENT_PERSON`): `<erased>` stands
 in for the person on every version, in the Postgres authority's heads and owed rows
@@ -1140,9 +1140,12 @@ rewrite ended (until a read finds the claims free, and at most the claim's 60 se
 and a margin, since a claim is never renewed and one live after that was taken by a write
 that reads the rewritten row), then looks again and rewrites again until a read finds no
 version that names the user. The rewrite counts the versions it rewrites with sequential
-consistency, as the address read does. While a document still names the user after three
-rewrites the step fails: the erasure stops there, runs no later step in that attempt, is
-retried by `erasure_recovery` and ends abandoned after 5 attempts, and the server log
+consistency, as the address read does. The erasure runs the step after every other step
+and the external backends, and before it records its held documents and counts, and
+every run of the erasure runs it, a resumed one whose checkpoint names it too. While a
+document still names the user after three rewrites the step fails: the erasure's status
+names the step and counts the versions that still name the user, `erasure_recovery`
+retries it, the erasure ends abandoned after 5 attempts, and the server log
 names how many addresses still name the user and their namespaces. A run of the step
 that finds no name waits for no write, a resumed one too: where the run before it
 stopped during a rewrite or the wait after it, and the resume comes within the claim's

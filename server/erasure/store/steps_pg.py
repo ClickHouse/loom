@@ -897,7 +897,7 @@ async def held_unpublished_heads(
     `tags` or at one of `uris`: (namespace, source_uri, tags, blob_path, artifact_sha256).
     A held document committed here whose loom.documents row is not published yet is
     among them. With `spellings`, only the heads those users wrote or that name one of
-    them in `PERSON_COLUMNS`, as a user's documents step reaches them."""
+    them in `PERSON_COLUMNS`, as a user's document steps reach them."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]

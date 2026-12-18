@@ -171,6 +171,8 @@ def test_a_clickhouse_restore_runs_every_step_but_each_authoritys_own(
     assert ran == _names(steps) - PG_AUTHORITY_STEPS - CH_AUTHORITY_STEPS
     # No census: Postgres holds the user's later writes, which a census would count.
     assert "verify.residue" not in ran
+    # A user's name on other writers' documents is rewritten with the other Loom steps.
+    assert ("document_people.erase" in ran) == (scope_type == "user_id")
 
 
 @pytest.mark.parametrize(
@@ -197,6 +199,8 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
     # user wrote after the erasure, which would be refused.
     assert "memory.refusals.delivered" not in ran
+    # Nor the rewrite of a user's name on documents, which is a ClickHouse step.
+    assert "document_people.erase" not in ran
 
 
 @pytest.mark.parametrize("restored", ["clickhouse", "postgres"])

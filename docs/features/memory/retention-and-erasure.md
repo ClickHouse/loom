@@ -616,11 +616,14 @@ flowchart TD
   a write that replaces a document under another address holds the claims of both
   addresses, and the erasure's step waits for the writes in flight and rewrites again
   until no version names the user
-  ([living documents](../../architecture/living-documents.md#review-drafts)). While a
-  document still names the user after three rewrites, the erasure stops at this step,
-  runs no later step in that attempt, is retried by `erasure_recovery` and ends abandoned
-  after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log names how many
-  documents still name the user and their namespaces.
+  ([living documents](../../architecture/living-documents.md#review-drafts)). The
+  rewrite is a step of its own, `document_people.erase`, which a user erasure runs after
+  every other step and the external backends and before it records its held documents
+  and counts. While a document still names the user after three rewrites that step
+  fails: `erasure.status` names it in `failure_reason` and counts the versions that still
+  name the user in `residue`, `erasure_recovery` retries it, and the erasure ends
+  abandoned after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log names
+  how many documents still name the user and their namespaces.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,
@@ -1017,7 +1020,10 @@ defaults, and the next run takes it over. The server log's
 line names the fence and the seconds until it frees.
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
-external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
+external step keeps failing). A user erasure abandoned at `document_people.erase` ran
+every other step and each external backend's; it has not rewritten every name, recorded
+its held documents or counted, and `--resume` runs those three.
+`--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With
 `--resume` it deletes only their orphan row links, the read receipts that landed after

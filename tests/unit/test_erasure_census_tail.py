@@ -1511,8 +1511,9 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
 ) -> None:
     """A user saga a build with no rewrite for them completed left the documents of other
     writers naming the user as their publisher or protector: with `resume` the versions
-    published or protected before the census are rewritten under the saga's documents
-    step, in the Postgres authority's heads and owed rows first, then counted again;
+    published or protected before the census are rewritten under the saga's
+    `document_people.erase`, in the Postgres authority's heads and owed rows first, then
+    counted again;
     without it they are only counted. A namespace's go whole."""
     from datetime import datetime
 
@@ -1546,7 +1547,8 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
     if resume:
         assert left == 0
         assert steps == [
-            (store, "o", spellings, since, ("c1", "documents.tombstone")) for store in ("pg", "ch")
+            (store, "o", spellings, since, ("c1", "document_people.erase"))
+            for store in ("pg", "ch")
         ]
         assert "documents naming the user before the census: rewrote 2; left 0" in (
             capsys.readouterr().out
