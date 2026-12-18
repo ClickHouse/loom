@@ -85,6 +85,7 @@ COMPUTED_TARGETS = {
         "its row's sort key in its own (org, namespace)"
     ),
     ("server/memory/store/graph_projections.py", "<module>"): "graph projections",
+    ("server/memory/store/pg_calibration.py", "copy"): "the Postgres calibration tables",
     ("server/memory/store/pg_memory.py", "_mark_sql"): "the Postgres unconfirmed markers",
     ("server/memory/store/restore_backlog.py", "insert"): (
         "a reconcile's scratch table, outside namespace retention and dropped when it ends"
