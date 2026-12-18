@@ -90,8 +90,8 @@ async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The drive of the admin store passes its readers each value their statements branch
-    on: an operator's read and any other caller's, no hidden pair and a pair list that
-    needs two parameters, and each grouping of `fleet_cost`."""
+    on: an operator's read and any other caller's, each grouping of `fleet_cost`, and for
+    every reader that takes hidden pairs, none and a pair list that needs two parameters."""
     import functools
     import inspect
 
@@ -99,10 +99,14 @@ async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and
     from server.insights.store import admin as admin_repo
 
     (case,) = [c for c in corpus.all_cases() if c.name == "admin_repo.readers"]
-    driven: dict[str, set[Any]] = {"operator": set(), "hidden": set(), "group_by": set()}
+    driven: dict[str, set[Any]] = {"operator": set(), "group_by": set()}
+    # reader -> the pair lists it was given; a reader the drive leaves out keeps an empty set
+    pair_lists: dict[str, set[str]] = {}
 
-    def recording(reader: Any) -> Any:
+    def recording(reader_name: str, reader: Any) -> Any:
         signature = inspect.signature(reader)
+        if "hidden" in signature.parameters:
+            pair_lists[reader_name] = set()
 
         @functools.wraps(reader)
         async def called(*args: Any, **kwargs: Any) -> Any:
@@ -114,21 +118,24 @@ async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and
                     driven[name].add(given[name])
             if "hidden" in given:
                 pairs = list(given["hidden"])
-                driven["hidden"].add("none" if not pairs else "one" if fits(pairs) else "two")
+                pair_lists[reader_name].add(
+                    "none" if not pairs else "one" if fits(pairs) else "two"
+                )
             return await reader(*args, **kwargs)
 
         return called
 
     for name, reader in inspect.getmembers(admin_repo, inspect.iscoroutinefunction):
         if not name.startswith("_"):
-            monkeypatch.setattr(admin_repo, name, recording(reader))
+            monkeypatch.setattr(admin_repo, name, recording(name, reader))
     for combo in case.combos():
         await case.drive(corpus.RecordingCH(case.rows), combo)
     assert driven == {
         "operator": {False, True},
-        "hidden": {"none", "two"},
         "group_by": {"namespace", "agent", "org"},
     }
+    assert pair_lists, "no reader of the admin store takes hidden pairs"
+    assert pair_lists == dict.fromkeys(pair_lists, {"none", "two"})
 
 
 def _require_migrated(ch_client) -> None:

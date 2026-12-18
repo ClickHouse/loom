@@ -215,7 +215,7 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     org = ORG if c["scoped"] else None
     hidden = [(ORG, name) for name in _many(64)] if c["hidden"] == "two_parameters" else []
     for name, fn in inspect.getmembers(admin_repo, inspect.iscoroutinefunction):
-        if name.startswith("_") or name in ("list_loom_tables", "budget_violations"):
+        if name.startswith("_") or name == "list_loom_tables":
             continue
         sig = inspect.signature(fn)
         kwargs: dict[str, Any] = {}
