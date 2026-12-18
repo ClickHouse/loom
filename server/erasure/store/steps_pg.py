@@ -3124,12 +3124,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
 # document sources, push setup, mirrors, pending source retirements, jobs, learnings queue,
 # thread heads, working-memory blocks, conflict allowlist pairs, shared heads or context
-# offload heads live in, which the in-use check reads, each with the condition that makes its row hold the name
-# ('' for every row). A redaction's row is not among them: it would hold the namespace in
-# use for the journal's horizon after its last memory went. The journal is: a namespace
-# whose memories all left their heads holds its revisions there alone, and a read of it
-# plans and locks every hourly partition (storage-authority.md, "The journal and the vector
-# stage").
+# offload heads live in, which the in-use check reads, each with the condition that makes
+# its row hold the name ('' for every row). A redaction's row is not among them: it would
+# hold the namespace in use for the journal's horizon after its last memory went. The
+# journal is: a namespace whose memories all left their heads holds its revisions there
+# alone, and a read of it plans and locks every hourly partition (storage-authority.md,
+# "The journal and the vector stage").
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",

@@ -37,7 +37,7 @@ from server.knowledge.app import (
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
-from server.memory.app import code_link_cursors
+from server.memory.app import code_link_cursors, offload_restore
 from server.memory.store import restore_backlog
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -1026,8 +1026,10 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
         return 0
 
     monkeypatch.setattr(index_state, "request_restore_reset", reset)
-    # The conversation steps work from the Postgres heads; they have tests of their own.
+    # The conversation and offload steps work from the Postgres heads; they have tests of
+    # their own.
     monkeypatch.setattr(cli_restore, "_conversations", no_projection)
+    monkeypatch.setattr(cli_restore, "_context_offloads", no_projection)
     rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=[]))
     assert rc == 0
     assert [n for n in order if n in ("erase", "requeue", "reset")] == ["erase", "requeue", "reset"]
@@ -1226,6 +1228,7 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     rebuilt = thread_rebuild.Rebuilt(4, "loom.conversation_threads: rebuilt from 4 heads")
     monkeypatch.setattr(thread_rebuild, "rebuild", taking(2, rebuilt))
     monkeypatch.setattr(state_restore, "reconcile", taking(1, state_restore.Reconciled(sent=3)))
+    monkeypatch.setattr(offload_restore, "reconcile", taking(0, offload_restore.Reconciled()))
     # The shared copies are not in Postgres yet: their step does not run.
     monkeypatch.setattr(restore_reconcile, "shared_heads_follow", taking(0, False))
 
@@ -1533,8 +1536,9 @@ def test_the_thread_projection_is_rebuilt_last_once_everything_else_completed(
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     assert _reconcile_json(monkeypatch, apply=True) == 0
     steps = json.loads(capsys.readouterr().out)["steps"]
-    assert [s["step"] for s in steps][-3:] == [
+    assert [s["step"] for s in steps][-4:] == [
         "redactions",
+        "context_offloads",
         "thread_projection",
         "conversation_states",
     ]

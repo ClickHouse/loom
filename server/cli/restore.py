@@ -527,10 +527,9 @@ async def _reconcile(
         )
     # A head queued after a failed erasure or redaction would publish what it left.
     shared = 0 if failed else await _shared_heads(ch, store, live=live, steps=steps)
+    offloads = 0 if failed else await _context_offloads(ch, store, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
-    # Once every step before it completed, as the conversation steps.
-    offloads = 0 if failed or conversations else await _context_offloads(ch, store, steps=steps)
-    return max(shared, conversations, offloads)
+    return max(shared, offloads, conversations)
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:

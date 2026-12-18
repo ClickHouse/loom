@@ -1679,6 +1679,10 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.knowledge.store.pg_conversation_states.delete_older": (
         "(b) each row's lock, and the round's version bound spares a head written since"
     ),
+    "server.memory.store.pg_context_offloads.sweep_expired": (
+        "(b) its expiry bound spares a head a write replaced since, and an expired head's "
+        "object deleted twice is harmless"
+    ),
     "server.memory.store.pg_memory.claim_due": (
         "no leader write: every serving process's publication lanes and a write's admission "
         "help claim deliveries, under a SKIP LOCKED claim and its lease"

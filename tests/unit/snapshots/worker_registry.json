@@ -2693,7 +2693,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.offload_gc:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
