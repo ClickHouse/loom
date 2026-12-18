@@ -1,7 +1,7 @@
 """The suggestion store's statements, run as real SQL on clickhouse-local over the
 migration's tables: the due read takes owed jobs and lapsed leases of its window, FINAL
 serves a suggestion's newest version, the page cursor walks every pending suggestion
-once, a revision's read needs both its key and its hash, and the TTL removes a
+once, a revision's read needs both its row and its hash, and the TTL removes a
 suggestion in every state while its rejection stays."""
 
 from __future__ import annotations
@@ -117,19 +117,21 @@ async def test_pending_page_cursor_order(local: KeptCH) -> None:
     assert [r["from_key"] for r in named] == ["k2"]
 
 
-async def test_pending_naming_needs_key_and_hash(local: KeptCH) -> None:
+async def test_pending_naming_needs_row_and_hash(local: KeptCH) -> None:
     rev, other = "c" * 64, "d" * 64
+    mine = {"memory_key": "k", "from_key": "k", "memory_id": "m-k"}
     await store.put_suggestions(
         [
-            _link(1, memory_key="k", from_key="k", memory_sha256=rev),
-            _link(2, target_key="k", to_key="k", target_sha256=rev),
-            _link(3, memory_key="k", from_key="k", memory_sha256=other),
-            # Bound to `k` at the other end only: the new row is another key's.
-            _link(4, from_key="k", memory_sha256=rev),
+            _link(1, memory_sha256=rev, **mine),
+            _link(2, target_key="k", to_key="k", target_memory_id="m-k", target_sha256=rev),
+            _link(3, memory_sha256=other, **mine),
+            # Another identity's row at `k` with the same text, so the same hash.
+            _link(4, memory_key="k", from_key="k", memory_id="m-theirs", memory_sha256=rev),
+            _link(5, target_key="k", to_key="k", target_memory_id="m-theirs", target_sha256=rev),
         ],
         ch=local,
     )
-    named = await store.pending_naming("o", "team", "k", rev, ch=local)
+    named = await store.pending_naming("o", "team", "k", "m-k", rev, ch=local)
     assert sorted(r["id"] for r in named) == sorted(
         domain.wire_id(_link(n)["fingerprint"]) for n in (1, 2)
     )
