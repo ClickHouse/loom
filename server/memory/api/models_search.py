@@ -669,7 +669,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     _elide: frozenset[str] = frozenset()
     # The stored row's tags as the leg that produced this hit
     # read them (every fact-table leg selects `tags`), private and never on
-    # the wire. The post-fusion belt checks a hard `tags` filter against it
+    # the wire. The post-fusion belt checks the hard tag filter against it
     # without a second read; None = the leg did not read them (point-read
     # only then). `tags` above stays the opt-in wire field.
     _row_tags: tuple[str, ...] | None = None

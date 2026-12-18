@@ -1933,8 +1933,9 @@ async def list_by_namespace(
       - conflicted_only: only rows whose status is 'conflicted'
       - undecided_only: only rows that read undecided (`memory_stage.UNDECIDED_SQL`)
       - key_prefix:  startsWith(memory_key, prefix) — for hierarchical key spaces
-      - tag_filter:  its tags matched as its `match` says: any one or every one in
-                     any case, or any one exactly as memory.search matches
+      - tag_filter:  its tags matched as its `match` says: any one or every one, in
+                     any case or exactly as memory.search matches, and none of its
+                     excluded tags
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only

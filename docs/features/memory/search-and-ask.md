@@ -111,8 +111,11 @@ the answer `[category filter broadened]`. A revised memory is live: the amounts 
 with the value it replaced still count beside those of its current value.
 
 A hard tag filter (`tags` without `tags_soft`, and `exclude_tags` always) holds on every
-result drawn from memory rows. Facts, chunks of a row's value, the current-state
-observation and a computed date difference come only from the rows it keeps. Records,
+result drawn from memory rows. Facts, the current-state observation and a computed date
+difference come only from the rows it keeps. A chunk of a row's value is tested by its
+key: it is served when some live row of that key passes the required tags and no live row
+of that key carries an excluded tag, so another writer's tags under the same key decide
+for it too. Records,
 entity summaries and `derived_aggregate` carry no tags to check, so a search with a hard
 tag filter serves none of them. A session digest is written from a session's turns, not
 from memory rows, and is served as without the filter.
