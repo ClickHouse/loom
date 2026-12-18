@@ -31,7 +31,8 @@ BUILTIN_PICK = "builtin:pick"
 def is_builtin(name: str) -> bool:
     """`builtin:openai` / `builtin:cohere`, optionally with `:<model>`, or `builtin:local`
     with no alias or a pinned one. A stored `builtin:local` on an install without
-    fastembed stays one: each search then says in `degraded` why it was not reranked."""
+    fastembed, or naming an alias `local_rerankers` does not list, stays one: each search
+    then says in `degraded` why it was not reranked."""
     return (
         name == BUILTIN_OPENAI
         or name.startswith(BUILTIN_OPENAI + ":")
@@ -58,7 +59,7 @@ def check_rerank_name(value: str, *, pick: bool = False) -> str:
             f"builtin:cohere is refused while {why} is set: rerank with "
             "builtin:openai, builtin:local or an endpoint behind the gateway"
         )
-    if refusal := local_rerank_refusal(name):
+    if refusal := local_rerank_refusal(name, settings.local_reranker_aliases()):
         raise ValueError(refusal)  # the reranker would fail open on every search, unseen
     if is_rerank_choice(name):
         return name

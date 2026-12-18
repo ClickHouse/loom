@@ -345,6 +345,10 @@ settings:
   # missing file is fetched there. The image sets it by env. [restart]
   # local_embedding_model_dir: "var/models"
 
+  # The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6,
+  # minilm-l12); a name outside it is refused, and "" turns builtin:local off. [restart]
+  # local_rerankers: "minilm-l6"
+
   # Texts per local ONNX inference batch; smaller values reduce peak memory. Every input
   # is still embedded, in order; this does not limit input count or length. `loom code
   # backfill --embed` embeds one text per inference whatever this says. [restart]
@@ -2642,7 +2646,8 @@ settings:
   # Reranker code.search and code.ask use when the request names none (same values as
   # the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
   # rerank="none" turns it off). Empty = no default rerank. A builtin:local this install
-  # cannot run (an alias that is not pinned, or no fastembed) fails the load. [restart]
+  # cannot run (an alias LOOM_LOCAL_RERANKERS does not list, or no fastembed) fails the
+  # load. [restart]
   # code_search_rerank_default: ""
 
   # Prose question kinds the default rerank applies to (`any` = all); symbol-shaped or
@@ -3435,8 +3440,9 @@ settings:
   # Reranker knowledge.search uses when the request names none (same values as the
   # per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
   # rerank="none" turns it off for a call). Empty = no default rerank. A builtin:local
-  # this install cannot run (an alias that is not pinned, or no fastembed) fails the
-  # load. [live]
+  # this install cannot run (an alias LOOM_LOCAL_RERANKERS does not list, or no
+  # fastembed) fails the load; one set while Loom runs keeps each search's order and
+  # says why in `degraded`. [live]
   # knowledge_search_rerank_default: ""
 
   # How many fused hits a rerank reads (the legs fetch at least this many). [live]
@@ -5466,7 +5472,8 @@ settings:
 
   # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
   # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
-  # included; past it the search keeps its input order and says so in `degraded`. [live]
+  # included; past it the search keeps its input order and says so in `degraded`. It
+  # also bounds builtin:local for code.search. [live]
   # memory_search_rerank_timeout_s: 8.0
 
   # Places a memory or knowledge search hit moves down within the served results when

@@ -16,14 +16,13 @@ the files are checked by sha256, and `fetch-reranker` checks that limit against 
 from __future__ import annotations
 
 import asyncio
-import contextvars
-import functools
 import logging
 import time
 import weakref
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from typing import Protocol
 
+from server.core import request_work
 from server.core.background import detached_task
 from server.embedding import local_models
 from server.embedding.local import onnx_threads
@@ -53,18 +52,31 @@ class Unready(Exception):
         self.cause = cause
 
 
-# One inference at a time per process (per event loop: a server process runs one): an
-# inference holds every thread the process has (`onnx_threads`).
-_SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-    weakref.WeakKeyDictionary()
-)
+class Busy(Exception):
+    """An inference runs and another search already waits for the slot."""
+
+    def __init__(self, alias: str) -> None:
+        super().__init__(f"builtin:local:{alias} is busy")
 
 
-def _inference_slot() -> asyncio.Semaphore:
+class _Slot:
+    """One inference at a time per process (per event loop: a server process runs one),
+    since an inference holds every thread the process has (`onnx_threads`), and one
+    search waiting for it: a queue would hold each search behind every earlier one."""
+
+    def __init__(self) -> None:
+        self.free = asyncio.Semaphore(1)
+        self.waiting = 0
+
+
+_SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Slot] = weakref.WeakKeyDictionary()
+
+
+def _inference_slot() -> _Slot:
     loop = asyncio.get_running_loop()
     slot = _SLOTS.get(loop)
     if slot is None:
-        slot = _SLOTS[loop] = asyncio.Semaphore(1)
+        slot = _SLOTS[loop] = _Slot()
     return slot
 
 
@@ -124,35 +136,33 @@ class LocalReranker:
 
     async def scores(self, query: str, passages: list[str]) -> list[float]:
         """One relevance score per passage, in input order (higher answers better).
-        Raises Unready at once while the model is not loaded. The inference holds the
-        process's one inference slot until it ends, past the caller's deadline too: a
-        caller cut while it waits for the slot never starts one."""
+        Raises Unready at once while the model is not loaded, and Busy at once while an
+        inference runs and another search waits. The inference holds the process's one
+        inference slot until it ends, past the caller's deadline too: a caller cut while
+        it waits for the slot never starts one. Only the inference is a provider wait;
+        the wait for the slot is Loom time, so contention shows against op budgets."""
         model = self.model()
 
         def _run() -> list[float]:
             return [float(s) for s in model.rerank(query, passages)]
 
         slot = _inference_slot()
-        await slot.acquire()
+        if slot.free.locked() and slot.waiting:
+            raise Busy(self.alias)
+        slot.waiting += 1
         try:
-            loop = asyncio.get_running_loop()
-            work = loop.run_in_executor(
-                None, functools.partial(contextvars.copy_context().run, _run)
-            )
+            await slot.free.acquire()
+        finally:
+            slot.waiting -= 1
+        try:
+            work = asyncio.ensure_future(asyncio.to_thread(_run))
         except BaseException:
-            slot.release()
+            slot.free.release()
             raise
-        work.add_done_callback(_released(slot))
-        return await asyncio.shield(work)
-
-
-def _released(slot: asyncio.Semaphore) -> Callable[[asyncio.Future[list[float]]], None]:
-    def done(work: asyncio.Future[list[float]]) -> None:
-        slot.release()
-        if not work.cancelled():
-            work.exception()  # read: a caller whose deadline passed no longer awaits it
-
-    return done
+        # released when the inference ends, whether or not its caller still waits
+        work.add_done_callback(lambda _: slot.free.release())
+        with request_work.provider_wait():
+            return await asyncio.shield(work)
 
 
 _RERANKERS: dict[str, LocalReranker] = {}

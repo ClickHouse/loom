@@ -335,8 +335,11 @@ restricted-access audit row a handler's check left to write: middleware, the bod
 gates and the handler all count. Its budget judges its Loom time: `latency_ms`
 less its waits on model providers (embedders, LLMs, rerankers and a namespace's classifier):
 the time at least one of its model calls was in flight, so calls that overlap count once.
-The local embedder runs in Loom's own process, so its inference is Loom time. An assistant
-answer's provider waits include those of its tool calls, each a request of its own. The
+The local embedder runs in Loom's own process, so its inference is Loom time. The local
+reranker (`builtin:local`) runs there too, but its inference is a provider wait: a reranker
+is an optional hop the caller or the operator chose, bounded by its own rerank timeout,
+while the embedder sits on every search's path. Its wait for the process's one inference
+slot is Loom time, so contention shows against the budget. An assistant answer's provider waits include those of its tool calls, each a request of its own. The
 ledger row carries the wait as `out_provider_wait_ms`, absent when the request waited on no
 provider. A gate's wait that depends on the caller or the namespace rather than on the op is
 added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,

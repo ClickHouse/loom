@@ -922,24 +922,33 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   a pod set this way fetches `bge-small` instead of using the copy the image carries;
   leave it at `/app/models` to embed with `bge-small` and no network. The files come from
   `huggingface.co` directly, with no mirror setting.
-- **Local reranker.** The image carries the default alias of `builtin:local`,
-  `minilm-l6` (92 MB of files), beside `bge-small`: it reranks with no network, under the
-  chart's read-only root filesystem and behind a gateway with no egress.
-  `builtin:local:minilm-l12` (134 MB) is fetched at its pinned revision into
-  `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/minilm-l12/` when a search first names it, which
-  needs network and a directory the server can write. Under the chart, build an image
+- **Local reranker.** `LOOM_LOCAL_RERANKERS` lists the `builtin:local` aliases the
+  deployment serves: `minilm-l6` by default, `minilm-l6,minilm-l12` for both, and empty
+  to turn it off. A request or namespace naming another gets a 422 naming the setting,
+  and a code or knowledge search default naming one stops startup; a namespace row or a
+  default set while Loom runs that names one keeps each search's fused order and says so
+  in `degraded`, with no model loaded. The image carries `minilm-l6` (92 MB of files),
+  beside `bge-small`: it reranks with no network, under the chart's read-only root
+  filesystem and behind a gateway with no egress. `minilm-l12` (134 MB) is fetched at
+  its pinned revision into `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/minilm-l12/` when a
+  search first names it, which needs network and a directory the server can write. To
+  serve it under the chart, add it to `LOOM_LOCAL_RERANKERS` and either build an image
   from Loom's that runs `python -m server.embedding.local_models fetch-reranker minilm-l12`
-  with `LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models`, or set the variable to a directory
+  with `LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models`, or set that variable to a directory
   under `/app/var` as for another local embedding model above (every local model is then
   fetched there). `fetch-reranker` checks each file's hash and runs the model once. While
   a model loads, and for a minute after its load failed, each search keeps its fused
   order at once and names the reason in `degraded`.
-- **Local reranker memory.** Each web process loads its own copy of each alias it serves.
-  Measured on one machine, a process's resident memory grew by about 140 MB when
+- **Local reranker memory and CPU.** Each web process loads its own copy of each alias it
+  serves. Measured on one machine, a process's resident memory grew by about 140 MB when
   `minilm-l6` loaded (210 MB for `minilm-l12`) and peaked about 250 MB higher while it
   scored 30 to 50 candidates of 300 to 800 characters: ONNX Runtime keeps that working
   memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
-  inference at a time, on its share of the CPUs, over the first 50 candidates.
+  inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
+  divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
+  finds both taken keeps its fused order at once and names `busy` in `degraded`. On one
+  thread, as in a pod of two CPUs and two web workers, `minilm-l6` took about 1 s for 30
+  excerpts of 300 characters and `minilm-l12` about twice that.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then

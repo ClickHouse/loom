@@ -54,6 +54,7 @@ from server.settings.catalog import (
     is_builtin_cohere,
     local_rerank_alias,
     local_rerank_refusal,
+    local_rerank_unserved,
 )
 
 
@@ -337,7 +338,7 @@ class Settings(
         """The code and knowledge rerankers fail open, so a default they could never run is
         refused at load: `builtin:cohere`, which calls Cohere's own API, while the gateway
         is required, and a `builtin:local` this install cannot run (an alias that is not
-        pinned, or no fastembed)."""
+        pinned or that `local_rerankers` does not list, or no fastembed)."""
         why = self.gateway_required_by()
         defaults = {
             "LOOM_CODE_SEARCH_RERANK_DEFAULT": self.code_search_rerank_default,
@@ -347,7 +348,7 @@ class Settings(
             name = value.strip()
             if why and is_builtin_cohere(name):
                 raise ValueError(f"{why} refuses {env}=builtin:cohere: rerank through the gateway")
-            if refusal := local_rerank_refusal(name):
+            if refusal := local_rerank_refusal(name, self.local_reranker_aliases()):
                 raise ValueError(f"{env}={name}: {refusal}")
         return self
 
@@ -451,6 +452,7 @@ __all__ = [
     "is_builtin_cohere",
     "local_rerank_alias",
     "local_rerank_refusal",
+    "local_rerank_unserved",
     "log_unknown_env_keys",
     "settings",
 ]

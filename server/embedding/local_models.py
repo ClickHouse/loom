@@ -4,12 +4,12 @@ of a release embeds and reranks with the same weights.
 
 `model_dir` returns a model's checked directory, fetching what is missing at the
 pinned revision; `tokenizer_dir` checks and fetches only an embedder's tokenizer files.
-The image fetches the default embedding model at build time
-(`python -m server.embedding.local_models fetch bge-small`), so a server started
-with no network still has it; a file whose hash does not match is refused, never
-loaded, and a pinned input limit its tokenizer files do not state fails the build.
-A reranker is fetched on its first rerank, or ahead of it with `fetch-reranker <alias>`
-(a server with no network).
+The image fetches the default embedding model and the default reranker at build time
+(`python -m server.embedding.local_models fetch bge-small` and `fetch-reranker
+minilm-l6`), so a server started with no network still has them; a file whose hash does
+not match is refused, never loaded, and a pinned input limit its tokenizer files do not
+state fails the build. Any other alias is fetched on first use, or ahead of it with
+`fetch <alias>` or `fetch-reranker <alias>` (a server with no network).
 """
 
 from __future__ import annotations

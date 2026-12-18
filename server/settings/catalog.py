@@ -2216,8 +2216,8 @@ class CodeSettings(BaseModel):
     # Reranker code.search and code.ask use when the request names none (same
     # values as the per-request `rerank`: a builtin or a name in
     # LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off). Empty = no default rerank.
-    # A builtin:local this install cannot run (an alias that is not pinned, or no
-    # fastembed) fails the load.
+    # A builtin:local this install cannot run (an alias LOOM_LOCAL_RERANKERS does not
+    # list, or no fastembed) fails the load.
     code_search_rerank_default: str = ""
     # Prose question kinds the default rerank applies to (`any` = all);
     # symbol-shaped or constrained searches are never default-reranked.
@@ -2882,8 +2882,9 @@ class KnowledgeSettings(BaseModel):
     # Reranker knowledge.search uses when the request names none (same values as the
     # per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
     # rerank="none" turns it off for a call). Empty = no default rerank.
-    # A builtin:local this install cannot run (an alias that is not pinned, or no
-    # fastembed) fails the load.
+    # A builtin:local this install cannot run (an alias LOOM_LOCAL_RERANKERS does not
+    # list, or no fastembed) fails the load; one set while Loom runs keeps each search's
+    # order and says why in `degraded`.
     knowledge_search_rerank_default: Annotated[str, LIVE] = ""
     # How many fused hits a rerank reads (the legs fetch at least this many).
     knowledge_search_rerank_top: Annotated[int, LIVE] = Field(default=30, ge=2, le=100)
@@ -4631,7 +4632,8 @@ class MemorySearchSettings(BaseModel):
     memory_search_fanout_max_namespaces: Annotated[int, LIVE] = Field(default=32, ge=1)
     # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
     # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
-    # included; past it the search keeps its input order and says so in `degraded`.
+    # included; past it the search keeps its input order and says so in `degraded`. It
+    # also bounds builtin:local for code.search.
     memory_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
     # Places a memory or knowledge search hit moves down within the served results when
     # its linked code (or a knowledge hit's section's described code) changed, was not
@@ -5082,6 +5084,10 @@ LOCAL_RERANK_MODELS: dict[str, str] = {
 DEFAULT_LOCAL_RERANK_MODEL = "minilm-l6"
 
 
+def _comma_list(value: str) -> tuple[str, ...]:
+    return tuple(a for a in (s.strip() for s in value.split(",")) if a)
+
+
 class ModelSettings(BaseModel):
     """Models: which model does each job.
 
@@ -5121,10 +5127,29 @@ class ModelSettings(BaseModel):
     # (relative: under the working directory), one directory per alias and revision; a
     # missing file is fetched there. The image sets it by env.
     local_embedding_model_dir: str = "var/models"
+    # The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6,
+    # minilm-l12); a name outside it is refused, and "" turns builtin:local off.
+    local_rerankers: str = DEFAULT_LOCAL_RERANK_MODEL
     # Texts per local ONNX inference batch; smaller values reduce peak memory.
     # Every input is still embedded, in order; this does not limit input count or length.
     # `loom code backfill --embed` embeds one text per inference whatever this says.
     local_embedding_batch_size: int = Field(default=16, ge=1)
+
+    @field_validator("local_rerankers")
+    @classmethod
+    def _check_local_rerankers(cls, value: str) -> str:
+        """Only a pinned alias may be served: its files are known by sha256."""
+        unknown = [a for a in _comma_list(value) if a not in LOCAL_RERANK_MODELS]
+        if unknown:
+            raise ValueError(
+                f"LOOM_LOCAL_RERANKERS names {', '.join(map(repr, unknown))}: builtin:local "
+                f"takes {', '.join(sorted(LOCAL_RERANK_MODELS))}"
+            )
+        return value
+
+    def local_reranker_aliases(self) -> tuple[str, ...]:
+        """`local_rerankers` as its aliases, in order."""
+        return _comma_list(self.local_rerankers)
 
     # --- memory -----------------------------------------------------------------
     # memory.ask synthesis (the strong tier when the cascade is on).
@@ -5775,10 +5800,23 @@ def fastembed_installed() -> bool:
     return importlib.util.find_spec("fastembed") is not None
 
 
-def local_rerank_refusal(name: str) -> str:
+def local_rerank_unserved(alias: str, served: tuple[str, ...]) -> str:
+    """Why the pinned `alias` is not served here (`local_rerankers`, given as `served`);
+    "" when it is."""
+    if alias in served:
+        return ""
+    if not served:
+        return "builtin:local is off here: LOOM_LOCAL_RERANKERS is empty"
+    return (
+        f"builtin:local:{alias} is not served here: LOOM_LOCAL_RERANKERS lists {', '.join(served)}"
+    )
+
+
+def local_rerank_refusal(name: str, served: tuple[str, ...]) -> str:
     """Why `builtin:local[:<alias>]` cannot rerank on this install: an alias that is not
-    pinned, or no fastembed (the `local-embedder` extra). "" when it can, and for any
-    name that is not `builtin:local[:<...>]`."""
+    pinned, one `served` (`local_rerankers`) does not list, or no fastembed (the
+    `local-embedder` extra). "" when it can, and for any name that is not
+    `builtin:local[:<...>]`."""
     alias = _local_rerank_named(name)
     if alias is None:
         return ""
@@ -5787,6 +5825,8 @@ def local_rerank_refusal(name: str) -> str:
             f"unknown local reranker {alias!r}: builtin:local takes "
             f"{', '.join(sorted(LOCAL_RERANK_MODELS))} (default {DEFAULT_LOCAL_RERANK_MODEL})"
         )
+    if unserved := local_rerank_unserved(alias, served):
+        return unserved
     if not fastembed_installed():
         return (
             "builtin:local needs the fastembed package, which this install lacks: "

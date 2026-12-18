@@ -72,6 +72,7 @@ from server.settings import (
     BUILTIN_COHERE,
     is_builtin_cohere,
     local_rerank_alias,
+    local_rerank_unserved,
     settings,
 )
 
@@ -327,11 +328,16 @@ async def _rerank_with_builtin_cohere(
     return _in_index_order(candidates, [ix for ix in picked if isinstance(ix, int)])
 
 
-# not a setting: the candidates builtin:local scores, as code.search's request rerank
-# reads; the rest keep their order after them. One CPU inference grows with each one.
-_LOCAL_RERANK_TOP = 50
+# not a setting: the candidates builtin:local scores; the rest keep their order after
+# them. One CPU inference grows with each one: on one ONNX thread (two web workers on two
+# CPUs) 30 excerpts of 300 characters take about a second with minilm-l6. The default
+# pools are no larger (memory.search's top_k 5 times its rerank multiplier 6,
+# knowledge.search's rerank top 30, code.search's default rerank top 20).
+_LOCAL_RERANK_TOP = 30
 # (alias, failure) pairs of a local reranker load already logged
 _LOCAL_LOAD_FAILED_LOGGED = LogOnce()
+# Aliases a search named that `local_rerankers` does not list, logged once per process.
+_LOCAL_UNSERVED_LOGGED = LogOnce()
 
 
 async def _rerank_with_builtin_local(
@@ -346,13 +352,19 @@ async def _rerank_with_builtin_local(
     `_LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
     then the rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
     builtin:openai does. `timeout_s` None takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an
-    HTTP reranker's read does. The wait for the inference slot and the inference count as
-    a provider wait, as every reranker's call does, so op budgets leave them out.
-    Fail-open: a model still loading or that failed to load (no fastembed, no network), a
-    timeout or an inference error keeps the input order."""
+    HTTP reranker's read does. The inference counts as a provider wait, as every
+    reranker's call does, so op budgets leave it out; the wait for the inference slot
+    does not. Fail-open: an alias `local_rerankers` does not list (a namespace row or a
+    default set before), a model still loading or that failed to load (no fastembed, no
+    network), a busy slot, a timeout or an inference error keeps the input order."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
+    if unserved := local_rerank_unserved(alias, settings.local_reranker_aliases()):
+        if _LOCAL_UNSERVED_LOGGED.first(alias):
+            log.warning("%s; searches naming it keep their input order", unserved)
+        _degradations.partial("rerank:local", "input_order_kept", unserved)
+        return candidates
     # Checked as a provider is, though nothing is sent: a switched-off org gets no rerank
     # here either. Outside the fail-open: a refusal is an error, not a kept order.
     await customer.require()
@@ -363,12 +375,14 @@ async def _rerank_with_builtin_local(
         with traced("rerank.local", model=alias, candidates=len(head)):
             async with asyncio.timeout(budget):
                 # not provider_health.recording: it would count a loading model as a failure
-                with request_work.provider_wait():
-                    scores = await local_rerank.reranker(alias).scores(query, passages)
+                scores = await local_rerank.reranker(alias).scores(query, passages)
         if len(scores) != len(head):
             raise ValueError(f"{len(scores)} scores for {len(head)} candidates")
     except local_rerank.Unready as unready:
         _note_unready(alias, unready.cause)
+        return candidates
+    except local_rerank.Busy:
+        _degradations.partial("rerank:local", "input_order_kept", "busy")
         return candidates
     except Exception as e:  # noqa: BLE001 — a failed local rerank keeps the input order
         log.warning("builtin:local rerank failed (%s); falling back to input order", e)
