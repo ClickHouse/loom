@@ -8529,11 +8529,17 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      across namespaces or under `["*"]` and the org-wide legal hold list;
      `/v1/admin/namespace.adopt`; and a SCIM group push (`/scim/v2/Groups`), which the
      deployment's SCIM token still makes. `erasure.status` and `erasure.list` show such a
-     token on N the sagas of its claim alone. A retry that lands on N-1 is admitted there.
-     `ops.health` with a `namespace` reads it on N only where the gate admits the caller
-     at viewer, so N refuses a restricted namespace or a repository that N-1 reads for
-     any org admin; with none, N counts the org only for a caller that reads it whole, as
-     `ops.incidents` does, and answers each count as a `warn` check with `data.read`
+     token on N the sagas of its claim alone. A retry that lands on N-1 is admitted there. N
+     also refuses an org admin's token whose org is `*`, which N's gate gives no reach past
+     its claim and grants (`authz.org_reach`), the org-wide view of `authz.org_wide_admin`
+     that N-1 gives it: a namespace or session erasure outside its claim and grants, an
+     erasure or export of a user or of a namespace list, a speaker preview or erasure across
+     namespaces or under `["*"]`, and the org-wide legal hold list. On N, `erasure.status`
+     serves it no user's saga, and `erasure.list` shows it the sagas of the namespaces it
+     reads. `ops.health` with a `namespace` reads it on N only where the gate admits the
+     caller at viewer, so N refuses a restricted namespace or a repository that N-1 reads
+     for any org admin; with none, N counts the org only for a caller that reads it whole,
+     as `ops.incidents` does, and answers each count as a `warn` check with `data.read`
      otherwise, where N-1 counts it for any org admin. N refuses an org admin's namespace,
      session or namespace-list erasure that names a restricted namespace it holds no grant
      and claim for, or a repository its reach does not cover, with 404
