@@ -898,9 +898,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   rows, except in a rebuild of every member, which the worker applies as a full pass, as
   it does a rebuild of the whole tree with no member list: like a first run, it retires
   each live document the new index lacks but a failed member's files, which stay marked
-  stale. Such a rebuild counts a member it skipped because its config is gone as one that
-  ran and compiled nothing, so the delta lists that member's files as deleted itself, and
-  an upload retires their rows too. A window with no such change that
+  stale. A rebuild, of every member or of fewer, counts a member it skipped because its
+  config is gone as one that ran and compiled nothing, so the delta lists the files only
+  such members own as deleted itself, and an upload retires their rows too. A member a
+  rebuild selects brings each member whose config shares its directory (`app/build.json`
+  and `app/test.json`): a file there may be either's, so a file one config stopped naming
+  is retired only once both ran. A window with no such change that
   runs the indexer indexes those projects whole too, and lists so each file it changed
   that the index lacks: a `.ts` file added beside a
   `.tsx` one of its name takes that one out of an `include`, and the old rows of an edited
@@ -957,6 +960,13 @@ memory the workers process has. The full index of such a tree takes about an hou
   ignored; for a modern lockfile it runs the shipped modern Yarn without the repository's rc
   file or plugins, and stops the pass when `yarn-modern` is not on the worker's PATH or is
   found only through a relative PATH entry.
+- **A Python window retires the files the index leaves out.** scip-python indexes the
+  whole tree on every pass, and the delta carries the window's changed `.py` and `.pyi`
+  files: one the index holds no document for, such as one the project's config excludes,
+  is listed as deleted, so its rows are retired before the watermark moves. A window that
+  changes the root `pyrightconfig.json` or `pyproject.toml`, which say which files the
+  index holds, converts the whole index and lists as deleted each tracked Python file the
+  index lacks.
 - **A variable a repository's configuration reads reaches a compiler tier only by name,
   and only for an operator's repository.** Each tier sets its own variables (`PATH`,
   `HOME`, `PYTHON`, the git settings, its tool's settings) and copies only `NODE_OPTIONS`
