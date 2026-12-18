@@ -1,10 +1,11 @@
 """Under the Postgres authority every read of a shared copy by key or by namespace reads the
 shared heads (`loom.shared_current`, server/memory/store/pg_shared.py) and sends no
 ClickHouse statement: a search's bodies, use guidance and named definitions,
-memory.definitions.list, memory.lineage, the accepted-revision and definition-review checks,
-run retention and the instance export's count. Under ClickHouse-only each sends its
-loom.shared statement and nothing reaches Postgres. The statements themselves run against
-Postgres in tests/integration/test_shared_heads_pg.py."""
+memory.definitions.list, memory.lineage, the accepted-revision and definition-review checks
+and run retention. Under ClickHouse-only each sends its loom.shared statement and nothing
+reaches Postgres. The statements themselves run against Postgres in
+tests/integration/test_shared_heads_pg.py; the instance export's count of the heads is
+checked with the other moved tables in tests/unit/test_conflict_allowlist_pg.py."""
 
 from __future__ import annotations
 
@@ -314,32 +315,6 @@ async def test_run_retention_keeps_the_keys_with_a_live_shared_head(heads: Heads
         None, org="o", namespace="n", keys=["kept", "demoted", "never", "kept"]
     )
     assert got == {"kept"}
-
-
-async def test_an_export_counts_the_live_shared_heads_it_leaves_behind(
-    heads: Heads, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from server.cli import instance_export
-    from server.core import pg_code_repos
-    from server.knowledge.store import pg_sources
-
-    async def no_rows(*_: Any) -> list[Any]:
-        return []
-
-    # The repository and source registries are read apart from the counts.
-    monkeypatch.setattr(pg_code_repos, "active_entries", no_rows)
-    monkeypatch.setattr(pg_sources, "resynced_tags", no_rows)
-    monkeypatch.setattr(pg_sources, "to_register", no_rows)
-
-    class Counts:
-        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-            assert "loom.shared FINAL" not in sql
-            return []
-
-    await instance_export._left_behind(Counts(), ["o"], {"o": ["n"]})
-    [(count, args)] = [s for s in heads.statements if "loom.shared_current" in s[0]]
-    assert "row->>'tombstoned_at' IS NULL" in count and "count(*)" in count
-    assert args == (["o"], ["o/n", "o/"])
 
 
 async def test_under_clickhouse_only_the_readers_read_loom_shared_and_never_postgres(

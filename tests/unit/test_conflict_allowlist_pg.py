@@ -267,7 +267,7 @@ async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(
 
     ch = Counts()
     left = await instance_export._left_behind(ch, ["o"], {"o": ["n"]})
-    assert "loom.conflict_allowlist" not in ch.sql[-1]
+    assert "loom.conflict_allowlist" not in ch.sql[-1] and "loom.shared FINAL" not in ch.sql[-1]
     # One statement per moved table: the blocks', the tasks', the pairs' and the shared heads'.
     tables = [sql.split(" FROM ")[1].split()[0] for sql, _ in store.statements]
     assert tables == [
