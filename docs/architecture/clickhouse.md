@@ -586,8 +586,11 @@ in `server/core/retention_stamps.py`, which `server/wiring.py` fills with
 `server/identity/app/retention_stamp.py`: one keyed read of `loom.namespaces` and one of
 `loom.org_retention` per batch on a miss, cached per process for
 `namespace_retention_cache_ttl_s`, an entry aging from the start of its read. A read
-that fails fails the insert: a row stamped 0 would follow the table default. An insert
-outside `ch.insert` sets the stamps of its target or copies within one
+that fails fails the insert: a row stamped 0 would follow the table default. A block
+that holds a pooled Postgres connection through a stamped insert (a memory send's
+refusal-lock transaction, `refusals.publication`) reads its stamps before it takes the
+connection (`retention_stamps.read_ahead`): the stamper reads Postgres, and a read inside
+the block waits for a second connection. An insert outside `ch.insert` sets the stamps of its target or copies within one
 `(org, namespace)`, and `tests/unit/test_retention_stamp_census.py` lists each one;
 `memory_versions_mv` copies them from `memory`.
 

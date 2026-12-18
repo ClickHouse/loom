@@ -16,7 +16,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.ch_names import logical, split_table
 from server.core.errors import BackendUnavailableError
@@ -64,10 +64,17 @@ _SEND_BY: contextvars.ContextVar[float | None] = contextvars.ContextVar(
 
 _stamper: RowStamper | None = None
 
-# The stamps `read_ahead` read for its block, by (org, namespace), and when that read
-# started (monotonic).
-_AHEAD: contextvars.ContextVar[tuple[dict[tuple[str, str], dict[str, Any]], float] | None] = (
-    contextvars.ContextVar("loom_retention_stamps_ahead", default=None)
+
+class _Ahead(NamedTuple):
+    """The stamps `read_ahead` read for its block, by (org, namespace), and the time its
+    inserts' attempts must start by."""
+
+    stamps: dict[tuple[str, str], dict[str, Any]]
+    send_by: float | None
+
+
+_AHEAD: contextvars.ContextVar[_Ahead | None] = contextvars.ContextVar(
+    "loom_retention_stamps_ahead", default=None
 )
 
 
@@ -93,12 +100,6 @@ def _key(row: Mapping[str, Any]) -> tuple[str, str]:
     return (str(row.get("org") or ""), str(row.get("namespace") or ""))
 
 
-def _registered(table: str) -> RowStamper:
-    if _stamper is None:
-        raise RuntimeError(f"{table}: no retention stamper is registered (server.wiring.wire)")
-    return _stamper
-
-
 @asynccontextmanager
 async def read_ahead(ch: Any, rows: Sequence[Mapping[str, Any]]) -> AsyncIterator[None]:
     """Read the stamps of `rows`' namespaces now, and stamp the block's inserts of those
@@ -108,11 +109,11 @@ async def read_ahead(ch: Any, rows: Sequence[Mapping[str, Any]]) -> AsyncIterato
     as the pool has connections never get. Their attempts start by that read plus the
     cap, as from any read (`refuse_late_send`)."""
     probes: list[dict[str, Any]] = [{"org": o, "namespace": n} for o, n in {_key(r) for r in rows}]
-    read_at = (
-        await _registered("loom.memory")(ch, "loom.memory", probes) if probes else time.monotonic()
-    )
-    found = {_key(p): {c: p[c] for c in STAMP_COLUMNS if c in p} for p in probes}
-    token = _AHEAD.set((found, read_at))
+    send_by = await stamp_rows(ch, "loom.memory", probes)
+    # What the stamper set on each probe: the three columns (the unit tests' stamper sets
+    # none).
+    stamps = {_key(p): {c: p[c] for c in STAMP_COLUMNS if c in p} for p in probes}
+    token = _AHEAD.set(_Ahead(stamps, send_by))
     try:
         yield
     finally:
@@ -123,18 +124,19 @@ async def stamp_rows(ch: Any, table: str, rows: list[dict[str, Any]]) -> float |
     """Stamp `rows` bound for `table`; nothing for a table outside STAMPED_TABLES.
     Answers the latest monotonic time an attempt to insert them may start at (None
     when nothing was stamped, or on a ClickHouse-only deployment). Inside `read_ahead`,
-    rows of the namespaces it read take its stamps. Raises when no stamper is
-    registered: a row stamped 0 would follow the table default, which can delete it
+    rows of the namespaces it read take its stamps and its time. Raises when no stamper
+    is registered: a row stamped 0 would follow the table default, which can delete it
     sooner than its namespace asked."""
     if not rows or not stamped(table):
         return None
     ahead = _AHEAD.get()
-    if ahead is not None and all(_key(r) in ahead[0] for r in rows):
-        found, read_at = ahead
+    if ahead is not None and all(_key(r) in ahead.stamps for r in rows):
         for row in rows:
-            row.update(found[_key(row)])
-    else:
-        read_at = await _registered(table)(ch, table, rows)
+            row.update(ahead.stamps[_key(row)])
+        return ahead.send_by
+    if _stamper is None:
+        raise RuntimeError(f"{table}: no retention stamper is registered (server.wiring.wire)")
+    read_at = await _stamper(ch, table, rows)
     from server.core import pg
 
     # Only the ClickHouse + Postgres mode restamps rows, which counts on the deadline.
