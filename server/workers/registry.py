@@ -1537,6 +1537,9 @@ NOT_PICKS: dict[str, str] = {
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.identity.store.pg_invites.EXPIRE_SQL": "deletes invitations a week past expiry",
+    "server.knowledge.store.pg_conversation_states.delete_older": (
+        "deletes the message heads a retention round found past their window"
+    ),
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
     "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
@@ -1641,6 +1644,9 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     ),
     "server.identity.store.pg_invites.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.knowledge.store.pg_conversation_states.delete_older": (
+        "(b) each row's lock, and the round's version bound spares a head written since"
     ),
     "server.memory.store.pg_memory.claim_due": (
         "no leader write: every serving process's publication lanes and a write's admission "

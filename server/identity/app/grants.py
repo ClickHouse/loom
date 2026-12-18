@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.auth.grant_claims import admins_change, grant_change, group_change
-from server.core import grant_cache, pg_mirrors
+from server.core import grant_cache, pg, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import GrantBusyError, ValidationError
 from server.identity.api.models_grants import (
@@ -90,7 +90,10 @@ async def _enforce_code_ceiling(org: str, namespace: str, role: str) -> None:
 
     if role == _jp.CODE_MEMBER_ROLE:
         return
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        rows = await pg_registry.select(("kind",), "org = $1 AND namespace = $2", org, namespace)
+        row = rows[0] if rows else None
+    else:
         row = await get_client().query_one(
             """
             SELECT ifNull(kind, 'memory') AS kind FROM loom.namespaces FINAL

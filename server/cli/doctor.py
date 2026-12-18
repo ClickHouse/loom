@@ -454,8 +454,14 @@ _SEQUENTIAL_TABLES = (
 _POSTGRES_HELD = ("auth_attempts", "signing_keys", "tasks", "chunk_vector_state")
 # Under the Postgres authority also the code-link worker's: its rescans of loom.memory,
 # its first pass's read of the queue's tail, and its read of its cursors, rescan entries
-# and first-pass marker, each of which must see every row acknowledged before it.
-_SEQUENTIAL_TABLES_PG = ("memory", "memory_code_link_queue", "code_index_state")
+# and first-pass marker, each of which must see every row acknowledged before it; and the
+# conversation reads of a message's saved state and tombstone after a write.
+_SEQUENTIAL_TABLES_PG = (
+    "memory",
+    "memory_code_link_queue",
+    "code_index_state",
+    "conversation_states",
+)
 
 
 def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
@@ -470,7 +476,8 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     state read of a write an erasure overtook or an audit verifier pass on one replica
     can miss another's write; under the Postgres authority so can the code-link worker's
     rescans and its reads of the queue's tail and of its cursors, which then leave a
-    write unlinked until it is rewritten. SharedMergeTree and one server are exact."""
+    write unlinked until it is rewritten, and a conversation read after a save or a
+    compaction. SharedMergeTree and one server are exact."""
     from server.core import pg
 
     # Under Postgres the sign-in limits, the keyring, the tasks and the vector index state
@@ -499,7 +506,8 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     else:
         worker = (
             "; the code-link worker's rescans and its reads of the queue's tail and of its "
-            "cursors can miss one and leave a write unlinked"
+            "cursors can miss one and leave a write unlinked, and so can a conversation "
+            "read after a save or a compaction"
         )
     return (
         "replica_consistency",

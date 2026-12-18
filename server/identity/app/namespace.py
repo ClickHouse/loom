@@ -963,8 +963,98 @@ async def _document_rules_set(
     )
 
 
+# The columns `namespace.list` answers with, read from either store.
+_LISTED = (
+    "namespace",
+    "kind",
+    "owner_email",
+    "description",
+    "tags",
+    "active",
+    "conversation_logging_enabled",
+    "capture_generation_io",
+    "coverage_sweep",
+    "consolidation_enabled",
+    "daily_cost_cap_usd",
+    "daily_user_cost_cap_usd",
+    "budget_alert_inbox",
+    "reminder_inbox",
+    "conflict_threshold",
+    "retention_days",
+    "warm_days",
+    "visibility",
+    "curator_mode",
+    "review_policy",
+    "user_corrections",
+    "link_suggestions",
+    "created_at",
+    "updated_at",
+)
+
+
+async def _listed_in_head(
+    input: NamespaceListInput, readable: list[str] | None, hidden: list[str], after: str | None
+) -> list[dict[str, Any]]:
+    """`namespace.list`'s page from the Postgres head, and one row past it."""
+    args: list[Any] = [input.org]
+
+    def bound(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    where = ["org = $1"]
+    if readable is not None:
+        prefix, names = bound(COLLECTION_PREFIX), bound(readable)
+        where.append(f"(NOT starts_with(namespace, {prefix}) OR namespace = ANY({names}::text[]))")
+    where.append(f"namespace <> ALL({bound(hidden)}::text[])")
+    if after is not None:
+        where.append(f"namespace > {bound(after)}")
+    if input.active_only:
+        where.append("active")
+    if input.tags:
+        where.append(f"tags && {bound(input.tags)}::text[]")
+    return await pg_registry.select(
+        _LISTED, " AND ".join(where), *args, order=("namespace",), limit=input.limit + 1
+    )
+
+
+async def _listed_in_clickhouse(
+    input: NamespaceListInput, readable: list[str] | None, hidden: list[str], after: str | None
+) -> list[dict[str, Any]]:
+    """`namespace.list`'s page from ClickHouse, and one row past it."""
+    from server.auth.context import collections_where
+
+    collections, params = collections_where(readable)
+    # Always bound, the empty list included, so a list that fits one parameter adds no
+    # second statement text.
+    not_hidden, bound = none_of("namespace", hidden, "ns_hidden")
+    where = ["org = {org:String}" + collections, not_hidden]
+    params.update({"org": input.org, "lim": input.limit + 1, **bound})
+    if after is not None:
+        where.append("namespace > {after:String}")
+        params["after"] = after
+    if input.active_only:
+        where.append("active = true")
+    if input.tags:
+        where.append("hasAny(tags, {tags:Array(String)})")
+        params["tags"] = input.tags
+    columns = ", ".join(
+        "toString(visibility) AS visibility" if c == "visibility" else c for c in _LISTED
+    )
+    return await get_client().query_all(
+        f"""
+        SELECT {columns}
+        FROM loom.namespaces FINAL
+        WHERE {" AND ".join(where)}
+        ORDER BY namespace
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+
+
 async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutput:
-    from server.auth.context import collection_clause, restricted_namespaces_hidden_from
+    from server.auth.context import readable_collections, restricted_namespaces_hidden_from
     from server.code.domain.index.repos import derived_once
 
     # A restricted namespace shows only to whom its gate admits at viewer, org and
@@ -978,46 +1068,13 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
         return NamespaceListOutput(rows=[])
     # A collection shows only to whom its grants reach, org admins included;
     # a platform admin sees every one.
-    collections_where, params = await collection_clause(input.org)
-    # Always bound, the empty list included, so a list that fits one parameter adds no
-    # second statement text.
-    not_hidden, bound = none_of("namespace", hidden, "ns_hidden")
-    where = ["org = {org:String}" + collections_where, not_hidden]
-    params.update({"org": input.org, "lim": input.limit + 1, **bound})
+    readable = await readable_collections(input.org)
     scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
-    if input.cursor:
-        where.append("namespace > {after:String}")
-        params["after"] = decode_bound_key(input.cursor, scope)
-    if input.active_only:
-        where.append("active = true")
-    if input.tags:
-        where.append("hasAny(tags, {tags:Array(String)})")
-        params["tags"] = input.tags
-    with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
-        rows = await get_client().query_all(
-            f"""
-            SELECT namespace, kind, owner_email, description, tags, active,
-                   conversation_logging_enabled,
-                   capture_generation_io,
-                   coverage_sweep,
-                   consolidation_enabled,
-                   daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
-                   reminder_inbox,
-                   conflict_threshold,
-                   retention_days, warm_days,
-                   toString(visibility) AS visibility,
-                   curator_mode,
-                   review_policy,
-                   user_corrections,
-                   link_suggestions,
-                   created_at, updated_at
-            FROM loom.namespaces FINAL
-            WHERE {" AND ".join(where)}
-            ORDER BY namespace
-            LIMIT {{lim:UInt32}}
-            """,
-            params=params,
-        )
+    after = decode_bound_key(input.cursor, scope) if input.cursor else None
+    if pg.enabled():
+        rows = await _listed_in_head(input, readable, hidden, after)
+    else:
+        rows = await _listed_in_clickhouse(input, readable, hidden, after)
     page = rows[: input.limit]
     next_cursor = None
     if len(rows) > input.limit:

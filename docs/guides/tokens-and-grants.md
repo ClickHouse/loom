@@ -198,7 +198,9 @@ Roles are ordered; a higher role satisfies every check for a lower one. Each op 
 Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
 `platform_admin` one: a bot's ([Bots and CI](../operations/sso.md#bots-and-ci)) or
 `loom mint-token --platform-admin --subject sa:<name> --ttl-days <n>`, which refuses a token
-that never expires. The role spans every org.
+that never expires. The role spans every org, so `/v1/admin/bots.create` registers such a
+bot only for a person every org of the namespace directory admits, and an operator on the
+host registers it otherwise (`loom bot create --platform-admin`).
 
 ### Org admins
 

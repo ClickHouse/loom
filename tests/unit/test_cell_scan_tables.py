@@ -76,6 +76,7 @@ _DATA_TABLES = frozenset(
         "loom.connected_accounts",
         "loom.context_blobs",
         "loom.conversation_embeddings",
+        "loom.conversation_states",
         "loom.conversation_threads",
         "loom.conversations",
         "loom.corrections",

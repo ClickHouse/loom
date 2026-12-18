@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import machines
 from server.auth.grant_claims import account_change, bot_change
-from server.core import pg_mirrors, pg_registry
+from server.core import pg, pg_registry
 from server.core.ch import get_client
 from server.core.errors import GrantBusyError
 from server.observability import metrics
@@ -203,7 +203,9 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
     org, ns, who = m["org"], namespace(m["name"], agent), subject(m["name"], agent)
     made = False
     async with account_change(org, ns):
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        if pg.enabled():
+            row = await pg_registry.row(org, ns, ("active", "tags", "owner_email"))
+        else:
             row = await get_client().query_one(
                 "SELECT active, tags, owner_email FROM loom.namespaces FINAL "
                 "WHERE org = {org:String} AND namespace = {ns:String}",
@@ -322,10 +324,11 @@ async def _made(org: str, trust: str) -> int:
     """How many live agent namespaces the trust has: a released one gives its
     place back (its name is never made again), and only an operator releases,
     so an issuer naming agents without end still stops at the cap."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await get_client().query_one(
-            "SELECT count() AS n FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND has(tags, {tag:String}) AND active = 1",
-            params={"org": org, "tag": tag(trust)},
-        )
+    if pg.enabled():
+        return await pg_registry.count("org = $1 AND $2 = ANY(tags) AND active", org, tag(trust))
+    row = await get_client().query_one(
+        "SELECT count() AS n FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND has(tags, {tag:String}) AND active = 1",
+        params={"org": org, "tag": tag(trust)},
+    )
     return int((row or {}).get("n") or 0)

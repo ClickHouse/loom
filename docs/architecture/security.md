@@ -316,6 +316,10 @@ Each op declares `required_role`.
   `/v1/admin/bots.create` refuses the flag to every service account's token, so a token
   holding the role cannot mint itself a lasting successor, and a third-party client's
   session reaches no admin route ([who wields the role](#who-wields-platform_admin)).
+  Over the API the person is one every org of the namespace directory admits, since the
+  bot's tokens act in every org: any other caller answers 403 `AUTH_INSUFFICIENT`, the
+  same for every body whose org admits the caller, and 503 while the orgs or a decision
+  cannot be read. `loom bot create --platform-admin` on the host asks no org.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
@@ -1618,6 +1622,12 @@ alone, with no spelling of the directory. An `sso.adopt` that applies
 without `keep_tokens` writes the same cutoff for each owner it links, so only such a
 caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body,
 before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
+Every token of a bot registered with `platform_admin` holds the role in every org, so
+`bots.create` with the flag registers it only for such a caller: any other answers 403
+`AUTH_INSUFFICIENT`, the same for every body whose org admits the caller, before a key
+is generated or a row saved, and 503 while the orgs or a decision cannot be read. A bot
+without the role is decided in the org its body names and the org of a bot that holds
+its name.
 
 An account route that finds its row by a name the body gave, and its org from the row,
 answers a row in an org that refuses the person as it answers a name nobody holds:

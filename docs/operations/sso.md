@@ -615,7 +615,14 @@ to Loom as a platform admin (`"platform_admin": true` on `/v1/admin/bots.create`
 or an operator on the host sets the flag: the route refuses it to every service
 account's token, a platform-admin bot's included, so a leaked token never mints
 itself a lasting successor, and a third-party MCP client's session reaches no
-admin route at all. The `auth.machine_created` audit row records it, and
+admin route at all. The bot's tokens act in every org, so over the API the route
+registers it only for a person every org of the namespace directory admits: any
+other caller is answered 403 `AUTH_INSUFFICIENT`, the same for every body whose
+org admits the caller, with no key generated and nothing saved, and 503 while the
+orgs or a decision cannot be read. The host command
+(`loom bot create --platform-admin`) asks no org, and
+neither does the route with auth off: a person an org refuses registers the bot on
+the host. The `auth.machine_created` audit row records it, and
 `loom bot list` and `/v1/admin/bots.list` show it. A trust of the same issuer
 that tells agents apart must not be able to take the platform-admin trust's
 token: give each a claim the other's tokens cannot meet, such as distinct `sub`

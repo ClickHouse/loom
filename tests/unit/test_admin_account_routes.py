@@ -480,7 +480,9 @@ def test_only_a_person_rebinds_how_an_account_signs_in(
     from server.insights.app import admin_routes
 
     async def directory_orgs(**_: Any) -> list[str]:
-        return ["acme"]  # each is asked before an adoption that cuts tokens off is applied
+        # Each is asked before an adoption that cuts tokens off is applied, and before a
+        # platform-admin bot is registered.
+        return ["acme"]
 
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", directory_orgs)
