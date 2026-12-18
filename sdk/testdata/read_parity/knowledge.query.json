@@ -1,0 +1,19 @@
+{
+  "op": "knowledge.query",
+  "request": {
+    "org": "acme",
+    "namespace": "team",
+    "datasets": [
+      {
+        "source_uri": "parity/runbook.md",
+        "dataset_id": "parity"
+      }
+    ],
+    "limit": 5
+  },
+  "refusal": {
+    "status": 404,
+    "code": "RESOURCE_NOT_FOUND",
+    "why": "A dataset comes from a spreadsheet or CSV file the document extractor reads, and the test runs no extractor."
+  }
+}

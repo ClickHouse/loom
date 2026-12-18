@@ -1,0 +1,93 @@
+{
+  "op": "knowledge.search",
+  "request": {
+    "org": "acme",
+    "namespace": "team",
+    "query": "staging cluster deploys Tuesday",
+    "top_k": 2
+  },
+  "answer": {
+    "results": [
+      {
+        "use_guidance": {
+          "next_step": "validate_lead",
+          "reasons": ["required_evidence_unknown", "review_unknown", "source_asserted", "dispute_unknown"],
+          "source_class": "asserted",
+          "lifecycle": {
+            "status": "unknown",
+            "procedure_status": "not_applicable",
+            "review_requirement": "unknown"
+          },
+          "review": "unknown",
+          "freshness": {
+            "source": "not_applicable",
+            "code": "not_applicable"
+          },
+          "dispute": "unknown"
+        },
+        "source_uri": "parity/runbook.md",
+        "chunk_idx": 0,
+        "content": "Deploys to the staging cluster run every Tuesday and Thursday.\nRoll back with the previous image tag.",
+        "tags": ["parity"],
+        "distance": 0.5779088735580444,
+        "similarity": 0.42209112644195557,
+        "namespace": "team",
+        "ingested_at": "2026-12-18T20:46:47",
+        "title": "Release runbook",
+        "source_link": null,
+        "source_modified_at": null,
+        "discussion": null,
+        "section_path": ["Release runbook"],
+        "section": "Release runbook",
+        "lexical_score": 1.1507283449172974,
+        "score": 0.03278688524590164,
+        "source": "knowledge",
+        "span": "",
+        "span_start": 0,
+        "span_end": 0,
+        "span_similarity": 0.0,
+        "siblings_folded": 0,
+        "agent": "-",
+        "session_id": "-",
+        "source_class": "asserted",
+        "revision": 1,
+        "format": "",
+        "block_type": "",
+        "locator": null,
+        "keys_matched": [],
+        "noise": false,
+        "synced_from": null,
+        "code_state": "",
+        "code_changed_since": "",
+        "code_rev": "",
+        "code_moved": [],
+        "stale_anchors": [],
+        "derived_from_changes": [],
+        "replaced_by": null,
+        "decision_changes": [],
+        "text_owner": {
+          "kind": "loom",
+          "repo": "",
+          "repo_name": "",
+          "repo_path": "",
+          "link": "",
+          "source_name": "",
+          "source_link": "",
+          "redraft": ""
+        },
+        "stale_note": "",
+        "hidden": ""
+      }
+    ],
+    "reranked_by": "",
+    "embedding_model": "fake-ngram-3072",
+    "namespaces_skipped": [],
+    "stale_dropped": 0,
+    "vector_methods": ["brute_force"],
+    "vector_index_skipped": [],
+    "lexical_methods": ["text"],
+    "tie_shortlisted_legs": [],
+    "code_note": ""
+  },
+  "volatile": []
+}
