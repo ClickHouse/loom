@@ -44800,7 +44800,7 @@
     "erasure": {
      "prog": "loom erasure",
      "usage": null,
-     "description": "`loom erasure speaker preview`: where one person's words are in meetings and chats;\n`loom erasure speaker erase`, `status` and `list` (`loom.cli_erasure_saga`) erase what a\nsaved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes\nan entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id or name), what could not be checked and why, names the person may appear under,\ntitles that name them, documents on legal hold, and the decisions that quote or name\nthem. Nothing is changed: the server writes one audit row with the identifiers hashed.\nEach document line ends with its NS/ADDRESS, the token --skip-document takes to leave that\ndocument out of a later preview. --save writes the request and answer to a file only you\ncan read; --from-preview reads one back and previews again with what the flags add.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
+     "description": "`loom erasure speaker preview`: where one person's words are in meetings and chats;\n`loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed\nunder a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what\na saved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes\nan entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id or name), what could not be checked and why, names the person may appear under,\ntitles that name them, documents on legal hold, and the decisions that quote or name\nthem. Nothing is changed: the server writes one audit row with the identifiers hashed.\nEach document line ends with its NS/ADDRESS, the token --skip-document takes to leave that\ndocument out of a later preview. --save writes the request and answer to a file only you\ncan read; --from-preview reads one back and previews again with what the flags add.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -45420,6 +45420,380 @@
              "metavar": "erase"
             }
            ]
+          }
+         ]
+        },
+        "request": {
+         "prog": "loom erasure request",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "user_id",
+            "namespace",
+            "requester",
+            "reference",
+            "confirm",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "user_id",
+            "namespace"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--user-id"
+           ],
+           "dest": "user_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "what is filed under this user id, in every namespace (org admin)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a namespace (repeatable; admin on it, an org admin for several)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--requester"
+           ],
+           "dest": "requester",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "who asked for it (default: the signed-in subject)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--reference"
+           ],
+           "dest": "reference",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the request's ticket id; never the person's name",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--confirm"
+           ],
+           "dest": "confirm",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "erase, to erase without the prompt",
+           "metavar": "WORD"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the server's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
+        "export": {
+         "prog": "loom erasure export",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "user_id",
+            "namespace",
+            "requester",
+            "out",
+            "section_limit",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "user_id",
+            "namespace"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--user-id"
+           ],
+           "dest": "user_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "what is filed under this user id, in every namespace (org admin)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a namespace (repeatable; admin on it, an org admin for several)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--requester"
+           ],
+           "dest": "requester",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "who asked for it (default: the signed-in subject)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--out"
+           ],
+           "dest": "out",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the file to write, readable by you only",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--section-limit"
+           ],
+           "dest": "section_limit",
+           "action": "_StoreAction",
+           "default": 10000,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "rows a section, 1 to 100000 (default 10000)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
           }
          ]
         },
@@ -46092,6 +46466,8 @@
        },
        "aliases_of": {
         "speaker": "loom erasure speaker",
+        "request": "loom erasure request",
+        "export": "loom erasure export",
         "status": "loom erasure status",
         "list": "loom erasure list",
         "suppressions": "loom erasure suppressions"
@@ -46101,6 +46477,16 @@
          "dest": "speaker",
          "help": "one person's words in meetings and chats",
          "metavar": "speaker"
+        },
+        {
+         "dest": "request",
+         "help": "erase what is filed under a user id, or one or more namespaces",
+         "metavar": "request"
+        },
+        {
+         "dest": "export",
+         "help": "what Loom holds for a user id or namespaces, as one JSON file",
+         "metavar": "export"
         },
         {
          "dest": "status",
@@ -67985,7 +68371,7 @@
     },
     {
      "dest": "erasure",
-     "help": "Preview one person's words in a namespace's meetings and chats, with what could not be checked, names they may appear under and titles that name them, erase what the preview answered, follow the erasures, and list or remove the words they keep out of later syncs (`loom erasure --help`).",
+     "help": "Erase or export what is filed under a user id or namespaces; preview one person's words in a namespace's meetings and chats, with what could not be checked, names they may appear under and titles that name them, and erase what the preview answered; follow the erasures, and list or remove the words they keep out of later syncs (`loom erasure --help`).",
      "metavar": "erasure"
     },
     {

@@ -5333,6 +5333,9 @@ export interface ErasureRequestOutput {
   residue?: Record<string, number>;
   verified_at?: string | null;
   census?: Record<string, number> | null;
+  held_skipped?: number | null;
+  waiting_on_holds?: WaitingOnHold[] | null;
+  holds_partial?: boolean | null;
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];

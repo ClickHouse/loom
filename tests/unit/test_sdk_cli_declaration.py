@@ -485,6 +485,7 @@ _NO_JSON = {
     "curator reminders": "prints the row it sends, then the notes of the write",
     "copy-rule schedule": "prints the notes through cli_copy_rule._show",
     "erasure speaker erase": "prints the erasure it started, then the notes of the answer",
+    "erasure export": "writes the answer to --out, then prints its counts and notes",
     "erasure suppressions remove": "prints what comes back, then the notes of the answer",
 }
 

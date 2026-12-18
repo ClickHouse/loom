@@ -1083,7 +1083,18 @@ async with Agent(org="acme", namespace="support", agent="privacy-desk") as admin
         print(out["failure_reason"], out["residue"])
 ```
 
-The SDK's `request` does not expose `external`; send it over HTTP:
+From a terminal, the SDK package's `loom erasure request` prints what the scope erases,
+asks for the word `erase` (or takes `--confirm erase`), then prints what the erasure did
+and left, as `loom erasure status` does, and exits 1 when it failed. `loom erasure export`
+writes the export to a file only you can read and prints its counts:
+
+```bash
+loom erasure request --user-id u-42 --reference PRIV-4411 --confirm erase
+loom erasure request --namespace bench-a --namespace bench-b
+loom erasure export --user-id u-42 --out u-42.json
+```
+
+The SDK's `request` and the CLI do not expose `external`; send it over HTTP:
 
 ```bash
 curl -sX POST "$LOOM_BASE_URL/v1/erasure.request" \
@@ -1417,12 +1428,12 @@ loom holds release H-7 --namespace legal --dry-run
 ```
 
 **Erasures.** An erasure, of a namespace or of a user, skips every document a hold
-covers and completes; its census leaves out what the holds keep. `erasure.status` and
-`erasure.list` answer a namespace admin `held_skipped`, the documents it skipped, and
-`waiting_on_holds`, per hold the documents not erased yet (`hold_id: null` once their
-hold is released and the release leg has not erased them yet); `holds_partial: true` says
-the scope reaches namespaces whose holds the caller may not read, and that both count only
-the others. A hold's `waiting_erasures`, and a document's `waiting_erasure` in `get`, name
+covers and completes; its census leaves out what the holds keep. `erasure.request`,
+`erasure.status` and `erasure.list` answer a namespace admin `held_skipped`, the documents
+it skipped, and `waiting_on_holds`, per hold the documents not erased yet (`hold_id: null`
+once their hold is released and the release leg has not erased them yet);
+`holds_partial: true` says the scope reaches namespaces whose holds the caller may not
+read, and that both count only the others. A hold's `waiting_erasures`, and a document's `waiting_erasure` in `get`, name
 the erasures waiting on it; a release's `would_run.erasures` names those it lets finish.
 Once no hold keeps a document, the `knowledge_source_governance` worker runs the rest of
 its erasure for it within 15 minutes, and the erasure's `waiting_on_holds` empties. Until

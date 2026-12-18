@@ -33306,6 +33306,12 @@ pub struct ErasureRequestOutput {
     pub verified_at: Option<String>,
     #[serde(default = "default_erasure_request_output_census")]
     pub census: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_request_output_held_skipped")]
+    pub held_skipped: Option<Integer>,
+    #[serde(default = "default_erasure_request_output_waiting_on_holds")]
+    pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
+    #[serde(default = "default_erasure_request_output_holds_partial")]
+    pub holds_partial: Option<bool>,
     #[serde(default = "default_erasure_request_output_purge")]
     pub purge: bool,
     #[serde(default = "default_erasure_request_output_failure_reason")]
@@ -106971,6 +106977,15 @@ fn default_erasure_request_output_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_request_output_census() -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_request_output_held_skipped() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_request_output_waiting_on_holds() -> Option<Vec<WaitingOnHold>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_request_output_holds_partial() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_request_output_purge() -> bool {

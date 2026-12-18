@@ -18,13 +18,14 @@ from server.core.ch_params import fits
 from server.core.errors import AuthInsufficientError
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
-from server.erasure.domain.scopes import scope_namespaces
 from server.erasure.store import exports as store_exports
 from server.erasure.store.exports import Shown
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl, run
 
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
+# The handler's memory read, which the `exports` fixture replaces.
+_EXPORT_MEMORY = h._export_memory
 
 
 @pytest.fixture
@@ -147,38 +148,47 @@ async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does
     assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
     exports, monkeypatch
 ) -> None:
-    """A namespace list is read as a user export is: a restricted name the org admin holds
-    no grant on and a collection it cannot read export no row, and a hidden set that
-    could not be read refuses with a retryable 403 before any read."""
+    """Run on clickhouse-local, through the handler's own memory read: a namespace list is
+    read as a user export is, so a restricted name the org admin holds no grant on and a
+    collection it cannot read export no row, and a hidden set that could not be read
+    refuses with a retryable 403 before any read."""
     import json
     from unittest.mock import AsyncMock
 
     from server.auth import sharing
+    from server.core import pg
 
-    read: list[Shown] = []
+    named = [STD, PRIV, "col-team", "col-other"]
+    reads: list[str] = []
 
-    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
-        read.append(shown)
-        names = scope_namespaces(scope_type, scope_value)
-        kept = [{"namespace": ns, "value": "v"} for ns in names if _visible(shown, ns)][:limit]
-        return kept, len(kept), False
+    class _Local:
+        async def query_all(self, sql, params=None, **_k):
+            reads.append(sql)
+            values = ", ".join(
+                f"('{ORG}', '{ns}', 'a', 'u1', '-', 'k', '\"v\"', 1)" for ns in named
+            )
+            insert = (
+                "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id,"
+                f" memory_key, value, version) VALUES {values}"
+            )
+            return run([ddl("memory"), insert], sql, params)
 
-    monkeypatch.setattr(h, "_export_memory", _mem)
+    monkeypatch.setattr(h, "_export_memory", _EXPORT_MEMORY)
+    monkeypatch.setattr(store_exports, "_default_client", lambda: _Local())
+    monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-team"]))
     set_current_auth(_admin("*", role=Role.ORG_ADMIN))
     export = ErasureExportInput(
-        org=ORG,
-        scope_type="namespace_list",
-        scope_value=json.dumps([STD, PRIV, "col-team", "col-other"]),
-        requester="ops@x",
+        org=ORG, scope_type="namespace_list", scope_value=json.dumps(named), requester="ops@x"
     )
     out = await h.handle_erasure_export(export)
-    assert [r["namespace"] for r in out.memory.rows] == [STD, "col-team"]
-    assert read == [Shown(hidden=(PRIV,), collections=("col-team",))]
+    assert sorted(r["namespace"] for r in out.memory.rows) == sorted([STD, "col-team"])
+    assert out.counts["memory"] == 2 and len(reads) == 1
 
     async def _unread(org):
         return ["*"]
@@ -187,7 +197,7 @@ async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
     with pytest.raises(AuthInsufficientError) as refused:
         await h.handle_erasure_export(export)
     assert refused.value.to_detail()["retryable"] is True
-    assert len(read) == 1
+    assert len(reads) == 1
 
 
 @pytest.mark.asyncio

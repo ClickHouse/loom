@@ -6956,6 +6956,9 @@ type ErasureRequestOutput struct {
 	Residue                      *map[string]int64               `json:"residue,omitempty"`
 	VerifiedAt                   Optional[string]                `json:"verified_at,omitempty"`
 	Census                       Optional[map[string]int64]      `json:"census,omitempty"`
+	HeldSkipped                  Optional[int64]                 `json:"held_skipped,omitempty"`
+	WaitingOnHolds               Optional[[]WaitingOnHold]       `json:"waiting_on_holds,omitempty"`
+	HoldsPartial                 Optional[bool]                  `json:"holds_partial,omitempty"`
 	Purge                        *bool                           `json:"purge,omitempty"`
 	FailureReason                *string                         `json:"failure_reason,omitempty"`
 	StepsCompleted               *[]string                       `json:"steps_completed,omitempty"`

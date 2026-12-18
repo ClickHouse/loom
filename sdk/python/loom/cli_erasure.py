@@ -1,6 +1,7 @@
 """`loom erasure speaker preview`: where one person's words are in meetings and chats;
-`loom erasure speaker erase`, `status` and `list` (`loom.cli_erasure_saga`) erase what a
-saved preview answered and follow the erasures; `loom erasure suppressions`
+`loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed
+under a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what
+a saved preview answered and follow the erasures; `loom erasure suppressions`
 (`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes
 an entry.
 
@@ -63,7 +64,7 @@ def _limit(value: str) -> int:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "erasure",
-        help="preview and erase one person's words in meetings and chats",
+        help="erase and export a user id's or namespaces' data, and one person's words",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -441,6 +442,11 @@ def save(
         "request": saved_request(body, answer),
         "answer": answer,
     }
+    write_private(path, data)
+
+
+def write_private(path: str, data: Any) -> None:
+    """Write `data` as JSON to a file only its owner can read."""
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         # os.open sets the mode only on a file it creates: an older file is narrowed
@@ -473,6 +479,10 @@ async def _call(
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom erasure`; a refusal prints `loom erasure: <code>: <message>` and exits 1."""
+    if args.erasure_cmd == "request":
+        return cli_erasure_saga.run_request(args, base_url)
+    if args.erasure_cmd == "export":
+        return cli_erasure_saga.run_export(args, base_url)
     if args.erasure_cmd == "status":
         return cli_erasure_saga.run_status(args, base_url)
     if args.erasure_cmd == "list":

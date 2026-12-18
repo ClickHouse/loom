@@ -404,7 +404,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a user's or namespace's data."
     ),
     "erasure.export": (
-        "Export the rows about a user or namespace, each section capped at `section_limit`."
+        "Export the rows about a user, a namespace or a list of namespaces, each section "
+        "capped at `section_limit`."
     ),
     # ---- Namespace lifecycle + membership ----
     "namespace.register": (
