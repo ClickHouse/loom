@@ -500,21 +500,22 @@ async def _apply_held(
     pass holds the rows, the lease store does not answer, the lease is lost before the batch
     is recorded applied, or the move is held. A batch of a commit its tier's watermark
     follows, by the entry's mirror (`watermark_past`), is late: its apply leaves the files a
-    later build wrote and marks those whose rows it rewrote (`apply_delta`'s `late`), and
-    its move leaves the watermark (`_publish`). Before its first row the batch names itself
-    under `applying_key`: a native pass that claims the rows while it is still pending, its
-    apply cut or its move held, builds nothing past its rows (`entry_lock.BatchPending`);
-    the key holds its commit and its upload's time beside its ID, which, with the key row's
-    version that a later attempt of the batch keeps, dates its rows, all outliving its parts
-    and its record (`entry_lock.named_batch`, `named_detail`). Before it replaces another
-    batch's key whose move is owed, it marks that batch's files stale (`_named_before`), and
-    it gives its own up once it is recorded applied (`_give_key_up`), or under the Postgres
-    authority once its watermark moved, before its job ends (`_apply_job`). One whose apply
-    or move fails marks its files stale and gives the key up before it is recorded failed
-    (`_keep_stale`), as no claim waits for a failed batch, unless its move landed
-    (`_moved`); a batch the key still names when it fails stays pending (`_named`). Each
-    write phase runs in `leased()`, as `apply_delta`'s do: a run that holds a job renews it
-    there, and one that lost it writes nothing more (`jobs.JobLost`)."""
+    later build wrote (`apply_delta`'s `late`), and its move takes the watermark back to its
+    commit, from which the tier's next build covers them again. Before its first row the
+    batch names itself under `applying_key`: a native pass that claims the rows while it is
+    still pending, its apply cut or its move held, builds nothing past its rows
+    (`entry_lock.BatchPending`); the key holds its commit and its upload's time beside its
+    ID, which, with the key row's version that a later attempt of the batch keeps, dates its
+    rows, all outliving its parts and its record (`entry_lock.named_batch`, `named_detail`).
+    Before it replaces another batch's key whose move is owed, it marks that batch's files
+    stale (`_named_before`), and it gives its own up once it is recorded applied
+    (`_give_key_up`), or under the Postgres authority once its watermark moved, before its
+    job ends (`_apply_job`). One whose apply or move fails marks its files stale and gives
+    the key up before it is recorded failed (`_keep_stale`), as no claim waits for a failed
+    batch, unless its move landed (`_moved`); a batch the key still names when it fails
+    stays pending (`_named`). Each write phase runs in `leased()`, as `apply_delta`'s do: a
+    run that holds a job renews it there, and one that lost it writes nothing more
+    (`jobs.JobLost`)."""
     from server.code.app.index.entry_lock import EntryLockHeld, batch_held
     from server.code.app.index.scip_delta import apply_delta, watermark_past, watermark_stamp
 
@@ -526,7 +527,7 @@ async def _apply_held(
             if later:
                 logger.info(
                     "code_scip_apply: batch %s of %s is late: %s's watermark holds %s, which"
-                    " follows it",
+                    " follows it; it leaves the files a later build wrote",
                     batch["batch_id"],
                     commit[:12],
                     tier,
@@ -550,7 +551,7 @@ async def _apply_held(
                 )
                 async with leased():
                     published = await _publish(
-                        repo, batch, delta, tier=tier, held_to=held_to, at=at, late=bool(later)
+                        repo, batch, delta, tier=tier, held_to=held_to, at=at
                     )
             except (EntryLockLost, jobs.JobLost):
                 raise  # pending: a claim waits for it
@@ -678,13 +679,9 @@ async def _publish(
     tier: str,
     held_to: datetime | None,
     at: datetime | None,
-    late: bool,
 ) -> bool:
     """Move the batch's producer's watermark and record the batch applied, under the
-    ClickHouse authority (a job's end records it under Postgres's). A `late` batch, whose
-    commit the watermark follows (`watermark_past`), is recorded applied and leaves the
-    watermark, which vouches for the rows the later build wrote: its apply left them and
-    marked the files whose rows it rewrote (`apply_delta`'s `late`). The batch first
+    ClickHouse authority (a job's end records it under Postgres's). The batch first
     takes and releases its namespace's file-rows fence (`file_rows_fence`), after which
     every file row insert admitted before it has landed or can no longer land, and a row
     the fast tier inserts after it is stamped after it (`insert_rows`). Before it moves,
@@ -711,10 +708,6 @@ async def _publish(
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     commit, producer = sha_text(batch.get("commit_sha")), str(batch.get("producer") or "")
-    if late:
-        if not pg.enabled():  # a job's end records it (`_apply_job`)
-            await _record_applied(repo, batch)
-        return True
     try:
         async with contextlib.AsyncExitStack() as stack:
             try:

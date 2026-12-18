@@ -184,7 +184,7 @@ async def test_a_tier_dated_by_indexed_at_ties_no_row_it_applies(
     repo = _Applied({}, {"A.java": (c["base"], blobs[("base", "a.go")])})
     applied = {"A.java"}
     await scip_delta._mark_stale(
-        repo, "o", "n", tier, c["a"], set(), applied, set(), applied, restored=set()
+        repo, "o", "n", tier, c["a"], set(), applied, set(), applied, restored=set(), late=False
     )
     assert repo.writes == ([{f"scip_stale:{tier}:A.java": f"revision:{c['a']}"}] if marks else [])
 

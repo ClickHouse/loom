@@ -2793,22 +2793,21 @@ Loom instance indexes, or a namespace no configured entry holds, no host here mi
 nothing can tie a row, and the rows read by their age alone.
 
 A batch whose commit the entry's mirror reads an ancestor of the commit its tier's
-watermark holds, such as an upload of an older commit that arrives after a later build,
-is late: it leaves the watermark where it is, is recorded applied, and `code_scip_apply`
-logs it at info. It leaves each file whose compiler rows a build wrote at a commit the
-batch's commit does not contain, so a file whose bytes the two commits share keeps the
-later build's answers, whose imports the older commit's configuration may resolve
-elsewhere. It applies the other files, those of its window no later build wrote, and
-marks stale at its commit each whose rows it rewrote, as a later build that found them
-unchanged leaves them as they were. Where no mirror here holds both commits, nothing
-orders them, and batches apply in upload order. A batch writes, retires and marks only the
-files of the tier it applies for, the one its producer names, or the C++ tier for a
-producer that names none. On a host whose mirror holds the batch's commit, a deletion of a
-file whose fast-tier row that commit did not compile, as when a later commit restored it,
-keeps the file's rows, marked stale at the batch's commit, until a build that compiled its
-bytes applies it. Parts sent again under a pending batch's ID make another batch to the
-apply: before it applies them, it marks stale the files an earlier attempt of the batch
-wrote.
+watermark holds, such as an upload of an older commit that arrives after a later build, is
+late, and `code_scip_apply` logs it at info. It leaves each file whose compiler rows a
+build wrote at a commit the batch's commit does not contain, so a file whose bytes the two
+commits share keeps the later build's answers, whose imports the older commit's
+configuration may resolve elsewhere, and it leaves the stale marks of the files that build
+added. It applies the other files of its window and takes the watermark back to its
+commit, so the tier's next build, from there, covers the later build's changes again.
+Where no mirror here holds both commits, nothing orders them, and batches apply in upload
+order. A batch writes, retires and marks only the files of the tier it applies for, the
+one its producer names, or the C++ tier for a producer that names none. On a host whose
+mirror holds the batch's commit, a deletion of a file whose fast-tier row that commit did
+not compile, as when a later commit restored it, keeps the file's rows, marked stale at
+the batch's commit, until a build that compiled its bytes applies it. Parts sent again
+under a pending batch's ID make another batch to the apply: before it applies them, it
+marks stale the files an earlier attempt of the batch wrote.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the
