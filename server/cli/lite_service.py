@@ -314,6 +314,11 @@ def _start(manager: _Manager, args: argparse.Namespace, installed: _Config | Non
         config.log.parent.mkdir(mode=0o700, exist_ok=True)
     if args.subcommand == "install":
         text = manager.definition(config)
+        if sys.platform == "win32":
+            from server.cli._lite_windows import register
+
+            # A shortcut conflict must leave the previous service running.
+            register()
         if not installed or manager.path.read_text(encoding="utf-8") != text:
             if installed and state.loaded:
                 manager.stop(state)

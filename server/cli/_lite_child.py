@@ -13,7 +13,7 @@ from pathlib import Path
 from server.cli._paths import write_private
 
 
-def _wait_for_stop() -> None:
+def _wait_for_stop(target: str) -> None:
     # A pending synchronous read can stall native modules that inspect stdin.
     import win32api
     import win32pipe
@@ -26,6 +26,10 @@ def _wait_for_stop() -> None:
         if e.winerror != 109:  # ERROR_BROKEN_PIPE is the normal stop.
             raise
     finally:
+        if target == "server.embedding.local_models":
+            # A blocked download cannot handle Ctrl-C until its read times out.
+            # Only a verified file replaces the model on disk.
+            os._exit(130)
         _thread.interrupt_main()
 
 
@@ -33,5 +37,5 @@ if __name__ == "__main__":
     target = sys.argv.pop(1)
     if target == "server.cli":
         write_private(Path(os.environ["LOOM_CHDB_PATH"]) / "lite.pid", str(os.getpid()))
-    threading.Thread(target=_wait_for_stop, daemon=True).start()
+    threading.Thread(target=_wait_for_stop, args=(target,), daemon=True).start()
     runpy.run_module(target, run_name="__main__", alter_sys=True)

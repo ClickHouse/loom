@@ -170,7 +170,7 @@ def _local_alias(settings: Any) -> str | None:
     return DEFAULT_LOCAL_EMBEDDING_MODEL if settings.embedding_provider == "local" else None
 
 
-def _fetch_model(settings: Any, env: dict[str, str]) -> bool:
+def _fetch_model(settings: Any, env: dict[str, str], service_stop: Path | None = None) -> bool:
     """Fetch the local model before the server starts, so the first write does not wait
     on it; False when the fetch failed. A model already on disk is not fetched again."""
     from server.embedding.local_models import PINNED
@@ -182,6 +182,20 @@ def _fetch_model(settings: Any, env: dict[str, str]) -> bool:
     if all((where / name).exists() for name in PINNED[alias].files):
         return True
     print(f"Fetching the local embedding model {alias} into {where} (once)…", flush=True)
+    if service_stop is not None:
+        with _child(
+            "server.embedding.local_models",
+            ["fetch", alias],
+            env,
+            stdout=subprocess.DEVNULL,
+            stderr=sys.stderr,
+        ) as proc:
+            while proc.poll() is None:
+                if service_stop.is_file():
+                    _stop([proc])
+                    raise KeyboardInterrupt
+                time.sleep(_HEALTH_POLL_S)
+            return proc.returncode == 0
     fetch = [sys.executable, "-m", "server.embedding.local_models", "fetch", alias]
     return subprocess.run(fetch, env=env, stdout=subprocess.DEVNULL, check=False).returncode == 0
 
@@ -367,7 +381,9 @@ def _already_running(data: Path) -> str | None:
     return url if body is not None and _is_process(body, known["server_pid"]) else None
 
 
-def _held_by_another_start(data: Path) -> tuple[int | None, str | None]:
+def _held_by_another_start(
+    data: Path, service_stop: Path | None = None
+) -> tuple[int | None, str | None]:
     """This directory's lock, or, while another `loom lite` holds it, the URL it
     serves once it does (None when it has not within `_OTHER_START_S`)."""
     if (fd := _lock(data)) is not None:
@@ -377,6 +393,8 @@ def _held_by_another_start(data: Path) -> tuple[int | None, str | None]:
     print(f"Loom Lite is starting on {data} in another process; waiting for it…", flush=True)
     deadline = time.monotonic() + _OTHER_START_S
     while time.monotonic() < deadline:
+        if service_stop and service_stop.is_file():
+            raise KeyboardInterrupt
         if known := _already_running(data):
             return None, known
         if (fd := _lock(data)) is not None:  # that start ended without serving
@@ -478,8 +496,9 @@ def run(args: argparse.Namespace) -> int:
     url = f"http://127.0.0.1:{args.port}"
     data = Path(settings.chdb_path).expanduser().resolve()
     _prepare_data(data)
+    service_stop = getattr(args, "service_stop", None)
     try:
-        lock, known = _held_by_another_start(data)
+        lock, known = _held_by_another_start(data, service_stop)
     except KeyboardInterrupt:  # Ctrl-C while another start held the directory
         return 130
     if lock is None:
@@ -503,12 +522,14 @@ def run(args: argparse.Namespace) -> int:
         if _WINDOWS:
             (data / "lite.stop").unlink(missing_ok=True)
         env = _server_env(settings, data, args.port)
-        if not _fetch_model(settings, env):
+        _check_stop(data, service_stop)
+        if not _fetch_model(settings, env, service_stop):
             print(
                 "✗ could not fetch the local embedding model; see the error above", file=sys.stderr
             )
             return 1
         extractor = _bundled_extractor(settings, data, env)
+        _check_stop(data, service_stop)
         for signum in _TERMINATION:
             signal.signal(signum, _interrupted)
         try:

@@ -6,7 +6,9 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import time
+import traceback
 from collections import deque
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -50,6 +52,17 @@ def _shortcut(python: Path | None) -> None:
         raise ServiceError(f"Cannot manage the Loom Lite Startup shortcut: {exc}") from exc
 
 
+def _windowless(executable: str) -> Path:
+    python = Path(executable).with_name("pythonw.exe")
+    if not python.is_file():
+        raise ServiceError(f"Cannot find {python}. Reinstall Lite with Windows Python.")
+    return python
+
+
+def register() -> None:
+    _shortcut(_windowless(sys.executable))
+
+
 def _spawn(python: Path) -> subprocess.Popen[bytes]:
     # Match sign-in even on the initial start. Do not inherit the installing shell's keys.
     import win32api
@@ -77,6 +90,9 @@ def _spawn(python: Path) -> subprocess.Popen[bytes]:
 class WindowsService:
     def __init__(self) -> None:
         root = Path.home() / ".loom" / "service"
+        if root.exists():
+            # The saved interpreter runs under this user's account.
+            lite._check_private(root)
         self.path = root / "windows.json"
         self.pid = root / "supervisor.pid"
         self.request = root / "stop"
@@ -118,11 +134,7 @@ class WindowsService:
 
     def start(self, state: _State, action: str) -> None:
         argv = self.arguments(self.path.read_text(encoding="utf-8"))
-        python = Path(argv[0]).with_name("pythonw.exe")
-        if not python.is_file():
-            raise ServiceError(f"Cannot find {python}. Reinstall Lite with Windows Python.")
-        if action == "install":
-            _shortcut(python)
+        python = _windowless(argv[0])
         if action == "restart":
             self.stop(state)
         if not state.pid or action == "restart":
@@ -133,20 +145,28 @@ class WindowsService:
             return
         write_private(self.request, str(state.pid))
         deadline = time.monotonic() + _TIMEOUT
-        while self.state().pid == state.pid:
+        while (lock := lite._lock(self.path.parent)) is None:
             if time.monotonic() >= deadline:
                 raise ServiceError("Windows did not finish stopping Loom Lite")
             time.sleep(lite._HEALTH_POLL_S)
+        os.close(lock)
 
     def uninstall(self, state: _State) -> None:
         self.stop(state)
-        _shortcut(None)
-        self.path.unlink()
+        # A concurrent sign-in must see either a valid definition or no service.
+        lock = lite._lock(self.path.parent)
+        if lock is None:
+            raise ServiceError("Loom Lite is starting. Retry service uninstall.")
+        try:
+            _shortcut(None)
+            self.path.unlink()
+        finally:
+            os.close(lock)
 
     def logs(self, config: _Config, follow: bool) -> int:
         with config.log.open(encoding="utf-8", errors="replace") as log:
             for line in deque(log, maxlen=50):
-                print(line, end="")
+                print(line, end="", flush=follow)
             while follow:
                 if line := log.readline():
                     print(line, end="", flush=True)
@@ -155,13 +175,15 @@ class WindowsService:
         return 0
 
     def serve(self) -> int:
-        config = _installed(self)
-        if config is None:
+        if not self.path.parent.exists():
             return 1
         lock = lite._lock(self.path.parent)
         if lock is None:
             return 0
         try:
+            config = _installed(self)
+            if config is None:
+                return 1
             self.request.unlink(missing_ok=True)
             write_private(self.pid, str(os.getpid()))
             lite._prepare_data(config.data)
@@ -172,11 +194,17 @@ class WindowsService:
             )
             with config.log.open("a", encoding="utf-8", buffering=1) as log:
                 with redirect_stdout(log), redirect_stderr(log):
-                    return lite.run(args)
+                    try:
+                        return lite.run(args)
+                    except (Exception, SystemExit):  # pythonw has no console after redirection
+                        traceback.print_exc(file=log)
+                        raise
         finally:
-            self.pid.unlink(missing_ok=True)
-            self.request.unlink(missing_ok=True)
-            os.close(lock)
+            try:
+                self.pid.unlink(missing_ok=True)
+                self.request.unlink(missing_ok=True)
+            finally:
+                os.close(lock)
 
 
 if __name__ == "__main__":

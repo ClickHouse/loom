@@ -162,3 +162,78 @@ def test_invalid_windows_service_does_not_launch_a_command(
     )
     with pytest.raises(service.ServiceError, match="Cannot read"):
         service._installed(manager)
+
+
+def test_failed_registration_preserves_the_previous_install(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = service._Config(tmp_path / "old", lite._free_port())
+    write_private(manager.path, manager.definition(old))
+    monkeypatch.setattr(windows, "_shortcut", Mock(side_effect=service.ServiceError("occupied")))
+    install = _args("install", tmp_path / "new", lite._free_port())
+    assert service.run(install) == 1
+    assert service._installed(manager) == old
+
+
+def test_uninstall_wins_before_sign_in_takes_the_lock(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = service._Config(tmp_path / "store", 7512)
+    write_private(manager.path, manager.definition(config))
+    lock = lite._lock
+
+    def after_removal(directory: Path) -> int | None:
+        manager.path.unlink()
+        return lock(directory)
+
+    run = Mock(return_value=0)
+    monkeypatch.setattr(lite, "run", run)
+    monkeypatch.setattr(lite, "_lock", after_removal)
+    assert manager.serve() == 1
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [SystemExit("damaged key"), RuntimeError("startup failed")])
+def test_windowless_startup_errors_reach_the_log(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: BaseException,
+) -> None:
+    config = service._Config(tmp_path / "store", 7512)
+    write_private(manager.path, manager.definition(config))
+    monkeypatch.setattr(lite, "run", Mock(side_effect=failure))
+    with pytest.raises(type(failure)):
+        manager.serve()
+    assert str(failure) in config.log.read_text(encoding="utf-8")
+    assert manager.state().pid == 0
+
+
+def test_stop_during_model_download_closes_the_pipe_and_reaps_the_child(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import MagicMock
+
+    settings = argparse.Namespace(
+        embedding_model="local:bge-small", local_embedding_model_dir=tmp_path
+    )
+    request = tmp_path / "stop"
+    proc = MagicMock()
+    proc.__enter__.return_value = proc
+    proc.poll.return_value = None
+    child = Mock(return_value=proc)
+    monkeypatch.setattr(lite, "_child", child)
+    monkeypatch.setattr(lite, "_WINDOWS", True)
+    monkeypatch.setattr(lite.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(lite.time, "sleep", lambda seconds: request.touch())
+    with pytest.raises(KeyboardInterrupt):
+        lite._fetch_model(settings, {}, request)
+    assert child.call_args.kwargs["stderr"] is sys.stderr
+    assert child.call_args.args[0] == "server.embedding.local_models"
+    proc.stdin.close.assert_called_once()
+    proc.wait.assert_called_once()
