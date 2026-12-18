@@ -9193,10 +9193,10 @@ before.
      else holds a live grant there. N reads that row as N-1 does, and nothing rewrites it,
      nor a row N-1 wrote before the upgrade: such a row is tagged `auto-registered` and
      names a service account's subject in `owner_email`, and an admin of the namespace
-     re-registers it with the `owner_email` it should name (`''` for none). A row N writes
-     is one N-1 also writes (an owner, or none on a name in use), so a rollback needs no
-     step. `tests/unit/test_namespace_autoregister.py` checks N's side; the mixed-version
-     gate does not check this rule.
+     re-registers it with the `owner_email` it should name (`''` for none). N-1 reads a row
+     N writes, one naming nobody on a free name included, as it reads its own, so a
+     rollback needs no step. `tests/unit/test_namespace_autoregister.py` checks N's side;
+     the mixed-version gate does not check this rule.
 
 453. **`decision.chain` is removed** (no migration, no stored form): N serves no
      `decision.chain`; `memory.chain` (rule 427) is the one chain read. N answers a

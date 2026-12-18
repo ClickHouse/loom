@@ -9,14 +9,14 @@ The first write a principal makes into an unregistered namespace inserts the reg
 who uses the token (`row_owner`), or none when the name is already in use
 (`IdentityDirectory.in_use`), the token or the subject it acts for is a service account's,
 the token is delegated (it writes only where its creator's grant already puts the name in
-use) or pinned to one end user's rows, or it is of another org (a platform admin's); the
-description names the token that wrote; `kind = 'bench'` when the
-name is under one of
-`namespace_bench_prefixes` (else `memory`); `retention_days = 0`. The row is the only
-write: no TTL clause is touched (a per-namespace retention is a clause in eight tables' TTL
-expressions, and setting one re-issues `MODIFY TTL` on all of them), no ALTER is issued,
-and no grant is written. An owner row is not elevation: the register op's admin grant for
-its caller would have made a writer an admin of every namespace it touched (`memory.unlock`
+use) or a minted token pinned to one end user's rows (`--read-user-id`), or it is of
+another org (a platform admin's); the description names the token that wrote;
+`kind = 'bench'` when the name is under one of `namespace_bench_prefixes` (else `memory`);
+`retention_days = 0`. The row is the only write: no TTL clause is touched (a
+per-namespace retention is a clause in eight tables' TTL expressions, and setting one
+re-issues `MODIFY TTL` on all of them), no ALTER is issued, and no grant is written. An
+owner row is not elevation: the register op's admin grant for its caller would have made a
+writer an admin of every namespace it touched (`memory.unlock`
 open to writers; `grants.revoke` refusing to remove "the only admin"), and
 `resolve_my_namespaces` unions a wildcard token's grants, so a subject's searches fanned
 out across every namespace it had ever written to. The owner named on an auto-registered
@@ -125,14 +125,13 @@ def row_owner(org: str, auth: AuthInfo) -> str:
     - A service account's subject (`sa:` in any case: a bot, one of its agents, a token made
       in Settings → Tokens, one minted as `--user-token`, whose `sa` claim is the minter's
       choice), its own or the one a request acts for: none, as an `sa:` subject is never a
-      person's (`principals.has_aliases`).
+      person's (`principals.account_address_refusal`).
     - A request acting for any other subject (`X-Loom-On-Behalf-Of` from a trusted caller,
       an end user's token from its issuer): that subject, for whom the caller writes.
       `person_behind` names nobody here, as it decides whose private reads a token may make.
-    - Any other token: `person_behind`, a sign-in's subject, a `--user-token` token's, or a
-      personal token's creator; a service account (`loom mint-token` without
-      `--user-token`) and a minted token pinned to an end user's rows (`--read-user-id`)
-      name nobody.
+    - Any other token: `person_behind`, a sign-in's subject or a `--user-token` token's; a
+      service account (`loom mint-token` without `--user-token`) and a minted token pinned
+      to an end user's rows (`--read-user-id`) name nobody.
 
     A delegated token's first write names nobody whatever this answers: the gate admits it
     only through its creator's live grant on the name (`authz._check_delegated`), and that
