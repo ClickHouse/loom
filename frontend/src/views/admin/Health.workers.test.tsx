@@ -1322,6 +1322,28 @@ describe("OpMixPanel", () => {
     expect(screen.queryByRole("button", { name: "Whole org" })).toBeNull();
   });
 
+  it("the note that replaces the scope choice takes the focus its Whole org button held", async () => {
+    const report = opMix({
+      detail: "healthy mix",
+      data: { window_days: 7, writes: 10, agents: 2, counts: { create: 10, read: 40 }, top: [] },
+    });
+    const perNamespace = opMix({ status: "warn", detail: "not counted", data: { read: "not_permitted" } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = "namespace" in JSON.parse(String(init?.body)) ? report : perNamespace;
+        return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    render(<OpMixPanel />);
+    expect(await screen.findByText("healthy mix")).toBeInTheDocument();
+    const wholeOrg = screen.getByRole("button", { name: "Whole org" });
+    wholeOrg.focus();
+    fireEvent.click(wholeOrg);
+    const note = await screen.findByText("The whole org is counted per namespace for you.");
+    await waitFor(() => expect(note).toHaveFocus());
+  });
+
   it("a whole org whose reach could not be read is a failed read, with Retry", async () => {
     useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
     respond(opMix({ status: "warn", detail: "not counted", data: { read: "unread" } }));

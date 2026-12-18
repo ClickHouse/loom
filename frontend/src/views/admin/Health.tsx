@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -1010,6 +1010,12 @@ export function OpMixPanel() {
   const perNamespace = perNamespaceIn === identity.org;
   // With no namespace picked the org is the only scope there is.
   const scope = identity.namespace ? (perNamespace ? "namespace" : pickedScope) : "org";
+  // The scope toggle unmounts with the focus its Whole org button held: the note in its
+  // place takes it, which also has it read out.
+  const perNamespaceNote = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (perNamespace && document.activeElement === document.body) perNamespaceNote.current?.focus();
+  }, [perNamespace]);
   const [op, setOp] = useState<
     { check: OpsHealthCheck; data: OpMixData | null; scope: typeof scope } | null | undefined
   >(undefined);
@@ -1046,7 +1052,9 @@ export function OpMixPanel() {
             setError(new Error("The server could not read which of the org's namespaces you read"));
           else if (readOf(check) === "not_permitted") {
             setPerNamespaceIn(identity.org);
-            // A picked namespace keeps its report: only its Whole org choice goes.
+            // A picked namespace keeps its report: only its Whole org choice goes. The scope
+            // falls back to the namespace, whose read the effect sends next; that read fills
+            // the panel where no report was kept (another namespace was picked meanwhile).
             if (!identity.namespace) setOp({ check, data: parseOpMix(check.data), scope: asked });
           } else setOp({ check, data: parseOpMix(check.data), scope: asked });
         })
@@ -1079,9 +1087,6 @@ export function OpMixPanel() {
       ) : (
         <Badge size="sm" state="neutral" text={`org · ${identity.org}`} />
       )}
-      {identity.namespace && perNamespace && (
-        <span className="text-xs text-text-muted">The whole org is counted per namespace for you.</span>
-      )}
       {identity.namespace && !perNamespace && (
         <ButtonGroup
           aria-label="Operation mix scope"
@@ -1094,6 +1099,11 @@ export function OpMixPanel() {
         />
       )}
       {summary}
+      {identity.namespace && perNamespace && (
+        <span ref={perNamespaceNote} tabIndex={-1} className="text-xs text-text-muted">
+          The whole org is counted per namespace for you.
+        </span>
+      )}
     </div>
   );
   const withScope = (shown: typeof scope, body: ReactNode) => (
