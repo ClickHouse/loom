@@ -58,12 +58,12 @@ The `0.2` crate includes changes to generated Rust APIs. Move required
 constructor arguments that became optional to the corresponding builder
 methods:
 
-| `0.1.2` | `0.2` |
-| --- | --- |
-| `ConversationGetInput::new(thread_id)` | `ConversationGetInput::new().thread_id(thread_id)` |
-| `ConversationSearchInput::new(query)` | `ConversationSearchInput::new().query(query)` |
+| `0.1.2`                                                      | `0.2`                                                                  |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| `ConversationGetInput::new(thread_id)`                       | `ConversationGetInput::new().thread_id(thread_id)`                     |
+| `ConversationSearchInput::new(query)`                        | `ConversationSearchInput::new().query(query)`                          |
 | `ConversationDeleteInput::new(thread_id, confirm_thread_id)` | `ConversationDeleteInput::new(confirm_thread_id).thread_id(thread_id)` |
-| `KnowledgeIngestInput::new(upload_id, source_uri)` | `KnowledgeIngestInput::new(source_uri).upload_id(upload_id)` |
+| `KnowledgeIngestInput::new(upload_id, source_uri)`           | `KnowledgeIngestInput::new(source_uri).upload_id(upload_id)`           |
 
 Read `ConversationHit::said` instead of `role`, and
 `ConversationDeleteOutput::deleted_at` instead of `tombstoned_at`. Remove uses
@@ -834,23 +834,23 @@ OS thread. The default async feature set does not include the blocking client.
 The [examples guide](examples/README.md) covers configuration, prerequisites,
 the call sequence, output and cleanup for each program:
 
-| Example                                                           | Demonstrates                                                                             |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| [memory.rs](examples/memory.rs)                                   | Save → read → lexical search → delete → confirm absence                                  |
-| [operations.rs](examples/operations.rs)                           | Async memory, knowledge and context calls, per-call options, metadata and request `send` |
-| [blocking.rs](examples/blocking.rs)                               | The memory, knowledge and context flow with the blocking client                          |
-| [renew_login.rs](examples/renew_login.rs)                         | Read memory using a stored login profile and its renewal credentials                     |
-| [ingest_file.rs](examples/ingest_file.rs)                          | Submit a local file, save the ingestion ID and wait for the job                           |
-| [assistant_stream.rs](examples/assistant_stream.rs)                | Read assistant events from an async stream                                               |
-| [assistant_stream_blocking.rs](examples/assistant_stream_blocking.rs) | Read assistant events from a blocking iterator                                      |
-| [workload_auth.rs](examples/workload_auth.rs)                      | Read memory with workload identity credentials                                           |
-| [agent_memory.rs](examples/agent_memory.rs)                       | Travel recall and grounded answers                                                       |
-| [document_search.rs](examples/document_search.rs)                 | Document citations and off-topic abstention                                              |
-| [code_lookup.rs](examples/code_lookup.rs)                         | Selected code lookup with bounded evidence                                               |
-| [fact_document_evidence.rs](examples/fact_document_evidence.rs)   | Identity-checked fact and document section reads                                         |
-| [multi_agent_handoff.rs](examples/multi_agent_handoff.rs)         | Task leases, result receipts and writer provenance                                       |
-| [support_agent_memory.rs](examples/support_agent_memory.rs)       | Customer isolation, revision and erasure                                                 |
-| [software_factory_memory.rs](examples/software_factory_memory.rs) | Derived source note and review-agent source recheck                                      |
+| Example                                                               | Demonstrates                                                                             |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [memory.rs](examples/memory.rs)                                       | Save → read → lexical search → delete → confirm absence                                  |
+| [operations.rs](examples/operations.rs)                               | Async memory, knowledge and context calls, per-call options, metadata and request `send` |
+| [blocking.rs](examples/blocking.rs)                                   | The memory, knowledge and context flow with the blocking client                          |
+| [renew_login.rs](examples/renew_login.rs)                             | Read memory using a stored login profile and its renewal credentials                     |
+| [ingest_file.rs](examples/ingest_file.rs)                             | Submit a local file, save the ingestion ID and wait for the job                          |
+| [assistant_stream.rs](examples/assistant_stream.rs)                   | Read assistant events from an async stream                                               |
+| [assistant_stream_blocking.rs](examples/assistant_stream_blocking.rs) | Read assistant events from a blocking iterator                                           |
+| [workload_auth.rs](examples/workload_auth.rs)                         | Read memory with workload identity credentials                                           |
+| [agent_memory.rs](examples/agent_memory.rs)                           | Travel recall and grounded answers                                                       |
+| [document_search.rs](examples/document_search.rs)                     | Document citations and off-topic abstention                                              |
+| [code_lookup.rs](examples/code_lookup.rs)                             | Selected code lookup with bounded evidence                                               |
+| [fact_document_evidence.rs](examples/fact_document_evidence.rs)       | Identity-checked fact and document section reads                                         |
+| [multi_agent_handoff.rs](examples/multi_agent_handoff.rs)             | Task leases, result receipts and writer provenance                                       |
+| [support_agent_memory.rs](examples/support_agent_memory.rs)           | Customer isolation, revision and erasure                                                 |
+| [software_factory_memory.rs](examples/software_factory_memory.rs)     | Derived source note and review-agent source recheck                                      |
 
 These seven scenarios correspond to the portable Python examples. The
 [parity table](examples/README.md#python-scenario-parity) also documents the
