@@ -596,12 +596,16 @@ export interface AppState {
   /** Bumped after a task changes on the Tasks page: the counts it changed are read again. */
   taskCountsSeq: number;
   /** Namespaces no claim or active grant names that the server admits the token to past
-   *  them (`readsOrg`: an org or platform admin's reach, a `*` claim): opened by link or
-   *  saved pick, or listed for an org admin by `namespace.list` (`lib/ownReach.ts`). Every
-   *  view and the picker read a namespace's kind from its row, so each is a token row with
-   *  the kind the server gave: merged into `myNamespaces` where its rows do not name them (a
-   *  pending request's row stays), and removed from it when whoami loses that reach. */
+   *  them (`readsOrg`: an org or platform admin's reach, a `*` claim), opened by link, saved
+   *  pick or a pick from `orgNamespaces` (`lib/ownReach.ts`). Every view and the picker read
+   *  a namespace's kind from its row, so each is a token row with the kind the server gave:
+   *  merged into `myNamespaces` where its rows do not name them (a pending request's row
+   *  stays), and removed from it when whoami loses that reach. */
   reachedNamespaces: MyNamespaceEntry[];
+  /** An org or platform admin's org namespaces (`namespace.list`, `reachOrg`), which the
+   *  picker lists in a group of their own. Never merged into `myNamespaces`, which every
+   *  surface of the person's own reads: a pick moves the one picked to `reachedNamespaces`. */
+  orgNamespaces: MyNamespaceEntry[];
   /** The namespace a link named that the account cannot read. The page says so, over the
    *  namespace a visit without the link opens, until a navigation or a pick leaves it. */
   deniedNamespace: string | null;
@@ -674,6 +678,7 @@ export interface AppState {
   setSessionExpired: (v: boolean) => void;
   setMyNamespaces: (rows: MyNamespaceEntry[] | null) => void;
   addReachedNamespaces: (rows: MyNamespaceEntry[]) => void;
+  setOrgNamespaces: (rows: MyNamespaceEntry[]) => void;
   setReachRefused: (namespace: string) => void;
   setWhoami: (w: WhoAmI | null) => void;
   setIdentity: (i: Identity | null) => void;
@@ -774,6 +779,7 @@ export const useStore = create<AppState>((set, get) => ({
   membershipSettled: false,
   taskCountsSeq: 0,
   reachedNamespaces: [],
+  orgNamespaces: [],
   deniedNamespace: null,
   reachRefused: null,
   linkOpened: null,
@@ -818,23 +824,26 @@ export const useStore = create<AppState>((set, get) => ({
       const reachedNamespaces = [...s.reachedNamespaces, ...added];
       return { reachedNamespaces, myNamespaces: s.myNamespaces && withReached(s.myNamespaces, reachedNamespaces) };
     }),
+  setOrgNamespaces: (orgNamespaces) => set((s) => (hasOwnReach(s.whoami) ? { orgNamespaces } : {})),
   setReachRefused: (reachRefused) => set((s) => (readsOrg(s.whoami) ? { reachRefused } : {})),
   // What the reach found (its rows) or refused lasts only while whoami holds it;
   // withReached put these very row objects in myNamespaces.
   setWhoami: (whoami) =>
-    set((s) =>
-      readsOrg(whoami)
-        ? { whoami }
+    set((s) => {
+      const orgNamespaces = hasOwnReach(whoami) ? s.orgNamespaces : [];
+      return readsOrg(whoami)
+        ? { whoami, orgNamespaces }
         : {
             whoami,
+            orgNamespaces,
             reachRefused: null,
             reachedNamespaces: [],
             myNamespaces:
               s.reachedNamespaces.length === 0
                 ? s.myNamespaces
                 : s.myNamespaces && s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
-          },
-    ),
+          };
+    }),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
   // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`, `?suites_of=`), and the entry is stamped with the new

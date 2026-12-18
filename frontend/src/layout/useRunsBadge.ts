@@ -21,8 +21,7 @@ export function useRunsBadge(): void {
   const whoami = useStore((s) => s.whoami);
   const myNamespaces = useStore((s) => s.myNamespaces);
   const membershipSettled = useStore((s) => s.membershipSettled);
-  const reached = useStore((s) => s.reachedNamespaces);
-  const view = identity && whoami ? fleetView(myNamespaces, membershipSettled, identity.namespace, reached) : null;
+  const view = identity && whoami ? fleetView(myNamespaces, membershipSettled, identity.namespace) : null;
   const org = identity?.org ?? "";
   // The read's whole identity as one string: names hold no comma (NAMESPACE_NAME). In
   // code-point order: the fleet puts the selected namespace first, and a switch that keeps

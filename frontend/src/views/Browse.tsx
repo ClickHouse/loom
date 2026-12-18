@@ -411,7 +411,10 @@ export function Browse() {
     if (
       !(await confirmAction({
         title: `Leave ${ns}?`,
-        message: "You stop reading its memories, and new tokens no longer include it. An admin can add you again.",
+        // An org admin's reach still reads and manages it once the grant is gone.
+        message: orgManaged.has(ns)
+          ? "Your grant ends and new tokens no longer include it. As an admin of the org you still read and manage it."
+          : "You stop reading its memories, and new tokens no longer include it. An admin can add you again.",
         confirmLabel: "Leave",
         danger: true,
       }))
@@ -550,7 +553,7 @@ export function Browse() {
         )}
         {orgRows?.truncated && (
           <p className="-mt-4 mb-6 text-xs text-text-muted" data-testid="org-cut">
-            Your org has more namespaces than this list holds. Open one by its name with the namespace picker or a link.
+            Your org has more namespaces than this list holds. Open one by its name or a link.
           </p>
         )}
         {managedCollections > 0 && (
@@ -731,11 +734,8 @@ export function Browse() {
           org={identity.org}
           namespace={manageNs}
           kind={
-            (
-              rows?.find((r) => r.namespace === manageNs) ??
-              adminNs.find((r) => r.namespace === manageNs) ??
-              orgRows?.rows.find((r) => r.namespace === manageNs)
-            )?.kind as MyNamespaceEntry["kind"]
+            (rows?.find((r) => r.namespace === manageNs) ?? adminNs.find((r) => r.namespace === manageNs))?.kind ??
+            (orgRows?.rows.some((r) => r.namespace === manageNs) ? "memory" : undefined)
           }
           startAdding
         />
@@ -809,15 +809,6 @@ interface SpaceActions {
   leave: (ns: string) => void;
 }
 
-/**
- * One namespace: line 1 the namespace in mono and its visibility, line 2 its
- * description, line 3 its guide's summary when it has one (a link to the guide for a
- * member, raised above the open button); at the right its member count, the one inline
- * action and the More menu. The name is the row's open button (`data-row-open`), stretched
- * over the row.
- * Memoised: two hundred rows of badges, buttons and menus rendered again on every
- * keystroke in the search.
- */
 /** "Show all N" under a list cut at ROW_CAP. The button goes away: the focus moves to the
  *  first row it drew. */
 function ShowAll({
@@ -853,6 +844,15 @@ function ShowAll({
   );
 }
 
+/**
+ * One namespace: line 1 the namespace in mono and its visibility, line 2 its
+ * description, line 3 its guide's summary when it has one (a link to the guide for a
+ * member, raised above the open button); at the right its member count, the one inline
+ * action and the More menu. The name is the row's open button (`data-row-open`), stretched
+ * over the row.
+ * Memoised: two hundred rows of badges, buttons and menus rendered again on every
+ * keystroke in the search.
+ */
 const SpaceRow = memo(function SpaceRow({
   namespace,
   visibility,

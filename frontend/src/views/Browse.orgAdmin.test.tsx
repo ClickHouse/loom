@@ -1,9 +1,10 @@
 import userEvent from "@testing-library/user-event";
-import { cleanup, render, screen, within } from "../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowseEntry, MyNamespaceEntry, OrgNamespace, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared } from "../lib/sharedReads";
+import { confirmAction } from "../components/ConfirmDialog";
 import { Browse } from "./Browse";
 
 // An org admin manages every memory namespace of its org (`authz.org_reach`): Namespaces in
@@ -37,6 +38,9 @@ const org = (namespace: string, kind = "memory"): OrgNamespace => ({
   tags: [],
   visibility: "private",
 });
+
+// Leave asks first: the test reads what it asks, and answers no.
+vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => false) }));
 
 const listMine = vi.fn<() => Promise<MyNamespaceEntry[]>>();
 const listOrgNamespaces = vi.fn<() => Promise<{ rows: OrgNamespace[]; truncated: boolean }>>();
@@ -132,6 +136,13 @@ describe("Namespaces in your org for an org admin", () => {
     expect(await leaves(section, "team-x")).toBe(false);
     expect(await leaves(list, "team-pub")).toBe(false);
     expect(await leaves(list, "team-v")).toBe(true);
+    // Leaving a grant the reach also covers keeps the namespace readable, and says so.
+    await user.click(within(list).getByRole("button", { name: "Actions for team-v" }));
+    await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Leave" }));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalled());
+    expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toMatch(
+      /As an admin of the org you still read and manage it/,
+    );
   });
 
   it("draws the first rows of a long managed list, then all of them on Show all", async () => {

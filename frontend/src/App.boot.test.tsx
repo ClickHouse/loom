@@ -733,6 +733,7 @@ describe("a link's namespace", () => {
       whoami: null,
       myNamespaces: null,
       reachedNamespaces: [],
+      orgNamespaces: [],
       reachRefused: null,
       identity: null,
       deniedNamespace: null,
@@ -750,6 +751,7 @@ describe("a link's namespace", () => {
       whoami: null,
       myNamespaces: null,
       reachedNamespaces: [],
+      orgNamespaces: [],
       reachRefused: null,
       identity: null,
       deniedNamespace: null,
@@ -1039,20 +1041,30 @@ describe("a link's namespace", () => {
       orgList: [org(NS, "memory"), org("team-x", "memory"), org("repo-x", "code")],
     });
     render(<App />);
-    await until(() => useStore.getState().reachedNamespaces.length > 0);
-    expect(useStore.getState().reachedNamespaces.map((r) => r.namespace)).toEqual([NS, "team-x"]);
-    // The account's own row stays the one list_mine gave.
-    expect(useStore.getState().myNamespaces?.filter((m) => m.namespace === NS)).toEqual([MINE[0]]);
-    expect(useStore.getState().myNamespaces?.find((m) => m.namespace === "team-x")).toMatchObject({
+    await until(() => useStore.getState().orgNamespaces.length > 0);
+    expect(useStore.getState().orgNamespaces.map((r) => r.namespace)).toEqual([NS, "team-x"]);
+    expect(useStore.getState().orgNamespaces[1]).toMatchObject({
       role: "jwt",
       kind: "memory",
       description: "team-x notes",
     });
+    // The person's own rows stay list_mine's: every surface of theirs reads only those.
+    expect(useStore.getState()).toMatchObject({ myNamespaces: MINE, reachedNamespaces: [] });
     // The org's group in the picker lists it.
     fireEvent.click(screen.getByRole("button", { name: `Namespace: ${NS}` }));
     await until(() => document.querySelector('[data-nav="ns:team-x"]') !== null);
     expect(screen.getByRole("button", { name: /Other namespaces in your org/ })).toBeInTheDocument();
     expect(document.querySelector('[data-nav="ns:repo-x"]')).toBeNull();
+    // A pick opens it as a link through the reach does: its row alone joins the person's rows.
+    fireEvent.click(document.querySelector('[data-nav="ns:team-x"]') as HTMLElement);
+    await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === "team-x"));
+    expect(useStore.getState()).toMatchObject({ identity: { namespace: "team-x" }, deniedNamespace: null });
+    expect(useStore.getState().reachedNamespaces.map((r) => r.namespace)).toEqual(["team-x"]);
+    expect(useStore.getState().myNamespaces?.map((r) => r.namespace)).toEqual([
+      ...MINE.map((r) => r.namespace),
+      "team-x",
+    ]);
+    expect(savedDefault()).toBe(false);
   });
 
   // A platform admin's link to a namespace it holds nothing on, which namespace.get finds.

@@ -113,6 +113,7 @@ export function NamespacePickerList({
   // — and its code/QA rows carry their kind tag from the first paint.
   const stored = useStore((s) => s.myNamespaces);
   const reached = useStore((s) => s.reachedNamespaces);
+  const orgRows = useStore((s) => s.orgNamespaces);
   const [query, setQuery] = useState("");
   const [showSystem, setShowSystem] = useState(false);
   const [rows, setRows] = useState<MyNamespaceEntry[] | null>(null);
@@ -161,11 +162,12 @@ export function NamespacePickerList({
 
   const current = identity?.namespace || "—";
   // The stored rows until the panel's read lands, and again if it fails; the panel's read
-  // keeps the namespaces the reach added (`reachedNamespaces`), as the stored rows do.
-  const known = useMemo(
-    () => (unread ? (stored ?? []) : rows ? withReached(rows, reached) : stored),
-    [unread, stored, rows, reached],
-  );
+  // keeps the namespaces the reach added (`reachedNamespaces`), as the stored rows do. An
+  // org admin's org namespaces (`orgNamespaces`) follow the rows that do not name them.
+  const known = useMemo(() => {
+    const own = unread ? (stored ?? []) : rows ? withReached(rows, reached) : stored;
+    return own && withReached(own, orgRows);
+  }, [unread, stored, rows, reached, orgRows]);
   const currentRow = known?.find((r) => r.namespace === current);
 
   // The search field takes the focus: the popover finds none to focus while this panel
@@ -224,7 +226,7 @@ export function NamespacePickerList({
   // a keystroke in the search reworks none of them.
   // A memory row the reach added (an org admin's org namespaces, a link it opened) is no
   // claim or grant: those fold into a group of their own, before the name families.
-  const reachedRows = useMemo(() => new Set(reached), [reached]);
+  const reachedRows = useMemo(() => new Set([...reached, ...orgRows]), [reached, orgRows]);
   const memoryNames = listed.filter((r) => !kindGroup(r) && !reachedRows.has(r)).map((r) => r.namespace);
   const families = useMemo(() => nameFamilies(memoryNames), [memoryNames.join("\n")]);
   const groupOf = (r: MyNamespaceEntry | undefined): string | null => {

@@ -72,26 +72,22 @@ describe("fleetView", () => {
     });
   });
 
-  it("leaves out the rows reach added but the selected one", () => {
-    // An org admin's org list (`reachOrg`) joins the picker, never the person's fleet.
+  it("is the same with an org admin's org list in the store", () => {
+    // `reachOrg` keeps the org's namespaces out of the person's own rows.
     useStore.setState({
       whoami: { authenticated: true, subject: "ann", org: "o", namespaces: [], roles: ["org_admin"], reads_org: true },
-      reachedNamespaces: [],
     });
     useStore.getState().setMyNamespaces([row("team")]);
-    useStore.getState().addReachedNamespaces([row("org-a", { role: "jwt" }), row("org-b", { role: "jwt" })]);
-    const { myNamespaces, reachedNamespaces } = useStore.getState();
-    expect(myNamespaces?.map((r) => r.namespace)).toEqual(["team", "org-a", "org-b"]);
-    expect(fleetView(myNamespaces, true, "team", reachedNamespaces)).toEqual({
+    const before = useStore.getState().myNamespaces;
+    useStore.getState().setOrgNamespaces([row("org-a", { role: "jwt" }), row("org-b", { role: "jwt" })]);
+    const { myNamespaces, orgNamespaces } = useStore.getState();
+    expect(orgNamespaces.map((r) => r.namespace)).toEqual(["org-a", "org-b"]);
+    expect(myNamespaces).toBe(before);
+    expect(fleetView(myNamespaces, true, "team")).toEqual({
       kind: "ready",
       fleet: { namespaces: ["team"], total: 1 },
       fallback: false,
     });
-    expect(fleetView(myNamespaces, true, "org-a", reachedNamespaces)).toEqual({
-      kind: "ready",
-      fleet: { namespaces: ["org-a", "team"], total: 2 },
-      fallback: false,
-    });
-    useStore.setState({ whoami: null, myNamespaces: null, reachedNamespaces: [] });
+    useStore.setState({ whoami: null, myNamespaces: null, orgNamespaces: [] });
   });
 });

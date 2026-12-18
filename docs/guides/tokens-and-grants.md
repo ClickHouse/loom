@@ -254,7 +254,7 @@ settings, and the org-wide views show them what their claim and grants reach. Th
 reads of an org admin's own token leave out each restricted namespace and repository its
 claim or a grant does not reach; its erasure of a user still reaches every namespace that
 holds the user's rows. On the dashboard, the namespace picker and **Namespaces in your org**
-list the org's namespaces for an org admin, and a link to one opens. The account menu names
+list the org's memory namespaces for an org admin, and a link to one opens. The account menu names
 the role a token carries, **Org admin** or **Platform admin**
 ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 

@@ -2670,7 +2670,9 @@ shows the same namespace.
   repositories, tracker records and every three or more memory namespaces whose names
   share a prefix into groups of their own. An org admin's picker also lists its org's
   memory namespaces (`namespace.list`) in **Other namespaces in your org**, a group that
-  starts open, and so does a namespace a link opened through the reach described above. A uuid in a name counts as one part, so names
+  starts open, and so does a namespace a link opened through the reach described above.
+  Picking one opens it as such a link does. The org's list stays out of every other view: the
+  questions bell and the Runs board read your own namespaces only. A uuid in a name counts as one part, so names
   built as `<kind>-<owner uuid>-<id>` fold per owner. A namespace you reach and have
   not taken up is badged **Not in your sessions** until you pick it there
   (`namespace.mark_seen`): picking it takes it up, which is when

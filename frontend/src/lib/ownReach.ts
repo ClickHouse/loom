@@ -63,13 +63,13 @@ export function sharedOrgNamespaces(org: string): Promise<{ rows: OrgNamespace[]
   );
 }
 
-/** An org or platform admin's org namespaces as token rows in the store, so the picker and the header
- *  search list them beside the person's own. Fail-quiet: without the list, links still open
- *  through `reachAtBoot`. */
+/** An org or platform admin's org namespaces as token rows in the store's `orgNamespaces`,
+ *  which the picker lists. Fail-quiet: without the list, links still open through
+ *  `reachAtBoot`. */
 export async function reachOrg(org: string): Promise<void> {
   const listed = await sharedOrgNamespaces(org).catch(() => null);
-  if (!listed || !readsOrg(useStore.getState().whoami)) return;
-  useStore.getState().addReachedNamespaces(
+  if (!listed) return;
+  useStore.getState().setOrgNamespaces(
     listed.rows.map((n) => ({
       namespace: n.namespace,
       role: "jwt",

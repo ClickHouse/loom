@@ -584,8 +584,8 @@ export default function App() {
           bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
           bootView(target.view ?? "memories");
         }
-        // An org admin's picker and header search list the org's namespaces (`reachOrg`), read
-        // once the page is up: a link to one opens through namespace.get above.
+        // An org admin's picker lists the org's namespaces (`reachOrg`), read once the page is
+        // up: a link to one opens through namespace.get above, a pick as that link would.
         if (hasOwnReach(w))
           void import("./lib/ownReach").then(
             (m) => m.reachOrg(effectiveOrg),
