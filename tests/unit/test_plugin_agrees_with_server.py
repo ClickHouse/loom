@@ -122,18 +122,18 @@ HEALTH_ROOTS = (
     "skills",
     "server/transport/served_skills",
 )
-# A phrase of each paragraph that says a pack carries the health block or that the Stop
-# hook's line arrives, and the files that hold it.
+# The words of each paragraph that names the health block or says that the Stop hook's
+# line arrives, and the files that hold them.
 HEALTH_TEXTS = {
-    "`namespace_health` block": (
+    HEALTH_BLOCK: (
         "integrations/claude-code-plugin/skills/loom-memory/reference.md",
         "integrations/claude-code-plugin/skills/loom-optimize/SKILL.md",
         "integrations/codex-plugin/skills/loom-memory/reference.md",
         "integrations/codex-plugin/skills/loom-optimize/SKILL.md",
         "skills/loom-memory/reference.md",
         "server/transport/served_skills/loom-memory/reference.md",
+        "integrations/claude-code-plugin/README.md",
     ),
-    "`namespace_health` section": ("integrations/claude-code-plugin/README.md",),
     "(`loom-namespace-health`) audits": (
         "integrations/claude-code-plugin/skills/loom-memory/reference.md",
         "integrations/codex-plugin/skills/loom-memory/reference.md",
@@ -585,12 +585,12 @@ def _paragraphs(path: Path) -> list[str]:
 
 
 def test_every_text_that_promises_the_health_block_says_which_sessions_get_it() -> None:
-    """Fails when a paragraph that says a pack carries the `namespace_health` block, or
+    """Fails when a paragraph that names the pack's `namespace_health` block, or says
     that the Stop hook's line arrives, does not say that a request narrowed to one user
     or session gets none, in the guide page's words: an agent in such a session waits
     for a cue that never comes. Fails too when a text of the plugins or the skills
-    names the block outside the table, and when the read scope list serves
-    `namespace.audit` to a narrowed token, which the texts say it refuses."""
+    names the block outside the block's row of the table, and when the read scope list
+    serves `namespace.audit` to a narrowed token, which the texts say it refuses."""
     from server.identity.domain.read_scope import honours_read_scope
 
     guide = [p for p in _paragraphs(HEALTH_GUIDE) if HEALTH_BLOCK in p]
@@ -605,7 +605,7 @@ def test_every_text_that_promises_the_health_block_says_which_sessions_get_it() 
                 unsaid.append((name, phrase))
     assert unsaid == []
 
-    tabled = {name for files in HEALTH_TEXTS.values() for name in files}
+    tabled = set(HEALTH_TEXTS[HEALTH_BLOCK])
     named = {
         path.relative_to(ROOT).as_posix()
         for root in HEALTH_ROOTS
