@@ -2209,11 +2209,11 @@ in use, and a first write's auto-registration names no owner on a name in use (r
 or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
 `namespace.register` still counts), so only an admin of the name completes the registration,
 a writer that is one included. It names none either for a token of another org (a platform
-administrator's, `namespace_autoregister.maybe_autoregister`): a name in a tenant org is
-that org's to own. The exchange sets aside the rows a request writes about itself under the
-name it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
-trace), so a lookup of an agent's name before its first exchange does not take the name
-from the agent; a run's ledger row counts there. Every other path that registers a name
+administrator's): a name in a tenant org is that org's to own. A workload trust's exchange
+sets aside the rows a request writes about itself under the name it names
+(`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search trace), so a
+lookup of an agent's name before its first exchange does not take the name from the agent; a
+run's ledger row counts there. Every other path that registers a name
 as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
 fresh target, `collection.create`, a self-service code repository or tracker source,
 which checks again under the account's claim after its remote probe) refuses a name in
@@ -2227,6 +2227,17 @@ rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registe
 included. An auto-registered row written before first writes checked for use may name an
 owner of a name that held another identity's data; an operator reviews rows tagged
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
+
+On a free name, the first write's row names a person as owner, or nobody
+(`namespace_autoregister.row_owner`). A person's own token names its subject, and so does a
+trusted caller acting for a subject, unless that subject is a bot or one of its agents
+(`sa:`, which `authz.check_acted_for` admits). A service-account token (`loom mint-token`
+without `--user-token`, a bot's token) names nobody, and so does a token pinned to one end
+user's rows. A delegated token names nobody either: the gate admits its write only through
+its creator's live grant on the name (`authz._check_delegated`), and that grant puts the
+name in use. An auto-registered row written before first writes checked the token may name
+a service account's subject; an admin of the namespace re-registers it with the
+`owner_email` it should name (`''` for none).
 
 JIT sign-in and an IdP owner redeem pass over a name in use to the next name through one
 walk (`jit.free_name`, which asks `jit.holds_state` of a name with no account), so both give

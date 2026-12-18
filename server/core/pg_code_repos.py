@@ -5,10 +5,11 @@ ClickHouse table of the same name a security mirror (`server.core.pg_mirrors`) w
 "Mirrors"). The SQL surface views read the mirror's restricted rows.
 
 Every write is one transaction: the head row, versioned under its row lock above both its
-last version and the Postgres clock in nanoseconds, and its mirror delivery. A write that
-leaves a row active and restricted answers once the sender landed it, at the end of the
-enclosing `pg_registry.landing` block if any (a code op's); any other only owes its
-delivery.
+last version and the Postgres clock in nanoseconds, its mirror delivery, and its org's mark
+in `loom.code_repos_changes` (`mark`), through which a process re-reads only the orgs whose
+rows changed. A write that leaves a row active and restricted answers once the sender
+landed it, at the end of the enclosing `pg_registry.landing` block if any (a code op's);
+any other only owes its delivery.
 
 The first boot of this build copies ClickHouse's rows here and swaps in the mirror without
 the token column (`copy_step`, the one-time step `STEP`). Until that step has passed every
@@ -165,16 +166,60 @@ SELECT org, namespace,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
        ignore_file, row_kind, active
 FROM loom.code_repos
-WHERE active OR row_kind = 'page'
-ORDER BY org, namespace
-"""
+WHERE (active OR row_kind = 'page')"""
 
 
-async def registry_rows() -> list[dict[str, Any]]:
+async def registry_rows(orgs: Sequence[str] | None = None) -> list[dict[str, Any]]:
     """The rows the registry snapshot is read from: every active row and the removed page
-    rows, in key order."""
+    rows, in key order; of `orgs` alone when given."""
     await _copied()
-    return [as_row(r) for r in await pg.fetch(_REGISTRY)]
+    sql = _REGISTRY
+    args: list[Any] = []
+    if orgs is not None:
+        sql += " AND org = ANY($1::text[])"
+        args.append(list(orgs))
+    return [as_row(r) for r in await pg.fetch(sql + " ORDER BY org, namespace", *args)]
+
+
+# -- the change table ---------------------------------------------------------------------
+
+# Taken before nextval and held to the commit, so change seqs commit in order: a reader
+# that has seen seq N has seen every change below it.
+_CHANGE_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('loom.code_repos_changes', 0))"
+
+
+async def mark(conn: Any, org: str) -> None:
+    """Record, in a write's transaction on `conn`, that `org`'s registry rows changed: a
+    process re-reads the org at its next read (`changes_after`). Call it after the
+    transaction's row locks on loom.code_repos, so no two writers take the change lock and
+    a row lock in opposite orders."""
+    await conn.execute(_CHANGE_LOCK)
+    await conn.execute(
+        "INSERT INTO loom.code_repos_changes (org, change_seq) "
+        "VALUES ($1, nextval('loom.code_repos_change_seq')) "
+        "ON CONFLICT (org) DO UPDATE SET change_seq = EXCLUDED.change_seq",
+        org,
+    )
+
+
+async def change_cursor() -> int:
+    """The largest change seq committed: a process's cursor, read before its first whole
+    read, so a write between the two is read again."""
+    await _copied()
+    return int(
+        await pg.fetchval("SELECT coalesce(max(change_seq), 0) FROM loom.code_repos_changes")
+    )
+
+
+async def changes_after(cursor: int) -> list[tuple[str, int]]:
+    """The orgs whose registry rows changed past `cursor`, with their seqs, in seq order."""
+    await _copied()
+    rows = await pg.fetch(
+        "SELECT org, change_seq FROM loom.code_repos_changes WHERE change_seq > $1 "
+        "ORDER BY change_seq",
+        cursor,
+    )
+    return [(str(r["org"]), int(r["change_seq"])) for r in rows]
 
 
 async def active_count(org: str) -> int:
@@ -312,6 +357,7 @@ async def put(row: Mapping[str, Any]) -> None:
     async with pg.transaction() as conn:
         await conn.execute(_upsert_sql(list(head)), *head.values())
         seq = await pg_mirrors.owe(conn, head["org"], TABLE, [head["namespace"]])
+        await mark(conn, head["org"])
     narrowing = head.get("active", True) and head.get("classification") == "restricted"
     await _answer(head["org"], seq, narrowing=bool(narrowing))
 
@@ -345,6 +391,7 @@ async def change_access(
         if not changed:
             return False
         seq = await pg_mirrors.owe(conn, org, TABLE, [namespace])
+        await mark(conn, org)
     await _answer(org, seq, narrowing=classification == "restricted")
     return True
 
@@ -367,6 +414,7 @@ async def deactivate(org: str, namespace: str) -> bool:
         if not changed:
             return False
         await pg_mirrors.owe(conn, org, TABLE, [namespace])
+        await mark(conn, org)
     return True
 
 
