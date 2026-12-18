@@ -4,6 +4,8 @@ no network, no clock."""
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
+from typing import Literal
 
 import httpx
 import pytest
@@ -220,7 +222,11 @@ def test_a_read_refused_with_another_4xx_fails_its_check_and_a_5xx_stops_the_run
 
 
 def _setup(
-    *, exists: bool = False, refuse: str | None = None, written: bool = True, match: str
+    *,
+    exists: bool = False,
+    refuse: Literal["all", "facts"] | None = None,
+    written: bool = True,
+    match: str,
 ) -> tuple[list[str], list[str]]:
     """Run the harness's setup against a fake server under its erase-on-exit block and
     return the ops it posted and the namespaces it asked to erase."""
@@ -232,7 +238,6 @@ def _setup(
         ops.append(op)
         if op == "namespace.get":
             return {"found": exists}
-        # `refuse`: "all" registrations, or only the "-facts" one, answer with an error.
         if op == "namespace.register" and refuse is not None:
             if refuse == "all" or str(body["namespace"]).endswith(f"-{refuse}"):
                 raise RuntimeError("refused")
@@ -325,3 +330,14 @@ def test_a_fact_row_sourced_from_another_decision_fails_provenance() -> None:
 def test_a_short_ingestion_is_no_written_scenario() -> None:
     with pytest.raises(RuntimeError, match="not fully written"):
         e2e.ingest(lambda op, body: {"written": [{"version": 1}]}, {}, [{}, {}])
+
+
+def test_a_csv_that_cannot_be_written_loses_no_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    row = {f: "x" for f in e2e.FIELDS} | {"verdict": e2e.PASS}
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    with pytest.raises(OSError):
+        e2e.report([row], blocker / "out.csv")  # the parent is a file
+    assert "1/1 checks passed" in capsys.readouterr().out

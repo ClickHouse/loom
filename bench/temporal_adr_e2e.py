@@ -363,11 +363,8 @@ def write_facts(post: Post, identity: dict[str, str], known_as_of: str) -> Reade
 
 
 def report(rows: list[dict[str, str]], out: Path) -> bool:
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDS)
-        writer.writeheader()
-        writer.writerows(rows)
+    """Print every verdict, then write the CSV, so a path that cannot be written loses
+    no verdict."""
     print(
         f"{'axis':<18} {'surface':<24} {'as_of':<22} {'knowledge':<8} "
         f"{'expected':<14} {'got':<14} verdict"
@@ -379,6 +376,11 @@ def report(rows: list[dict[str, str]], out: Path) -> bool:
         )
     failed = [r for r in rows if r["verdict"] == FAIL]
     print(f"\ntemporal_adr_e2e: {len(rows) - len(failed)}/{len(rows)} checks passed -> {out}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
     return not failed
 
 
