@@ -3727,7 +3727,8 @@ loom call knowledge.grep mode=regex pattern='^## (Auth|Tokens)' ignore_case:=tru
   plain characters; `mode: "regex"` reads it as RE2, which has no backreferences or
   lookaround. `ignore_case` folds case as RE2 does, in both modes. A pattern holds at most
   500 characters. A regex RE2 refuses, and a literal that holds a line break, answer 422
-  `reason: "bad_pattern"` with RE2's message.
+  `reason: "bad_pattern"` with RE2's message; where RE2 names the refused fragment, the
+  answer adds it as `refused` and where it stands in the pattern as `position`.
 - **One line at a time.** A line never holds its line break, and a carriage return before
   a line feed is not part of the line. `^` and `$`, and `\A` and `\z`, are a line's start
   and end.

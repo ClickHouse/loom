@@ -8,11 +8,19 @@ not have (backreferences, lookaround) are refused, not emulated.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 import re2
 
 from server.core.errors import ValidationError
+
+# RE2's reason for a pattern whose program passes `max_mem`; it quotes no fragment.
+_TOO_LARGE: Final = "pattern too large - compile failed"
+
+
+class PatternTooLargeError(ValidationError):
+    """The refusal of a pattern whose program passes RE2's memory bound (`max_mem`): a
+    caller that names its own bound catches it, and the wire sees a ValidationError."""
 
 
 def compile_caller_regex(
@@ -25,10 +33,10 @@ def compile_caller_regex(
 ) -> Any:
     """The compiled RE2 pattern, or ValidationError (422) naming what RE2 refused,
     with the fragment RE2 names in `refused` and where it first stands in the
-    pattern in `position`. `dot_nl` lets `.` match a newline, as ClickHouse's
-    `match()` compiles; `match_only` keeps no unnamed capture groups (a yes/no
-    search); `max_mem` bounds the memory RE2 keeps for the pattern, its DFA cache
-    included."""
+    pattern in `position` (PatternTooLargeError past `max_mem`). `dot_nl` lets `.`
+    match a newline, as ClickHouse's `match()` compiles; `match_only` keeps no
+    unnamed capture groups (a yes/no search); `max_mem` bounds the memory RE2 keeps
+    for the pattern, its DFA cache included."""
     options = re2.Options()
     options.case_sensitive = case_sensitive
     options.dot_nl = dot_nl
@@ -47,7 +55,8 @@ def compile_caller_regex(
         extra: dict[str, Any] = {"refused": fragment} if named and fragment else {}
         if extra and (position := pattern.find(fragment)) >= 0:
             extra["position"] = position
-        raise ValidationError(
+        error = PatternTooLargeError if reason == _TOO_LARGE else ValidationError
+        raise error(
             f"pattern is not a valid RE2 regular expression ({reason}); "
             "escape literal punctuation (for example, \\( matches a literal opening "
             "parenthesis), or correct the regex syntax; "

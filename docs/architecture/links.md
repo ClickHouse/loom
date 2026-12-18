@@ -42,7 +42,7 @@ whose `detail.field` names the rule's part:
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pattern_invalid`   | RE2 refuses the pattern (a backreference, lookaround or a syntax error), the pattern holds `\C`, a group name opens two groups, or the pattern matches empty text. A refusal that names a fragment sets `refused` to it and `position` to where it first stands in the rule's pattern |
 | `pattern_too_large` | The pattern, the negation window's terms, a negative pattern or the negative patterns together compile to more than 4,096 RE2 instructions, or past RE2's 8 MiB memory bound. Split the rule in two, use fewer or shorter negation terms, or shorten or drop a negative pattern       |
-| `template_field`    | The template has surrounding blanks, a control character or an unmatched brace, a placeholder is not a field name, or a placeholder, a `lower` entry or a validator or output capture is neither a group nor a container field                                                        |
+| `template_field`    | The template has surrounding blanks, a control character or an unmatched brace, a placeholder is not a field name or is neither a group nor a container field, a `lower` entry is not a placeholder, or a validator or output capture is neither a group nor a placeholder            |
 
 The rule's own pattern compiles first, so a refusal is RE2's over the rule's text. With
 `line_start`, the pattern is then wrapped so the reference starts its line, after blanks
@@ -61,8 +61,10 @@ the 16-hex `digest` names that JSON.
 
 ### Match order
 
-`prepare(text)` reads a text once for every rule of its item. `match(compiled, prepared,
-context, budget)` then takes each candidate in text order:
+`prepare(text)` reads a text once for every rule of its item. A lone surrogate, which
+JSON can carry and UTF-8 cannot hold, reads as `?`, so every offset stays the text's
+own. `match(compiled, prepared, context, budget)` then takes each candidate in text
+order:
 
 1. The candidate spends one of the item's scan budget. With none left, the scan stops
    and the result is `saturated`.
@@ -83,7 +85,8 @@ context, budget)` then takes each candidate in text order:
 6. Validators run in order and the first failure wins: a value outside the known set or
    failing its checksum is `invalid`; a `range` value that is not a number or below `min`
    is `invalid`, and one above the container's highest known number plus `margin` is
-   `out_of_range`.
+   `out_of_range`. A mention or key whose capture the match left empty names nothing,
+   and is `invalid` too.
 7. The template is filled. A value holding a blank, a control character or a brace, or
    an address past 2,048 characters, is `template_invalid`.
 8. The outputs are built; a mention's or key's value is its capture, casefolded.
@@ -112,7 +115,7 @@ matches at a line start only under `(?m)`.
 | `excluded_*`         | Text the rule is set to skip: code, comments, quotes, negations, negative patterns | no               |
 | `excluded_saturated` | Text past the point a scan of a structure the rule excludes stopped at its bound   | no               |
 | `too_long`           | A candidate longer than 2,048 characters                                           | yes              |
-| `invalid`            | A validator refused the value                                                      | yes              |
+| `invalid`            | A validator refused the value, or a mention's or key's capture is empty            | yes              |
 | `out_of_range`       | A number above the container's highest known number plus the margin                | yes              |
 | `unknown_container`  | A placeholder with no capture and no container field                               | yes              |
 | `template_invalid`   | A value the address cannot hold, or an address past the bound                      | yes              |
@@ -181,9 +184,14 @@ their bounds over 1 MiB adversarial inputs, and each pair finishes within 100 ms
 time. That bound is measured for those rules: a rule whose DFA falls back, as above,
 takes longer, and the test checks that `a[ab]{20}X` grows linearly with its input.
 
-`match` bounds the candidates a scan reads, not its time. A consumer that runs rules it
-does not ship over many items must bound each item's scan by CPU time, and treat a scan
-it stops as `saturated`: the references past that point are unknown, not absent.
+`match` bounds the candidates a scan reads, not its time, and each RE2 search is one
+native call that Python cannot interrupt: a thread left running past a timeout keeps
+spending CPU. A consumer that runs rules it does not ship over many items must bound
+each item's scan in one of two ways: run the scans in a separate process it kills at
+the bound, or cap the text a scan reads (a rule within every compile bound took 13 s
+per MiB, so a bound of 100 ms admits about 8 KiB of such text). It treats a scan
+stopped at the bound, or the text past the cap, as `saturated`: the references past
+that point are unknown, not absent, so it removes no link the item held.
 
 ### Shipped rules
 

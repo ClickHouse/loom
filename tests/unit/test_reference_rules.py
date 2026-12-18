@@ -248,6 +248,18 @@ def test_spans_count_characters_not_bytes() -> None:
     assert m.text == "Closes #12"
 
 
+def test_a_lone_surrogate_reads_as_one_question_mark() -> None:
+    # JSON can carry a lone surrogate, which UTF-8 cannot hold; one character for one keeps
+    # every offset, through the group read, the negation window and a negative pattern.
+    text = "\ud800 closes #12 \udc00\nnot closes #13"
+    p = rr.prepare(text)
+    assert p.text == "? closes #12 ?\nnot closes #13"
+    c = closing(line_start=False, negative_patterns=["#12 [?]x"])
+    res = rr.match(c, p, CONTAINER, rr.Budget(500, 2_000))
+    assert [(m.span, m.text) for m in res.matches] == [((2, 12), "closes #12")]
+    assert dict(res.counts) == {"matched": 1, "excluded_negation": 1, "range_unchecked": 1}
+
+
 @pytest.mark.parametrize(
     ("pattern", "found"),
     [(r"(?P<value>.)", "é漢🙂"), (r"(?P<value>[^a])", "é漢🙂"), (r"(?P<value>\pL)", "é漢")],
@@ -454,6 +466,28 @@ def test_mention_and_key_values_are_the_capture_casefolded() -> None:
     assert res.links == []
 
 
+def test_a_mention_of_a_group_the_match_left_empty_drops_it_as_invalid() -> None:
+    r = rr.ReferenceRule.model_validate(
+        {
+            "id": "assigned",
+            "pattern": r"#(?P<value>\d+)(?:@(?P<who>\w+))?",
+            "address": {"template": "ref://{value}", "context": "none"},
+            "output": [
+                {"type": "link", "relation": "references"},
+                {"type": "mention", "entity_kind": "person", "capture": "who"},
+            ],
+        }
+    )
+    res = run(rr.compile(r), "#5 and #6@Ada")
+    (m,) = res.matches
+    assert (m.address, m.outputs[1]) == (
+        "ref://6",
+        rr.OutputHit("mention", entity_kind="person", value="ada"),
+    )
+    assert dict(res.counts) == {"invalid": 1, "matched": 1}
+    assert [(d.text, d.outcome) for d in res.sample] == [("#5", "invalid")]
+
+
 def test_repeats_of_one_reference_count_once() -> None:
     res = run(closing(), "Closes #12\nFixes #12\n- resolves o/r#12")
     assert addresses(res) == ["github://o/r/issues/12"]
@@ -588,6 +622,24 @@ def test_a_heading_keeps_a_hash_no_blank_precedes() -> None:
     assert len(rr.section_spans(p, ["Using C#"])) == 1
     assert len(rr.section_spans(p, ["notes"])) == 1
     assert rr.section_spans(p, ["Using C"]) == []
+
+
+def test_an_indented_long_or_empty_heading_ends_the_section_before_it() -> None:
+    # Each heading as section_split reads one: up to three spaces of indent, a title of
+    # any length, or none.
+    long = "x" * 130
+    for heading in ("   ## Other", f"## {long}", "##"):
+        text = f"## Changes\nCloses #1\n{heading}\nCloses #5"
+        (span,) = rr.section_spans(rr.prepare(text), ["changes"])
+        assert text[span[0] : span[1]].strip() == "Closes #1"
+    p = rr.prepare(f"   ## Changes\nCloses #1\n## {long}\nCloses #5")
+    assert len(rr.section_spans(p, ["changes"])) == len(rr.section_spans(p, [long])) == 1
+    # Four spaces make a code block, and a run of seven or a word after the run no heading.
+    text = "## Changes\n    ## Other\n####### Other\n##Other\nCloses #1"
+    (span,) = rr.section_spans(rr.prepare(text), ["changes"])
+    assert span[1] == len(text)
+    # An empty heading names no section, a blank name included.
+    assert rr.section_spans(rr.prepare("##\nCloses #1"), [" "]) == []
 
 
 def test_nested_sections_of_one_name_merge() -> None:
@@ -812,24 +864,56 @@ def test_a_container_field_fills_the_template_only_with_container_context() -> N
 
 
 @pytest.mark.parametrize(
-    ("body", "field"),
+    ("body", "field", "message"),
     [
-        ({"address": {"lower": ["owner"]}}, "extractor 'sample' address lower"),
+        (
+            {"address": {"lower": ["owner"]}},
+            "extractor 'sample' address lower",
+            "{owner} is not a field of the template",
+        ),
         (
             {"validators": [{"type": "range", "capture": "number"}]},
             "extractor 'sample' validator 0",
+            "{number} is not a group of the pattern",
         ),
         (
             {"output": [{"type": "key", "kind": "number", "capture": "number"}]},
             "extractor 'sample' output 0",
+            "{number} is not a group of the pattern",
         ),
     ],
 )
-def test_every_named_capture_must_be_a_group_or_a_container_field(
-    body: dict[str, Any], field: str
+def test_every_named_capture_must_be_a_group_or_a_template_field(
+    body: dict[str, Any], field: str, message: str
 ) -> None:
     detail = refusal(rule(r"#(?P<value>\d+)", **body))
     assert (detail["reason"], detail["field"]) == ("template_field", field)
+    assert detail["message"] == f"{field}: {message}"
+
+
+def test_lower_and_captures_name_only_what_the_template_fills() -> None:
+    # A group the template leaves out is never lower-cased, and a container field it
+    # leaves out is never filled.
+    lowered = rule(r"(?P<owner>\w+)#(?P<value>\d+)", address={"lower": ["owner"]})
+    assert refusal(lowered)["message"].endswith("{owner} is not a field of the template")
+    validated = rule(
+        r"#(?P<value>\d+)",
+        address={"context": "container"},
+        validators=[{"type": "known_set", "capture": "owner", "values": ["o"]}],
+    )
+    detail = refusal(validated, context_fields=FIELDS)
+    assert (detail["field"], detail["message"]) == (
+        "extractor 'sample' validator 0",
+        "extractor 'sample' validator 0: "
+        "{owner} is neither a group of the pattern nor a field of the template",
+    )
+    templated = rule(
+        r"#(?P<value>\d+)",
+        "ref://{owner}/{value}",
+        address={"context": "container", "lower": ["owner"]},
+        validators=[{"type": "known_set", "capture": "owner", "values": ["o"]}],
+    )
+    assert rr.compile(templated, context_fields=FIELDS).lower == ("owner",)
 
 
 def test_a_negative_pattern_re2_refuses_is_named() -> None:

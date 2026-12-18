@@ -29,9 +29,10 @@ from typing import Annotated, Any, Final, Literal, NamedTuple
 import re2
 from pydantic import Field
 
-from server.core.caller_regex import compile_caller_regex
+from server.core.caller_regex import PatternTooLargeError, compile_caller_regex
 from server.core.digit_checks import luhn, mod11, mod97
 from server.core.errors import ValidationError
+from server.core.hashing import as_valid_unicode
 from server.core.html_comments import OPEN, comment_close
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.section_split import (
@@ -238,11 +239,6 @@ def _context(text: str, start: int, stop: int) -> tuple[bytes, int, int]:
     return head + body + text[stop : stop + 1].encode(), len(head), len(head) + len(body)
 
 
-# How `compile_caller_regex` opens a refusal whose reason is RE2's memory bound, read at
-# the start: a reason that quotes the pattern (`missing ): <pattern>`) can hold the words.
-_TOO_LARGE: Final = "pattern is not a valid RE2 regular expression (pattern too large"
-
-
 def _refused(where: str, message: str, reason: str) -> ValidationError:
     return ValidationError(f"{where}: {message}", reason=reason, field=where)
 
@@ -266,17 +262,18 @@ def compile_pattern(
         regex = compile_caller_regex(
             pattern, case_sensitive=case_sensitive, match_only=match_only, max_mem=PATTERN_MEM_MAX
         )
+    except PatternTooLargeError:
+        raise _refused(
+            where,
+            f"compiles past RE2's memory bound of {PATTERN_MEM_MAX >> 20} MiB; {advice}",
+            "pattern_too_large",
+        ) from None
     except ValidationError as e:
-        if e.message.startswith(_TOO_LARGE):
-            raise _refused(
-                where,
-                f"compiles past RE2's memory bound of {PATTERN_MEM_MAX >> 20} MiB; {advice}",
-                "pattern_too_large",
-            ) from None
-        extra = {k: e.extra[k] for k in ("refused", "position") if k in e.extra}
-        suffix = f" at position {extra['position']}" if "position" in extra else ""
+        # `refused` and `position`, where RE2 named the fragment, pass through.
+        position = e.extra.get("position")
+        suffix = "" if position is None else f" at position {position}"
         raise ValidationError(
-            f"{where}: {e.message}{suffix}", reason="pattern_invalid", field=where, **extra
+            f"{where}: {e.message}{suffix}", reason="pattern_invalid", field=where, **e.extra
         ) from None
     if (at := next((i for i, letter in _escapes(pattern) if letter == "C"), -1)) >= 0:
         raise ValidationError(
@@ -334,21 +331,28 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     folds = tuple((stem, tuple(index[g] for g in members)) for stem, members in _folds(names))
     groups = frozenset(stem for stem, _ in folds)
     context = context_fields if rule.address.context == "container" else frozenset()
-    allowed = groups | context
     fields, literals = _template(
-        rule.address.template, f"{name} address template", allowed, bool(context)
+        rule.address.template, f"{name} address template", groups | context, bool(context)
     )
-    named = [(f"{name} address lower", rule.address.lower)]
-    named += [(f"{name} validator {i}", [v.capture]) for i, v in enumerate(rule.validators)]
-    named += [
-        (f"{name} output {i}", [o.capture])
+    field_set = frozenset(fields)
+    for lowered in rule.address.lower:
+        if lowered not in field_set:
+            raise _refused(
+                f"{name} address lower",
+                f"{{{lowered}}} is not a field of the template",
+                "template_field",
+            )
+    # A capture reads a group or a template field: a container field the template does
+    # not take is never filled.
+    captures = [(f"{name} validator {i}", v.capture) for i, v in enumerate(rule.validators)]
+    captures += [
+        (f"{name} output {i}", o.capture)
         for i, o in enumerate(rule.output)
         if not isinstance(o, LinkOutput)
     ]
-    for part, captures in named:
-        for capture in captures:
-            if capture not in allowed:
-                raise _refused(part, _unknown_field(capture, bool(context)), "template_field")
+    for part, capture in captures:
+        if capture not in groups and capture not in field_set:
+            raise _refused(part, _unknown_capture(capture, bool(context)), "template_field")
     negation = None
     if (window := rule.exclusions.negation_window) is not None:
         terms = "|".join(re2.escape(term) for term in window.terms)
@@ -376,7 +380,6 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
             match_only=True,
             advice="shorten or drop one of them",
         )
-    field_set = frozenset(fields)
     return Compiled(
         rule=rule,
         regex=regex,
@@ -387,7 +390,7 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
         folds=folds,
         fields=fields,
         literals=literals,
-        lower=tuple(f for f in dict.fromkeys(rule.address.lower) if f in field_set),
+        lower=tuple(dict.fromkeys(rule.address.lower)),
         known=tuple(
             frozenset(x if v.case_sensitive else x.casefold() for x in v.values)
             if isinstance(v, KnownSet)
@@ -445,6 +448,12 @@ def _unknown_field(name: str, context: bool) -> str:
     return f"{{{name}}} is not {gives}"
 
 
+def _unknown_capture(name: str, context: bool) -> str:
+    if context:
+        return f"{{{name}}} is neither a group of the pattern nor a field of the template"
+    return f"{{{name}}} is not a group of the pattern"
+
+
 def _template(
     template: str, where: str, allowed: frozenset[str], context: bool
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -493,10 +502,13 @@ def canonical_json(rule: ReferenceRule) -> str:
     )
 
 
-@functools.lru_cache(maxsize=512)
+@functools.lru_cache(maxsize=64)
 def compiled_json(rule_json: str, context_fields: frozenset[str]) -> Compiled:
     """`compile` cached by the rule's canonical JSON (`canonical_json`): the derive
-    path's entry."""
+    path's entry. Process-wide and holding tenants' rules, so bounded twice: 64 entries,
+    and RE2 holds each program an entry searches to `PATTERN_MEM_MAX`, its DFA caches
+    included. Rules and text built to grow those caches measured about 6 MiB resident
+    per entry, so a full cache holds about 400 MiB."""
     return compile(ReferenceRule.model_validate_json(rule_json), context_fields=context_fields)
 
 
@@ -525,7 +537,9 @@ _CODE_SOURCE: Final = r"(?m)(^[ \t]{0,3}(?:\x60{3,}|~{3,}))|(\x60[^\x60\n]+\x60)
 _CODE: Final = _binding(compile_caller_regex(_CODE_SOURCE))
 _HIDING: Final = _binding(compile_caller_regex(f"{_CODE_SOURCE}|({OPEN})"))
 _QUOTE: Final = compile_caller_regex(r"(?m)^[ \t]{0,3}>[^\n]*", match_only=True)
-_HEADING: Final = compile_caller_regex(r"(?m)^(#{1,6})[ \t]+([^\n]{1,128})$")
+# An ATX heading line, as `section_split` reads one: up to three spaces, one to six `#`,
+# then a blank and its text, or nothing.
+_HEADING: Final = compile_caller_regex(r"(?m)^ {0,3}#{1,6}(?:[ \t][^\n]*|\r)?$", match_only=True)
 
 
 @dataclass(slots=True)
@@ -541,7 +555,9 @@ class Prepared:
 
 
 def prepare(text: str) -> Prepared:
-    return Prepared(text)
+    """`text` ready for every rule of its item, each lone surrogate as `?`: RE2 reads
+    UTF-8, which cannot hold one, and one character for one keeps every offset."""
+    return Prepared(as_valid_unicode(text))
 
 
 def code_spans(p: Prepared) -> list[tuple[int, int]]:
@@ -566,7 +582,7 @@ def section_spans(p: Prepared, names: Sequence[str]) -> list[tuple[int, int]]:
     none, and no body reaches past the point a scan stopped at its bound."""
     if p._sections is None:
         p._sections = _sections(p)
-    wanted = {n.strip().casefold() for n in names}
+    wanted = {n.strip().casefold() for n in names} - {""}  # an empty heading is no name
     merged: list[tuple[int, int]] = []
     for heading, start, end in p._sections:
         if heading not in wanted or start >= end:
@@ -657,18 +673,20 @@ def _sections(p: Prepared) -> list[tuple[str, int, int]]:
     opened: list[tuple[int, str, int]] = []  # (level, heading, body start), levels rising
     read = 0
     for m in _HEADING.finditer(text, 0, stop):
-        start = m.start()
+        start, end = m.span()
         if read == EXCLUSION_SPANS_MAX:
             stop = start
             break
         read += 1
         if _inside(blocks, start):
             continue
-        level = len(m.group(1))
+        line = text[start:end].lstrip(" ")
+        title = line.lstrip("#")
+        level = len(line) - len(title)
         while opened and opened[-1][0] >= level:
             _, heading, body = opened.pop()
             sections.append((heading, body, start))
-        opened.append((level, without_closing_hashes(m.group(2)).strip().casefold(), m.end()))
+        opened.append((level, without_closing_hashes(title).strip().casefold(), end))
     sections.extend((heading, body, stop) for _, heading, body in opened)
     sections.sort(key=lambda s: s[1])
     return sections
@@ -829,11 +847,15 @@ def _resolve(
     values = {**caps, **fields}
     if reason := _validate(c, values, ctx, same, counts):
         return reason
+    # A mention or key of a group the match left empty names nothing, as a validator of
+    # one refuses it.
+    if (outputs := _outputs(c.rule.output, values)) is None:
+        return "invalid"
     if not (address := _fill(c, fields)):
         return "template_invalid"
     return _Resolved(
         address=address,
-        outputs=_outputs(c.rule.output, values),
+        outputs=outputs,
         container="/".join(fields[f] for f in own),
         bare=bool(own) and not any(f in caps for f in own),
     )
@@ -984,19 +1006,19 @@ def _fill(c: Compiled, fields: Mapping[str, str]) -> str:
 
 def _outputs(
     outputs: Sequence[LinkOutput | MentionOutput | KeyOutput], values: Mapping[str, str]
-) -> tuple[OutputHit, ...]:
+) -> tuple[OutputHit, ...] | None:
+    """Each output of the match, or None when a mention's or key's capture is empty."""
     hits = []
     for o in outputs:
         if isinstance(o, LinkOutput):
             hits.append(OutputHit("link", relation=o.relation))
-        elif isinstance(o, MentionOutput):
-            hits.append(
-                OutputHit(
-                    "mention", entity_kind=o.entity_kind, value=values.get(o.capture, "").casefold()
-                )
-            )
+            continue
+        if not (value := values.get(o.capture, "").casefold()):
+            return None
+        if isinstance(o, MentionOutput):
+            hits.append(OutputHit("mention", entity_kind=o.entity_kind, value=value))
         else:
-            hits.append(OutputHit("key", kind=o.kind, value=values.get(o.capture, "").casefold()))
+            hits.append(OutputHit("key", kind=o.kind, value=value))
     return tuple(hits)
 
 

@@ -2,7 +2,7 @@
 
 import pytest
 
-from server.core.caller_regex import compile_caller_regex
+from server.core.caller_regex import PatternTooLargeError, compile_caller_regex
 from server.core.errors import ValidationError
 
 
@@ -53,8 +53,16 @@ def test_a_refusal_names_the_fragment_and_its_position(
 
 
 def test_a_refusal_without_a_fragment_names_no_position() -> None:
-    with pytest.raises(ValidationError) as error:
+    with pytest.raises(PatternTooLargeError) as error:
         compile_caller_regex(r"\pL{1000}", max_mem=1 << 16)
     detail = error.value.to_detail()
+    assert detail["code"] == "VALIDATION_FAILED"
     assert "(pattern too large - compile failed)" in detail["message"]
     assert "position" not in detail and "refused" not in detail
+
+
+def test_a_pattern_quoting_the_memory_bounds_words_is_no_memory_refusal() -> None:
+    with pytest.raises(ValidationError) as error:
+        compile_caller_regex("(pattern too large - compile failed")
+    assert type(error.value) is ValidationError
+    assert error.value.extra == {"refused": "(pattern too large - compile failed", "position": 0}
