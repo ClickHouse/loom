@@ -188,9 +188,14 @@ def set_next(
     *,
     repeated_merge: bool = False,
     relations_unlinked: bool = False,
+    merged_into_key: str = "",
 ) -> str:
     return set_next_hint(
-        verdict, peers, repeated_merge=repeated_merge, relations_unlinked=relations_unlinked
+        verdict,
+        peers,
+        repeated_merge=repeated_merge,
+        relations_unlinked=relations_unlinked,
+        merged_into_key=merged_into_key,
     )
 
 
@@ -1017,6 +1022,7 @@ async def _set_merge(
         merge_peers,
         repeated_merge=repeated_merge,
         relations_unlinked=bool(input.relations) and own_row is None,
+        merged_into_key=_merged_into_key(existing, input),
     )
     if input.dry_run:
         # The verdict without the side effects: no evidence event, no
@@ -1312,8 +1318,17 @@ async def _set_after_write(
         peers=peers_out,
         next=set_next(conflict_result.verdict, peers_out),
         chunks_written=chunks_written,
-        status=str(w.memory_row.get("status") or "active"),
+        status=_stored_status(w.memory_row, conflict_result.verdict),
     )
+
+
+def _stored_status(memory_row: dict[str, Any], verdict: str) -> str:
+    """The status the inserted row holds once its follow-ups ran: a `conflict` that
+    landed flagged it `conflicted` after the insert (`mark_peers_conflicted`, or
+    `refuse_outranked` for a refused substitution), except a proposal, which keeps its
+    status."""
+    status = str(memory_row.get("status") or "active")
+    return "conflicted" if verdict == "conflict" and status != "proposed" else status
 
 
 def _head_attested(w: _SetWrite) -> bool:

@@ -285,6 +285,8 @@ async def test_a_conflict_write_carries_verdict_peers_and_the_update_hint(monkey
     assert tables == ["loom.memory", "loom.memory_embeddings"]
     assert len(calls.marked) == 1 and len(calls.audit) == 1
     assert out.conflict_verdict == "conflict" and out.noop is False and out.dry_run is False
+    # The mark flagged the inserted row after the insert: the answer says so.
+    assert out.status == "conflicted"
     assert out.version > 0
     assert [p.memory_key for p in out.peers] == ["deploy_day"]
     assert (
@@ -312,7 +314,7 @@ async def test_a_refused_substitution_answers_conflict_with_only_the_peers_left_
 
     monkeypatch.setattr(cf, "apply_refines", _refuse_one)
     out = await write_mod.handle_memory_set(_input())
-    assert out.conflict_verdict == "conflict"
+    assert out.conflict_verdict == "conflict" and out.status == "conflicted"
     assert [p.memory_id for p in out.peers] == [kept_id]
     assert "memory.update(memory_key='deploy_day_ops'" in out.next
     assert "'deploy_day'" not in out.next, "the retired row is not offered for an update"
@@ -326,6 +328,7 @@ async def test_a_clear_write_has_an_empty_next_and_no_peers(monkeypatch) -> None
     assert (
         out.conflict_verdict == "clear" and out.peers == [] and out.next == "" and out.noop is False
     )
+    assert out.status == "active"
 
 
 @pytest.mark.asyncio
@@ -355,7 +358,26 @@ async def test_a_merge_is_a_noop_with_an_evidence_event(monkeypatch) -> None:
     assert calls.usage[0]["memory_id"] == _PEER_ID
     assert out.noop is True and out.conflict_verdict == "merge" and out.memory_id == _PEER_ID
     assert out.peers[0].memory_key == "deploy_day"
-    assert out.next == "", "a first merge carries no hint"
+    # The call named release_day, which holds no row: the answer names the key that does.
+    assert out.merged_into_key == "deploy_day" and out.status == ""
+    assert out.next == (
+        "verdict=merge: nothing was stored under this key: loom already holds this fact as "
+        "'deploy_day', so read or revise it there (memory.get(memory_key='deploy_day'))."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_first_merge_into_the_callers_own_key_carries_no_hint(monkeypatch) -> None:
+    _, _ = _wire(
+        monkeypatch,
+        ConflictResult(
+            verdict="merge", peers=[_peer(similarity=0.99)], existing_memory_id=_PEER_ID
+        ),
+        existing_by_id=_existing_row(),
+    )
+    out = await write_mod.handle_memory_set(_input(memory_key="deploy_day"))
+    assert out.noop is True and out.merged_into_key == ""
+    assert out.next == "", "a first merge into the key the call named carries no hint"
 
 
 @pytest.mark.asyncio
@@ -460,6 +482,9 @@ def test_next_hint_is_empty_on_the_common_cases() -> None:
     both = set_next_hint("merge", [peer], repeated_merge=True, relations_unlinked=True)
     assert both.startswith(unlinked) and "pinned=true" in both
     assert both.count("verdict=merge") == 1
+    elsewhere = set_next_hint("merge", [peer], merged_into_key="k")
+    assert "loom already holds this fact as 'k'" in elsewhere
+    assert "memory.get(memory_key='k')" in elsewhere
 
 
 def test_the_noop_lands_on_the_agent_events_row() -> None:

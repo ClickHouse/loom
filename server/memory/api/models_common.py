@@ -142,6 +142,7 @@ def set_next_hint(
     *,
     repeated_merge: bool = False,
     relations_unlinked: bool = False,
+    merged_into_key: str = "",
 ) -> str:
     """The `next` nudge on a write response: the same shape as
     `run_next_hint` — the exact op and field the agent should reach for, or
@@ -152,8 +153,9 @@ def set_next_hint(
     A `merge` the store has seen before (the row was already reinforced) names
     `memory.set` with `pinned=true`: the fact keeps arriving, so the agent may want
     later writes not to replace it. A merge into another writer's row says the write's `relations`
-    were not linked (`relations_unlinked`). A first merge, a duplicate, a clear write:
-    empty.
+    were not linked (`relations_unlinked`). A merge into another key names that key
+    (`merged_into_key`): the key the call named holds no row, so a read of it misses. A
+    first merge into the caller's own key, a duplicate, a clear write: empty.
     """
     if verdict == "conflict" and peers:
         p = peers[0]
@@ -175,6 +177,12 @@ def set_next_hint(
     hints = []
     if relations_unlinked:
         hints.append("relations not linked: this merged into a row that is not yours.")
+    if merged_into_key:
+        hints.append(
+            f"nothing was stored under this key: loom already holds this fact as "
+            f"{merged_into_key!r}, so read or revise it there "
+            f"(memory.get(memory_key={merged_into_key!r}))."
+        )
     if repeated_merge and peers:
         p = peers[0]
         hints.append(

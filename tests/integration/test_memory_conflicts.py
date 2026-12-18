@@ -5,9 +5,11 @@ through transport, auth, RBAC, embedding, conflict detection, and the
 conflicts.list / conflicts.resolve wire ops:
 
   1. Semantic conflict: two close-but-different memories → both rows
-     flagged status='conflicted', cross-linked via conflict_with.
+     flagged status='conflicted', cross-linked via conflict_with, and the
+     second write answers the status its row holds.
   2. Canonical merge: a write whose canonical-normalized text matches
-     an existing peer's returns that peer's memory_id (no INSERT).
+     an existing peer's returns that peer's memory_id (no INSERT), and
+     its `next` names the key that holds the fact.
   3. Another user's restatement: written as that user's own row, and each
      user's search finds their own.
   4. Pinned short-circuit: a non-pinned write conflicting with a
@@ -99,7 +101,7 @@ async def test_semantic_conflict_flags_both_rows(
         )
         await a.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
         await _wait_for_embedding(a, "2-space indentation", "style")
-        await a.memory.set(
+        written = await a.memory.set(
             "style_v2",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
@@ -109,7 +111,11 @@ async def test_semantic_conflict_flags_both_rows(
             "/v1/conflicts.list",
             {"org": ORG, "namespace": ns, "count_only": True, "fresh": True},
         )
+        stored = await a.memory.get("style_v2")
     assert len(result["rows"]) == 2, result
+    # The write's answer names the status its row holds once flagged.
+    assert (written["conflict_verdict"], written["status"]) == ("conflict", "conflicted")
+    assert (stored["memory_id"], stored["status"]) == (written["memory_id"], written["status"])
     # Two rows that name each other are one conflict for the person who decides it.
     assert (counted["total"], counted["open_conflicts"]) == (2, 1), counted
     # Each row's conflict_with points at the other
@@ -149,6 +155,11 @@ async def test_canonical_match_returns_existing_id(
             f"canonical-match should return first's id "
             f"{first['memory_id']!r}, got {second['memory_id']!r}"
         )
+        missed = await a.memory.get("style_v2")
+    # Nothing was stored under style_v2: the answer says so and names the key to read.
+    assert (second["noop"], second["merged_into_key"], second["status"]) == (True, "style", "")
+    assert "memory.get(memory_key='style')" in second["next"], second
+    assert missed is None
 
 
 @pytest.mark.asyncio
