@@ -98,10 +98,12 @@ def test_the_preset_replaces_its_own_lines_and_keeps_every_other() -> None:
     text = (
         "# my settings\r\n"
         "OPENAI_API_KEY=sk-mine\r\n"
+        "\r\n"
         "export LOOM_LLM_PROVIDER=openai # hosted\r\n"
-        "LOOM_LLM_MODEL=gpt-6-luna\r\n"
+        "  LOOM_LLM_MODEL=gpt-6-luna\r\n"
         "LOOM_ENTITY_EXTRACT_ENABLED=false\r\n"
-        "LOOM_LLM_MODEL='a later one'\r\n"
+        "\r\n"
+        "  LOOM_LLM_MODEL='a later one'\r\n"
         "LOOM_SOMETHING_ELSE=1"
     )
     values = {
@@ -114,15 +116,46 @@ def test_the_preset_replaces_its_own_lines_and_keeps_every_other() -> None:
     assert out == (
         "# my settings\r\n"
         "OPENAI_API_KEY=sk-mine\r\n"
+        "\r\n"
         "LOOM_LLM_PROVIDER=local\r\n"
-        f"LOOM_LLM_MODEL={MODEL}\r\n"
+        f"  LOOM_LLM_MODEL={MODEL}\r\n"
         "LOOM_ENTITY_EXTRACT_ENABLED=false\r\n"
+        # The blank line above the dropped binding is a line of its own.
+        "\r\n"
         "LOOM_SOMETHING_ELSE=1\r\n"
         # A file that holds preset keys gets no header above the missing ones.
         "LOOM_RETRIEVAL_JUDGE_MODEL=\r\n"
     )
     assert changed == ["LOOM_LLM_PROVIDER", "LOOM_LLM_MODEL"]
     assert local_llm_preset.updated(out, values) == (out, [])
+    # A dropped last line without an ending leaves no blank line above the appended keys.
+    out, _ = local_llm_preset.updated("LOOM_LLM_MODEL=a\nLOOM_LLM_MODEL=b", values)
+    assert out == (
+        f"LOOM_LLM_MODEL={MODEL}\n"
+        "LOOM_LLM_PROVIDER=local\n"
+        "LOOM_ENTITY_EXTRACT_ENABLED=false\n"
+        "LOOM_RETRIEVAL_JUDGE_MODEL=\n"
+    )
+
+
+def test_a_byte_order_mark_stays_and_a_file_holding_the_preset_is_not_rewritten(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """dotenv's reader drops a leading mark, which an editor on Windows can save."""
+    data.mkdir()
+    target = data / lite.SETTINGS_FILE
+    target.write_bytes("\ufeff# mine\nLOOM_LLM_PROVIDER=openai\n".encode())
+    _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama")
+    raw = target.read_bytes()
+    assert raw.startswith("\ufeff# mine\nLOOM_LLM_PROVIDER=local\n".encode())
+    assert _settings_file(data) == LITE_PRESET
+    assert "replacing LOOM_LLM_PROVIDER" in capsys.readouterr().out
+    # Run again, it changes nothing and says nothing of it.
+    _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama", models={MODEL})
+    assert target.read_bytes() == raw
+    assert local_llm_preset.CHOSEN.format(model=MODEL) not in capsys.readouterr().out
+    text = raw.decode()
+    assert local_llm_preset.updated(text, LITE_PRESET) == (text, [])
 
 
 def test_a_file_without_the_preset_gets_it_under_one_header() -> None:

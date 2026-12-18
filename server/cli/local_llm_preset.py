@@ -90,15 +90,28 @@ def _ending(line: str) -> str:
     return line[len(line.rstrip("\r\n")) :]
 
 
+def _lead(line: str) -> str:
+    """The whitespace dotenv's parser reads into a binding ahead of it: the blank lines
+    above the binding and its indentation."""
+    return line[: len(line) - len(line.lstrip())]
+
+
+def _blank_lines(lead: str) -> str:
+    """The whole lines of `lead`, without the indentation that follows the last."""
+    return lead[: max(lead.rfind("\n"), lead.rfind("\r")) + 1]
+
+
 def updated(text: str, values: Mapping[str, str]) -> tuple[str, list[str]]:
     """`text`, a dotenv file's, with each of `values` set, and the keys whose value that
     changes. The first binding of a key (`KEY=`, `export KEY=`, quoted or not) takes the
     value in place, unless it holds it already; a later binding of it, which dotenv
     would read over the first, is dropped; a key the file lacks is appended. Every other
-    line, comments and line endings included, is kept as it is: read and write `text`
-    with ``newline=""``."""
+    line, comments, blank lines and line endings included, is kept as it is, and so is a
+    leading byte-order mark: read and write `text` with ``newline=""``."""
     from dotenv.parser import parse_stream
 
+    # dotenv's reader drops the mark before it parses.
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
     bindings = list(parse_stream(io.StringIO(text)))
     held = {b.key: b.value for b in bindings if b.key is not None and not b.error}
     out: list[str] = []
@@ -107,20 +120,24 @@ def updated(text: str, values: Mapping[str, str]) -> tuple[str, list[str]]:
         line, key = binding.original.string, binding.key
         if binding.error or key is None or key not in values:
             out.append(line)
-        elif key not in seen:
+        elif key in seen:
+            # The blank lines above a dropped binding are lines of their own.
+            out.append(_blank_lines(_lead(line)))
+        else:
             seen.add(key)
             keep = binding.value == values[key]
-            out.append(line if keep else f"{key}={values[key]}{_ending(line)}")
+            out.append(line if keep else f"{_lead(line)}{key}={values[key]}{_ending(line)}")
+    body = "".join(out)
     missing = [k for k in values if k not in seen]
     if missing:
         newline = "\r\n" if "\r\n" in text else "\n"
-        if out and not _ending(out[-1]):
-            out.append(newline)
+        if body and not _ending(body):
+            body += newline
         if not seen:
-            out.append(HEADER + newline)
-        out += [f"{k}={values[k]}{newline}" for k in missing]
+            body += HEADER + newline
+        body += "".join(f"{k}={values[k]}{newline}" for k in missing)
     changed = [k for k in values if k in held and held[k] != values[k]]
-    return "".join(out), changed
+    return bom + body, changed
 
 
 def _get_json(url: str) -> Any:
