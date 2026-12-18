@@ -183,6 +183,23 @@ A person protects a document from agents' changes with `knowledge.update_metadat
 `protected: true`, or every document under an address prefix with `namespace.register`
 `protected_prefixes` ([protected documents](./living-documents.md#protected-documents)).
 
+### Publishing a set of documents
+
+A writer that publishes several documents as one set writes them as parts, then one
+marker document. Each part is a `knowledge.add` tagged `publication:<id>`, sent with an
+`Idempotency-Key` under the prefix `pub:<id>:` (over MCP, the `idempotency_key`
+argument), so a part sent again after a lost answer is stored once and answers as it
+did the first time. The marker, at `publication/<id>` and tagged the same way, holds in
+its metadata the manifest: each part's name and digest and, for a document, its address,
+document id and revision.
+
+The reader rule: a set whose marker is missing is absent, and so is one whose part is
+live at another revision than the manifest names. Parts without a marker stay in the
+namespace and plain search returns them, so a reader that needs whole sets applies the
+rule to its hits. The Python and TypeScript SDKs do both sides
+([Python](../reference/python-sdk.md#publications),
+[TypeScript](../reference/typescript-sdk.md#publications)). A changed set takes a new id.
+
 ## Document sources
 
 A namespace's admins register the document sources Loom pulls the namespace's documents

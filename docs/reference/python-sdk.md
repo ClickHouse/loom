@@ -521,6 +521,68 @@ it never uses, with the counts behind each hint) and logs up to three hints.
 `await bot.guide()` returns how to use Loom as Markdown (`mentor.guide`), for the
 system prompt of an agent with no plugin; `part="reference"` lists every plane.
 
+## Publications
+
+`bot.publication(publication_id)` writes a set of documents, or other writes, that
+readers see whole or not at all. The parts go first. Once every part has landed, one
+marker document lists them, and a reader treats a set without its marker as absent
+([publishing a set of documents](../features/knowledge.md#publishing-a-set-of-documents)).
+
+```python
+async with bot.publication("handbook-v3") as pub:
+    await pub.add("handbook/intro", intro_text, title="Introduction")
+    await pub.add("handbook/setup", setup_text)
+    await pub.write("memory.set", {"memory_key": "handbook/version", "value": "v3"}, part="version")
+
+published = await bot.publication("handbook-v3").read()  # a PublicationSet, or None
+hits = await bot.published_only(await bot.knowledge.search("install"))
+```
+
+- A publication id is 1 to 100 lower-case letters, digits, `.`, `_` or `-`, starting
+  with a letter or digit. `namespace` defaults to the Agent's, `marker_uri` to
+  `publication/<id>` and `retry` to the Agent's policy.
+- `pub.add(source_uri, content, part=..., title=..., tags=..., metadata=..., **fields)`
+  writes a document part with `knowledge.add`, tagged `publication:<id>`. The part's
+  name defaults to its address. `pub.write(op, body, part=...)` writes a part through
+  any idempotent op that is not read-only, and a `knowledge.add` or `knowledge.upsert`
+  body gets the tag too. Each returns a `PartResult`: the part's name, op and digest,
+  for a document its address, `doc_id` and `revision`, and `replayed`.
+- Each part is sent with the `Idempotency-Key` `pub:<id>:` followed by 32 hex
+  characters of a hash of the namespace and the part's name, so a part sent again
+  after a timeout, a crash or a re-run is stored once and answers what it answered
+  the first time ([idempotency](http-api.md#idempotency)). Writing the same part again
+  is how you retry it. The same part with another body raises `IdempotentConflict`.
+- `await pub.complete()` writes the marker at `marker_uri`: a document tagged
+  `publication:<id>` whose metadata holds the manifest, each part's name, op and
+  SHA-256 and, for a document, its address, `doc_id` and revision. It returns a
+  `PublicationSet`. A clean exit from the `async with` block completes the set; an
+  exception leaves it without a marker. `complete()` raises `ValueError` with no part
+  written or a write in flight, and `PublicationError` (`.part`, `.outcome`) when a
+  part's last write raised or a document part was held as a `draft` or refused as a
+  `conflict`; write that part again, then complete.
+- `await pub.read()` returns the set, or None unless the marker exists and every
+  document part is live at the revision the manifest names. A refused or failed read
+  raises: None always means the set is absent.
+- `await bot.published_only(hits, namespace=...)` returns the hits less each one
+  tagged `publication:<id>` whose set has no marker at `publication/<id>`, or whose
+  revision is not the manifest's. Untagged hits pass, and a hit may be a `SearchHit`
+  or a mapping. It reads one marker per namespace and id; a set with its own
+  `marker_uri` is read with `bot.publication(id, marker_uri=...).read()`.
+- `CallResult.replayed` is True when the server answered from its replay of an
+  earlier send of the key, and `SearchHit.revision` is the document revision a hit's
+  chunk was written as.
+
+The bodies must be the same on every retry. The server compares the whole request,
+the Agent's identity included, so re-run a publication from the session that started
+it, and build no part from a clock or a random value. A replay lasts 24 hours: a part
+sent after that runs again. A changed set takes a new publication id. An op of kind
+`idempotent, no replay` in the [operations reference](operations.md#reading-the-table)
+does not replay its answer and is not a part. Parts written without a marker stay in
+the namespace: plain search returns them, and only `read()` and `published_only()`
+hide them. A digest of a body with non-integer numbers can differ from the TypeScript
+SDK's, which writes such numbers differently. The blocking twin is
+`SyncAgent.publication(...)`, whose `with` block completes the set on a clean exit.
+
 ## Framework adapters
 
 - `loom.integrations.langchain.LoomKnowledgeRetriever(agent=...)` and

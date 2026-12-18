@@ -26,6 +26,7 @@ function result(data: unknown): CallResult<unknown> {
     serverTimingMs: undefined,
     rateLimit: undefined,
     attempts: 1,
+    replayed: false,
   };
 }
 
