@@ -914,10 +914,10 @@ loom call namespace.findings_history namespace=<ns> days:=30
 [`namespace.worklist`](../features/namespaces-and-sharing.md#the-worklist) answers it:
 each kind with something waiting, its total, the role and the operation that settle it,
 and why its rows wait. One line after them counts the kinds with nothing waiting, and
-`-v` prints those as the others. `--namespace` defaults to the token's first namespace.
-It lists nothing until `--kind` names a kind, which adds that kind's rows (10 by default,
-`--limit` up to 100). A row prints its key, its writer and how often its key was served
-to agents, never its value.
+`-v` prints those as the others. `--namespace` defaults to the token's default
+namespace, which the command names on standard error. It lists nothing until `--kind`
+names a kind, which adds that kind's rows (10 by default, `--limit` up to 100). A row
+prints its key, its writer and how often its key was served to agents, never its value.
 
 ```console
 $ loom worklist --namespace support

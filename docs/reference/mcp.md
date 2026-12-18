@@ -239,6 +239,9 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
 - `/oauth/authorize` and `/oauth/token` issue an access token plus a rotating
   refresh token. A refresh succeeds only when the request names the
   `client_id` the token was issued to.
+- Every redirect back to the client, with a code or an error, carries `iss`, the
+  issuer that discovery names (RFC 9207). Discovery says so with
+  `authorization_response_iss_parameter_supported`.
 - The access token is a Loom JWT for the signed-in user, so namespaces the user
   joins later are reachable on the same connection.
 - Sign-in uses Loom's password login unless `LOOM_OAUTH_LOGIN_PROVIDER=oidc`

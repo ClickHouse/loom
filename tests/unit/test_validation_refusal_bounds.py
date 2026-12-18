@@ -10,7 +10,7 @@ import logging
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, ValidationError, create_model
+from pydantic import BaseModel, ValidationError, create_model, model_validator
 
 import server.transport.mcp_call as mcp_call
 from server.core.errors import (
@@ -434,3 +434,20 @@ def test_a_listed_error_keeps_scalar_context_and_leaves_out_the_rest() -> None:
         },
         {"type": "value_error", "loc": [], "msg": "m"},
     ]
+
+
+class _Picky(BaseModel):
+    a: int = 0
+
+    @model_validator(mode="after")
+    def _pick(self) -> _Picky:
+        raise ValueError("pick one")
+
+
+def test_a_validators_refusal_is_listed_in_its_own_words() -> None:
+    """Fails when a ValueError a validator raises is listed with pydantic's
+    "Value error, " in front of its sentence."""
+    with pytest.raises(ValidationError) as refused:
+        _Picky()
+    [listed] = validation_errors(refused.value)
+    assert (listed["type"], listed["loc"], listed["msg"]) == ("value_error", [], "pick one")

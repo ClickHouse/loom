@@ -108,8 +108,9 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   writes `(name not shown)` for the pair, and leaves it out otherwise; `UNKNOWN_BRANCH`
   carries an empty `branch` for a branch that cannot be listed. The text is for a person:
   a client reads `code` and `detail`.
-- Some codes add fields to `detail`: `errors` and `errors_more` on a validation failure,
-  `current_sha256` on a precondition failure, `retry_after_s` on the retryable
+- Some codes add fields to `detail`: `errors`, `errors_more`, `ignored_args` and
+  `did_you_mean` on a validation failure, `current_sha256` on a precondition failure,
+  `retry_after_s` on the retryable
   refusals, `table` and `migration` on `SCHEMA_PENDING`, `reason` (and `left_s`),
   `outcome` and `next_step` on the assistant's errors, `reason` on a refused resolve of
   `knowledge.reports.update`
@@ -131,14 +132,16 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
 - A validation failure lists its first 20 errors in `detail.errors`, in the order the
   validation found them. An error holds `type`, `loc` (the path of the field), `msg` and,
   where the check has parameters, `ctx` with those that are a text, a number or a
-  boolean. It has no `input` field: an error does not carry the value it refused. Where a
+  boolean. A `value_error`'s `msg` is the check's own sentence, and its `loc` is empty
+  when the check refuses the call as a whole. An error has no `input` field: an error does not carry the value it refused. Where a
   check's message quotes the value it refused, that text is cut like any other.
   `msg` and each text of `ctx` are at most 500 characters. `loc` is at most 16 segments,
   and a segment that is a key at most 64 characters. A longer text is cut and ends in
   `…`, and a longer `loc` is its first 15 segments and `"…"`. `detail.errors_more` is
   the number of errors left out, present only when there are some. The `loom` command
   line prints each listed error on its own line under the refusal, as
-  `<field>: <message>`, and then `and <n> more not listed` when errors were left out, on
+  `<field>: <message>`, or `<message>` alone for an empty `loc`, and then
+  `and <n> more not listed` when errors were left out, on
   standard error with or without `--json`; a command that words a refusal in one line of
   its own prints that line alone. A client command of the server package, which prints
   one line, names the first error and counts the others in the same words, and the

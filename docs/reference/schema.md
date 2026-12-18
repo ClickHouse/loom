@@ -155,8 +155,8 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | --- | --- | --- | --- | --- | --- |
 | `acl_versions` | `SummingMergeTree(changes)` | `(org, kind)` |  |  |  |
 | `agent_cost_rollup_daily` | `AggregatingMergeTree` | `(org, namespace, agent, day, operation)` | `toYYYYMM(day)` |  |  |
-| `agent_events` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 2 skip index (bloom_filter, minmax) |
-| `agent_events_private` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 2 skip index (bloom_filter, minmax) |
+| `agent_events` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 4 skip index (bloom_filter, minmax) |
+| `agent_events_private` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 4 skip index (bloom_filter, minmax) |
 | `agent_run_claims` | `KeeperMap('/loom/agent_run_claims')` |  |  |  |  |
 | `agent_runs` | `ReplacingMergeTree(version)` | `(org, namespace, run_id)` |  |  | 2 skip index (bloom_filter) |
 | `agent_spend_hourly` | `AggregatingMergeTree` | `(org, namespace, scope, user_id, operation, hour)` | `toYYYYMMDD(ingested_hwm)` | `toDateTime(ingested_hwm) + toIntervalDay(2)` |  |

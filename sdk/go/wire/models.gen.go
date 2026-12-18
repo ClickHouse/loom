@@ -16012,11 +16012,12 @@ type NamespaceListMineInput struct {
 
 // NamespaceListMineOutput is the response from namespace.list_mine.
 type NamespaceListMineOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Rows        []MineEntry        `json:"rows"`
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	Rows           []MineEntry        `json:"rows"`
+	TokenRolesRead *bool              `json:"token_roles_read,omitempty"`
 }
 
 // NamespaceListOntologyInput is the request to namespace.list_ontology.

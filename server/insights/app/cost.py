@@ -160,6 +160,9 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             where, params, ch=ch
         )
 
+    # By model, an op of two models counts in both rows' `ops`: the totals count each op
+    # once, under its costliest model.
+    by_model = "model" in dim_cols
     rows: list[CostSummaryRow] = []
     total_ops = 0
     total_errors = 0
@@ -167,8 +170,8 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     for r in raw_rows:
         row = _summary_row(r, scan=needs_events_scan)
         rows.append(row)
-        total_ops += row.ops
-        total_errors += row.errors
+        total_ops += int(r["primary_ops"]) if by_model else row.ops
+        total_errors += int(r["primary_errors"]) if by_model else row.errors
         total_cost += row.cost_usd
         if needs_events_scan:
             cache_hits_total += row.cache_hits

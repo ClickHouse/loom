@@ -22,6 +22,7 @@ from server.core.errors import ValidationError
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
+from server.embedding.documents import fit_inputs
 from server.identity.app import namespace_visibility
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
@@ -1140,25 +1141,16 @@ async def _narrow_spans(
     try:
         from server.memory.app.spans import best_spans
 
-        many = getattr(embedder, "embed_many", None)
-
-        async def _embed_one(text: str) -> list[float]:
-            if proofs is not None:
-                await proofs.check()
-            vector = await embedder.embed(text)
-            if proofs is not None:
-                await proofs.check()
-            return vector
-
         async def _embed_many(texts: list[str]) -> list[list[float]]:
-            if many is not None:
-                if proofs is not None:
-                    await proofs.check()
-                vectors = list(await many(texts))
-                if proofs is not None:
-                    await proofs.check()
-                return vectors
-            return [await _embed_one(text) for text in texts]
+            if proofs is not None:
+                await proofs.check()
+            # A window of a chunk sized in characters can pass the embedder's limit.
+            vectors = list(
+                await embedder.embed_many(await fit_inputs(embedder, texts, path="knowledge"))
+            )
+            if proofs is not None:
+                await proofs.check()
+            return vectors
 
         with traced("embed.compute.spans", n=len(top)):
             spans = await best_spans(query_vec, [h.content for h in top], _embed_many)

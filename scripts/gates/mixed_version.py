@@ -99,6 +99,10 @@ Then it writes from each build and reads from the other, and checks:
   after N set an override of the withhold setting;
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
+- `cost.summary` grouped by `model` on N books the ledger row of an op each build
+  served, which named no model, under `''`, and splits a row written with
+  `cost_by_model` into one row per model whose costs sum to the op's, counting the op
+  once in `total_ops`; a base build reads that row too and counts it once;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -589,6 +593,7 @@ class Scenario:
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
         self.links_by_fact_maintained()
+        self.cost_by_model_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -2320,6 +2325,67 @@ class Scenario:
             if time.monotonic() > deadline:
                 raise RuntimeError(f"carrying processes never acknowledged the columns: {behind}")
             time.sleep(0.5)
+
+    def cost_by_model_across(self) -> None:
+        """A ledger row each build wrote reads in N's model breakdown, and a row that
+        carries `cost_by_model` reads in both builds' breakdowns. The fake providers
+        report no usage, so the row with two models is inserted as N's writer stores it."""
+        today = datetime.now(UTC).date()
+
+        def by_model(reader: str, agent: str) -> dict[str, Any]:
+            body = {
+                "org": self.org,
+                "namespace": "mixed",
+                "from_date": (today - timedelta(days=1)).isoformat(),
+                "to_date": today.isoformat(),
+                "group_by": ["model"],
+                "agent": agent,
+            }
+            deadline = time.monotonic() + SETTLE_S
+            while True:
+                out = self.call(reader, "cost.summary", body)
+                if out["rows"] or time.monotonic() > deadline:
+                    return out
+                time.sleep(0.5)
+
+        for writer in self.builds:
+            agent = "cost_" + uuid.uuid4().hex
+            self.call(
+                writer,
+                "memory.set",
+                {**self.ident, "agent": agent, "memory_key": "cost/" + writer, "value": "v"},
+            )
+            out = by_model("N", agent)
+            booked = [(r["model"], r["ops"]) for r in out["rows"]]
+            self.check(
+                booked == [("", 1)] and out["total_ops"] == 1,
+                f"N books the op {writer} served, which called no model, under '' ({booked})",
+            )
+        agent = "cost_" + uuid.uuid4().hex
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
+            "operation, request_id, latency_ms, success, kind, model, llm_calls, input_tokens, "
+            "output_tokens, embedding_tokens, upstream_cost_usd, cost_by_model) VALUES "
+            "(now64(3), {org:String}, 'mixed', {agent:String}, '-', '-', 'memory.ask', "
+            "{request:String}, 10, true, 'request', 'model-large', 2, 1300, 120, 2000, 0.03, "
+            "[('model-large', 'llm', 1, 900, 0, 0, 80, 0.024, 0), "
+            "('embed-small', 'embedding', 1, 2000, 0, 0, 0, 0.004, 0), "
+            "('model-small', 'llm', 1, 400, 0, 0, 40, 0.002, 0)])",
+            {"org": self.org, "agent": agent, "request": uuid.uuid4().hex},
+        )
+        out = by_model("N", agent)
+        costs = {r["model"]: round(r["cost_usd"], 6) for r in out["rows"]}
+        self.check(
+            costs == {"model-large": 0.024, "embed-small": 0.004, "model-small": 0.002}
+            and out["total_ops"] == 1,
+            f"N splits a row of three models into one row each, the op counted once ({costs})",
+        )
+        out = by_model("N-1", agent)
+        self.check(
+            out["total_ops"] == 1 and round(out["total_cost_usd"], 6) == 0.03,
+            f"N-1 reads the row of three models as one op of its whole cost ({out['rows']})",
+        )
 
     def newer_ledger_warns(self) -> None:
         sql(

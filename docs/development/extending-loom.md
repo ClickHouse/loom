@@ -52,7 +52,7 @@ flowchart LR
 
 Embedders and LLMs are clients chosen by settings.
 
-**An embedder** goes in `server/embedding/` beside `openai.py`, `gemini.py`, `local.py` and `fake.py`. It shares the HTTP plumbing in `server/embedding/_provider.py`:
+**An embedder** goes in `server/embedding/` beside `openai.py`, `gemini.py`, `local.py` and `fake.py`. It states the most tokens one input may hold and counts them its own way (`max_input_tokens`, `count_tokens`: `TokenCounter` in `server/core/token_counter.py`); `embed_many` refuses an input past the limit, and `embed` cuts a query to it ([input limits](../architecture/llm-architecture.md#input-limits)). It shares the HTTP plumbing in `server/embedding/_provider.py`:
 
 - retries on retryable statuses only, three attempts;
 - `EmbedderInputTooLarge` instead of a silent provider truncation;

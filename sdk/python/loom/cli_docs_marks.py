@@ -73,6 +73,7 @@ from loom.cli_docs import (
     checkout_repository,
     client_channel,
     confirm_on_terminal,
+    in_repository_org,
     knowledge_address,
     line,
     need_terminal,
@@ -154,7 +155,8 @@ class StaleListingRow(TypedDict):
 
 class StaleListing(TypedDict):
     server: str  # the base URL the listing was read from
-    org: str
+    org: str  # the org of the run that read it, which a later run matches it by
+    read_org: str  # the org its rows are in: a repository's, which a confirm reads
     saved_at: str
     rows: list[StaleListingRow]
 
@@ -332,12 +334,14 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
     if args.repo and args.namespace:
         warn("cli.scope_usage", cmd="stale")
         return EXIT_FAILED
-    repo, row = args.repo or "", None
+    repo, row, start = args.repo or "", None, agent.org
     if repo:
         row = await one_repository(agent, repo)
     elif not args.namespace and (origin := _checkout.origin_repo()):
         row = await checkout_repository(agent, origin)
         repo = row["namespace"] if row is not None else ""
+    if row is not None:
+        in_repository_org(agent, row)
     if args.refresh and row is not None:
         await _refresh(agent, row["namespace"])
     listing = stale_listing(
@@ -365,11 +369,14 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
         print(line(CLI_TEXT["cli.stale_decision_hint"].format(repo=row["repo"])))
     copies = here.copies(listed.checked)
     groups = _grouped(marks) if args.by_commit else [("", marks)]
-    rows = _print_rows(groups, roles, copies, session_words(args))
+    # A command printed below runs in the repository's org, where its rows are.
+    session = session_words(args, org=None if agent.org == start else agent.org)
+    rows = _print_rows(groups, roles, copies, session)
     _save_listing(
         StaleListing(
             server=agent.transport.base_url,
-            org=agent.org,
+            org=start,
+            read_org=agent.org,
             saved_at=datetime.now(UTC).isoformat(),
             rows=rows,
         )
@@ -861,18 +868,28 @@ def stale_command(args: argparse.Namespace) -> str:
     return shell_command(["loom", "docs", "stale"], session_words(args))
 
 
-def _saved_row(server: str, org: str, n: int) -> StaleListingRow | None:
-    """Row `n` of the saved listing when it was read from `server` and `org`."""
+def saved_listing(server: str, org: str) -> tuple[list[StaleListingRow], str]:
+    """The rows of the saved listing and the org they are in, when a run in `org` read it
+    from `server` or its rows are in `org` (a command it printed names that org); ([],
+    `org`) otherwise."""
     try:
         listing = json.loads(STALE_LISTING_FILE.expanduser().read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    if not isinstance(listing, dict):
-        return None
-    if listing.get("server") != server or listing.get("org") != org:
-        return None
-    rows: list[StaleListingRow] = listing.get("rows") or []
-    return next((r for r in rows if r.get("n") == n), None)
+        return [], org
+    if not isinstance(listing, dict) or listing.get("server") != server:
+        return [], org
+    read_org = str(listing.get("read_org") or listing.get("org") or "")
+    if org not in (listing.get("org"), read_org):
+        return [], org
+    return list(listing.get("rows") or []), read_org
+
+
+def _saved_row(server: str, org: str, n: int) -> tuple[StaleListingRow, str] | None:
+    """Row `n` of the saved listing a run in `org` reads (`saved_listing`), and the org it
+    is in."""
+    rows, read_org = saved_listing(server, org)
+    row = next((r for r in rows if r.get("n") == n), None)
+    return (row, read_org) if row is not None else None
 
 
 # ---- confirm ----
@@ -978,10 +995,11 @@ def _form(args: argparse.Namespace) -> Literal["document", "row", "commit"] | No
 
 async def _confirm_row(args: argparse.Namespace, agent: Agent) -> int:
     """Confirm row N of the saved listing, unless its mark changed or closed since."""
-    row = _saved_row(agent.transport.base_url, agent.org, args.row)
-    if row is None:
+    saved = _saved_row(agent.transport.base_url, agent.org, args.row)
+    if saved is None:
         warn("cli.row_missing", n=args.row, listing=stale_command(args))
         return EXIT_FAILED
+    row, agent.org = saved
     read = await _read(agent, row["namespace"], row["source_uri"])
     marks = (read or {}).get("stale_sections") or []
     mark = next((m for m in marks if m.get("mark_id") == row["mark_id"]), None)
@@ -1021,9 +1039,12 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
     if not repo:
         warn("cli.repo_needed", cmd="confirm")
         return EXIT_FAILED
+    row = await one_repository(agent, repo)
+    if row is not None:
+        in_repository_org(agent, row)
     listed, roles = await asyncio.gather(
         stale_listing(agent, repo=repo, mine=False, limit=COMMIT_LIMIT),
-        _roles_of(agent, repo),
+        known_roles(agent, row),
     )
     if unknown := listed.unknown(repo):
         print_text(args, unknown[0].get("note") or "")
@@ -1088,10 +1109,6 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
         if args.json:
             print(json.dumps(answers, indent=2, default=str))
     return EXIT_NEGATIVE if left else EXIT_OK
-
-
-async def _roles_of(agent: Agent, repo: str) -> dict[str, str]:
-    return await known_roles(agent, await one_repository(agent, repo))
 
 
 def _made_by(mark: Mapping[str, Any], commit: str, kind: str) -> bool:

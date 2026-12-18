@@ -3189,6 +3189,12 @@
           "type": "integer",
           "description": "Vector width the embedder is asked for and the schema is sized from; the width probed from the embedder at boot wins when they differ. Change it together with `embedding_model`. Unset with a `local:*` model, it is that model's own width: leave it unset for a local model."
         },
+        "embedding_max_input_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Tokens one input to a compatible endpoint may hold, as its model states its context: 0 = unknown, and no input is checked or cut; otherwise at least 64."
+        },
         "embedding_model": {
           "default": "fake-ngram-3072",
           "type": "string",

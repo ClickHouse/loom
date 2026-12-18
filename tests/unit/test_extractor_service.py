@@ -433,6 +433,12 @@ def test_the_service_and_the_test_environment_pin_its_parsers_alike() -> None:
         d for d in own["project"]["dependencies"] if not d.startswith(("starlette", "uvicorn"))
     ]
     assert parsers == server["project"]["optional-dependencies"]["extractor"]
+    # The transcriber's decoder and model runtimes: the image's `stt` extra is what
+    # the transcriber tests run on.
+    assert (
+        own["project"]["optional-dependencies"]["stt"]
+        == server["project"]["optional-dependencies"]["transcriber"]
+    )
 
 
 def test_the_image_locks_what_the_tests_ran() -> None:
@@ -652,6 +658,35 @@ def test_a_machine_with_no_socket_filter_refuses_to_extract(
     monkeypatch.setattr(child.sys, "platform", "unsupported")
     with pytest.raises(OSError, match="no confinement for unsupported"):
         child.confine()
+
+
+@pytest.mark.parametrize(
+    ("machine", "arch", "forks", "clone"),
+    [("x86_64", 0xC000003E, (57, 58), 56), ("aarch64", 0xC00000B7, (), 220)],
+)
+def test_the_threads_only_filter_allows_a_thread_and_refuses_a_process(
+    machine: str, arch: int, forks: tuple[int, ...], clone: int
+) -> None:
+    """The transcriber's model process: it may start threads, and no process."""
+    from loom_extractor import child
+    from tests.fixtures.bpf import run_bpf
+
+    program = child.filter_program(machine, threads_only=True)
+    eperm = 0x00050000 | 1
+    for nr in forks:
+        assert run_bpf(program, arch, nr) == eperm
+    fork_flags = 0x01200011  # CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | SIGCHLD
+    thread_flags = 0x003D0F00  # what glibc's pthread_create passes, CLONE_THREAD among them
+    assert run_bpf(program, arch, clone, fork_flags) == eperm
+    assert run_bpf(program, arch, clone, thread_flags) == 0x7FFF0000
+    assert run_bpf(program, arch, 435) == 0x00050000 | 38  # clone3: ENOSYS
+    socket = {"x86_64": 41, "aarch64": 198}[machine]
+    assert run_bpf(program, arch, socket) == eperm
+    # Without threads_only, a process may still be started (the document children's
+    # own limit, RLIMIT_NPROC, refuses it).
+    plain = child.filter_program(machine)
+    assert run_bpf(plain, arch, clone, fork_flags) == 0x7FFF0000
+    assert run_bpf(plain, arch, socket) == eperm
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the Seatbelt profile is macOS's")

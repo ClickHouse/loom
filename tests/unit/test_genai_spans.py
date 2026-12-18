@@ -414,17 +414,17 @@ def test_billed_tokens_come_from_the_provider_not_an_estimate() -> None:
 
     `embed()` routes through `cached_embed`, so the provider's `usage` block is
     only reachable if `_embed_one_raw` hands it back. Passing a local
-    `_count_tokens` estimate as `billed_tokens` made the two backends disagree for
-    the same call — and `_count_tokens` silently degrades to `len(text)//4 + 1`
+    `count_tokens` estimate as `billed_tokens` made the two backends disagree for
+    the same call — and `count_tokens` silently degrades to `len(text)//4 + 1`
     when tiktoken is missing, so the divergence could be large and invisible.
     """
     src = (ROOT / "server" / "embedding" / "openai.py").read_text()
     body = src.split("async def embed(self, text: str)", 1)[1].split("\n    async def", 1)[0]
     assert "billed_tokens=0 if was_hit else self._last_billed_tokens" in body, (
-        "billed_tokens must be the provider's usage count, not _count_tokens"
+        "billed_tokens must be the provider's usage count, not count_tokens"
     )
     # The estimate may only feed the cache-savings figure.
-    assert "cached_tokens=self._count_tokens(text) if was_hit else 0" in body
+    assert "cached_tokens=self.count_tokens(text) if was_hit else 0" in body
 
 
 def _recording_tracer(monkeypatch: pytest.MonkeyPatch) -> Any:

@@ -44,6 +44,10 @@ EVENT_COLUMNS = (
     "llm_calls",
     "response_tokens",
     "status_class",
+    "prompt_id",
+    "tool_call_id",
+    "unpriced_calls",
+    "cost_by_model",
 )
 
 

@@ -12,12 +12,14 @@ import sys
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import uvicorn
 
 from loom_extractor import ocr, service
 from loom_extractor.child import (
     LINUX_READS,
+    home_dir,
     import_roots,
     landlock_abi,
     module_roots,
@@ -26,6 +28,9 @@ from loom_extractor.child import (
     socket_filter,
 )
 from loom_extractor.service import Config, create_app, number
+
+if TYPE_CHECKING:
+    from loom_extractor.stt.profiles import Declared
 
 # CAP_SYS_ADMIN and CAP_SYS_RESOURCE: either lifts the limit on new processes.
 _LIFTING_CAPS = (21, 24)
@@ -149,6 +154,96 @@ def refuse_unconfinable(config: Config) -> None:
             )
 
 
+# The model process's confinement, applied by a throwaway child: a thread must start
+# under it and a process must not.
+_CONFINED_AS_MODEL = """import os, sys, threading
+from loom_extractor.child import confine
+try:
+    confine(landlock=True, reads=(sys.argv[1],), threads_only=True)
+except OSError as e:
+    sys.exit(str(e))
+started = threading.Thread(target=lambda: None)
+started.start()
+started.join()
+try:
+    os.fork()
+except OSError:
+    sys.exit(0)
+os._exit(1)
+"""
+
+
+def refuse_unconfinable_stt(config: Config) -> None:
+    """The transcriber's children need Linux with Landlock and a socket filter for the
+    machine, and a throwaway child must confine itself as the model process does
+    (threads allowed, no process). As Landlock only allows, the models directory may
+    not be or hold the home directory, which `child.read_roots` keeps closed; a job's
+    files stay closed to its children only outside every directory they read
+    (`child.import_roots`, `child.LINUX_READS`, the models directory), and a private
+    directory stays closed only outside the models directory."""
+    stt = config.stt
+    assert stt is not None
+    prefix = "the transcriber needs Linux with Landlock and seccomp"
+    if sys.platform != "linux":
+        raise SystemExit(f"{prefix}: this is {sys.platform}")
+    if landlock_abi() < 1:
+        raise SystemExit(f"{prefix}: the kernel has no Landlock")
+    try:
+        socket_filter(platform.machine())
+    except OSError as e:
+        raise SystemExit(f"{prefix}: {e}") from e
+    models, home = os.path.realpath(stt.models_dir), home_dir()
+    if os.path.commonpath([models, home]) == models:
+        raise SystemExit(
+            f"LOOM_EXTRACTOR_STT_MODELS_DIR ({stt.models_dir}) is or holds the home directory "
+            f"{home}, which every model process would then read; put the models in a "
+            "directory of their own"
+        )
+    work = os.path.realpath(stt.work_dir)
+    for read in sorted({*import_roots(service._PACKAGE_ROOT), *LINUX_READS, str(stt.models_dir)}):
+        held = os.path.realpath(read)
+        if os.path.commonpath([work, held]) in (work, held):
+            raise SystemExit(
+                f"LOOM_EXTRACTOR_STT_WORK_DIR ({stt.work_dir}) overlaps {read}, which a job's "
+                "children read; put the work directory in a directory of its own"
+            )
+    if config.private_dir:
+        private = os.path.realpath(config.private_dir)
+        if os.path.commonpath([private, models]) == models:
+            raise SystemExit(
+                f"LOOM_EXTRACTOR_PRIVATE_DIR ({config.private_dir}) lies inside "
+                f"LOOM_EXTRACTOR_STT_MODELS_DIR ({stt.models_dir}), which every model process "
+                "reads; put the private data elsewhere"
+            )
+    probe = subprocess.run(
+        [sys.executable, "-B", "-s", "-P", "-c", _CONFINED_AS_MODEL, str(stt.models_dir)],
+        cwd="/",
+        env=service.child_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        why = (probe.stderr.strip().splitlines() or ["a child could still start a process"])[-1]
+        raise SystemExit(f"{prefix}: {why}")
+
+
+def _start_stt(config: Config) -> Declared:
+    """The transcriber's checks, in order: its confinement, its model files, its working
+    directory, then the bundled clip through every declared capability."""
+    from loom_extractor.stt import models, startup
+    from loom_extractor.stt.profiles import declared_by_profile
+
+    stt = config.stt
+    assert stt is not None
+    refuse_unconfinable_stt(config)
+    models.verify(stt.models_dir, stt.profile)
+    startup.sweep(stt.work_dir)
+    declared = declared_by_profile(stt)
+    startup.check_capabilities(config, declared)
+    return declared
+
+
 def check_ocr(config: Config, env: Mapping[str, str]) -> None:
     """OCR that is on and cannot run: a language set for it whose model is not
     installed stops the service; an image without the libraries (built with
@@ -164,9 +259,9 @@ def check_ocr(config: Config, env: Mapping[str, str]) -> None:
         )
 
 
-def _start() -> Config:
-    """The service's settings, once every check it starts behind passes; each that
-    fails raises SystemExit with why."""
+def _start() -> tuple[Config, Declared | None]:
+    """The service's settings and, for the transcriber, what it declares, once every
+    check it starts behind passes; each that fails raises SystemExit with why."""
     refuse_root()
     refuse_unfiltered_machine()
     if sys.platform == "linux":
@@ -177,13 +272,16 @@ def _start() -> Config:
         no_dump()
     config = Config.from_env(os.environ)
     refuse_unconfinable(config)
+    if config.stt is not None:
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+        return config, _start_stt(config)
     check_ocr(config, os.environ)
-    return config
+    return config, None
 
 
 def main() -> None:
     try:
-        config = _start()
+        config, declared = _start()
         port = number(os.environ, "LOOM_EXTRACTOR_PORT", 8790, int)
     except SystemExit as e:
         if not isinstance(e.code, str):
@@ -202,11 +300,11 @@ def main() -> None:
                 print(f"Windows parser isolation failed: {e}", file=sys.stderr)
                 raise SystemExit(EXIT_REFUSED_TO_START) from None
             config = replace(config, windows_runtime=root)
-        _serve(config, port)
+        _serve(config, port, declared)
 
 
-def _serve(config: Config, port: int) -> None:
-    app = create_app(config)
+def _serve(config: Config, port: int, declared: Declared | None) -> None:
+    app = create_app(config, declared)
     uvicorn.run(
         app,
         host=os.environ.get("LOOM_EXTRACTOR_HOST", "127.0.0.1"),
