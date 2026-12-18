@@ -706,21 +706,11 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     typed = bool(input.labeled or input.relations)
     if input.as_of is not None:
         params["as_of"] = input.as_of
-    if typed:
-        # A relation's interval is half-open, as `facts.list` reads it.
-        interval = fact_relations.interval_sql(past=input.as_of is not None)
-        validity_predicate = f"""
-                  AND {interval}
-        """
-    elif input.as_of is not None:
-        validity_predicate = """
-                  AND (valid_from IS NULL OR valid_from <= {as_of:DateTime})
-                  AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})
-        """
-    else:
-        validity_predicate = """
-                  AND (valid_to IS NULL OR valid_to >= now())
-        """
+    # Both typed and untyped edges use half-open validity intervals.
+    interval = fact_relations.interval_sql(past=input.as_of is not None)
+    validity_predicate = f"""
+              AND {interval}
+    """
     # Typed walk: the edge set comes from entity_triples, carrying the
     # relation and its direction, with an optional label filter. Same
     # aggregation, same trim — only the edge source changes.
@@ -1129,15 +1119,12 @@ async def _path_search(
         "min_co": int(input.min_co_occur),
     }
     if input.as_of is not None:
-        validity_predicate = """
-                  AND (valid_from IS NULL OR valid_from <= {as_of:DateTime})
-                  AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})
-        """
         params["as_of"] = input.as_of
-    else:
-        validity_predicate = """
-                  AND (valid_to IS NULL OR valid_to >= now())
-        """
+
+    interval = fact_relations.interval_sql(past=input.as_of is not None)
+    validity_predicate = f"""
+              AND {interval}
+    """
     typed = bool(input.labeled or input.relations)
     relation_predicate = ""
     if input.relations:
