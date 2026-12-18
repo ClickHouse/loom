@@ -1242,8 +1242,8 @@ cell's `recording` row, neither being this cell's, and leaves a first cell's row
 for attach to finish. A rerun refuses a credential hash that is neither the row's `current`
 nor its `next` (rotation is `loom cell credential`'s), counts the tenancy rows placed in or
 recorded since its own registration as its own, and skips registration's checks it has
-already passed (the empty prefix and the prefix overlap), so it runs on a `serving` cell
-whose prefix holds data.
+already passed (the empty roots and the prefix overlap), so it runs on a `serving` cell
+whose roots hold objects.
 
 A process with `LOOM_CELL` set and no mode row does not become ready. With it set, each
 cell's Postgres holds `loom.tenancy` (org, since) and `loom.tenancy_mode` (`recording`,
