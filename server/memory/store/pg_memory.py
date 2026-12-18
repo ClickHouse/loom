@@ -1962,29 +1962,30 @@ async def _complete_in(
     # delivery cleared takes its staged vectors with it, unless its search document's marker
     # keeps them, and the journal row a completion delivers late gets its `delivered_at`
     # (`_STAMP_LATE`).
-    await conn.execute(
-        "WITH emptied AS ("
-        f"DELETE FROM loom.memory_deliveries d USING {_HELD_LIST} WHERE {_HELD_MATCH} "
-        f"AND d.targets & ~$5::smallint = 0 AND d.lease_token <= {FIRST_TOKEN} "
-        f"RETURNING d.org, d.namespace, d.seq, d.committed_at) {_STAMP_LATE}",
-        *keys,
-        done,
-        LATE_DELIVERY_S,
-    )
-    await conn.execute(
-        "WITH settled AS ("
-        "UPDATE loom.memory_deliveries d SET targets = d.targets & ~$5::smallint, "
-        "lease_until = CASE WHEN d.targets & ~$5::smallint = 0 THEN now() "
-        f"ELSE d.lease_until END FROM {_HELD_LIST} WHERE {_HELD_MATCH} "
-        # No dead row for a delivery that owed none of them.
-        "AND d.targets & $5::smallint <> 0 "
-        "RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets), "
-        "emptied AS (SELECT org, namespace, seq, committed_at FROM settled WHERE targets = 0) "
-        f"{_STAMP_LATE}",
-        *keys,
-        done,
-        LATE_DELIVERY_S,
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await conn.execute(
+            "WITH emptied AS ("
+            f"DELETE FROM loom.memory_deliveries d USING {_HELD_LIST} WHERE {_HELD_MATCH} "
+            f"AND d.targets & ~$5::smallint = 0 AND d.lease_token <= {FIRST_TOKEN} "
+            f"RETURNING d.org, d.namespace, d.seq, d.committed_at) {_STAMP_LATE}",
+            *keys,
+            done,
+            LATE_DELIVERY_S,
+        )
+        await conn.execute(
+            "WITH settled AS ("
+            "UPDATE loom.memory_deliveries d SET targets = d.targets & ~$5::smallint, "
+            "lease_until = CASE WHEN d.targets & ~$5::smallint = 0 THEN now() "
+            f"ELSE d.lease_until END FROM {_HELD_LIST} WHERE {_HELD_MATCH} "
+            # No dead row for a delivery that owed none of them.
+            "AND d.targets & $5::smallint <> 0 "
+            "RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets), "
+            "emptied AS (SELECT org, namespace, seq, committed_at FROM settled WHERE targets = 0) "
+            f"{_STAMP_LATE}",
+            *keys,
+            done,
+            LATE_DELIVERY_S,
+        )
     searchable = []
     for r in locked:  # a revision whose last search target this cleared
         owed = int(r["targets"])

@@ -162,11 +162,13 @@ def test_the_outbox_migration_constant_names_its_file():
     assert made == [f"{governance_journal.OUTBOX_MIGRATION:03d}_governance_outbox.sql"]
 
 
-def test_erasure_record_id_is_pinned():
-    # Builds N-1 and N give one erasure the same record id: a change to the namespace
-    # writes a second record for every erasure a rolling upgrade runs on both.
+def test_stable_record_ids_are_pinned():
+    # Builds N-1 and N give one removal the same record id: a change to the namespace or
+    # the key's form writes a second record for every erasure or org deletion a rolling
+    # upgrade runs on both.
     assert governance_journal.OUTBOX_NS == uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
-    assert governance_journal.erasure_record_id("e1") == "0661598a-1fe8-5a58-bfc4-befaeffacd97"
+    stable = governance_journal.stable_record_id
+    assert stable("erasure", "e1") == "0661598a-1fe8-5a58-bfc4-befaeffacd97"
 
 
 def test_a_long_free_text_value_is_recorded_by_its_hash():

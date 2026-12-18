@@ -596,11 +596,16 @@ async def drop_edges(
     not a row was still there."""
     _read_copies(edges)
     live = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]
-    for part in ch_params.chunks_multi(live, widths=_drop_widths):
-        await (ch or _default_client()).execute(
-            f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 0",
-            {"org": org, "keys": [edge_key(e) for e in part], "vers": [e.version for e in part]},
-        )
+    with governance_journal.not_journalled("store.derived"):
+        for part in ch_params.chunks_multi(live, widths=_drop_widths):
+            await (ch or _default_client()).execute(
+                f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 0",
+                {
+                    "org": org,
+                    "keys": [edge_key(e) for e in part],
+                    "vers": [e.version for e in part],
+                },
+            )
     return live
 
 

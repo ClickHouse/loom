@@ -486,7 +486,8 @@ async def commit(
         actor,
         source_class,
     )
-    await conn.execute(_DROP_SOURCES, org, namespace, key)
+    with governance_journal.not_journalled("memory.promote"):
+        await conn.execute(_DROP_SOURCES, org, namespace, key)
     entries = list(dict.fromkeys(row.get("promoted_from") or []))
     if entries:
         ids = [sources.get(e) for e in entries]
@@ -1003,8 +1004,9 @@ async def delete_below(org: str, namespace: str, pins: Mapping[str, int], *, ch:
             "keys": [k for k, _ in part],
             "versions": [int(v) for _, v in part],
         }
-        for table in ("loom.shared", "loom.shared_versions"):
-            n += await _delete_counted(table, _BELOW, params, ch)
+        with governance_journal.not_journalled("pg.delivery"):
+            for table in ("loom.shared", "loom.shared_versions"):
+                n += await _delete_counted(table, _BELOW, params, ch)
     return n
 
 

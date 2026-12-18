@@ -609,7 +609,8 @@ async def test_the_stop_wait_ends_with_the_deletions_governance_record(
     job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With a journal store the deletion records itself before its first erase step, and
-    an org whose record is refused waits for the next pass."""
+    an org whose record is refused waits for the next pass. A pass that writes the record
+    again writes the same record id, which the outbox keeps once."""
     from server.core.store import governance_outbox
 
     store, chs = job
@@ -639,6 +640,8 @@ async def test_the_stop_wait_ends_with_the_deletions_governance_record(
         "org",
     )
     assert json.loads(row["body"]) == {"org": "acme"}
+    assert await org_delete._recorded(store.records["acme"])
+    assert written[1]["record_id"] == row["record_id"]
 
 
 async def test_a_deadline_raised_during_the_wait_extends_it(job: tuple[_Store, _Tables]) -> None:

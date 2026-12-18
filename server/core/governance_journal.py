@@ -16,9 +16,10 @@ the write rule holds all the same.
 Every delete path on a content table has an entry in `REMOVAL_PATHS`: a removal, which
 records, or a replace or housekeeping delete, which says why it needs no record (a newer
 version supersedes the row, or no reader is served it). A unit test finds each function
-that deletes from a content table and fails until its path is classified
-(`tests/unit/test_governance_removal_paths.py`); docs/architecture/governance-journal.md
-describes the rule.
+that deletes from a content table, through its own statements, the constants it names or
+a delete helper it calls with the table, and fails until its path is classified and holds
+those tables (`tests/unit/test_governance_removal_paths.py`);
+docs/architecture/governance-journal.md describes the rule.
 
 Core imports no plane: callers pass their actor, identity and the ids of a record's body.
 """
@@ -70,7 +71,8 @@ BODY_PAGE_IDS: Final = 200
 TEXT_RECORD_MAX: Final = 4096
 # Keys that would carry memory or document text, refused at any depth of a body.
 CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query", "prompt"})
-# The namespace of the deterministic record ids: a widening change's, and an erasure's.
+# The namespace of the deterministic record ids: a widening change's, and a removal's that
+# may be recorded again (`stable_record_id`).
 OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
 
 
@@ -118,6 +120,8 @@ _MEMORY = frozenset(
         "pg:loom.memory_revisions",
     }
 )
+# A memory's delete retires what it derived too: a procedure's run ledger.
+_MEMORY_RETIRE = _MEMORY | {"loom.procedure_runs"}
 _DOCUMENTS = frozenset(
     {
         "loom.documents",
@@ -161,15 +165,26 @@ def _removal(tables: frozenset[str], via: Via = "op") -> PathRule:
 # Path id -> rule. A recording removal's kind is its path id.
 _PATHS: dict[str, PathRule] = {
     # -- removals: a record before the first write
-    "memory.delete": _removal(_MEMORY),
-    "memory.delete_version": _removal(_MEMORY),
+    "memory.delete": _removal(_MEMORY_RETIRE),
+    "memory.delete_version": _removal(_MEMORY_RETIRE),
     "memory.clear": _removal(_MEMORY),
     "memory.demote": _removal(_SHARED),
+    # The version's text and every row derived from it: search documents, excerpts, kind
+    # records, cached answers and precedents that quote the key, and link suggestions.
     "memory.redact": _removal(
         frozenset(
             {
                 "loom.memory",
+                "loom.memory_embeddings",
+                "loom.memory_chunks",
+                "loom.memory_records",
+                "loom.memory_record_versions",
+                "loom.memory_record_fields",
+                "loom.memory_record_conflicts",
+                "loom.memory_suggestions",
                 "loom.code_answers",
+                "loom.llm_response_cache",
+                "loom.memory_ask_precedents",
                 "pg:loom.memory_current",
                 "pg:loom.memory_redactions",
                 "pg:loom.memory_vector_stage",
@@ -216,6 +231,13 @@ _PATHS: dict[str, PathRule] = {
         through="erasure.request",
         reason="the session erasure saga it opens records it",
     ),
+    "namespace.gc": PathRule(
+        "removal",
+        _EVERY,
+        "worker",
+        through="erasure.request",
+        reason="erases idle bench namespaces through erasure requests, each of which records it",
+    ),
     "tracker.source.remove": PathRule(
         "removal",
         _EVERY,
@@ -226,7 +248,7 @@ _PATHS: dict[str, PathRule] = {
     # -- replace: a newer row serves in the removed row's place
     "memory.move": PathRule(
         "replace",
-        _MEMORY,
+        _MEMORY_RETIRE,
         "op",
         reason=(
             "the moved copy is the row a restore lacks; the source key stays live in a "
@@ -271,7 +293,14 @@ _PATHS: dict[str, PathRule] = {
     ),
     "conversation.state_reconcile": PathRule(
         "replace",
-        frozenset({"loom.conversations", "pg:loom.conversation_states"}),
+        frozenset(
+            {
+                "loom.conversations",
+                "loom.conversation_states",
+                "loom.conversation_embeddings",
+                "pg:loom.conversation_states",
+            }
+        ),
         "cli",
         reason=(
             "brings the message heads and their projection together after a restore, run by "
@@ -299,12 +328,54 @@ _PATHS: dict[str, PathRule] = {
             {
                 "loom.entity_communities",
                 "loom.entity_edge_rows",
+                "loom.entity_triple_rows",
                 "loom.decision_sources",
                 "loom.memory_code_links",
+                "loom.memory_event_refs",
+                "loom.memory_term_freq",
+                "loom.memory_spelling_freq",
+                "loom.chunk_term_freq",
+                "loom.session_term_freq",
             }
         ),
         "worker",
-        reason="derived rows rebuilt from the memories and documents they come from",
+        reason=(
+            "derived rows and term statistics rebuilt from the memories and documents they "
+            "come from"
+        ),
+    ),
+    "authority.move": PathRule(
+        "replace",
+        frozenset({"pg:loom.memory_current", "pg:loom.memory_revisions"}),
+        "cli",
+        reason=(
+            "replaces a scope's Postgres heads and revisions with the copy ClickHouse holds, "
+            "which serves in their place, run by the authority mover"
+        ),
+    ),
+    "pg.boot_copy": PathRule(
+        "replace",
+        frozenset({"pg:loom.knowledge_schema_checks"}),
+        "worker",
+        reason=(
+            "the boot's copy of ClickHouse rows into Postgres drops a row whose ClickHouse "
+            "copy is detached; ClickHouse's state serves in its place"
+        ),
+    ),
+    "memory.promote": PathRule(
+        "replace",
+        frozenset({"pg:loom.shared_sources"}),
+        "op",
+        reason="a new shared version's source list replaces the last version's",
+    ),
+    "shared.reconcile": PathRule(
+        "replace",
+        frozenset({"loom.shared", "loom.memory_embeddings"}),
+        "cli",
+        reason=(
+            "brings the shared copies and their search vectors back to their Postgres heads "
+            "after a restore, run by `loom reconcile` once the erasures ran again"
+        ),
     ),
     # -- housekeeping: no reader is served the rows, or a recorded removal reaches them
     "memory.expiry_sweep": PathRule(
@@ -328,11 +399,37 @@ _PATHS: dict[str, PathRule] = {
         | {
             "loom.document_blobs",
             "loom.blob_uploads",
+            "loom.discussion_turns",
+            "loom.document_anchors",
+            "loom.document_parses",
+            "loom.document_links",
+            "loom.document_link_targets",
+            "loom.document_open_marks",
             "pg:loom.document_catalog",
             "pg:loom.document_uploaders",
+            "pg:loom.knowledge_deliveries",
+            "pg:loom.knowledge_jobs",
         },
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
+    ),
+    "conflict.unallow": PathRule(
+        "housekeeping",
+        frozenset({"pg:loom.conflict_allowlist"}),
+        "op",
+        reason=(
+            "takes a key pair off the conflict allow list: the pair names two keys and serves "
+            "no memory, and a restore keeps the pair as the recovery point held it"
+        ),
+    ),
+    "schema_check.detach": PathRule(
+        "housekeeping",
+        frozenset({"pg:loom.knowledge_schema_checks"}),
+        "op",
+        reason=(
+            "ends a target's schema check: the definition serves no memory, and a restore "
+            "keeps the check as the recovery point held it"
+        ),
     ),
     "code.answer_cache": PathRule(
         "housekeeping",
@@ -348,10 +445,33 @@ _PATHS: dict[str, PathRule] = {
         _MEMORY
         | {
             "loom.memory_versions",
+            "loom.memory_chunks",
+            "loom.memory_records",
+            "loom.memory_record_versions",
+            "loom.memory_record_fields",
+            "loom.memory_record_conflicts",
+            "loom.memory_doc_stats",
+            "loom.memory_reinforcement",
+            "loom.memory_categories",
+            "loom.memory_belief_sources",
+            "loom.memory_code_links",
+            "loom.memory_event_refs",
+            "loom.memory_instruction_refs",
+            "loom.memory_ask_precedents",
+            "loom.code_answers",
+            "loom.derived_facts",
             "loom.decision_reviews",
+            "loom.entity_type_rows",
+            "loom.entity_vectors",
             "loom.entity_edge_rows",
+            "loom.entity_edge_memories",
             "loom.entity_triple_rows",
+            "loom.entity_triple_memories",
             "pg:loom.records",
+            "pg:loom.memory_journal",
+            "pg:loom.memory_redactions",
+            "pg:loom.memory_vector_stage",
+            "pg:loom.memory_unconfirmed",
         },
         "worker",
         reason=(
@@ -365,12 +485,9 @@ _PATHS: dict[str, PathRule] = {
         "op",
         reason="deletes a row a running or recent erasure raced or left; the erasure recorded it",
     ),
-    "namespace.gc": PathRule(
-        "housekeeping", _EVERY, "worker", reason="finishes a namespace.delete that recorded it"
-    ),
     "pg.delivery": PathRule(
         "housekeeping",
-        _MEMORY | _DOCUMENTS,
+        _MEMORY | _DOCUMENTS | {"loom.shared", "loom.shared_versions"},
         "worker",
         reason=(
             "publishes Postgres-held rows, removals included, to their ClickHouse projection; "
@@ -392,15 +509,21 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.memory_redactions",
                 "pg:loom.memory_vector_stage",
                 "pg:loom.knowledge_deliveries",
+                "pg:loom.knowledge_jobs",
+                "pg:loom.knowledge_uploads",
                 "pg:loom.conversation_threads",
                 "pg:loom.conversation_states",
+                "pg:loom.context_offloads",
+                "pg:loom.jobs",
+                "pg:loom.tasks",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
-            "deliveries, expired replay keys and conversation heads past their retention, "
-            "which a restore brings back past it again"
+            "deliveries, finished jobs, expired replay keys, uploads and offload heads, and "
+            "conversation heads and ended tasks past their retention, which a restore brings "
+            "back past it again"
         ),
     ),
     "store.settled": PathRule(
@@ -417,8 +540,13 @@ _PATHS: dict[str, PathRule] = {
                 "loom.agent_run_claims",
                 "loom.idempotency",
                 "loom.instance_transfers",
+                "loom.erasure_hold_waits",
                 "pg:loom.idempotency",
+                "pg:loom.jobs",
                 "pg:loom.task_outbox",
+                "pg:loom.conversation_states",
+                "pg:loom.mcp_worker_accounts",
+                "pg:loom.mcp_worker_enrollment_challenges",
                 "pg:loom.learning_candidates",
                 "pg:loom.knowledge_deliveries",
                 "pg:loom.memory_unconfirmed",
@@ -427,8 +555,9 @@ _PATHS: dict[str, PathRule] = {
         ),
         "worker",
         reason=(
-            "drops queue, outbox, delivery, staging and claim rows once their work is done "
-            "or the authority holds their copy; no reader is served them"
+            "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
+            "is done, and an account link nothing activated, or a row the authority holds a "
+            "copy of; no reader is served them"
         ),
     ),
     "knowledge.gaps_off": PathRule(
@@ -442,13 +571,15 @@ _PATHS: dict[str, PathRule] = {
     ),
     "conversation.state_retention": PathRule(
         "housekeeping",
-        frozenset({"loom.conversations", "pg:loom.conversation_states"}),
+        frozenset(
+            {"loom.conversations", "loom.conversation_states", "pg:loom.conversation_states"}
+        ),
         "worker",
         reason="removes message heads whose message has no row left; no reader is served them",
     ),
     "tasks.reminder_posted": PathRule(
         "housekeeping",
-        frozenset({"loom.tasks", "loom.task_events"}),
+        frozenset({"loom.tasks", "loom.task_events", "pg:loom.tasks", "pg:loom.task_outbox"}),
         "worker",
         reason="removes a reminder once it is posted, the end of its life",
     ),
@@ -544,9 +675,11 @@ def text_field(key: str, value: str) -> dict[str, Any]:
     return {f"{key}_sha256": digest, f"{key}_length": len(value)}
 
 
-def erasure_record_id(erasure_id: str) -> str:
-    """The record id of an erasure: the same for every run of its saga."""
-    return str(uuid.uuid5(OUTBOX_NS, "erasure:" + erasure_id))
+def stable_record_id(kind: str, key: str) -> str:
+    """The record id of a removal that may be recorded again, an erasure's saga run or an
+    org deletion's job pass: the same for every attempt at the removal `key` names, so the
+    outbox keeps one record of it."""
+    return str(uuid.uuid5(OUTBOX_NS, f"{kind}:{key}"))
 
 
 # -- writing ------------------------------------------------------------------------------

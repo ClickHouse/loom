@@ -151,17 +151,19 @@ async def _wait(work: _Pass) -> None:
         d_s = await stop_bound_s()
         if d_s > record.d_s:
             record.d_s = d_s  # a deadline raised during the wait extends it
-        elif await _recorded(record.org):
+        elif await _recorded(record):
             record.step = ERASE if org_admins.local() else PG_BATCHES
         else:
             continue
         await store.save(record)
 
 
-async def _recorded(org: str) -> bool:
+async def _recorded(record: Deletion) -> bool:
     """Whether the deletion's governance record is written, before its first erase step,
     so a restore to a point after it erases the org again. A refused write leaves the org
-    waiting for the next pass."""
+    waiting for the next pass. Every pass writes the same record id, from the deletion's
+    start, so a pass that wrote it and then failed before the step moved on adds none."""
+    org = record.org
     change = governance_journal.removal_change(
         "org.delete",
         org=org,
@@ -169,6 +171,9 @@ async def _recorded(org: str) -> bool:
         body={"org": org},
         actor=f"worker:{WORKER}",
         filed_on="org",
+        record_id=governance_journal.stable_record_id(
+            "org.delete", f"{org}:{record.stop_from.isoformat()}"
+        ),
     )
     try:
         await governance_journal.record(change)

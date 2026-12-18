@@ -311,7 +311,7 @@ def _erasure_change(
         body=body,
         actor=actor,
         filed_on="org" if namespace == "-" else "namespace",
-        record_id=governance_journal.erasure_record_id(erasure_id),
+        record_id=governance_journal.stable_record_id("erasure", erasure_id),
     )
 
 

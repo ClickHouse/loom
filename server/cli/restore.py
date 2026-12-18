@@ -596,6 +596,7 @@ async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
 async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[StepTime]) -> int:
     """The shared copies' projection made to follow their heads, once the first boot under
     the Postgres authority has copied them there: 0, or 1 when `--allow-live` skips it."""
+    from server.core import governance_journal
     from server.memory.app import restore_reconcile
 
     if not await restore_reconcile.shared_heads_follow():
@@ -604,7 +605,10 @@ async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[Ste
         # A serving deployment changes the heads and loom.shared under the comparison.
         print(SHARED_NOT_FOLLOWED_LIVE, file=sys.stderr)
         return 1
-    with _timed(steps, "shared_heads") as step:
+    with (
+        _timed(steps, "shared_heads") as step,
+        governance_journal.not_journalled("shared.reconcile"),
+    ):
         enqueued, deleted = await restore_reconcile.shared_follow_heads(ch, store)
         step.rows = enqueued + deleted
         print(

@@ -123,8 +123,9 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 
 - **removal**: records before its first write, its kind is its path id. A removal that
   only calls another one names it in `through` and records nothing itself:
-  `conversation.delete` opens a session erasure, and `tracker.source.remove` removes each
-  of its namespaces through `namespace.delete`.
+  `conversation.delete` opens a session erasure, `namespace.gc` erases idle bench
+  namespaces through erasure requests, and `tracker.source.remove` removes each of its
+  namespaces through `namespace.delete`.
 - **replace**: a newer row serves in the removed row's place, so a restore keeps the
   version the recovery point held (a re-ingest, a move's source key, a consolidation's
   members).
@@ -134,8 +135,12 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
 or the worker pass that makes them, and an erasure saga's steps run inside
 `journalled_by("erasure.request")`. `tests/unit/test_governance_removal_paths.py` finds
-each function whose statements delete from a content table and fails until its
-`DELETE_SITES` entry maps it to a path, and fails for a path that no `removal`,
+each function that deletes from a content table: through its own statements, the string
+constants it names (its module's or imported ones, f-strings and tuples of table names
+included), or a delete helper it calls with the table, as `redaction.delete_by_key`
+takes one. A statement's `$n` or `{name:Type}` parameters say which store it runs on.
+The test fails until the function's `DELETE_SITES` entry maps it to a path whose tables
+hold every table it deletes from, and fails for a path that no `removal`,
 `not_journalled` or `journalled_by` call names.
 
 ## No journal store
