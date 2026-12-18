@@ -2896,32 +2896,30 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
-    # The vector search method of a namespace's documents when the namespace sets none:
-    # `exact`, `codes_first` or `hnsw`. Reported by knowledge.vector_search_status; a
-    # search reads the method the namespace's row stores, brute force with none.
+    # The default vector search method of documents: `exact`, `codes_first` or `hnsw`.
+    # Reported only: a search reads the namespace's `method` row, brute force with none.
     vector_method_default_documents: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "hnsw"
     )
-    # The vector search method of a namespace's memories when the namespace sets none:
-    # `exact` or `codes_first` (exact on a table without a Quantized codec). Reported by
-    # knowledge.vector_search_status, as is every class's; no search reads it.
+    # The default vector search method of memories: `exact` or `codes_first` (exact on a
+    # table without a codec). No search reads it.
     vector_method_default_memory: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The vector search method of a code branch's chunks, summaries and answers when the
-    # branch sets none: `exact` or `codes_first` (exact on a table without a codec).
+    # The default vector search method of a code branch's chunks, summaries and answers:
+    # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
     vector_method_default_code: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The vector search method of a namespace's conversations and session summaries when
-    # the namespace sets none: `exact` or `codes_first` (exact on a table without a codec).
+    # The default vector search method of conversations and session summaries: `exact` or
+    # `codes_first` (exact on a table without a codec). No search reads it.
     vector_method_default_conversations: Annotated[Literal["exact", "codes_first"], LIVE] = (
         "codes_first"
     )
-    # The vector search method of a namespace's entities when the namespace sets none:
-    # `exact` or `codes_first` (exact on a table without a codec).
+    # The default vector search method of entities: `exact` or `codes_first` (exact on a
+    # table without a codec). No search reads it.
     vector_method_default_entities: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The vector search method of a namespace's tracker items when the namespace sets
-    # none: `exact` or `codes_first` (exact on a table without a codec).
+    # The default vector search method of tracker items: `exact` or `codes_first` (exact on
+    # a table without a codec). No search reads it.
     vector_method_default_tracker: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The vector search method of categories, query nodes and events when their namespace
-    # sets none: `exact` or `codes_first` (exact on a table without a codec).
+    # The default vector search method of categories, query nodes and events: `exact` or
+    # `codes_first` (exact on a table without a codec). No search reads it.
     vector_method_default_other: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the

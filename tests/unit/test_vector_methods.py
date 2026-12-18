@@ -41,8 +41,8 @@ DEFAULTS = {
 
 @pytest.fixture
 def rows(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], str]:
-    """The org's state as `slot_values` answers it, by (namespace, slot); the columns
-    as the last probe read them: every codec of `CODED_TABLES`."""
+    """The org's state as `slot_values` answers it, by (namespace, slot). No probe yet:
+    the codecs of `CODED_TABLES`."""
     held: dict[tuple[str, str], str] = {}
 
     async def slot_values(spec: vi.IndexSpec, org: str) -> dict[tuple[str, str], str]:
@@ -50,7 +50,6 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], str]:
         return held
 
     monkeypatch.setattr(state, "slot_values", slot_values)
-    codes_state.reset()
     return held
 
 
@@ -105,9 +104,7 @@ async def test_no_row_reads_the_class_default(rows: dict[tuple[str, str], str]) 
     )
 
 
-async def test_brute_force_reads_as_the_scan(
-    rows: dict[tuple[str, str], str], monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_brute_force_reads_as_the_scan(rows: dict[tuple[str, str], str]) -> None:
     """A coded base column scans its codes first; a plain one scans exactly."""
     rows[(NS, "method")] = vi.BRUTE_FORCE
     coded = await _method("documents")
@@ -176,16 +173,12 @@ async def test_hnsw_serves_only_when_built(rows: dict[tuple[str, str], str]) -> 
         None,
     )
     rows[(NS, "build")] = vi.FAILED
-    assert ((await _method("documents")).phase, (await _method("documents")).reason) == (
-        "failed",
-        "failed",
-    )
+    failed = await _method("documents")
+    assert (failed.phase, failed.reason) == ("failed", "failed")
     for not_built in (vi.OFF, "verifying"):
         rows[(NS, "build")] = not_built
-        assert ((await _method("documents")).phase, (await _method("documents")).reason) == (
-            "queued",
-            "not_built",
-        )
+        queued = await _method("documents")
+        assert (queued.phase, queued.reason) == ("queued", "not_built")
     del rows[(NS, "build")]
     missing = await _method("documents")
     assert (missing.serving, missing.phase, missing.reason) == (

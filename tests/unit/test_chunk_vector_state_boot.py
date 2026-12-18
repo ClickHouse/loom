@@ -5,11 +5,12 @@ page committed; under the ClickHouse authority, nothing
 (server/knowledge/app/vector_state_boot.py, server/core/mode_steps.py).
 
 A defect these fail on: a row copied twice, left out, or copied with another version
-than ClickHouse's millisecond or another vector class; a page read or inserted by more than one booting process;
-a walk cut short that starts over or skips rows; a row whose name, detail, value or actor
-Postgres cannot store failing every boot; a cursor Postgres cannot store, or one that
-stays behind a page of rows left out; a page read without sequential reads; a row of an
-unfinished erasure's scope left out; and the step missing from the boot's steps.
+than ClickHouse's millisecond or another vector class; a page read or inserted by more
+than one booting process; a walk cut short that starts over or skips rows; a row whose
+name, detail, value or actor Postgres cannot store failing every boot; a cursor Postgres
+cannot store, or one that stays behind a page of rows left out; a page read without
+sequential reads; a row of an unfinished erasure's scope left out; and the step missing
+from the boot's steps.
 """
 
 from __future__ import annotations

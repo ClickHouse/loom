@@ -8855,7 +8855,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The vector search method of a code branch's chunks, summaries and answers when the branch sets none: `exact` or `codes_first` (exact on a table without a codec)."
+          "description": "The default vector search method of a code branch's chunks, summaries and answers: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_method_default_conversations": {
           "default": "codes_first",
@@ -8864,7 +8864,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The vector search method of a namespace's conversations and session summaries when the namespace sets none: `exact` or `codes_first` (exact on a table without a codec)."
+          "description": "The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_method_default_documents": {
           "default": "hnsw",
@@ -8874,7 +8874,7 @@
             "hnsw"
           ],
           "type": "string",
-          "description": "The vector search method of a namespace's documents when the namespace sets none: `exact`, `codes_first` or `hnsw`. Reported by knowledge.vector_search_status; a search reads the method the namespace's row stores, brute force with none."
+          "description": "The default vector search method of documents: `exact`, `codes_first` or `hnsw`. Reported only: a search reads the namespace's `method` row, brute force with none."
         },
         "vector_method_default_entities": {
           "default": "codes_first",
@@ -8883,7 +8883,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The vector search method of a namespace's entities when the namespace sets none: `exact` or `codes_first` (exact on a table without a codec)."
+          "description": "The default vector search method of entities: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_method_default_memory": {
           "default": "codes_first",
@@ -8892,7 +8892,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The vector search method of a namespace's memories when the namespace sets none: `exact` or `codes_first` (exact on a table without a Quantized codec). Reported by knowledge.vector_search_status, as is every class's; no search reads it."
+          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_method_default_other": {
           "default": "codes_first",
@@ -8901,7 +8901,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The vector search method of categories, query nodes and events when their namespace sets none: `exact` or `codes_first` (exact on a table without a codec)."
+          "description": "The default vector search method of categories, query nodes and events: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_method_default_tracker": {
           "default": "codes_first",
@@ -8910,7 +8910,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The vector search method of a namespace's tracker items when the namespace sets none: `exact` or `codes_first` (exact on a table without a codec)."
+          "description": "The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_search_quantized_codes": {
           "default": true,

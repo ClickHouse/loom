@@ -46,12 +46,12 @@ from server.core.vectors.index import state
 from server.core.vectors.index.classes import (
     CLASS_TABLES,
     VECTOR_CLASSES,
+    Method,
     VectorClass,
     columns_of,
 )
 from server.settings import settings
 
-Method = Literal["exact", "codes_first", "hnsw", "ivf"]
 METHODS: Final[tuple[Method, ...]] = get_args(Method)
 MethodPhase = Literal[
     "ready",
@@ -137,8 +137,8 @@ def class_scan(cls: VectorClass) -> Scan:
 
 
 def class_default(cls: VectorClass) -> Method:
-    """The method a scope of the class takes when its namespace sets none. Read at call
-    time: the seven settings are live."""
+    """The class's default method, which `method_for` gives a scope with no `method` row.
+    Read at call time: the seven settings are live."""
     match cls:
         case "documents":
             return settings.vector_method_default_documents
@@ -173,16 +173,16 @@ class MethodState:
     serving: Method
     phase: MethodPhase
     source: Literal["default", "override", "upgrade"]
-    # The graph table a scope serving `hnsw` reads; None otherwise.
-    table: str | None
-    # The centroid generation an `ivf` scope reads; 0 otherwise.
-    generation: int
-    # The band base of the scope's coded copy rows; 0 for the shared buckets.
-    band: int
-    # What serves a graph scope while its graph cannot.
-    fallback: Literal["copy", "exact"]
     # Why `serving` differs from what the stored row asked for; None when it does not.
     reason: Reason | None
+    # The graph table a scope serving `hnsw` reads; None otherwise.
+    table: str | None = None
+    # The centroid generation an `ivf` scope reads; 0 otherwise.
+    generation: int = 0
+    # The band base of the scope's coded copy rows; 0 for the shared buckets.
+    band: int = 0
+    # What serves a graph scope while its graph cannot.
+    fallback: Literal["copy", "exact"] = "exact"
 
 
 async def method_for(
@@ -201,10 +201,6 @@ async def method_for(
             serving=scan,
             phase="ready",
             source="default",
-            table=None,
-            generation=0,
-            band=0,
-            fallback="exact",
             reason="state_unread",
         )
     raw = values.get((ns, slot("method", cls, scope)), "")
@@ -239,9 +235,6 @@ async def method_for(
         serving=serving,
         phase=phase,
         source="override" if raw else "default",
-        table=CLASS_TABLES[cls][0].graph[0] if serving == "hnsw" else None,
-        generation=0,
-        band=0,
-        fallback="exact",
         reason=reason,
+        table=CLASS_TABLES[cls][0].graph[0] if serving == "hnsw" else None,
     )

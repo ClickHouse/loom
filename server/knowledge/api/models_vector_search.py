@@ -11,8 +11,9 @@ ClickHouse memory. Filtered searches still use brute force.
 
 The set is closed: any other word is refused as an invalid value.
 
-The status also reports each vector class's default method, a platform setting: the
-method a scope of the class takes when its namespace sets none.
+The status also reports each vector class's default method, a platform setting. It is
+reported only: no search reads it, and a namespace with no `method` row is searched by
+brute force.
 """
 
 from __future__ import annotations
@@ -21,8 +22,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from server.core.vectors.index import methods
-from server.core.vectors.index.classes import VectorClass
+from server.core.vectors.index import classes
 from server.knowledge.domain.vector_search_option import Method, Reason, State
 
 
@@ -73,12 +73,13 @@ class VectorSearchReference(BaseModel):
 
 
 class VectorClassDefault(BaseModel):
-    """One vector class and the method its scopes take when their namespace sets none."""
+    """One vector class and its default method, a platform setting no search reads."""
 
     # The class: documents, memory, code, conversations, entities, tracker or other.
-    vector_class: VectorClass
-    # The method a scope of the class takes when its namespace sets none.
-    method: methods.Method
+    vector_class: classes.VectorClass
+    # The class's default method. Reported only: a namespace with no `method` row is
+    # searched by brute force.
+    method: classes.Method
     # The class's tables read exactly although the method is codes_first: their vector
     # column carries no Quantized codec.
     exact_tables: list[str] = Field(default_factory=list, max_length=32)

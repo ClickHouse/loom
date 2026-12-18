@@ -94,8 +94,8 @@ Then it writes from each build and reads from the other, and checks:
   class's slot, as a later build that serves `ivf` writes them, is searched by each
   build as a search that asks for brute force is; each build answers its status, N
   with a default method for every vector class; and a `brute_force` set through N
-  writes its row over the `ivf` one (the base build's checks skipped where it has no
-  vector search method);
+  writes its row over the `ivf` one, after which N-1 still searches by the scan (the
+  base build's checks skipped where it has no vector search method);
 - a row link of a pair of entities that N-1 inserts, and then deletes by
   making its row `high` over one of them, enters and leaves the `by_fact`
   projection N's migration put on `loom.entity_edge_rows`;
@@ -1736,8 +1736,9 @@ class Scenario:
         returns. Each answers the namespace's status, N with a default method for every
         vector class (a base build that predates them answers without them). A
         `brute_force` set through N writes its row over `ivf`, which a base build that
-        compares the request with `hnsw` alone would answer as no change. A base build
-        with no vector search method is checked for nothing here."""
+        compares the request with `hnsw` alone would answer as no change, and the base
+        build then searches by the scan. A base build with no vector search method is
+        checked for nothing here."""
         from server.core.vectors.index.classes import VECTOR_CLASSES
 
         org = f"mixed-methods-{uuid.uuid4().hex[:8]}"
@@ -1778,6 +1779,7 @@ class Scenario:
 
         added = answered("N", "knowledge.bulk_add", {**scope, "entries": entries}) or {}
         self.check(len(added.get("written") or []) == len(texts), "N adds the documents")
+        scans: dict[str, list[tuple[Any, Any]]] = {}
         for label in self.builds:
             status = answered(label, "knowledge.vector_search_status", scope)
             if status is None and label == "N-1":
@@ -1797,6 +1799,7 @@ class Scenario:
                 and (served or {}).get("vector_methods") == ["brute_force"],
                 f"{label} searches a namespace whose stored method is ivf by the scan",
             )
+            scans[label] = hits(exact)
         changed = answered("N", "knowledge.vector_search_set", {**scope, "method": "brute_force"})
         stored = sql(
             self.ch_port,
@@ -1808,6 +1811,14 @@ class Scenario:
             (changed or {}).get("changed") is True and stored == "brute_force",
             "N writes a brute_force set over a stored ivf",
         )
+        if "N-1" in scans:
+            after = answered("N-1", "knowledge.search", search)
+            self.check(
+                bool(hits(after))
+                and hits(after) == scans["N-1"]
+                and (after or {}).get("vector_methods") == ["brute_force"],
+                "N-1 searches by the scan after N's brute_force set",
+            )
 
     def decision_schema_across(self) -> None:
         """A namespace whose `decision` schema N-1 registered with the fields it knows:

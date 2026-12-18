@@ -22993,7 +22993,7 @@ class VectorSearchReference(TypedDict, total=False):
 
 
 class VectorClassDefault(TypedDict, total=False):
-    "One vector class and the method its scopes take when their namespace sets none."
+    "One vector class and its default method, a platform setting no search reads."
 
     vector_class: Required[
         Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]

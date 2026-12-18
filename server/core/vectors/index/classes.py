@@ -27,6 +27,9 @@ VectorClass = Literal[
     "documents", "memory", "code", "conversations", "entities", "tracker", "other"
 ]
 VECTOR_CLASSES: Final[tuple[VectorClass, ...]] = get_args(VectorClass)
+# The vector search methods a scope can be set to; `methods.method_for` resolves the one
+# a reader serves.
+Method = Literal["exact", "codes_first", "hnsw", "ivf"]
 
 
 @dataclass(frozen=True)
