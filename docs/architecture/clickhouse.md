@@ -2380,9 +2380,9 @@ versions.
   matching link again, with its projection, without the link
   ([rows that hold facts](memory-architecture.md#rows-that-hold-facts)). No statement
   sends a lightweight delete to a table that carries a projection, and
-  `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete keeps a row in its part
-  behind a mask, and ClickHouse 26.4 builds the projection of a masked part with the
-  masked rows in it. `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
+  `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete only masks rows, and a part
+  masked before an upgrade can keep them in its projection.
+  `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
   `DELETE FROM` that names such a table, in the statement or through a constant of its
   module; it does not see a table that a caller passes in or another module names.
 
@@ -3043,13 +3043,16 @@ live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block is
 built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
 funnels that do are the erasure residue census, the speaker erasure's census, the org
-deletion's residue count, the revocation snapshot and the keyed and outright revocation
-reads, the grant load, a mirror's per-row permission check, the source retirement listing
-and the idempotency replay read (`tests/unit/test_ch_decision_settings.py`, where a new
-decision statement adds its own). Other reads keep the cache: a sequential read
-is not a decision read, so the mirror candidate stream, whose every candidate still passes
-the permission check, keeps what the cache skips. No statement under `server/` turns the
-query cache or the condition cache on (`tests/unit/test_clickhouse_statement_lint.py`).
+deletion's residue count, the residue count of a released hold's documents and the whole
+speaker release runner, the directory read of a person's spellings, the revocation
+snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
+permission check, the source retirement listing and the idempotency replay read
+(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
+Other reads keep the cache: a sequential read is not a decision read, so the mirror
+candidate stream, whose every candidate still passes the permission check, keeps what the
+cache skips. No statement under `server/` turns the query cache or the condition cache on,
+in SQL text, a settings mapping or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
+(`tests/unit/test_clickhouse_statement_lint.py`).
 
 ## Invariants
 

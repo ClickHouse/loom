@@ -1460,7 +1460,20 @@ async def erase_released(
     """The speaker erasure of documents a released hold kept: their decisions that quote
     the person purged, the live heads rewritten, the deleted ones removed for good, the
     versions below purged. ReleaseLeft for those still held, conflicted twice, leaky,
-    still holding the person, or with a decision not confirmed purged."""
+    still holding the person, or with a decision not confirmed purged. Decision
+    statements: a short read reports a document erased with the person still stored."""
+    with decision_reads():
+        await _erase_released(org, namespace, docs, erasure_id=erasure_id, rows=rows)
+
+
+async def _erase_released(
+    org: str,
+    namespace: str,
+    docs: Sequence[str],
+    *,
+    erasure_id: str,
+    rows: Sequence[dict[str, Any]],
+) -> None:
     entry_id = str(rows[0].get("suppression_entry") or "") if rows else ""
     if not entry_id:
         return

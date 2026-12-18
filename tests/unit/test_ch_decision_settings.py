@@ -20,11 +20,14 @@ from typing import Any
 
 import pytest
 
-from server.auth import revocation
+from server.auth import aliases, revocation
 from server.core import ch, grant_cache, idempotency
-from server.erasure.app import org_delete, speaker_saga
+from server.core.ch_params import chunks
+from server.erasure.app import org_delete, speaker_entries, speaker_saga
+from server.erasure.domain.held_scope import include
 from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
+from server.erasure.store.steps_held import ReleaseKeys
 from server.knowledge.app import source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -137,6 +140,28 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
 
 
+async def _speaker_release(client: _SettingsRecorder) -> None:
+    """The speaker runner of a released hold, which reports a document erased."""
+    doc = "doc://acme/meetings/planning"
+
+    async def entry(org: str, namespace: str, entry_id: str) -> SimpleNamespace:
+        return SimpleNamespace()
+
+    rows = [{"source_uri": doc, "suppression_entry": "entry-1"}]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(speaker_entries, "entry", entry)
+        await speaker_saga.erase_released("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+
+
+async def _hold_release_residue(client: _SettingsRecorder) -> None:
+    """The count of a released document's rows that the release runner reads before
+    reporting it erased."""
+    doc_filter = include(chunks, [("docs", "doc://a")], [1], [11], [])
+    assert doc_filter is not None
+    keys = ReleaseKeys(doc_filter, versions={11: "doc://a"})
+    await census.document_residue("acme", "namespace", "docs", keys, ch=client)  # type: ignore[arg-type]
+
+
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
     """The count that closes an org's deletion once it reads zero."""
     record = Deletion(org="acme", stop_from=datetime(2026, 1, 1), d_s=0.0, step=org_delete.COUNT)
@@ -163,6 +188,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         spellings=["ada"],
     ),
     "speaker erasure census": _speaker_census,
+    "speaker release runner": _speaker_release,
+    "hold release residue": _hold_release_residue,
+    "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     "org deletion count": _org_deletion_count,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),

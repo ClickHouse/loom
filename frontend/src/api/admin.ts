@@ -1379,7 +1379,8 @@ export interface SettingChange {
 export interface ClickHouseFloor {
   // Null when the version could not be read.
   version: string | null;
-  // The oldest release Loom runs on for that version's line, e.g. "26.8.66.20".
+  // The oldest release Loom runs on: the version's line's patch where the floor names
+  // the line, else the floor line's patch, e.g. "26.8.66.20".
   floor: string;
   // Null when the version is unread.
   admitted: boolean | null;

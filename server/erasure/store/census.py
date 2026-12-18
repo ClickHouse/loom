@@ -1750,7 +1750,8 @@ async def document_residue(
     filter and the scope's census predicate: one grouped count per document table but
     `skip`. A chunk-term row counts against the document its version belongs to (a
     posting row stores no address), a catalog or upload row of an original against every
-    document `keys.originals` maps it to."""
+    document `keys.originals` maps it to. Decision statements: a short count releases a
+    document with rows live."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     if scope_type == "namespace":
@@ -1762,7 +1763,7 @@ async def document_residue(
         params["recorded_at"] = recorded_at()
     out: dict[str, int] = dict.fromkeys((uri for _, uri in keys.filter.docs), 0)
     seen: set[str] = set()
-    with doc_filter_scope(keys.filter), sequential_reads():
+    with doc_filter_scope(keys.filter), sequential_reads(), decision_reads():
         for sub in _CENSUS:
             kind = DOC_FILTER_KINDS.get(sub.table)
             pred = sub.predicate(scope_type)

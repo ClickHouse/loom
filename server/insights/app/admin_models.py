@@ -420,7 +420,8 @@ class SettingRow(BaseModel):
 class ClickHouseFloor(BaseModel):
     # The oldest version among ClickHouse's replicas; null when it could not be read.
     version: str | None
-    # The oldest release Loom runs on for that version's line, e.g. "26.8.66.20".
+    # The oldest release Loom runs on: the version's line's patch where the floor names
+    # the line, else the floor line's patch, e.g. "26.8.66.20".
     floor: str
     # Whether `version` is at or above `floor`; null when the version is unread.
     admitted: bool | None

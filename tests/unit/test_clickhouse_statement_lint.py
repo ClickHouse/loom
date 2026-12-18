@@ -2,8 +2,9 @@
 
 The query cache serves a stored result to a later statement of the same text, across
 scopes and writes. The condition cache can record granules as matching no row, so a
-decision statement turns it off (`ch.decision_settings()`), which a statement or a
-settings mapping that sets it to 1 would undo. Setting either to 0 passes.
+decision statement turns it off (`ch.decision_settings()`), which a statement, a
+settings mapping or a traffic class's JSON settings that set it to 1 would undo. Setting
+either to 0 passes.
 """
 
 from __future__ import annotations
@@ -22,8 +23,11 @@ CACHE_SETTINGS = (
     "use_query_condition_cache",
 )
 _NAME = re.compile(r"\b(?:" + "|".join(CACHE_SETTINGS) + r")\b")
-# In SQL text: a SETTINGS clause or a profile constraint, `name = value [CONST|MIN|...]`.
-_SQL_SET = re.compile(r"\b(?P<name>" + "|".join(CACHE_SETTINGS) + r")\s*=\s*(?P<value>[^\s,)]+)")
+# In SQL text, a SETTINGS clause or a profile constraint: `name = value [CONST|MIN|...]`.
+# In JSON text, such as the default of `ch_settings_by_traffic_class`: `"name": value`.
+_SET = re.compile(
+    r"\b(?P<name>" + "|".join(CACHE_SETTINGS) + r')(?:\s*=|"\s*:)\s*(?P<value>[^\s,)}]+)'
+)
 _OFF = {"0", "false", "'0'", '"0"'}
 
 
@@ -43,8 +47,8 @@ def _off(node: ast.expr | None) -> bool:
 
 def cache_settings_turned_on(path: Path, text: str) -> list[Hit]:
     """Every place in a module's code that sets one of CACHE_SETTINGS to a value other
-    than 0 or false: a string (or f-string) whose SQL text sets it, a dict entry, a
-    keyword argument and a call's (name, value) arguments. A comment or a docstring is
+    than 0 or false: a string (or f-string) whose SQL or JSON text sets it, a dict entry,
+    a keyword argument and a call's (name, value) arguments. A comment or a docstring is
     not code."""
     if not _NAME.search(text):
         return []  # every form spells a name out
@@ -52,7 +56,7 @@ def cache_settings_turned_on(path: Path, text: str) -> list[Hit]:
     hits = [
         Hit(path.as_posix(), literal.line, match["name"], match["value"])
         for literal in literals(tree)
-        for match in _SQL_SET.finditer(literal.text)
+        for match in _SET.finditer(literal.text)
         if match["value"].lower() not in _OFF
     ]
     for node in ast.walk(tree):
@@ -96,6 +100,8 @@ def test_the_lint_reads_each_form() -> None:
         'off = {"use_query_condition_cache": 0, "use_query_cache": "0"}\n'
         "k(use_query_condition_cache=0, use_query_cache=False)\n"
         'client.set_client_setting("use_query_condition_cache", 0)\n'
+        'traffic = \'{"interactive": {"priority": 2, "use_query_cache": 1}}\'\n'
+        'quiet = \'{"background": {"use_query_cache": 0, "use_query_condition_cache": "0"}}\'\n'
     )
     assert [(h.line, h.name) for h in cache_settings_turned_on(Path("m.py"), module)] == [
         (1, "use_query_cache"),
@@ -104,6 +110,7 @@ def test_the_lint_reads_each_form() -> None:
         (6, "use_query_cache"),
         (7, "enable_writes_to_query_cache"),
         (8, "enable_reads_from_query_cache"),
+        (12, "use_query_cache"),
     ]
 
 

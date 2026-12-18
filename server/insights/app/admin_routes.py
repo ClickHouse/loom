@@ -925,11 +925,13 @@ async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
 
     rows = settings_overrides.rows(prefix=input.prefix, changed=input.changed)
     set_query_tag("admin.settings_list")
+    version: str | None = None
     try:
-        version: str | None = await preflight.oldest_replica_version(get_client())
+        # Bounded as the readiness floor check bounds it: a hung replica leaves it unread.
+        async with asyncio.timeout(settings.readiness_check_timeout_s):
+            version = await preflight.oldest_replica_version(get_client())
     except Exception as e:  # noqa: BLE001 — the settings list must answer when the version is unread
         log.info("settings list: ClickHouse version unread: %s", error_summary(e))
-        version = None
     clickhouse = ClickHouseFloor(
         version=version,
         floor=preflight.floor_of(version or ""),
