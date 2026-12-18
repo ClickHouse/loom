@@ -10211,6 +10211,17 @@ in ClickHouse as before.
      `frontend/src/views/Runs.detail.test.tsx` check N's side; the mixed-version gate does
      not check this rule.
 
+498. **`memory.get` says whether the namespace shares the key** (`include_shared` in,
+     `shared` out; no migration, no stored form): N answers `shared` on a read that sends
+     `include_shared`, from the key's `loom.shared` row (its Postgres head under the
+     Postgres authority), the copy `memory.demote` removes. N-1 ignores the field, as
+     rule 12 says, and answers without `shared`. N's memory drawer leaves Stop sharing out
+     only when `shared` is false, so a drawer an N-1 replica answered offers it on every
+     memory, as N-1's own does. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_memory_get_if_version.py` and
+     `frontend/src/components/MemoryInspector.lifecycle.test.tsx` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

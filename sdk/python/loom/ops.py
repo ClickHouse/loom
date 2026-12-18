@@ -24173,6 +24173,7 @@ class MemoryGetOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
+    shared: NotRequired[Optional[bool]]
 
 
 class EventRef(TypedDict, total=False):
@@ -25768,6 +25769,7 @@ class MemoryGetInput(TypedDict, total=False):
     fields: NotRequired[list[str]]
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    include_shared: NotRequired[bool]
 
 
 class MemoryGetBody(TypedDict, total=False):
@@ -25787,6 +25789,7 @@ class MemoryGetBody(TypedDict, total=False):
     fields: NotRequired[list[str]]
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    include_shared: NotRequired[bool]
 
 
 class MemoryGetByIdInput(TypedDict, total=False):

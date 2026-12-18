@@ -567,7 +567,7 @@ describe("the drawer footer: one row, two on a narrow drawer", () => {
       "Share with every agent here",
       "Stop sharing",
       "Rename",
-      "Copy",
+      "Copy as text",
       "Runs that read this",
       "This helped",
       "This misled",

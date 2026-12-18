@@ -887,6 +887,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   last_served_at?: string | null;
   /** Agent reads of the key per named agent, last 30 days. */
   recall_by_agent?: Array<{ agent: string; count: number; last_at: string | null }>;
+  /** Only with include_shared: whether the namespace holds a live shared copy under the
+   *  key, which Stop sharing removes. Absent from a server that does not answer it. */
+  shared?: boolean;
   tags?: string[];
   /** Entity names on the row (memory.get returns them; the drill-down into the Graph
    *  starts from one). */

@@ -531,7 +531,7 @@ export function MemoryInspector({
         exact: verifyWriter,
       }));
   const readMemory = useCallback(async (): Promise<MemoryDetail> => {
-    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
+    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true, include_shared: true });
     // A key lookup can fall back to a namesake if the selected writer's row disappeared.
     if (
       verifyWriter &&
@@ -1312,10 +1312,12 @@ export function MemoryInspector({
       const approved = detail.memory_type === "definition" ? detail.content_sha256 : undefined;
       const r = await shareMemory(rowIdentity(identity, detail), memoryKey, approved);
       toast(`Shared as ${r.shared_memory_key}`, "ok");
-      onChanged();
     } catch (e) {
       toastError("Share failed", e);
+      return;
     }
+    // The menu offers Stop sharing from the row's `shared`.
+    await reread();
   };
 
   const onUnshare = async () => {
@@ -1329,10 +1331,11 @@ export function MemoryInspector({
     try {
       const r = await unshareMemory(identity, memoryKey);
       toast(r.demoted ? "No longer shared" : "This memory was not shared", "ok");
-      onChanged();
     } catch (e) {
       toastError("Stop sharing failed", e);
+      return;
     }
+    await reread();
   };
 
   // Copy the whole memory — key, value, and every metadata field + tags —
@@ -1736,7 +1739,14 @@ export function MemoryInspector({
             reason: shareReason,
             onSelect: () => void onShare(),
           },
-        !repository && { label: "Stop sharing", icon: "user", reason: unshareReason, onSelect: () => void onUnshare() },
+        // Only while the namespace shares the key; a server that does not say offers it always.
+        !repository &&
+          detail.shared !== false && {
+            label: "Stop sharing",
+            icon: "user",
+            reason: unshareReason,
+            onSelect: () => void onUnshare(),
+          },
         !repository &&
           !editing &&
           !valueLocked && {
@@ -1749,7 +1759,7 @@ export function MemoryInspector({
               setRenaming(true);
             }),
           },
-        { label: "Copy", icon: "copy", onSelect: onCopyAll },
+        { label: "Copy as text", icon: "copy", onSelect: onCopyAll },
         // The Runs page lists the page's namespace: a memory read in another has no such list.
         !repository &&
           !elsewhere && {

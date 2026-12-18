@@ -153,6 +153,7 @@ describe("MemoryInspector lifecycle actions", () => {
       expect(screen.queryByText("oat milk, no sugar")).toBeNull();
       expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", {
         include_recall_breakdown: true,
+        include_shared: true,
       });
     },
   );
@@ -993,6 +994,32 @@ describe("MemoryInspector lifecycle actions", () => {
     });
   });
 
+  // Fails when the drawer offers Stop sharing on a key the namespace does not share, or
+  // keeps the menu it had before a share or a stop. A row from a server that does not say
+  // (no `shared`) offers it, as the cases above show.
+  it("offers Stop sharing only while the namespace shares the key, and reads the row again after each", async () => {
+    await open("admin", { ...LIVE, shared: false });
+    expect(api.getMemory).toHaveBeenCalledWith(
+      identity,
+      "coffee_pref",
+      expect.objectContaining({ include_shared: true }),
+    );
+    const items = within(await menu())
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent);
+    expect(items).toContain("Share with every agent here");
+    expect(items).not.toContain("Stop sharing");
+
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, shared: true });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Share with every agent here" }));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, shared: false });
+    await userEvent.click(await within(await menu()).findByRole("menuitem", { name: "Stop sharing" }));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
+    expect(lc.unshareMemory).toHaveBeenCalledWith(identity, "coffee_pref");
+    expect(within(await menu()).queryByRole("menuitem", { name: "Stop sharing" })).toBeNull();
+  });
+
   it("shares nothing when the confirmation is declined", async () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     await open("admin");
@@ -1158,6 +1185,7 @@ describe("MemoryInspector lifecycle actions", () => {
     await waitFor(() => expect(vi.mocked(api.getMemory).mock.calls.length).toBe(reads + 1));
     expect(vi.mocked(api.getMemory).mock.calls.at(-1)?.[2]).toEqual({
       include_recall_breakdown: true,
+      include_shared: true,
     });
   });
 });
