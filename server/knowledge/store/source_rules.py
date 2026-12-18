@@ -15,6 +15,7 @@ from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.source_controls import utc_instant
+from server.knowledge.domain.source_profile import PROFILE_RULE_KINDS
 from server.knowledge.domain.source_rules import MAX_RULES, Rule
 from server.knowledge.domain.sources import KnowledgeSource
 
@@ -26,22 +27,33 @@ _COLUMNS = (
     "source_name, rule_id, toString(source_id) AS source_id, kind, value, match_keys, note, "
     "state, created_by, created_at, version"
 )
+# Profile rows share the table and never exclude an item: every exclusion reader skips
+# them here, so they neither use up a read limit nor move the rules version.
+_NOT_PROFILE = "kind NOT IN {profile_kinds:Array(String)}"
+_PROFILE_PARAMS = {"profile_kinds": list(PROFILE_RULE_KINDS)}
 
 
 async def read_active(
-    org: str, namespace: str, names: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    names: Sequence[str],
+    *,
+    with_profile: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The active rule rows of the sources among `names`, every column a rule needs and
-    the version it was read at."""
+    """The active exclusion rule rows of the sources among `names`, every column a rule
+    needs and the version it was read at. `with_profile` adds the profile rows: a
+    removed source's are blanked with its rules."""
     client = ch or _default_client()
+    kinds, kind_params = ("", {}) if with_profile else (f" AND {_NOT_PROFILE}", _PROFILE_PARAMS)
     out: list[dict[str, Any]] = []
     for part in ch_params.chunks(sorted(set(names))):
         rows = await client.query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND source_name IN {names:Array(String)} AND state = 'active' "
+            f"AND source_name IN {{names:Array(String)}} AND state = 'active'{kinds} "
             f"ORDER BY source_name, rule_id LIMIT {_READ}",
-            params={"org": org, "ns": namespace, "names": part},
+            params={"org": org, "ns": namespace, "names": part, **kind_params},
         )
         out += [dict(r) for r in rows]
     return out
@@ -50,9 +62,9 @@ async def read_active(
 async def active_rule_ids(
     org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> set[tuple[str, str, str, str]]:
-    """(namespace, name, source_id, rule_id) of the active rules of the sources among
-    `keys` (namespace, name), over any number of namespaces: one keys-only statement for
-    each list of keys a parameter carries."""
+    """(namespace, name, source_id, rule_id) of the active exclusion rules of the sources
+    among `keys` (namespace, name), over any number of namespaces: one keys-only statement
+    for each list of keys a parameter carries."""
     client = ch or _default_client()
     out: set[tuple[str, str, str, str]] = set()
     for part in ch_params.chunks(sorted(set(keys))):
@@ -60,8 +72,8 @@ async def active_rule_ids(
             "SELECT namespace, source_name, toString(source_id) AS source_id, rule_id "
             f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
             "AND (namespace, source_name) IN {keys:Array(Tuple(String, String))} "
-            "AND state = 'active' LIMIT {limit:UInt32}",
-            params={"org": org, "keys": part, "limit": len(part) * MAX_RULES},
+            f"AND state = 'active' AND {_NOT_PROFILE} LIMIT {{limit:UInt32}}",
+            params={"org": org, "keys": part, "limit": len(part) * MAX_RULES, **_PROFILE_PARAMS},
         )
         out |= {
             (str(r["namespace"]), str(r["source_name"]), str(r["source_id"]), str(r["rule_id"]))
@@ -71,23 +83,28 @@ async def active_rule_ids(
 
 
 async def rules_version(org: str, namespace: str, name: str, *, ch: _CHClient | None = None) -> int:
-    """The newest version of the source's rule rows (0 with none): one point read. No
-    FINAL: every add, removal or blanking writes a version past the key's newest, so the
-    maximum moves whenever the source's rules do, and a merge never drops the newest."""
+    """The newest version of the source's exclusion rule rows (0 with none): one point
+    read. No FINAL: every add, removal or blanking writes a version past the key's newest,
+    so the maximum moves whenever the source's rules do, and a merge never drops the
+    newest. A profile row's write does not move it; a rule id keeps its kind, so the
+    filter needs no FINAL either."""
     row = await (ch or _default_client()).query_one(
         f"SELECT max(version) AS v FROM {TABLE} "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {name:String}",
-        params={"org": org, "ns": namespace, "name": name},
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {name:String} "
+        f"AND {_NOT_PROFILE}",
+        params={"org": org, "ns": namespace, "name": name, **_PROFILE_PARAMS},
     )
     return int((row or {}).get("v") or 0)
 
 
 async def ruled_sources(*, ch: _CHClient | None = None) -> set[tuple[str, str, str, str]]:
-    """(org, namespace, name, source_id) of every source with an active rule: one
-    keys-only statement over the deployment."""
+    """(org, namespace, name, source_id) of every source with an active exclusion rule:
+    one keys-only statement over the deployment. A source with profile rows alone is not
+    ruled."""
     rows = await (ch or _default_client()).query_all(
         "SELECT DISTINCT org, namespace, source_name, toString(source_id) AS source_id "
-        f"FROM {TABLE} FINAL WHERE state = 'active' LIMIT {_FLEET_READ}"
+        f"FROM {TABLE} FINAL WHERE state = 'active' AND {_NOT_PROFILE} LIMIT {_FLEET_READ}",
+        params=_PROFILE_PARAMS,
     )
     return {
         (str(r["org"]), str(r["namespace"]), str(r["source_name"]), str(r["source_id"]))
@@ -164,7 +181,8 @@ def _stored(org: str, namespace: str, row: Mapping[str, Any]) -> dict[str, Any]:
 async def next_rule_no(org: str, namespace: str, name: str, *, ch: _CHClient | None = None) -> int:
     """1 + the largest `n` of the source's `r_<n>` rows (set_rules also numbers past the
     ids its changes name, which a failed rule insert leaves without a row). The maximum
-    over every version is the same, so no FINAL."""
+    over every version is the same, so no FINAL. It reads every row, so no number is
+    reused; a profile row's `p_<kind>_<id>` reads as 0."""
     row = await (ch or _default_client()).query_one(
         "SELECT max(toUInt32OrZero(substring(rule_id, 3))) AS n "
         f"FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
@@ -253,7 +271,8 @@ async def rules_next_version(
     org: str, namespace: str, name: str = "", *, ch: _CHClient | None = None
 ) -> int:
     """A version past the newest rule row of the source, or of every source of the
-    namespace when `name` is ''."""
+    namespace when `name` is '', profile rows included: a removed source's blanking takes
+    its version here, so it is never older than a profile row it replaces."""
     key = {"org": org, "namespace": namespace, **({"source_name": name} if name else {})}
     return await next_version(ch or _default_client(), TABLE, key)
 

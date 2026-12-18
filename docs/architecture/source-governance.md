@@ -156,6 +156,23 @@ exclusions with **Let back in**, then each rule by number with what it deleted, 
 which opens **Privacy and retention…** at that rule's **Remove…**. A reader who is not an
 admin is told how many rules there are, never their values or notes.
 
+### Profile rows
+
+A source's profile rows share `knowledge_source_rules` with its exclusion rules. Their
+kinds are `reference`, `facet`, `machine_block`, `boilerplate`, `trust` and `profile`,
+their `rule_id` is `p_<kind>_<id>` (`p_profile` for the one options row), and they carry
+a JSON value and no match keys. A profile row configures what is derived from a source's
+items and never keeps an item out, so every exclusion reader leaves these kinds out in
+its statement (`server/knowledge/store/source_rules.py`): the sync gate, the governance
+pass, `knowledge.source.set_rules`, list and inspect. A profile row therefore never
+blocks a sync as an unreadable rule, never moves the rules version a turn rechecks,
+counts toward neither the 100 rules nor a read's row limit, and is never listed among a
+source's rules; `set_rules` answers `rule_not_found` for its id. A kind that is neither
+an exclusion kind nor a profile kind still blocks the source. The next rule number and
+the next version still pass every row of the table, and removing a source blanks its
+profile rows with its rules. The namespace erasure step deletes them with the table's
+other rows (`knowledge_sources.retire`).
+
 ## Preview, confirm and the pending hour
 
 `knowledge.source.set_retention` is a partial update. A change that deletes nothing (a
@@ -618,7 +635,10 @@ source controls (`set_retention` that writes or starts a store check, an add wit
 with `retry_after_s` 30 until every live replica runs migration 254; a dry run is
 answered. The governance worker runs on the leader only. The rule is
 [rolling upgrades](rolling-upgrades.md) rule 334. Migration 260 adds the rules table,
-and every rule write waits for it the same way (rule 367). A replica without
+and every rule write waits for it the same way (rule 367). A build that reads every
+row of the rules table as an exclusion rule takes a [profile row](#profile-rows) for one
+it cannot decode and blocks the source, so no profile row may be written while such a
+build serves. A replica without
 follow-the-store keeps the switch as stored but neither checks Zoom nor removes what Zoom
 deleted (rule 401).
 

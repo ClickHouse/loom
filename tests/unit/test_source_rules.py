@@ -1,7 +1,8 @@
-"""A source's exclusion rules, the pure part: a typed value parsed into the keys the sync
-and governance compare (and every refusal), the occurrence window across daylight-saving
-changes, a Slack thread link into its thread's key, a stored row decoded only when its
-keys are the value's, and a rule matched against what an item says of itself."""
+"""A source's exclusion rules: a typed value parsed into the keys the sync and governance
+compare (and every refusal), the occurrence window across daylight-saving changes, a
+Slack thread link into its thread's key, a stored row decoded only when its keys are the
+value's, a rule matched against what an item says of itself, and the profile rows of the
+rules table, which no reader takes for a rule."""
 
 from __future__ import annotations
 
@@ -13,8 +14,10 @@ from typing import Any
 import pytest
 
 from server.core.errors import BadConfigError
+from server.knowledge.app.source_rules import decoded
 from server.knowledge.domain import source_rules as sr
 from server.knowledge.domain.discussion import ItemMeta, speaker_key
+from server.knowledge.domain.source_profile import PROFILE_RULE_KINDS
 from server.knowledge.domain.source_rules import (
     Rule,
     RuleSet,
@@ -26,6 +29,9 @@ from server.knowledge.domain.source_rules import (
     parse_rule,
     thread_value,
 )
+from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import source_rules as store
+from tests.unit.ch_fake import RecordingCH
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 12, 13, 13, 0, tzinfo=UTC)
@@ -267,6 +273,57 @@ def test_an_occurrence_row_decodes_whatever_window_its_key_holds() -> None:
 def test_a_row_this_build_cannot_read_is_unreadable_never_no_rule(row: dict[str, Any]) -> None:
     with pytest.raises(RulesUnreadable):
         decode_rule(row, source_kind="recording")
+
+
+# ---- profile rows ----
+
+SID = "11111111-2222-4333-8444-555555555555"
+DECKS = KnowledgeSource(org="o", namespace="n", name="decks", kind="gdrive", source_id=SID)
+
+
+def _stored(rule_id: str, kind: str, value: dict[str, str], keys: list[str], v: int) -> Any:
+    return _row(kind, value, keys, rule_id=rule_id, source_id=SID, version=v)
+
+
+def test_decoded_skips_profile_rows() -> None:
+    """A profile row is neither a rule nor unreadable, and adds no version a caller
+    compares."""
+    rows = [_stored("r_1", "title_contains", {"text": "Salary"}, ["t:salary"], 10)]
+    rows += [
+        _stored(f"p_{kind}_a", kind, {"pattern": "ACME-[0-9]+"}, [], 20 + n)
+        for n, kind in enumerate(PROFILE_RULE_KINDS)
+    ]
+    rules, bad = decoded(DECKS, rows)
+    assert [r.rule_id for r in rules.rules] == ["r_1"]
+    assert rules.versions == (("r_1", 10),)
+    assert bad == []
+
+
+def test_decoded_still_refuses_an_unknown_kind() -> None:
+    rows = [
+        _stored("r_1", "title_contains", {"text": "Salary"}, ["t:salary"], 10),
+        _stored("r_2", "future_kind", {"x": "y"}, ["x:y"], 11),
+    ]
+    rules, bad = decoded(DECKS, rows)
+    assert [r.rule_id for r in rules.rules] == ["r_1"]
+    assert bad == ["r_2"]
+
+
+@pytest.mark.source_controls  # the real statements, not the unit stubs
+async def test_every_exclusion_reader_skips_profile_kinds() -> None:
+    """The filter is in the statement, so profile rows use up no read limit; the read
+    that blanks a removed source's rows takes them too."""
+    ch = RecordingCH(strict=False)
+    await store.read_active("o", "n", ["decks"], ch=ch)
+    await store.active_rule_ids("o", [("n", "decks")], ch=ch)
+    await store.rules_version("o", "n", "decks", ch=ch)
+    await store.ruled_sources(ch=ch)
+    await store.read_active("o", "n", ["decks"], with_profile=True, ch=ch)
+    *readers, blanking = ch.calls
+    for call in readers:
+        assert "kind NOT IN {profile_kinds:Array(String)}" in call.sql, call.sql
+        assert call.params["profile_kinds"] == list(PROFILE_RULE_KINDS)
+    assert "profile_kinds" not in blanking.sql and "profile_kinds" not in blanking.params
 
 
 # ---- matching ----
