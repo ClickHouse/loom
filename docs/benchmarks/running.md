@@ -1289,6 +1289,30 @@ one MCP session per cohort, mounted as the cohort's client mounts Loom, and comp
 listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from
 the variable `--token-env` names.
 
+`run` replays the plan against a bench server that holds the cohorts' corpus. It reads
+the server's ledger directly from its ClickHouse, so `LOOM_CH_*` (or `LOOM_ENV_FILE`)
+point at the server's own. The token is a viewer on the corpus namespace:
+
+```bash
+export LOOM_API_KEY=$(loom mint-token --subject read-surface --org <org> \
+  --namespaces <corpus namespace> --roles viewer)
+PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py run --plan /tmp/read_surface/plan.json \
+  --items bench/fixtures/read_surface/items.jsonl \
+  --cohorts bench/fixtures/read_surface/cohorts.json \
+  --base-url http://localhost:7777 --out /tmp/read_surface/run
+```
+
+Without `--paid` it checks the plan, the ledger and the recordings, prints the estimate
+and the trials per arm, and stops without a model request. A paid run spends real model
+money and runs only on request; `--paid` spends up to the plan's budget, and it needs
+`ANTHROPIC_API_KEY` (and `OPENAI_API_KEY` or `BENCH_OPENAI_API_KEY` for a judge outside
+Claude). `--concurrency` (4) bounds the trials at once, and `--count-endpoint` counts
+tool definitions and system prompts exactly. The run prints each arm's proof line, and
+for a proved arm its figures, before it writes the run folder
+([method](./methodology.md#read-surface-against-per-system-tools)). It exits 0 when every
+proof passed, 1 when one failed, 2 on a refusal and 3 when the spend cap withheld
+trials or judge calls. An `--out` folder that holds a run already is refused.
+
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic
 fixtures. A refusal names an input by its name, hash and count, never by its content.

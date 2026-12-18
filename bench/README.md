@@ -313,8 +313,11 @@ External harnesses with loom plugged in live in their own folders:
 - **`read_surface.py`** — Loom's read tools against a cohort's per-system tools:
   `plan` pins the replay (items and strata, the frozen hold-out, arms, the margin, the
   judge, the budget, and per cohort the hash of every listing and recording it reads),
-  and `check` refuses a plan the checkout or its inputs no longer match, before any
-  model call. Synthetic inputs in `fixtures/read_surface/`
+  `check` refuses a plan the checkout or its inputs no longer match, before any model
+  call, and `run` replays it: per-system tools from their recordings, Loom over MCP with
+  each call's prompt and tool-call ids, a proof per arm from its requests, calls and
+  ledger rows before any number prints, then labels and rows in a run folder (dry
+  unless `--paid`). Synthetic inputs in `fixtures/read_surface/`
   ([method](../docs/benchmarks/methodology.md#read-surface-against-per-system-tools)).
 
 ## Workload
