@@ -321,8 +321,13 @@ test("a checkout with no index to answer from says why", async (t) => {
   const { dir } = repository(t);
   const bare = temp(t, "loom-check-bare-");
   git(bare, "init", "-q");
+  // A remote that is a local path written with backslashes names no repository.
+  const local = temp(t, "loom-check-local-");
+  git(local, "init", "-q");
+  git(local, "remote", "add", "origin", "C:\\repo\\app");
   const outside = temp(t, "loom-check-outside-");
   const refused = { repo: "x/y", namespace: "code-x", reason: "not_member" };
+  const unnamed = /: no git remote that names a repository to match an index by: every call runs$/;
   const cases = [
     [{ roots: { [dir]: { indexed: false } } }, dir, "PASS", /not in this Loom's code index: every call runs$/],
     [
@@ -332,7 +337,8 @@ test("a checkout with no index to answer from says why", async (t) => {
       /code-x, which this token cannot read/,
     ],
     [{ roots: { [dir]: { indexed: false, unresolved: true } }, answers: {} }, dir, "WARN", /lookup got no answer/],
-    [{}, bare, "PASS", /: no git remote that names a repository to match an index by: every call runs$/],
+    [{}, bare, "PASS", unnamed],
+    [{}, local, "PASS", unnamed],
     [{ env: { LOOM_API_KEY: undefined } }, dir, "WARN", /no Loom token, so the hook looks nothing up/],
   ];
   for (const [opts, cwd, grade, words] of cases) {

@@ -736,7 +736,8 @@ def test_the_plugin_identity_test_reads_the_shared_identities() -> None:
     assert read, "repo-identity.test.mjs no longer reads the identities key"
     walk = re.search(rf"for \(const \[(\w+), (\w+)\] of {read.group(1)}\) \{{", text)
     assert walk, "no case walks the identities rows as pairs"
-    # Inside that walk, the plugin's host/owner/name of the reference is held to the row's.
+    # After the walk's opening line, in the rest of the file (the search does not stop
+    # at the walk's end), the plugin's host/owner/name of the reference is held to the row's.
     reference, named = walk.groups()
     body = text[walk.end() :]
     derived = re.search(rf"const (\w+) = repoIdentity\({reference}\);", body)

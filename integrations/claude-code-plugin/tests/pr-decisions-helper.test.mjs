@@ -693,6 +693,15 @@ test("the could-not-run rows exit 2: another repository, gh missing, an older se
     assert.deepEqual([gh.calls.length, post.sent.length], [0, 0], unnamed);
   }
   assert.doesNotMatch(L.helper_repo_not_named, /\{/);
+  // A --repo that names a host/owner/name is named by it in every line, as
+  // `loom pr decisions` names it: here one whose name is no word the helper takes.
+  const named = { gh: stubGh(), post: stubPost(answer()) };
+  assert.deepEqual(await helper(dir, ["42", "--repo", "ci:made-up@git.example/acme/a+b"], named), [
+    2,
+    [],
+    [fill(L.not_readable, { repo: "git.example/acme/a+b" })],
+  ]);
+  assert.deepEqual([named.gh.calls.length, named.post.sent.length], [0, 0]);
   // Outside a checkout, or on a detached HEAD, a PR is named.
   const outside = tmpDir(t);
   assert.deepEqual(await helper(outside, ["--repo", REPO]), [

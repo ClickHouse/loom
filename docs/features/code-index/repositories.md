@@ -800,13 +800,14 @@ for them, as that line says, and so does `--namespace` where the command takes o
 `loom import-native-memory` tag what they import from a checkout whose remote has no
 identity with its `project:` tag alone. The `repo:<id>` they tag is the one the
 coding-agent plugins stamp from the same remote, which they reduce by this rule; the
-plugins name no repository for a remote of more than 1,024 characters, a bound the two
-commands do not have.
+plugins name no repository for a remote of more than 1,024 characters once read (its
+user info is not counted), a bound the two commands do not have.
 `loom doctor` asks `code.repos` by the last two parts of the reduction of the
 checkout's origin: its `owner/name`, or the `host/name` of an origin whose path has one
 part. For an origin with no identity, or one whose reduction is one part, it asks
 nothing, and its `client:code-access` line holds no part of the origin.
-The coding-agent plugins send `host/owner/name`, `owner/name` or `repo:<id>`. Where a
+The coding-agent plugins send `host/owner/name`, `owner/name`, the `host/name` of a
+remote whose path has one part, or `repo:<id>`. Where a
 `loom docs` command looks up the repository of the checkout's origin, a lookup the
 operation refuses is read as a checkout of a repository this server does not index. A
 stored value that would be refused is answered as an empty text: `session.brief_get`

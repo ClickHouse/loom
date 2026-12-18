@@ -116,14 +116,15 @@ function unnamed(repo) {
   return !repoIdentity(repo) && /:\/\/|[@?#]/.test(repo);
 }
 
-/** The repository to act on, host/owner/name, and how a line names it when there is none
- *  ("" for a --repo that is `unnamed`, which no line names): --repo, else gh's default
- *  repository of a checkout of a github.com repository (a fork's names its upstream),
- *  else the checkout's origin. */
+/** The repository to act on, host/owner/name, and how a line names it when the helper
+ *  cannot act on it: --repo, else gh's default repository of a checkout of a github.com
+ *  repository (a fork's names its upstream), else the checkout's origin. A --repo that
+ *  names a host/owner/name is named by it in every line, as `loom pr decisions` names
+ *  it; one that is `unnamed` by "", which no line names; any other as it is read. */
 async function repository(args, checkout, gh) {
   if (args.repo) {
-    const named = unnamed(args.repo) ? "" : withoutUserInfo(args.repo);
-    return { repo: repoIdentity(args.repo)?.canonical ?? "", named };
+    const repo = repoIdentity(args.repo)?.canonical ?? "";
+    return { repo, named: repo || (unnamed(args.repo) ? "" : withoutUserInfo(args.repo)) };
   }
   let viewed = "";
   if (checkout?.remote.startsWith(`${GITHUB}/`)) {

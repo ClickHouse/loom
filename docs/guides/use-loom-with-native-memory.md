@@ -101,8 +101,8 @@ batch (`import-batch:imp_<16 hex>`) and, for a project note, the repository tag,
 `project:<folder name>` without a git remote that has a repository identity. The
 repository tag is the one the plugin's captures carry from the same remote, by
 [the server's reduction](../features/code-index/repositories.md#how-loom-reads-a-repository-reference);
-the plugin names no repository for a remote of more than 1,024 characters, a bound the
-import does not have.
+the plugin names no repository for a remote of more than 1,024 characters once read (its
+user info is not counted), a bound the import does not have.
 Secrets are redacted before anything is sent.
 
 Two kinds of note stay on your machine unless you name a flag:

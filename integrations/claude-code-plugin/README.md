@@ -1219,8 +1219,9 @@ sends no `X-Loom-Repo` header, an empty `repo` with `run.begin`, none with `run.
 no `repo_id` or `repo_slug` with its run or its observations, the
 session's first lines print no part of that remote, and the code index is asked about no
 name from it. A configured repository (`code_repo`) with no identity is not asked about
-either. `LOOM_REPO_REMOTE` set to an address of the repository that has an identity tags
-the checkout by it; a repository whose own path holds an `@` is named in an operation by its
+either, and neither is a remote or a configured repository that is a local path written
+with backslashes (`C:\repo\app`). `LOOM_REPO_REMOTE` set to an address of the repository
+that has an identity tags the checkout by it; a repository whose own path holds an `@` is named in an operation by its
 `repo:<id>`, its code namespace or its `owner/name`. A checkout is asked about at
 most eight repositories in the code index: `origin`, `upstream` and the configured one, then
 the other remotes in `git remote` order; name another with `code_repo`. Observations also record

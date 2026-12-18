@@ -883,7 +883,10 @@ test("pointers: off by the option, by prompt_context or by the mode passes and s
   // A remote with no repository identity names none either.
   const unnamed = await pointersFixture(t, { remotes: { origin: "https://git.example/acme/api@v2" } });
   assert.equal((await unnamed.check()).detail, none);
-  assert.deepEqual([...outside.ops(), ...bare.ops(), ...unnamed.ops()], []);
+  // Nor does a local path written with backslashes.
+  const local = await pointersFixture(t, { remotes: { origin: "C:\\repo\\app" } });
+  assert.equal((await local.check()).detail, none);
+  assert.deepEqual([...outside.ops(), ...bare.ops(), ...unnamed.ops(), ...local.ops()], []);
 });
 
 test("pointers: a lookup or a search the server does not answer warns, and no token asks nothing", async (t) => {

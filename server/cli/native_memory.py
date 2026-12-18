@@ -89,8 +89,8 @@ def checkout_remote(project: Path, env: Mapping[str, str]) -> str:
     without the user info of a URL with a scheme, as the plugins read it. The id an
     import tags from it (`reference_tag`) is the one the plugins stamp from the same
     remote: both reduce it by the server's rule for a reference. The plugins name no
-    repository for a remote of more than 1,024 characters, a bound an import does not
-    have."""
+    repository for a remote of more than 1,024 characters once read (its user info is
+    not counted), a bound an import does not have."""
     if override := env.get("LOOM_REPO_REMOTE", "").strip():
         return without_user_info(override)
     for name in ("upstream", "origin", *(_git(["remote"], project) or "").split()):
