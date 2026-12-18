@@ -978,21 +978,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   it, from the tombstone's second on: a `memory.delete` naming its namespace, user and key,
   or a `memory.clear` of its namespace whose user and agent, where it names them, are the
   tombstone's. A delete call counts under its own agent and session. Any other removes one
-  row at most, its own identity's or, failing that, one of the user's, and one of any agent
-  (`*`) reads only the session it names unless that is `*` or `-`. Its audit row names
-  the version of the tombstone it wrote, or that it wrote none, and it counts for that
-  tombstone alone. A row an older build wrote names neither: that call counts only for the
-  user's latest tombstone of the key up to it, when no other identity's shares its second
-  and no other tombstone of the key it reads, its own identity's included, falls in the
-  eleven minutes before its audit row (its write deadline and a minute). A delete records
-  its call after it retires what was derived from the row, so an expiry may land between
-  its tombstone and that row. A memory retention window may have dropped the call's own
-  tombstone with its row's history, so a refusal recorded in those minutes holds it back
-  too: another identity's the call reads, or the tombstone's own identity's before its
-  second. A build below migration `274_session_erasure_receipts.sql` may predate the write
-  deadline: a call recorded while one ran counts only when no such tombstone or refusal
-  came before it. Such a call under a token whose read scope is its own session counts as
-  one that reads all of the user's sessions: its audit row does not name the scope.
+  row at most, its own identity's or, failing that, one of the user's, and its audit row
+  names the version of the tombstone it wrote, or that it wrote none: it counts for that
+  tombstone alone. A row an older build wrote names neither, and that call counts for no
+  other identity's tombstone: a delete records its call after it retires what was derived
+  from the row, so an expiry may land between its tombstone and that row, and a token
+  whose read scope is its own session reads only that session.
   Without one its entry says `unproven`: the apply leaves the copy's head of
   its key, names the line of the file that holds the entry, and exits 3; delete the key if
   its writer did. A delete no op call made (the extraction's forget, a procedure's

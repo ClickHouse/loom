@@ -17,8 +17,8 @@ workers lease, `leader.read_holder`).
 
 The table is KeeperMap, one key per process that the leader sweeps an hour after
 it stops beating, except the newest key of each schema version, kept for good so
-`read_below`, and `loom restore-carry export` (`restore_carry._BEST_EFFORT_BEAT` and
-`_WINDOWED_BEAT`), can tell when an older build last ran.
+`read_below`, and `loom restore-carry export` (`restore_carry._BEST_EFFORT_BEAT`), can
+tell when an older build last ran.
 
 Under the Postgres authority each beat also upserts the process's row of the Postgres table
 `loom.cell_heartbeats` (its `LOOM_CELL`, tenancy mode, fingerprint and the keys beside it,
@@ -422,9 +422,9 @@ def live_hosts() -> int | None:
 
 async def _prune(ch: Any, term: Term) -> None:
     """Drop the KeeperMap keys of processes gone an hour, but the newest of each schema
-    version: `read_below`, `restore_carry._BEST_EFFORT_BEAT` and `_WINDOWED_BEAT` tell from
-    it when an older build last ran, however long ago that was; and under the Postgres
-    authority the cell rows an hour old, fenced by the leader's `term`. Leader only."""
+    version: `read_below` and `restore_carry._BEST_EFFORT_BEAT` tell from it when an older
+    build last ran, however long ago that was; and under the Postgres authority the cell
+    rows an hour old, fenced by the leader's `term`. Leader only."""
     global _pruned_at
     if time.monotonic() - _pruned_at < _PRUNE_EVERY_S:
         return

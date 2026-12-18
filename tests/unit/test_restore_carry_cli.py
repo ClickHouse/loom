@@ -18,7 +18,6 @@ import pytest
 
 from server.cli import app, restore_carry
 from server.cli._apply import APPLY_HINT
-from server.core.datetimes import UNIX_EPOCH
 from server.erasure.store import ledger as erasure_ledger
 from server.memory.domain.provenance import cli_actor, pipeline_actor
 from server.storage.audit_retention import LANDED, SEEN
@@ -111,7 +110,6 @@ def _instances(
     engine = f"MergeTree ORDER BY (org, namespace, event_type, ts){ttl} SETTINGS x = 1"
     ch.on("SELECT engine_full FROM system.tables", [{"engine_full": engine}])
     ch.on("event_type = {event:String} ORDER BY ts", changes)
-    ch.on("AS beat_ms", [{"beat_ms": 0, "applied_s": 0}])  # every call under the deadline
     return ch.on("WHERE schema_version <", [{"newest_ms": _ms(beat)}])
 
 
@@ -196,7 +194,6 @@ def _store(
     deleted[0] |= {"agent": "a", "session_id": "-", "calls": [_unanswered("2000-01-01 00:00:01")]}
     ch.on("event_type = 'memory.delete'", calls if calls is not None else deleted)
     ch.on("event_type = 'memory.clear'", [])
-    ch.on("created_at BETWEEN w.3 AND w.4", [])  # no refusal near a call
     redacted = {
         "namespace": "n",
         "memory_id": "m-0",
@@ -1306,7 +1303,6 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
         return calls
 
     ch.on("event_type = 'memory.delete'", delete_calls)
-    ch.on("created_at BETWEEN w.3 AND w.4", [])
     ch.on("content_sha256 IN ('', '0')", page)
     ch.on("FROM loom.memory_versions", [])
     ch.on("FROM loom.audit_log", [])
@@ -2926,27 +2922,6 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     assert datetime.fromisoformat(header["sessions_from"]) == landed + timedelta(days=7)
 
 
-def test_calls_are_bounded_by_their_write_deadline_from_when_no_older_build_runs() -> None:
-    """A build below the session receipts migration may predate the write deadline: its
-    calls are bounded from its last beat and the time it may have run on after it, or from
-    when the migration was applied, whichever is later."""
-    from server.core import instances
-    from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION as receipts
-
-    after = _after_beat(instances)
-    beat, applied = NOW - timedelta(days=10), NOW - timedelta(days=20)
-    for older, migrated, want in (
-        (beat, applied, beat + after),
-        (EPOCH, applied, applied),
-        (EPOCH, EPOCH, EPOCH + after),
-    ):
-        row = {"beat_ms": _ms(older), "applied_s": int(migrated.timestamp())}
-        ch = RecordingCH().on("AS beat_ms", [row])
-        assert asyncio.run(restore_carry._windowed_from(ch)) == want
-        (read,) = ch.statements("AS beat_ms")
-        assert read.params == {"receipts": receipts, "receipts_file": f"{receipts:03d}_"}
-
-
 def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2964,7 +2939,7 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     after = _after_beat(instances)
     cutover = NOW - timedelta(days=10) + after
     assert datetime.fromisoformat(header["receipts_from"]) == cutover
-    assert len(store.statements("AS newest_ms")) == 1
+    assert len(store.statements("WHERE schema_version <")) == 1
     # A store no older build ever ran on holds them all.
     fresh = tmp_path / "fresh.jsonl"
     assert asyncio.run(restore_carry.export(_store(), fresh)) == 0
@@ -4207,11 +4182,10 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     whose marks name their own removal; or with B's versions gone from the history, so
     that A's is the one tombstone of the value. A `memory.clear` of the identity's user, or
     of its agent, or of any user (`*`), after a tombstone proves it, and one of another
-    user, or one before the tombstone, does not. A delete call removes one row: from
-    another agent and session it proves the tombstone only when no other tombstone of the
-    key the call reads is one it may have written, from its write deadline before its row
-    on, its own identity's included, and the tombstone is the user's latest of the key up
-    to the call; a call of any agent reads its own session alone."""
+    user, or one before the tombstone, does not. A delete call under the tombstone's own
+    agent and session proves it, an apply's own row none. Any other call proves the
+    tombstone whose version its audit row names, and none when its row names that it
+    wrote none or, an older build's, names no answer."""
     from server.core.hashing import sha256_value
     from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -4219,7 +4193,7 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     from tests.unit import clickhouse_local
 
     alpha, beta = sha256_value("alpha"), sha256_value("beta")
-    expired, removed = "2025-12-31 23:00:00", "2026-01-01 00:10:00"
+    expired, removed = "2026-01-01 00:00:00", "2026-01-01 00:10:00"
     ids = iter(str(uuid.UUID(int=i)) for i in range(1, 100))
     # The second key's removal, by the agent whose tombstones they are.
     removals = {
@@ -4251,78 +4225,37 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     for agent, key in (("g", "K"), ("h", "L"), ("g", "M")):
         at = {"tombstoned_at": removed, "user_id": "w"}
         versions.append(_version_row("n", key, next(ids), 2, beta, agent=agent, **at))
-    # Under user x, agent p in session s1: P and R expired. Agent q in session s2 deleted
-    # its own P, which proves nothing of p's, though p's expired after q's tombstone and
-    # before q's call recorded; its delete of R found no row of its own and looked under
-    # the user's. T, of agent k, went with a clear of agent k for any user.
+    # Under user x the calls' rows name no answer. P of agent p in session s1 expired a
+    # second after agent q in s2 tombstoned its own P, and before q's call recorded: it
+    # is unproven, as are R, which q's call may have found under p, V2, which a call of
+    # any agent in any session may have, and V, of p in s9, which only an apply's own row
+    # names. S, which p's own call deleted, is proven; so is Q, of the hooks' agent h,
+    # by the clear of agent h. T, of agent k under user y, went with a clear of agent k
+    # for any user. Y of agent c2: a clear of user '' and agent c2 is not one of every user.
     in_s1 = {"user_id": "x", "session_id": "s1", "tombstoned_at": expired}
-    at_call = in_s1 | {"tombstoned_at": removed}
-    versions.append(_version_row("n", "P", next(ids), 2, beta, agent="p", **at_call))
-    versions.append(_version_row("n", "R", next(ids), 2, beta, agent="p", **in_s1))
-    in_s2 = {"user_id": "x", "session_id": "s2", "tombstoned_at": removed}
-    before = {"tombstoned_at": "2026-01-01 00:09:59"}
-    versions.append(_version_row("n", "P", next(ids), 2, alpha, agent="q", **in_s2 | before))
-    # Likewise a call of any agent in s1 of U, whose rows of p and j there went a second
-    # apart, proves neither; one of U2 proves p's, whatever j's in s5, which it never read.
-    versions.append(_version_row("n", "U", next(ids), 2, beta, agent="p", **at_call))
-    versions.append(_version_row("n", "U", next(ids), 2, alpha, agent="j", **in_s1 | before))
-    versions.append(_version_row("n", "U2", next(ids), 2, beta, agent="p", **at_call))
-    in_s5 = in_s1 | before | {"session_id": "s5"}
-    versions.append(_version_row("n", "U2", next(ids), 2, alpha, agent="j", **in_s5))
-    t = {"user_id": "y", "tombstoned_at": removed}
-    versions.append(_version_row("n", "T", next(ids), 2, beta, agent="k", **t))
-    # A call removes one row. W expired under p in s1, and q in s2, which holds no W,
-    # deleted z's in s3, the user's latest: z's is proven, p's not. V expired under p in
-    # s9, and a call of any agent in session s1 read no row of s9.
-    versions.append(_version_row("n", "W", next(ids), 2, beta, agent="p", **in_s1))
-    in_s3 = {"user_id": "x", "session_id": "s3", "tombstoned_at": removed}
-    versions.append(_version_row("n", "W", next(ids), 2, beta, agent="z", **in_s3))
+    versions.append(
+        _version_row("n", "P", next(ids), 2, beta, agent="p", **in_s1 | {"tombstoned_at": removed})
+    )
+    q_own = {"user_id": "x", "session_id": "s2", "tombstoned_at": "2026-01-01 00:09:59"}
+    versions.append(_version_row("n", "P", next(ids), 2, alpha, agent="q", **q_own))
+    for key in ("R", "V2", "S", "Q"):
+        agent = "h" if key == "Q" else "p"
+        versions.append(_version_row("n", key, next(ids), 2, beta, agent=agent, **in_s1))
     in_s9 = in_s1 | {"session_id": "s9"}
     versions.append(_version_row("n", "V", next(ids), 2, beta, agent="p", **in_s9))
-    # User x's refusals were recorded long before the calls, which they do not hold back.
-    early = {"user_id": "x", "created_at": "2025-12-31 22:00:00"}
-    refusals += [json.dumps(refusal | early | {"agent": "z", "session_id": "s3"})]
-    refusals += [json.dumps(refusal | early | {"agent": "p", "session_id": "s9"})]
-    # V2 likewise, and a call of any agent in session `-` reads every session. Q: a client
-    # (m, sm) deleted the hooks' Q in s1 a second after, then their Q in s2 later: the
-    # first call proves the first. Y of agent c2: a clear of user '' and agent c2 is not
-    # one of every user.
-    versions.append(_version_row("n", "V2", next(ids), 2, beta, agent="p", **in_s9))
-    versions.append(_version_row("n", "Q", next(ids), 2, beta, agent="h", **in_s1))
-    in_s2h = in_s2 | {"tombstoned_at": removed}
-    versions.append(_version_row("n", "Q", next(ids), 2, beta, agent="h", **in_s2h))
     in_y = {"user_id": "x", "tombstoned_at": expired}
     versions.append(_version_row("n", "Y", next(ids), 2, beta, agent="c2", **in_y))
-    for agent, session in (("h", "s1"), ("h", "s2"), ("c2", "-")):
-        refusals.append(json.dumps(refusal | early | {"agent": agent, "session_id": session}))
-    refusals += [json.dumps(refusal | early | {"agent": "p", "session_id": "s1"})]
-    # The call's window: a call at 00:10:01 may have written from 23:59:01 on. X's row of j
-    # went a second before that and X2's at it: X is proven, X2 not.
-    for key, gone in (("X", "2025-12-31 23:59:00"), ("X2", "2025-12-31 23:59:01")):
-        versions.append(_version_row("n", key, next(ids), 2, beta, agent="p", **at_call))
-        j = in_s1 | {"tombstoned_at": gone}
-        versions.append(_version_row("n", key, next(ids), 2, alpha, agent="j", **j))
-    # Under user x2: q2 in s4 deleted its own P2 a second before p's P2 expired, and a
-    # retention window has dropped its tombstone with its row's history since; the refusal
-    # its delete recorded holds the call back.
-    x2 = {"user_id": "x2", "session_id": "s1", "tombstoned_at": removed}
-    versions.append(_version_row("n", "P2", next(ids), 2, beta, agent="p", **x2))
-    refusals += [json.dumps(refusal | early | {"agent": "p", "user_id": "x2", "session_id": "s1"})]
-    q2 = {"agent": "q2", "user_id": "x2", "session_id": "s4", "digest": alpha}
-    refusals += [json.dumps(refusal | q2 | {"created_at": "2026-01-01 00:09:59"})]
-    # Under user x3: q's call removed an earlier life of p's N, whose refusal at 00:05 is
-    # all a retention window left of it, and a later life of N expired: N is unproven.
-    # Under x4, p's own refusal at N2's second is the one the call's removal of it wrote.
-    for user, key, refused_at in (("x3", "N", "2026-01-01 00:05:00"), ("x4", "N2", removed)):
-        gone = {"user_id": user, "session_id": "s1", "tombstoned_at": removed}
-        versions.append(_version_row("n", key, next(ids), 2, beta, agent="p", **gone))
-        who = {"agent": "p", "user_id": user, "session_id": "s1"}
-        refusals += [json.dumps(refusal | early | who)]
-        refusals += [json.dumps(refusal | who | {"digest": alpha, "created_at": refused_at})]
+    t = {"user_id": "y", "tombstoned_at": removed}
+    versions.append(_version_row("n", "T", next(ids), 2, beta, agent="k", **t))
+    for agent, session in (("p", "s1"), ("p", "s9"), ("h", "s1"), ("c2", "-")):
+        refusals.append(
+            json.dumps(refusal | {"agent": agent, "user_id": "x", "session_id": session})
+        )
+    refusals += [json.dumps(refusal | {"agent": "k", "user_id": "y"})]
     # Under user x5 the calls' rows name their answer: q's delete of O removed nothing,
-    # its delete of O2 removed p's, though j's went in the window, and of O3 another row.
+    # its delete of O2 removed p's, though j's went a second before, and of O3 another row.
     x5 = {"user_id": "x5", "session_id": "s1"}
-    refusals += [json.dumps(refusal | early | x5 | {"agent": "p"})]
+    refusals += [json.dumps(refusal | x5 | {"agent": "p"})]
     versions.append(
         _version_row("n", "O", next(ids), 2, beta, agent="p", tombstoned_at=expired, **x5)
     )
@@ -4332,7 +4265,6 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         )
     j5 = x5 | {"tombstoned_at": "2026-01-01 00:09:59"}
     versions.append(_version_row("n", "O2", next(ids), 5, alpha, agent="j", **j5))
-    refusals += [json.dumps(refusal | {"agent": "k", "user_id": "y"})]
 
     def call(event: str, at: str, **subject: Any) -> str:
         when = datetime.fromisoformat(at).replace(tzinfo=UTC)
@@ -4340,59 +4272,35 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         return _insert("audit_log", json.dumps(row | {"ts": when.isoformat()}, default=str))
 
     later = "2026-01-01 00:10:01"
+    x = {"agent": "q", "user_id": "x", "session_id": "s2"}
     audits = [
         call("memory.delete", later, agent="a", user_id="u", session_id="-", memory_key="B"),
         call("memory.clear", later, user_id="v", agent=None),
         call("memory.clear", later, user_id=None, agent="h"),
         call("memory.clear", "2026-01-01 00:05:00", user_id="w", agent=None),
-        call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="P"),
-        call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="R"),
-        call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="W"),
-        call("memory.delete", later, agent="*", user_id="x", session_id="s1", memory_key="V"),
+        call("memory.delete", later, **x, memory_key="P"),
+        call("memory.delete", later, **x, memory_key="R"),
         call("memory.delete", later, agent="*", user_id="x", session_id="-", memory_key="V2"),
-        call("memory.delete", later, agent="*", user_id="x", session_id="s1", memory_key="U"),
-        call("memory.delete", later, agent="*", user_id="x", session_id="s1", memory_key="U2"),
-        call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="X"),
-        call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="X2"),
-        call("memory.delete", later, agent="q2", user_id="x2", session_id="s4", memory_key="P2"),
-        call("memory.delete", later, agent="q", user_id="x3", session_id="s2", memory_key="N"),
-        call("memory.delete", later, agent="q", user_id="x4", session_id="s2", memory_key="N2"),
-        *(
-            call(
-                "memory.delete",
-                later,
-                agent="q",
-                user_id="x5",
-                session_id="s2",
-                memory_key=key,
-                tombstoned=tombstoned,
-                version=version,
-            )
-            for key, tombstoned, version in (
-                ("O", False, "7"),
-                ("O2", True, "2"),
-                ("O3", True, "9"),
-            )
-        ),
+        call("memory.delete", later, agent="p", user_id="x", session_id="s1", memory_key="S"),
+        call("memory.delete", later, **x, memory_key="Q"),
         # An apply's own row of a delete proves nothing: its tombstones are marked.
         call(
             "memory.delete",
             later,
-            agent="q",
+            agent="p",
             user_id="x",
-            session_id="s2",
+            session_id="s9",
             memory_key="V",
             restore_carry=True,
         ),
-        call(
-            "memory.delete",
-            "2025-12-31 23:00:01",
-            agent="m",
-            user_id="x",
-            session_id="sm",
-            memory_key="Q",
+        *(
+            call("memory.delete", later, **x | {"user_id": "x5"}, memory_key=key, **answer)
+            for key, answer in (
+                ("O", {"tombstoned": False, "version": "7"}),
+                ("O2", {"tombstoned": True, "version": "2"}),
+                ("O3", {"tombstoned": True, "version": "9"}),
+            )
         ),
-        call("memory.delete", later, agent="m", user_id="x", session_id="sm", memory_key="Q"),
         call("memory.clear", later, user_id="", agent="c2"),
         call("memory.clear", later, user_id="*", agent="k"),
     ]
@@ -4405,8 +4313,6 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
             return clickhouse_local.run(setup + audits, sql, params or {})
 
-    windowed = UNIX_EPOCH
-
     def unproven() -> list[tuple[str, str]]:
         marks = {"org": "o", "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
         rows = clickhouse_local.run(setup, restore_carry._DELETES, marks)
@@ -4416,26 +4322,19 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
                 for r in rows:
                     yield r
 
-            return [e async for e in restore_carry._proofs(Local(), "o", stream(), windowed)]
+            return [e async for e in restore_carry._proofs(Local(), "o", stream())]
 
         got = asyncio.run(entries())
         assert len(got) == len(rows)
         return sorted((e["agent"], e["memory_key"]) for e in got if e.get("unproven"))
 
     every_a = [(agent, "A") for agent in removals]
-    others = [("c2", "Y"), ("p", "P"), ("p", "P2"), ("p", "U"), ("p", "V"), ("p", "W")]
-    others += [("p", "X2"), ("p", "N"), ("p", "O"), ("p", "O3")]
+    others = [("c2", "Y"), ("p", "O"), ("p", "O3"), ("p", "P"), ("p", "R")]
+    others += [("p", "V"), ("p", "V2")]
     assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
     # A clear of user w from after the tombstones proves K and M.
     audits.append(call("memory.clear", later, user_id="w", agent=None))
     assert unproven() == sorted([*every_a, *others])
-    # Calls recorded while a build older than the write deadline ran have no window: any
-    # earlier tombstone or refusal of another identity they read, or of the tombstone's own
-    # before it, holds each back; a row that names its answer needs none. Q stays proven
-    # by the clear of agent h.
-    windowed = datetime(2026, 1, 2, tzinfo=UTC)
-    held = [("p", "N2"), ("p", "R"), ("p", "U2"), ("p", "V2"), ("p", "X")]
-    assert unproven() == sorted([*every_a, *others, *held, ("z", "W")])
 
 
 @pytest.mark.skipif(
@@ -5180,7 +5079,7 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
 
     async def entries() -> list[dict[str, Any]]:
         ch = clickhouse_local.LocalCH(*setup)
-        return [e async for e in restore_carry._entries(ch, [], lambda org: True, UNIX_EPOCH)]
+        return [e async for e in restore_carry._entries(ch, [], lambda org: True)]
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
@@ -5371,7 +5270,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
 
     async def entries() -> list[dict[str, Any]]:
         ch = clickhouse_local.LocalCH(*setup)
-        return [e async for e in restore_carry._entries(ch, [], lambda org: True, UNIX_EPOCH)]
+        return [e async for e in restore_carry._entries(ch, [], lambda org: True)]
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
