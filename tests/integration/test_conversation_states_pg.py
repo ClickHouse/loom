@@ -64,8 +64,7 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with own_database() as dsn:
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
-        # The repository registry's head was copied, as a boot leaves it: a SQL grant
-        # reads it.
+        # The repository registry's head was copied, as a boot leaves it: a SQL grant reads it.
         monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
         monkeypatch.setattr(loop, "_partitions", {})
         monkeypatch.setattr(loop, "_after", {})
