@@ -61,14 +61,14 @@ def test_live_results_bound_every_private_field_and_do_not_become_served_keys() 
     assert search_query_keys(request, output) == [("scope", "indexed-key")]
     no_content = {key: value for key, value in _hit().items() if key != "content"}
     assert LiveSearchResults.model_validate({"results": [no_content]}).results[0].content == ""
-    assert len(LiveSearchResults.model_validate({"results": [_hit()] * 10}).results) == 10
+    # The hit count is bounded by `knowledge_live_search_max_hits`, not by the wire model.
+    assert len(LiveSearchResults.model_validate({"results": [_hit()] * 11}).results) == 11
 
     for field, limit in (("id", 1024), ("title", 1024), ("url", 4096), ("content", 200)):
         LiveSearchResults.model_validate({"results": [{**_hit(), field: "x" * limit}]})
         with pytest.raises(ValidationError):
             LiveSearchResults.model_validate({"results": [{**_hit(), field: "x" * (limit + 1)}]})
     for invalid in (
-        {"results": [_hit()] * 11},
         {"results": [{**_hit(), "provider": "unknown"}]},
         {"results": [{**_hit(), "live": False}]},
         {"results": [{**_hit(), "credential": "never serialize"}]},

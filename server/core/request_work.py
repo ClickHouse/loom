@@ -148,6 +148,9 @@ class RequestWork:
     # The counts made once a request (`count_once`): a search's scoped and wider passes
     # reach the same count, which the first of them makes.
     counted: set[str] = field(default_factory=set)
+    # The live legs the request ran, in the order the broker answered them
+    # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
+    live_legs: list[Any] = field(default_factory=list, repr=False)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -461,6 +464,20 @@ def count_once(name: str) -> bool:
         return False
     bag.counted.add(name)
     return True
+
+
+def note_live_legs(legs: Iterable[Any]) -> None:
+    """Add the results of the live legs a broker run answered to the request's record.
+    Kept under private work too: it is what the request read, not a diagnostic."""
+    bag = _current.get()
+    if bag is not None:
+        bag.live_legs.extend(legs)
+
+
+def live_legs() -> tuple[Any, ...]:
+    """The live legs this request ran so far, in order; () outside a request."""
+    bag = _current.get()
+    return tuple(bag.live_legs) if bag is not None else ()
 
 
 def bound() -> bool:

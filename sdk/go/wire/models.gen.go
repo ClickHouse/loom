@@ -226,6 +226,15 @@ type AppendBatchEntry struct {
 	SourceClass Optional[string] `json:"source_class,omitempty"`
 }
 
+// Applied is a model used by Loom operations.
+type Applied struct {
+	Field     string           `json:"field"`
+	Requested json.RawMessage  `json:"requested"`
+	Served    json.RawMessage  `json:"served"`
+	Setting   Optional[string] `json:"setting,omitempty"`
+	Reason    Optional[string] `json:"reason,omitempty"`
+}
+
 // ApplyDemote is a model used by Loom operations.
 type ApplyDemote struct {
 	ConfidenceDelta  Optional[float64] `json:"confidence_delta,omitempty"`
@@ -20287,6 +20296,7 @@ type SearchInput struct {
 	Bodies         *string            `json:"bodies,omitempty"`
 	Explain        *bool              `json:"explain,omitempty"`
 	Live           *bool              `json:"live,omitempty"`
+	LiveDeadlineMs Optional[int64]    `json:"live_deadline_ms,omitempty"`
 	ReviewedOnly   *bool              `json:"reviewed_only,omitempty"`
 	IncludeScoped  *bool              `json:"include_scoped,omitempty"`
 	Page           *string            `json:"page,omitempty"`
@@ -20304,6 +20314,7 @@ type SearchOutput struct {
 	Coverage      Optional[Coverage]                   `json:"coverage,omitempty"`
 	Tracker       Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
 	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
+	Applied       *[]Applied                           `json:"applied,omitempty"`
 	Memory        *SearchSection                       `json:"memory,omitempty"`
 	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
 	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`

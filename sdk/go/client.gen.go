@@ -62,6 +62,9 @@ type AnchoredSymbol = wire.AnchoredSymbol
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry = wire.AppendBatchEntry
 
+// Applied is a model used by Loom operations.
+type Applied = wire.Applied
+
 // ApplyDemote is a model used by Loom operations.
 type ApplyDemote = wire.ApplyDemote
 
@@ -14300,7 +14303,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.set_from_messages":   {{"source_class", ""}},
 	"namespace.worklist":         {{"upstream_key", ""}},
 	"run.active":                 {{"my_repos", ""}, {"pr_number", ""}},
-	"search.query":               {{"include_turns", ""}, {"since", ""}, {"until", ""}},
+	"search.query":               {{"include_turns", ""}, {"live_deadline_ms", ""}, {"since", ""}, {"until", ""}},
 	"session.brief_list":         {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},
 	"skill.decide":               {{"dry_run", "dry_run"}},
 	"task.counts":                {{"question_namespaces", ""}},

@@ -44,6 +44,9 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
+| 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `262144` | `1048576` | Parallel legs under the broker's per-leg deadline read up to 1 MiB from each provider response, room for the larger hit count. |
+| 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `10` | `100` | Parallel legs under the broker's per-leg deadline return more hits in the same time; a request still asks fewer with top_k. |
+| 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES` | `3` | `16` | Live legs now run in parallel, each under the broker's per-leg deadline, so searching more connected sources no longer adds their times together. |
 | 1.5.0 | `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` | `50000` | `500000` | A full listing reads each stored copy a bounded number of times, in address ranges, and an incremental turn reads the copies at the addresses it lists, so a source may hold ten times as many documents. A repository's checked-in documents and a source assigned to a worker are held to the same bound, and never more than 200,000. |
 | 1.5.0 | `LOOM_CODE_SCIP_JVM_DELTA_ENABLED` | `False` | `True` | The JVM compiler-tier worker runs the repository's Maven build once per touched root, names a failed build's cause and owner, and keeps each entry's dependency caches across passes, so it is on wherever the other compiler tiers are; Loom Lite keeps it off. Stop host runs of the JVM upload harness before the upgrade: an upload now yields to the worker where it runs. |
 | 1.5.0 | `LOOM_PG_PUBLISH_INTERVAL_MS` | `250` | `100` | Under the Postgres authority the publication lanes send every memory write, so a write waits up to one lane pass for its first send; a cell's two lanes at 100 ms still send at most 20 inserts a second into each memory table. |
@@ -1177,12 +1180,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_CONNECT_LINEAR_CLIENT_ID` | `str` | `''` |  | OAuth client id for personal project-tracker connections; empty disables it. |
 | `LOOM_CONNECT_LINEAR_CLIENT_SECRET` | `str` | *(unset)* |  | Secret of that project-tracker registration; kept outside source rows. |
 | `LOOM_CONNECT_NOTION_READ_CONTENT_ONLY` | `bool` | `False` |  | The operator has restricted the public integration to read-content capability. Its token response cannot prove this registration setting; false disables it. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` | `float` | `5.0` |  | Seconds for the whole optional live-search leg, including final membership checks. At most five; provider credential deadlines may shorten it further, and under `search.query` the search's section deadline does too. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES` | `int` | `3` |  | Connected registrations searched per live-search request, from one to three. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `int` | `10` |  | Live hits across all registrations, and the per-provider page bound, from one to ten. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `int` | `262144` |  | Bytes read from one live-search provider response, at most 256 KiB. The document-source download limit may shorten this bound further. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_ITEMS` | `int` | `4` |  | Registered Drive items or Linear projects searched per source, from one to four. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_ANCESTORS` | `int` | `3` |  | Native parent lookups per Notion membership check, from zero to three. Zero accepts directly registered pages and database membership without parent fetches. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` | `float` | `5.0` | live | Seconds for the whole optional live search, final membership checks included, when a request names no deadline (`search.query` `live_deadline_ms`). At most knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it, and under `search.query` the search's section deadline does too. An admin limit: raise it only after every replica runs a build without the old bound of 5. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S` | `float` | `30.0` | live | Seconds the live part of a search may take at most, whatever `live_deadline_ms` asks; a larger ask is served this and named in `applied`. At most 600, the shipped proxy's read timeout, which is also the wire bound of `live_deadline_ms`. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES` | `int` | `16` | live | Connected registrations one live search runs, each as its own leg in parallel; a further one reads `skipped: source_limit`. An admin limit: raise it only after every replica runs a build without the old bound of 3. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `int` | `100` | live | Live hits across all registrations of one search, and the per-provider page bound. An admin limit: raise it only after every replica runs a build without the old bound of 10. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `int` | `1048576` | live | Bytes read from one live-search provider response; the document-source download limit may shorten it. An admin limit: raise it only after every replica runs a build without the old bound of 256 KiB. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_ITEMS` | `int` | `4` | live | Registered Drive items or Linear projects searched per source. An admin limit: raise it only after every replica runs a build without the old bound of 4. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_ANCESTORS` | `int` | `3` | live | Native parent lookups per Notion membership check; zero accepts directly registered pages and database membership without parent fetches. An admin limit: raise it only after every replica runs a build without the old bound of 3. |
 | `LOOM_KNOWLEDGE_CONNECTED_STOP_TIMEOUT_S` | `float` | `20.0` |  | Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s). |
 | `LOOM_KNOWLEDGE_CONNECTED_REVOKE_TIMEOUT_S` | `float` | `5.0` |  | Seconds for best-effort provider revocation after every local stop has committed. |
 | `LOOM_KNOWLEDGE_CONNECTED_LEASE_TTL_S` | `float` | `60.0` |  | Seconds the renewed account-generation lease lives. Source leases follow it; provider requests hold neither. |
@@ -1251,6 +1255,17 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_REPLACES_MAX` | `int` | `10` | live | The most documents one `replaces` list names (add, upsert, a bulk_add entry, update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter `replaces` and `supersedes` entries past it are stored, not linked, with a warning. |
 | `LOOM_KNOWLEDGE_RELATIONS_MAX` | `int` | `256` | live | The most relations (relation_verb entries not tombstoned, memory verbs included) a namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`. |
 | `LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` | `int` | `16` | live | The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`. |
+
+## Live
+
+The live broker: legs read from upstreams at request time.
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_LIVE_LEGS_IN_FLIGHT_PER_ORG` | `int` | `32` | live | Live legs one org may run at once across the deployment. Each process takes its share (this divided by the processes), never below the lower of this and 4, so the deployment runs at most the larger of this and (the lower of this and 4) times the processes. A leg past the share waits for a slot until its deadline nears, then reads skipped: budget. |
+| `LOOM_LIVE_BREAKER_FAILURES` | `int` | `3` | live | Consecutive failures that open a live registration's breaker in a process. |
+| `LOOM_LIVE_BREAKER_COOLDOWN_S` | `float` | `60.0` | live | Seconds an open live breaker refuses before it lets one probe through. |
+| `LOOM_LIVE_LEG_MIN_MS` | `int` | `200` | live | A live leg with less than this many milliseconds left is not started (cut_off: deadline). |
 
 ## Mcp
 

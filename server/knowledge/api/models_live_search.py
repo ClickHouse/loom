@@ -33,7 +33,7 @@ class LiveSourceOutcome(BaseModel):
     # such source in a namespace the request reads.
     status: Literal["searched", "skipped", "unavailable", "cut_off", "not_found"]
     # How many of the section's `results` came from this source.
-    hits: int = Field(default=0, ge=0, le=10)
+    hits: int = Field(default=0, ge=0)
     # With `skipped`: `kind` (not a source with a live search), `owner` (another
     # person's connection), `inactive` (removed or not connected), `limit` (more
     # searchable sources were named than the deployment searches). With `cut_off`:
@@ -63,7 +63,7 @@ class KnowledgeLiveResults(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # The hits, grouped by source in the request's order.
-    results: list[KnowledgeLiveHit] = Field(default_factory=list, max_length=10)
+    results: list[KnowledgeLiveHit] = Field(default_factory=list)
     # One outcome per named source, in the request's order.
     sources: list[LiveSourceOutcome] = Field(default_factory=list, max_length=3)
     # Why no source was searched, when every outcome is `unavailable` for the request's

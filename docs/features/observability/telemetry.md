@@ -806,6 +806,19 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 | `loom.code_why.verdict`    | counter | the `code.why` answers, by `verdict` (`found`, `no_readable_run`, `unknown`) and `hidden_linked` (`true` when a run linked to the lines was left out for the caller; never in the answer); a high share of `no_readable_run` with `hidden_linked` means runs sit in namespaces their readers' teammates cannot read |
 | `loom.question.events`     | counter | question events, by `event` (`asked`, `settled`, `answered`, `dismissed`, `expired_read`, `poll_inbox_miss`) and `answered_via` on `answered`; a rising `poll_inbox_miss` means clients poll without the `inbox` the ask answered, and each such poll reads every task of the org                                   |
 
+### Live legs
+
+Each web process counts the live legs it ran: a read of a registered upstream at request
+time, such as a connected source's native search
+([live broker](../../architecture/live-broker.md)). Every attribute is a closed set; no
+metric names a registration, which the `live.leg` and `live.breaker` audit rows do.
+
+| Metric                          | Type      | Meaning                                                                                                                                                                                                                                                                               |
+| ------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.live.legs`                | counter   | live legs, by `kind` (the engine: `native` for a connected source's search), `state` (`searched`, `partial`, `cut_off`, `rate_limited`, `unavailable`, `skipped`, `refused`, `not_found`) and `reason` (a coverage reason or a refusal reason, empty for none, `other` for any other) |
+| `loom.live.leg_duration`        | histogram | seconds from the start of a broker run to the leg's end, by `kind` and `state`                                                                                                                                                                                                        |
+| `loom.live.breaker_transitions` | counter   | a live registration's breaker changing state in one process, by `kind` and the `state` it moved to (`open`, `half_open`, `closed`); openings past a few in 15 minutes raise `LoomLiveBreakerOpen`                                                                                     |
+
 ### Backlogs and process state
 
 A level is expected to be non-zero and to drain.

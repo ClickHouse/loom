@@ -919,6 +919,48 @@ First step: the `ok` request rows of the alert's window in `loom.agent_events`, 
 `gates.authorize` and must record its admission (`request_work`'s `admitted`) as the op gate
 does.
 
+## LoomLiveLegFailing
+
+More than a quarter of one engine kind's live legs over 15 minutes, with at least 20 legs,
+end `unavailable: upstream_error`: the upstream the registrations of that kind read
+answers with errors, or cannot be reached.
+
+First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
+names the registration (`source_id`, `source_name`), its state and reason, and the request.
+The `live.breaker` rows of the same registrations show which breakers opened. A
+registration whose credential was revoked, or whose upstream moved, fails every leg until
+its owner fixes it; an upstream that is down recovers on its own, and the breakers keep
+each process to one probe per cooldown (`live_breaker_cooldown_s`) meanwhile.
+
+## LoomLiveCeilingHits
+
+More than a fifth of all live legs over an hour end `cut_off` for one reason, with at
+least 20 of them. The alert's `reason` names the bound:
+
+- `deadline`: the legs ran out of time. A search's live part takes
+  `knowledge_live_search_timeout_s` unless the request sends `live_deadline_ms`, at most
+  `knowledge_live_search_timeout_max_s`; slow upstreams, or a deadline set too short, cut
+  them.
+- `hits`: the answer's hit budget (`knowledge_live_search_max_hits`) was filled before
+  this leg's hits were served.
+- `bytes`, `rows` or `series`: the engine stopped the leg at its own bound.
+
+First step: compare the `elapsed_ms` of the `live.leg` audit rows with the deadline in
+force. Raise a limit only after every replica runs a build that accepts the new value.
+
+## LoomLiveBreakerOpen
+
+Live breakers of one engine kind opened at least 3 times in 15 minutes. Each process keeps
+its own breaker per registration: it opens after `live_breaker_failures` failures in a
+row, refuses that registration's legs (`unavailable: breaker_open`) for
+`live_breaker_cooldown_s`, then lets one probe through. A registration that stays down
+opens again after each cooldown, in each process.
+
+First step: list the `live.breaker` audit rows (`audit.list` with `event_type`
+`live.breaker`); each names the registration and its `from` and `to` states. Then read
+that registration's `live.leg` rows, as for
+[LoomLiveLegFailing](#loomlivelegfailing).
+
 ## Related
 
 - [Billing](billing.md)

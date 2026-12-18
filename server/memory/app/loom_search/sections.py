@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from server.core import ch
 from server.core.errors import LoomServerError, caller_text
 from server.core.read_envelope import (
+    Applied,
     CoverageView,
     LegCoverage,
     LegState,
@@ -89,6 +90,11 @@ class SearchPlan:
     # with an empty access; None when the knowledge section does not run. A read of
     # mirrored items runs every section as private work.
     knowledge: tuple[RepoSearchRequest | Exception, ReadPlan] | None
+    # Seconds the live section may take: `live_deadline_ms`, else
+    # `knowledge_live_search_timeout_s`, at most `knowledge_live_search_timeout_max_s`.
+    live_deadline_s: float | None = None
+    # `live_deadline_ms` as the clamp served it; None when it was served as sent.
+    live_applied: Applied | None = None
 
 
 class Deadline(Protocol):
@@ -142,6 +148,8 @@ class SectionResult:
     sources: list[SourceCoverage] = field(default_factory=list)
     # The error the section raised: some are the call's answer rather than a leg's state.
     error: BaseException | None = None
+    # Legs the section ran besides its own, listed after it: one per live source.
+    legs: list[LegCoverage] = field(default_factory=list)
 
 
 class Section(Protocol):

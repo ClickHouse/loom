@@ -115,6 +115,14 @@ when its keyword ranking read a sample of a namespace's chunks
 | `not_configured`          | The leg is not configured.                                          | no      |
 | `sources_unread`          | Source states could not be read.                                    | no      |
 | `lexical_capped`          | Very common words were ranked over a sample of the chunks.          | no      |
+| `owner`                   | The live source is another person's connected account.              | yes     |
+| `kind`                    | The live source's kind is not searched live.                        | no      |
+| `budget`                  | The org ran too many live legs at once.                             | no      |
+| `source_limit`            | The live source is past the limit of sources one search reads.      | no      |
+| `registration_refused`    | The live registration failed its checks.                            | no      |
+| `reach_unverified`        | The caller's access to the live source could not be verified.       | no      |
+| `upstream_error`          | The live source answered with an error.                             | no      |
+| `mapping_changed`         | The live source's tool changed and needs approval.                  | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask

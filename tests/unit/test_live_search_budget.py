@@ -11,12 +11,13 @@ from typing import Any
 import httpx
 import pytest
 
-from server.clients import _vendor, upstream_draw
+from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess
 from server.core import gcra
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.app import live_provider_search, live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.live.domain.model import Leg, LegContext, LegFailure
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 SOURCE = KnowledgeSource(
@@ -69,21 +70,43 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> Seen:
     return sent
 
 
-async def test_the_live_scope_is_opened_with_the_search_deadline(seen: Seen) -> None:
-    deadline = time.monotonic() + 30
-    search_deadline = deadline - 10
-    out = await live_search._ask(
-        "acme", SOURCE, "plan", top_k=3, deadline=deadline, search_deadline=search_deadline
+def _leg(deadline: float) -> tuple[Leg, dict[str, live_search.Contribution]]:
+    parts: dict[str, live_search.Contribution] = {}
+    return live_search._leg("acme", live_search._Ask(SOURCE, 3), "plan", deadline, parts), parts
+
+
+def _context(leg_deadline: float) -> LegContext:
+    return LegContext(
+        org="acme",
+        request_id="r",
+        index=0,
+        deadline=leg_deadline,
+        request_deadline=leg_deadline,
+        principal="p",
+        traceparent="",
+        nonce="n",
     )
-    assert out is not None and out.hits == ()
-    assert seen == [("/v1/search", "live", search_deadline, "connection:conn-1")]
+
+
+async def test_the_live_scope_is_opened_with_the_leg_deadline(seen: Seen) -> None:
+    deadline = time.monotonic() + 30
+    leg_deadline = deadline - 10
+    leg, parts = _leg(deadline)
+    answer = await leg.runner(leg, _context(leg_deadline))
+    assert answer.items == () and parts[leg.id].hits == ()
+    assert seen == [("/v1/search", "live", leg_deadline, "connection:conn-1")]
 
 
 async def test_a_denied_draw_leaves_zero_upstream_requests(
     seen: Seen, upstream_budgets: FakeBudgets
 ) -> None:
     upstream_budgets.rows[KEY] = replace(gcra.EMPTY, paused_until=upstream_budgets.now + 60)
-    with pytest.raises(_vendor.RateLimited) as limited:
-        await live_search._ask("acme", SOURCE, "plan", top_k=3, deadline=time.monotonic() + 5)
-    assert upstream_draw.denial(limited.value) is not None
-    assert seen == []
+    deadline = time.monotonic() + 5
+    leg, parts = _leg(deadline)
+    with pytest.raises(LegFailure) as limited:
+        await leg.runner(leg, _context(deadline))
+    # The leg reads rate limited with the budget's wait, and says nothing of the source's
+    # health.
+    assert limited.value.state == "rate_limited" and limited.value.breaker is False
+    assert limited.value.retry_after_s is not None and limited.value.retry_after_s > 0
+    assert seen == [] and parts == {}

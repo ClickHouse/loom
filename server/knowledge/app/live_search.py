@@ -1,10 +1,18 @@
-"""Request-owned native search over the asker's connected registrations."""
+"""Request-owned native search over the asker's connected registrations.
+
+Each source searched is one live leg run by the broker (`server.live.app.broker`): the
+legs start together, each under its own deadline, breaker and in-flight share, and each
+reports its own outcome, so one slow or failing source cuts only its own hits. The hits
+are renewed per source before the reply, and a source whose renewal fails loses only
+its own.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import math
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, overload
 
@@ -12,11 +20,14 @@ from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.auth.session_protection import protected_for
+from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess
+from server.clients._vendor import RateLimited
 from server.core import request_tail, request_work
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.read_envelope import SERVED_STATES, LegState
 from server.knowledge.app import (
     connected_accounts,
     live_provider_search,
@@ -25,6 +36,18 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, is_worker_source
 from server.knowledge.store import sources as source_store
+from server.live.app import broker
+from server.live.domain import outcomes as leg_outcomes
+from server.live.domain.model import (
+    EngineAnswer,
+    Leg,
+    LegContext,
+    LegFailure,
+    LegResult,
+    LiveItem,
+    Registration,
+    Runner,
+)
 from server.observability import degradations
 from server.settings import settings
 
@@ -43,6 +66,8 @@ class Contribution:
     hits: tuple[live_provider_search.LiveProviderHit, ...]
     # The `(namespace, name)` the request named the source by; None when it named none.
     named: tuple[str, str] | None = None
+    # The live leg that searched the source.
+    leg_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -56,6 +81,11 @@ class Outcome:
     reason: str = ""
 
 
+# Hits of one contribution renewed at once.
+# not a setting: bounds one source's renewal calls, alike on every deployment
+_REVALIDATE_CONCURRENCY = 4
+
+
 @dataclass(repr=False)
 class LiveResult:
     contributions: tuple[Contribution, ...]
@@ -63,50 +93,128 @@ class LiveResult:
     # One per named source, in the request's order; None when the request named none.
     outcomes: tuple[Outcome, ...] | None = None
     reason: Refusal = ""
-    # An unnamed search's deadline left sources unasked; the hits of those that answered
-    # are served.
-    cut: bool = False
+    # One per source the search reached for, in its order: what its live leg did.
+    legs: tuple[LegResult, ...] = ()
     _checked: bool = False
 
     @property
     def hits(self) -> tuple[live_provider_search.LiveProviderHit, ...]:
         return tuple(hit for part in self.contributions for hit in part.hits)
 
+    async def _renew(self, part: Contribution) -> bool:
+        """True when the account still stands and every hit of `part` is still in its
+        source; False when the provider says one is not."""
+        gate = asyncio.Semaphore(_REVALIDATE_CONCURRENCY)
+        source = part.authority.source
+
+        async def verify(access: CheckedAccess) -> bool:
+            async def one(hit: live_provider_search.LiveProviderHit) -> bool:
+                async with gate:
+                    return await live_provider_search.revalidate(
+                        source, access, hit, deadline=self.deadline
+                    )
+
+            with source_draw.live_scope(source, deadline=self.deadline):
+                return all(await asyncio.gather(*(one(hit) for hit in part.hits)))
+
+        return await part.authority.run(verify)
+
     async def check(self) -> None:
-        """Renew the original account/source and each selected remote membership."""
+        """Renew every contribution at once, for half the time left: the reply's own
+        recheck and delivery keep the rest, since a hit is served only before the
+        deadline (`fresh`). One that answers False, raises or is not renewed in time is
+        dropped alone, with its leg and its named outcome; the others keep their hits."""
         self._checked = False
         with private_work():
-            async with asyncio.timeout_at(self.deadline):
-                for part in self.contributions:
+            tasks = {asyncio.create_task(self._renew(part)): part for part in self.contributions}
+            done: set[asyncio.Task[bool]] = set()
+            if tasks:
+                now = time.monotonic()
+                done, pending = await asyncio.wait(
+                    tasks, timeout=max(0.0, (self.deadline - now) / 2)
+                )
+                for task in pending:
+                    task.cancel()
+                    task.add_done_callback(_retrieve)
+            kept: list[Contribution] = []
+            lost: dict[str, tuple[LegState, str | None]] = {}
+            for task, part in tasks.items():
+                if task not in done:
+                    lost[part.leg_id] = ("cut_off", "deadline")
+                elif task.exception() is None and task.result():
+                    kept.append(part)
+                else:
+                    lost[part.leg_id] = ("unavailable", None)
+            if lost:
+                degradations.partial("knowledge", "live_results_dropped")
+                self._lose(tasks.values(), lost)
+            self.contributions = tuple(kept)
+            self._checked = True
 
-                    async def verify(access: CheckedAccess, part: Contribution = part) -> None:
-                        source = part.authority.source
-                        with source_draw.live_scope(source, deadline=self.deadline):
-                            for hit in part.hits:
-                                if not await live_provider_search.revalidate(
-                                    source, access, hit, deadline=self.deadline
-                                ):
-                                    raise RuntimeError("Live search unavailable")
+    def _lose(
+        self, parts: Iterable[Contribution], lost: dict[str, tuple[LegState, str | None]]
+    ) -> None:
+        """Mark the legs of the contributions `lost` names, and their named outcomes."""
+        self.legs = tuple(_unserved(r, *lost[r.id]) if r.id in lost else r for r in self.legs)
+        words = {
+            part.named: leg_outcomes.knowledge_outcome(*lost[part.leg_id])
+            for part in parts
+            if part.leg_id in lost and part.named is not None
+        }
+        if self.outcomes is not None and words:
+            self.outcomes = tuple(
+                _lost_outcome(o, *words[(o.namespace, o.name)])
+                if (o.namespace, o.name) in words
+                else o
+                for o in self.outcomes
+            )
 
-                    await part.authority.run(verify)
-                self._checked = True
+    async def recheck(self) -> None:
+        """The publication tail's renewal of the kept contributions, all at once: the
+        reply already holds their hits, so any failure raises."""
+        renewed = await asyncio.gather(*(self._renew(part) for part in self.contributions))
+        if not all(renewed):
+            raise RuntimeError("Live search unavailable")
 
     def fresh(self) -> bool:
         return self._checked and time.monotonic() < self.deadline
 
     def drop(self, *, late: bool) -> None:
         """Serve no hit. `late` (the deadline passed): every source that answered or was
-        left unasked reads `cut_off` with `time`. Otherwise every source that answered
-        reads `unavailable`. Any other outcome keeps its word."""
+        left unasked reads `cut_off` with `time`, and every leg that served `cut_off`.
+        Otherwise every source that answered reads `unavailable`, as does every leg that
+        served. Any other outcome keeps its word."""
         self.contributions = ()
+        state: LegState = "cut_off" if late else "unavailable"
+        self.legs = tuple(
+            _unserved(r, state, "deadline" if late else None) if r.state in SERVED_STATES else r
+            for r in self.legs
+        )
+        if self.outcomes is None:
+            return
         self.outcomes = tuple(
             Outcome(o.namespace, o.name, "cut_off", reason="time")
             if late and o.status in ("searched", "cut_off")
             else Outcome(o.namespace, o.name, "unavailable")
             if not late and o.status == "searched"
             else o
-            for o in self.outcomes or ()
+            for o in self.outcomes
         )
+
+
+def _lost_outcome(outcome: Outcome, status: str, reason: str) -> Outcome:
+    return Outcome(outcome.namespace, outcome.name, status, reason=reason)
+
+
+def _unserved(leg: LegResult, state: LegState, reason: str | None) -> LegResult:
+    """`leg` with none of its hits served."""
+    return replace(leg, state=state, reason=reason, rows=0, items=(), locators=())
+
+
+def _retrieve(task: asyncio.Task[bool]) -> None:
+    """Take a cut renewal's outcome, so its error is not reported as never retrieved."""
+    if not task.cancelled():
+        task.exception()
 
 
 @dataclass
@@ -166,35 +274,150 @@ def _skip(source: KnowledgeSource, subject: str) -> str:
     return ""
 
 
-async def _ask(
-    org: str,
-    source: KnowledgeSource,
-    query: str,
-    *,
-    top_k: int,
-    deadline: float,
-    search_deadline: float | None = None,
-) -> Contribution | None:
-    """The source's native answer of at most `top_k` hits; None when its registration
-    changed under the read."""
-    authority = await connected_accounts.resolve(
-        org,
-        source.namespace,
-        source.name,
-        deadline=deadline,
-        expected_source_id=source.source_id,
+def _registration(source: KnowledgeSource) -> Registration:
+    return Registration(
+        org=source.org,
+        namespace=source.namespace,
+        source_name=source.name,
+        source_id=source.source_id,
+        engine="native",
+        credential_mode="connected",
+        generation=source.version,
+        owner=source.owner_subject,
     )
-    if authority.source != source:
-        return None  # a changed registration cannot widen the discovered corpus
 
-    async def native(access: CheckedAccess) -> list[live_provider_search.LiveProviderHit]:
-        until = deadline if search_deadline is None else search_deadline
-        with source_draw.live_scope(authority.source, deadline=until):
-            return await live_provider_search.search(
-                authority.source, access, query, top_k=top_k, deadline=until
+
+def _item(source: KnowledgeSource, hit: live_provider_search.LiveProviderHit) -> LiveItem:
+    return LiveItem(
+        id=hit.id,
+        title=hit.title,
+        url=hit.url,
+        kind=source.kind,
+        content=hit.content,
+        locator=f"{source.namespace}/{source.name}/{hit.id}",
+    )
+
+
+@dataclass(frozen=True)
+class _Ask:
+    """One source to search: at most `top_k` hits, under the names the request gave it."""
+
+    source: KnowledgeSource
+    top_k: int
+    named: tuple[str, str] | None = None
+
+    @property
+    def leg_id(self) -> str:
+        return f"live:{self.source.namespace}/{self.source.name}"
+
+
+def _connected_runner(
+    org: str, ask: _Ask, deadline: float, parts: dict[str, Contribution]
+) -> Runner:
+    """The runner of `ask`'s leg: the source's native answer through the asker's own
+    account, kept in `parts` for the renewal before the reply. The account is resolved
+    until the search's `deadline`, which its renewal shares; the native call stops at
+    the leg's."""
+    source = ask.source
+
+    async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
+        try:
+            authority = await connected_accounts.resolve(
+                org,
+                source.namespace,
+                source.name,
+                deadline=deadline,
+                expected_source_id=source.source_id,
             )
+        except ValidationError:  # the account or its standing, not the provider
+            raise LegFailure("unavailable", None, breaker=False) from None
+        if authority.source != source:
+            # A changed registration cannot widen the discovered corpus.
+            raise LegFailure("unavailable", None, breaker=False)
 
-    return Contribution(authority, tuple(await authority.run(native))[:top_k])
+        async def native(access: CheckedAccess) -> live_provider_search.ProviderPage:
+            with source_draw.live_scope(authority.source, deadline=ctx.deadline):
+                return await live_provider_search.search(
+                    authority.source,
+                    access,
+                    leg.query or "",
+                    top_k=ask.top_k,
+                    deadline=ctx.deadline,
+                )
+
+        try:
+            page = await authority.run(native)
+        except RateLimited as e:
+            denied = upstream_draw.denial(e)
+            retry = denied.retry_after_s if denied is not None else None
+            raise LegFailure("rate_limited", None, retry_after_s=retry, breaker=False) from None
+        except ValidationError:  # the account's standing changed during the search
+            raise LegFailure("unavailable", None, breaker=False) from None
+        hits = tuple(page.hits[: ask.top_k])
+        parts[leg.id] = Contribution(authority, hits, ask.named, leg.id)
+        return EngineAnswer(
+            items=tuple(_item(source, hit) for hit in hits),
+            bytes=sum(len(hit.title) + len(hit.content) for hit in hits),
+            unplaceable=page.unplaceable,
+        )
+
+    return run
+
+
+def _leg(org: str, ask: _Ask, query: str, deadline: float, parts: dict[str, Contribution]) -> Leg:
+    return Leg(
+        id=ask.leg_id,
+        registration=_registration(ask.source),
+        kind="search",
+        runner=_connected_runner(org, ask, deadline, parts),
+        query=query,
+        named=ask.named is not None,
+    )
+
+
+async def _run_legs(
+    org: str, auth: AuthInfo, query: str, asked: Sequence[_Ask], deadline: float
+) -> tuple[list[LegResult], dict[str, Contribution]]:
+    """One live leg per source in `asked`, all at once. The legs stop halfway to
+    `deadline`, which leaves the rest of it to renew their hits."""
+    parts: dict[str, Contribution] = {}
+    legs = [_leg(org, ask, query, deadline, parts) for ask in asked]
+    search_deadline = (time.monotonic() + deadline) / 2
+    results = await broker.run(legs, search_deadline, broker.request_reach(auth))
+    if any(_dropped(r) for r in results):
+        degradations.partial("knowledge", "live_results_dropped")
+    return results, parts
+
+
+def _dropped(leg: LegResult) -> bool:
+    """A leg that reached for its source and served nothing from it."""
+    return leg.state in ("cut_off", "rate_limited", "unavailable") or (
+        leg.state == "skipped" and leg.reason == "budget"
+    )
+
+
+def _fill(
+    results: Sequence[LegResult], parts: dict[str, Contribution], budget: int
+) -> tuple[list[Contribution], list[LegResult]]:
+    """The hits served, `budget` at most, taken leg by leg in order, and each leg as
+    served: one whose hits were all displaced reads `cut_off` with `hits`, one partly
+    displaced keeps its state with the hits served."""
+    kept: list[Contribution] = []
+    legs: list[LegResult] = []
+    left = budget
+    for r in results:
+        part = parts.get(r.id)
+        if r.state in SERVED_STATES and part is not None and part.hits:
+            take = part.hits[:left]
+            if not take:
+                r = _unserved(r, "cut_off", "hits")
+            else:
+                kept.append(replace(part, hits=take))
+                left -= len(take)
+                n = len(take)
+                r = replace(r, rows=n, items=r.items[:n], locators=r.locators[:n])
+        legs.append(r)
+    return kept, legs
 
 
 async def search(
@@ -204,23 +427,28 @@ async def search(
     *,
     top_k: int,
     selection: Sequence[tuple[str, str]] | None = None,
+    deadline_s: float | None = None,
 ) -> LiveResult | None:
-    """The asker's connected sources in `namespaces`, searched natively under one
-    deadline. No error detail of an account or a provider is exposed.
+    """The asker's connected sources in `namespaces`, each searched natively as its own
+    live leg, all at once, within `deadline_s` (default
+    `knowledge_live_search_timeout_s`). No error detail of an account or a provider is
+    exposed.
 
     A refused request answers a result with no hits that names the refusal (`reason`),
     which is not published. With no `selection` the answer is None when the caller has
-    no connected source there to search, and a result with no hits when none answered;
-    a failure raises `BackendUnavailableError`. The search's own deadline raises
-    `TimeoutError`, unless it left sources unasked after others answered with hits: the
-    answer then holds those hits and is marked `cut`. With a `selection` of
+    no connected source there to search; otherwise it holds the hits of the legs that
+    answered and every leg's outcome (`legs`): one leg's failure or deadline cuts only
+    its own hits. The sources past `knowledge_live_search_max_sources` read `skipped`
+    with `source_limit` and are not asked. A failure to list the sources raises
+    `BackendUnavailableError`, or `TimeoutError` at the deadline. With a `selection` of
     `(namespace, name)` the sources searched are the ones it names, in its order, and
     the answer is never None: it carries one outcome per name."""
     auth = current_auth()
     refusal = _refusal(auth, org, query)
     if not refusal and not request_work.mark_mirrored():
         refusal = "not_served"
-    deadline = time.monotonic() + settings.knowledge_live_search_timeout_s
+    window = settings.knowledge_live_search_timeout_s if deadline_s is None else deadline_s
+    deadline = time.monotonic() + window
     if selection is not None:
         named = _Named(selection)
         if refusal or auth is None:
@@ -228,7 +456,7 @@ async def search(
         set_query_tag("knowledge.search.live")
         with private_work():
             return await _search_named(auth, org, namespaces, query, top_k, named, deadline)
-    if refusal:
+    if refusal or auth is None:
         return LiveResult((), deadline, reason=refusal)
     set_query_tag("search.query.live")
     with private_work():
@@ -242,54 +470,26 @@ async def search(
                     source
                     for source in sources
                     if source.namespace in namespaces and not _skip(source, subject)
-                ][: settings.knowledge_live_search_max_sources]
+                ]
                 if not selected:
                     return None
                 # Real opt-in work activates the same durable protection as mirrored sources.
                 await session_admission.require(auth)
-            # Reserve time to revalidate hits after the provider search ends.
-            search_deadline = (time.monotonic() + deadline) / 2
-            contributions: list[Contribution] = []
-            remaining = min(top_k, settings.knowledge_live_search_max_hits)
-            for i, source in enumerate(selected):
-                if remaining <= 0:
-                    break
-                if time.monotonic() >= search_deadline:
-                    return _cut_short(contributions, deadline)
-                sources_left = len(selected) - i
-                quota = (remaining + sources_left - 1) // sources_left
-                search_timeout = asyncio.timeout_at(search_deadline)
-                try:
-                    async with search_timeout:
-                        part = await _ask(
-                            org,
-                            source,
-                            query,
-                            top_k=quota,
-                            deadline=deadline,
-                            search_deadline=search_deadline,
-                        )
-                except TimeoutError:
-                    if not search_timeout.expired():
-                        raise
-                    return _cut_short(contributions, deadline)
-                if part is not None and part.hits:
-                    contributions.append(part)
-                    remaining -= len(part.hits)
-            return LiveResult(tuple(contributions), deadline)
         except TimeoutError:
             raise TimeoutError from None  # its own deadline, without a provider's text
         except Exception:  # noqa: BLE001 — optional private search never exposes account/provider detail
             raise BackendUnavailableError("the live sources could not be searched") from None
-
-
-def _cut_short(contributions: list[Contribution], deadline: float) -> LiveResult:
-    """An unnamed search whose deadline left sources unasked: with no hit gathered, its
-    timeout; otherwise the hits gathered, marked `cut` and named in `degraded`."""
-    if not contributions:
-        raise TimeoutError
-    degradations.partial("knowledge", "live_results_dropped")
-    return LiveResult(tuple(contributions), deadline, cut=True)
+        limit = settings.knowledge_live_search_max_sources
+        searched, unasked = selected[:limit], selected[limit:]
+        budget = min(top_k, settings.knowledge_live_search_max_hits)
+        quota = math.ceil(budget / len(searched))
+        asked = [_Ask(source, quota) for source in searched]
+        results, parts = await _run_legs(org, auth, query, asked, deadline)
+        contributions, legs = _fill(results, parts, budget)
+        for source in unasked:
+            leg = _leg(org, _Ask(source, quota), query, deadline, parts)
+            legs.append(broker.not_run(leg, "skipped", "source_limit"))
+        return LiveResult(tuple(contributions), deadline, legs=tuple(legs))
 
 
 async def _own_sources(auth: AuthInfo, org: str) -> tuple[str, list[KnowledgeSource]] | None:
@@ -313,10 +513,9 @@ async def _search_named(
     named: _Named,
     deadline: float,
 ) -> LiveResult:
-    """The named sources' answers under one hit budget and one deadline. A source that
-    fails before the deadline is `unavailable` and the next is asked; the deadline
-    leaves no hit."""
-    contributions: list[Contribution] = []
+    """The named sources' answers under one hit budget, each source its own live leg,
+    all at once. Hits fill the budget in the request's order; a source whose leg failed
+    or missed its deadline reads so alone."""
     try:
         async with asyncio.timeout_at(deadline):
             try:
@@ -328,31 +527,20 @@ async def _search_named(
                 own = None
             if own is None:
                 return LiveResult((), deadline, named.outcomes("unavailable"))
-            remaining = min(top_k, settings.knowledge_live_search_max_hits)
-            for at, source in await _classify(named, auth, namespaces, own, deadline):
-                if not remaining:
-                    named.settle(at, "cut_off", reason="hits")
-                    continue
-                try:
-                    part = await _ask(org, source, query, top_k=remaining, deadline=deadline)
-                except Exception:  # noqa: BLE001 — one source's failure exposes no detail and stops no other
-                    if _expired(deadline):
-                        raise TimeoutError from None
-                    degradations.partial("knowledge", "live_results_dropped")
-                    part = None
-                if part is None:
-                    named.settle(at, "unavailable")
-                    continue
-                named.settle(at, "searched", hits=len(part.hits))
-                if part.hits:
-                    contributions.append(replace(part, named=named.names[at]))
-                    remaining -= len(part.hits)
+            positions = await _classify(named, auth, namespaces, own, deadline)
     except TimeoutError:
         degradations.partial("knowledge", "live_results_dropped")
-        result = LiveResult((), deadline, named.outcomes("cut_off", "time"))
-        result.drop(late=True)
-        return result
-    return LiveResult(tuple(contributions), deadline, named.outcomes("unavailable"))
+        return LiveResult((), deadline, named.outcomes("cut_off", "time"))
+    budget = min(top_k, settings.knowledge_live_search_max_hits)
+    asked = [_Ask(source, budget, named.names[at]) for at, source in positions]
+    results, parts = await _run_legs(org, auth, query, asked, deadline)
+    contributions, legs = _fill(results, parts, budget)
+    for (at, _), leg in zip(positions, legs, strict=True):
+        status, reason = leg_outcomes.knowledge_outcome(leg.state, leg.reason)
+        named.settle(at, status, hits=leg.rows if status == "searched" else 0, reason=reason)
+    return LiveResult(
+        tuple(contributions), deadline, named.outcomes("unavailable"), legs=tuple(legs)
+    )
 
 
 async def _classify(
@@ -419,33 +607,21 @@ async def publish(result: LiveResult) -> LiveResult: ...
 async def publish(result: None) -> None: ...
 async def publish(result: LiveResult | None) -> LiveResult | None:
     """Only selected, current contributions retain a final-response obligation. A result
-    with no hits is returned as it is. One whose hits cannot be confirmed serves none: a
-    result with outcomes is returned without them, and any other raises (`_unconfirmed`),
-    so its leg says why."""
+    with no hits is returned as it is. Each contribution is renewed on its own: one that
+    cannot be confirmed is dropped with its leg, and the others are served. When the
+    renewed hits cannot be kept to the reply, none is served (`drop`)."""
     if result is None or not result.contributions:
         return result
     with private_work():
         try:
             await result.check()
-            kept = result.fresh() and request_tail.retain_publication(
-                result, result.check, result.fresh
+            kept = not result.contributions or (
+                result.fresh()
+                and request_tail.retain_publication(result, result.recheck, result.fresh)
             )
         except Exception:  # noqa: BLE001 — expired or revoked live results leave indexed search intact
-            if result.outcomes is None:
-                raise _unconfirmed(result) from None
             degradations.partial("knowledge", "live_results_dropped")
             kept = False
-        if kept:
-            return result
-        if result.outcomes is None:
-            raise _unconfirmed(result)
-        result.drop(late=_expired(result.deadline))
+        if not kept:
+            result.drop(late=_expired(result.deadline))
         return result
-
-
-def _unconfirmed(result: LiveResult) -> Exception:
-    """Why an unnamed search serves none of its hits, with no account or provider
-    detail: its deadline passed before they were confirmed, or they could not be."""
-    if _expired(result.deadline):
-        return TimeoutError()
-    return BackendUnavailableError("the live search's hits could not be confirmed")
