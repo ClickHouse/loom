@@ -577,7 +577,8 @@ _PAT = "pat@corp.test"
 
 
 def _person(subject: str = "pat", org: str = "acme", **fields: Any) -> Any:
-    """A person's own token of `org`: no creator, parent or bearer behind it."""
+    """A person's own token of `org`, with no creator, parent or bearer behind it but
+    the ones `fields` names."""
     from server.operations.base import Role
     from tests.unit.principals import principal
 
@@ -618,6 +619,27 @@ async def test_a_kept_decision_answers_only_for_its_tokens_org(people):
     people.provision("quinn@corp.test")
     assert not await scim.refuses_auth(_person("q", org="globex"))
     assert await scim.refuses_auth(_person("q"), org="globex")
+
+
+@pytest.mark.parametrize(
+    "behind",
+    [{"creator": "q"}, {"parent_subjects": ("q",)}, {"impersonated_by": "q"}],
+    ids=["creator", "parent", "bearer"],
+)
+async def test_a_name_behind_a_token_is_decided_by_its_account_in_another_org(people, behind):
+    """The names behind a token are names of its org too. `globex` admits `acme/pat`
+    through their shared address and holds the name `q` for another person than `acme`
+    does, so it refuses a token of `pat` with `acme/q` behind it."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "pat", _PAT, True))
+    people.accounts.append(("acme", "q", "quentin@corp.test", True))
+    people.accounts.append(("globex", "q", "quinn@corp.test", True))
+    for address in (_PAT, "quentin@corp.test", "quinn@corp.test"):
+        people.provision(address)
+    assert not await scim.refuses_auth(_person(), org="globex")
+    token = _person(**behind)
+    assert not await scim.refuses_auth(token, org="acme")
+    assert await scim.refuses_auth(token, org="globex")
 
 
 # id -> (accounts beside acme/pat, provisioned beside the person, deactivated, refused)
@@ -691,11 +713,17 @@ async def test_another_org_admits_a_person_through_the_account_that_holds_their_
 
 
 async def test_a_subject_that_is_an_address_is_decided_by_the_address_in_every_org(people):
+    """An address is the person in every org, with the account of the org asked that
+    holds it. `acme` and `globex` hold none and admit the provisioned address; `initech`
+    holds it verified for an owner whose second address is not provisioned and refuses."""
     people.accounts.append(("globex", "q", "quinn@corp.test", True))
+    people.accounts.append(("initech", "patricia", _PAT, True))
+    people.accounts.append(("initech", "patricia", "more@corp.test", True))
     people.provision(_PAT)
     token = _person(_PAT)
     assert not await scim.refuses_auth(token, org="acme")
     assert not await scim.refuses_auth(token, org="globex")
+    assert await scim.refuses_auth(token, org="initech")
 
 
 @pytest.mark.parametrize(("bot", "refused"), [(True, False), (False, True)])
@@ -743,6 +771,15 @@ async def test_a_personal_service_account_is_read_in_the_tokens_org(people):
     assert rows == ["acme"]
 
 
+async def test_a_personal_service_account_asked_of_no_one_org_is_read_there(people):
+    """A decision asked of no one org names no token org: the row is read under the org
+    asked, and its creator, a name with no account to hold it, is refused."""
+    people.services["sa:personal:one"] = {"created_by": "pat", "lineage": []}
+    assert await scim.refuses_subject("sa:personal:one", org="*", home="acme")
+    rows = [p["org"] for p in people.reads if p.get("sub") == "sa:personal:one"]
+    assert rows == ["*"]
+
+
 async def test_an_identity_write_of_the_tokens_org_drops_another_orgs_decision(people):
     """`globex` admitted `acme/pat` through their shared address. Once `acme` points the
     account at another address, `globex` holds no account of the person."""
@@ -757,14 +794,37 @@ async def test_an_identity_write_of_the_tokens_org_drops_another_orgs_decision(p
     assert await scim.refuses_auth(token, org="globex")
 
 
-async def test_an_identity_write_of_the_tokens_org_overtakes_another_orgs_read(people):
-    """A decision of `globex` read while `acme`, the token's org, is written is not kept."""
+@pytest.mark.parametrize("written", ["acme", "globex"], ids=["the token's org", "the org asked"])
+async def test_an_identity_write_of_either_org_overtakes_another_orgs_read(people, written):
+    """A decision of `globex` for a token of `acme`, read while either org is written, is
+    not kept: the next check reads again."""
     people.accounts.append(("acme", "pat", _PAT, True))
     people.accounts.append(("globex", "pat", _PAT, True))
     people.provision(_PAT)
-    people.on_read = lambda: authz._forget_orgs(("acme",))
+    people.on_read = lambda: authz._forget_orgs((written,))
     assert not await scim.refuses_auth(_person(), org="globex")
     people.on_read = None
+    assert _decision_keys() == []
+    people.provision(_PAT, active=False)
+    assert await scim.refuses_auth(_person(), org="globex")
+
+
+@pytest.mark.parametrize("failing", range(1, 6))
+async def test_a_decision_in_another_org_with_a_statement_unread_admits_no_one(people, failing):
+    """Whichever of its five statements cannot be read, the decision answers that
+    sign-in is unavailable, reads no further and is not kept."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "pat", _PAT, True))
+    people.provision(_PAT)
+
+    def fail() -> None:
+        if len(people.reads) == failing:
+            raise ConnectionError("identity store unavailable")
+
+    people.on_read = fail
+    with pytest.raises(login.SignInUnavailable):
+        await scim.refuses_auth(_person(), org="globex")
+    assert len(people.reads) == failing
     assert _decision_keys() == []
 
 

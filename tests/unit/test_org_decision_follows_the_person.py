@@ -44,7 +44,11 @@ from server.insights.app import admin_routes
 from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit.test_admin_listings_keep_to_admitted_orgs import _client, _directory
+from tests.unit.test_admin_listings_keep_to_admitted_orgs import (
+    _cell_holds,
+    _client,
+    _directory,
+)
 from tests.unit.test_platform_admin_bots import _REFUSED_BY_AN_ORG
 from tests.unit.test_platform_admin_bots import made as made
 from tests.unit.test_platform_admin_bots import registry as registry
@@ -69,6 +73,7 @@ def two_orgs(people: People, monkeypatch: pytest.MonkeyPatch) -> People:
     two orgs of the namespace directory."""
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
     _directory(monkeypatch, "acme", "globex")
+    _cell_holds(monkeypatch, "acme", "globex")
     monkeypatch.setattr(cell, "gate_reason", lambda: "")
     monkeypatch.setattr(tenancy, "ensure_held", AsyncMock())
     return people
