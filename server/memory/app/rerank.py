@@ -337,7 +337,8 @@ async def _rerank_with_builtin_cohere(
 _LOCAL_RERANK_TOP = 30
 # (alias, failure) pairs of a local reranker load already logged
 _LOCAL_LOAD_FAILED_LOGGED = LogOnce()
-# Aliases a search named that `local_rerankers` does not list, logged once per process.
+# Aliases a search named that this install does not serve (`local_rerankers` does not list
+# them, or fastembed is missing), logged once per process.
 _LOCAL_UNSERVED_LOGGED = LogOnce()
 
 
@@ -349,18 +350,14 @@ async def _rerank_with_builtin_local(
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
 ) -> list[RerankCandidate]:
-    """The pinned cross-encoder `alias` names, run in this process over the first
+    """The pinned cross-encoder `alias` names (`LocalReranker.scores`) over the first
     `_LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
     then the rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
     builtin:openai does. `timeout_s` None takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an
-    HTTP reranker's read does; it bounds the wait for the inference slot and the
-    inference together, and a deadline passed during the wait is a busy slot, not a failed
-    call. The query is cut to `local_rerank.QUERY_CHARS`. The inference counts as a
-    provider wait, as every reranker's call does, so op budgets leave it out; the wait for
-    the inference slot does not. Fail-open: an alias `local_rerankers` does not list (a
-    namespace row stored before it was dropped from the list), a model still loading or
-    that failed to load (no fastembed, no network), a busy slot, a timeout or an inference
-    error keeps the input order."""
+    HTTP reranker's read does. Fail-open: an alias this install does not serve (a
+    namespace row naming one `local_rerankers` does not list, or any alias without
+    fastembed), a model still loading or that failed to load, a busy slot, a timeout or an
+    inference error keeps the input order."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
@@ -391,7 +388,7 @@ async def _rerank_with_builtin_local(
         if len(scores) != len(head):
             raise ValueError(f"{len(scores)} scores for {len(head)} candidates")
     except Exception as e:  # noqa: BLE001 — a failed local rerank keeps the input order
-        log.warning("builtin:local rerank failed (%s); falling back to input order", e)
+        log.warning("builtin:local rerank failed (%r); falling back to input order", e)
         _degradations.note("rerank:local", "input_order_kept", e)
         return candidates
     provider_health.record_success("rerank:local")

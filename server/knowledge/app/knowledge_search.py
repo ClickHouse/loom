@@ -72,7 +72,7 @@ from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
 from server.observability import degradations
-from server.settings import settings
+from server.settings import local_rerank_alias, settings
 
 log = logging.getLogger(__name__)
 
@@ -800,10 +800,14 @@ async def _rerank(
                 similarity=h.similarity,
             )
         )
+    # builtin:local bounds its own wait for the inference slot and its inference by the
+    # same timeout, and tells a busy slot from a slow inference: a cut here, started
+    # first, would end every wait for the slot as a timeout.
+    local = local_rerank_alias(endpoint) is not None
     try:
         # A slow provider costs the page its rerank, never the search its answer. The call
         # is judged by the namespace storing each candidate, a mirror's included.
-        async with asyncio.timeout(settings.knowledge_search_rerank_timeout_s):
+        async with asyncio.timeout(None if local else settings.knowledge_search_rerank_timeout_s):
             with endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in head):
                 ordered = await rerank(
                     endpoint=endpoint,

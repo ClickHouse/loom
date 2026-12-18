@@ -40,7 +40,9 @@ async def _rerank_stage(
     rerank_endpoint, top, chars, picker = plan
     if not rerank_endpoint:
         return ranked, frozenset()
-    # under a budget: skipped when what is left cannot pay for it, cut at what is left
+    # under a budget: skipped when what is left cannot pay for it, cut at what is left. A
+    # builtin:local search waiting for its inference slot is cut here too, as the request's
+    # deadline (`partial_reason`), not as a busy reranker.
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
     floor_ms = _RERANK_MIN_MS if picker is None else MODEL_LEG_MIN_MS

@@ -948,9 +948,11 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
   divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
   finds both taken, or whose rerank timeout passes while it waits, keeps its fused order
-  and names `busy` in `degraded`, which counts no provider failure. On one
-  thread, as in a pod of two CPUs and two web workers, `minilm-l6` took about 1 s for 30
-  excerpts of 300 characters and `minilm-l12` about twice that.
+  and names `busy` in `degraded`, which counts no provider failure. A `code.search`
+  `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
+  `partial_reason`. On one thread, as in a pod of two CPUs and two web workers,
+  `minilm-l6` took about 1 s for 30 excerpts of 300 characters and `minilm-l12` about
+  twice that.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then

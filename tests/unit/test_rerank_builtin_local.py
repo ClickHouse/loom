@@ -258,6 +258,7 @@ def stub_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> type[_StubCro
     monkeypatch.setitem(sys.modules, "fastembed", root)
     monkeypatch.setitem(sys.modules, "fastembed.rerank", rerank_pkg)
     monkeypatch.setitem(sys.modules, "fastembed.rerank.cross_encoder", cross)
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: True)
     monkeypatch.setattr(
         local_models, "model_dir", lambda alias, family=None: tmp_path / "rerank" / alias
     )
@@ -606,15 +607,17 @@ async def test_no_timeout_given_takes_the_memory_search_rerank_timeout(
 
 @pytest.mark.asyncio
 async def test_one_inference_at_a_time_and_a_cut_one_keeps_the_slot_until_it_ends(
-    stub_model: type[_StubCrossEncoder],
+    stub_model: type[_StubCrossEncoder], caplog: pytest.LogCaptureFixture
 ) -> None:
     """A caller whose deadline passes stops waiting; its inference keeps the slot until
     its thread ends, and a caller cut while it waits for the slot never starts one."""
     await _loaded()
     stub_model.hold = threading.Event()
     cands = _cands("a 1", "b 2")
-    first = await _local(cands, timeout_s=0.05)  # cut mid-inference; the thread runs on
+    with caplog.at_level(logging.WARNING, logger=R.log.name):
+        first = await _local(cands, timeout_s=0.05)  # cut mid-inference; the thread runs on
     assert first is cands and len(stub_model.calls) == 1
+    assert "builtin:local rerank failed (TimeoutError())" in caplog.text
     second = await _local(cands, timeout_s=0.05)  # cut waiting for the slot
     assert second is cands and len(stub_model.calls) == 1
     stub_model.hold.set()
@@ -710,23 +713,31 @@ async def test_a_score_count_that_does_not_match_keeps_the_input_order(
 
 
 @pytest.mark.asyncio
-async def test_without_fastembed_a_stored_choice_keeps_the_input_order(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+async def test_without_fastembed_each_search_names_the_missing_package(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A stored builtin:local on an install without fastembed: each search, the first
+    included, keeps its order and names the package, with no load started, no provider
+    failure and one log line."""
     for name in ("fastembed", "fastembed.rerank", "fastembed.rerank.cross_encoder"):
-        monkeypatch.setitem(sys.modules, name, None)  # an import of it raises
-    fetched: list[str] = []
-    monkeypatch.setattr(
-        local_models, "model_dir", lambda alias, family=None: fetched.append(alias) or tmp_path
-    )
+        monkeypatch.setitem(sys.modules, name, None)  # find_spec and an import both miss it
     monkeypatch.setattr(local_rerank, "_RERANKERS", {})
-    monkeypatch.setattr(R, "_LOCAL_LOAD_FAILED_LOGGED", R.LogOnce())
-    await _loaded()
-    degradations.begin()
+    monkeypatch.setattr(R, "_LOCAL_UNSERVED_LOGGED", R.LogOnce())
+    failures: list[str] = []
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
     cands = _cands("a 1", "b 2")
-    assert await _local(cands) is cands
-    assert any("rerank:local: input_order_kept" in n for n in degradations.current())
-    assert fetched == []  # the import fails before any file is fetched
+    with caplog.at_level(logging.WARNING, logger=R.log.name):
+        for _ in range(2):
+            degradations.begin()
+            assert await _local(cands) is cands
+            assert degradations.current() == [
+                "rerank:local: input_order_kept (builtin:local needs the fastembed package,"
+                " which this install lacks: install the server with the local-embedder extra)"
+            ]
+    assert local_rerank._RERANKERS == {} and failures == []
+    assert caplog.text.count("needs the fastembed package") == 1
 
 
 @pytest.mark.asyncio
@@ -796,6 +807,88 @@ async def test_code_search_keeps_its_fused_order_within_the_bound(
     assert reranked is False and ordered == units
 
 
+def _doc_hits(n: int) -> list[Any]:
+    from server.knowledge.app.knowledge_search import _SearchHit
+
+    return [
+        _SearchHit(
+            source_uri=f"d{i}.md",
+            chunk_idx=0,
+            content=f"text {i}",
+            tags=[],
+            distance=0.5,
+            similarity=0.5,
+            namespace="n",
+        )
+        for i in range(n)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_code_search_deadline_cuts_a_wait_for_the_slot_as_a_stage(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A code.search `deadline_ms` that ends before the rerank timeout cuts a search
+    waiting for the slot as it cuts any stage: named in the budget's cut, not as busy,
+    and the waiter count goes back to 0."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.deadline import Budget
+    from server.code.domain.units import CodeUnit
+
+    await _loaded()
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 30.0)
+    monkeypatch.setattr(code_rerank, "_RERANK_MIN_MS", 0)
+    stub_model.hold = threading.Event()
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(3)]
+    try:
+        running = asyncio.create_task(_local(_cands("a 1", "b 2"), timeout_s=5))
+        await _until(lambda: len(stub_model.calls) == 1)
+        degradations.begin()
+        budget = Budget(ms=code_rerank._PAGE_RESERVE_MS + 50)
+        result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+        plan = ("builtin:local", 50, 300, None)
+        ranked, ordered = await asyncio.wait_for(
+            code_rerank._rerank_stage(plan, "q", units, {}, result), timeout=2
+        )
+        assert ranked == units and ordered == frozenset()
+        assert budget.cut == ["rerank cut at the deadline"]
+        assert degradations.current() == [] and len(stub_model.calls) == 1
+        assert local_rerank._turns().waiting == 0
+    finally:
+        stub_model.hold.set()
+    await running
+
+
+@pytest.mark.asyncio
+async def test_knowledge_search_counts_a_deadline_passed_waiting_for_the_slot_as_busy(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """knowledge.search's rerank timeout reaches builtin:local, which bounds the wait for
+    its slot itself: a search whose timeout ends there is busy, not a cut rerank."""
+    from server.knowledge.app import knowledge_search as ks
+
+    await _loaded()
+    failures: list[str] = []
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    monkeypatch.setattr(settings, "knowledge_search_rerank_timeout_s", 0.05)
+    stub_model.hold = threading.Event()
+    hits = _doc_hits(3)
+    try:
+        running = asyncio.create_task(_local(_cands("a 1", "b 2"), timeout_s=5))
+        await _until(lambda: len(stub_model.calls) == 1)
+        degradations.begin()
+        out, reranked = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
+        assert reranked is False and out == hits
+        assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
+        assert failures == [] and len(stub_model.calls) == 1
+        assert local_rerank._turns().waiting == 0
+    finally:
+        stub_model.hold.set()
+    await running
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("slow", ["load", "inference"])
 async def test_knowledge_search_keeps_its_fused_order_within_the_bound(
@@ -805,7 +898,6 @@ async def test_knowledge_search_keeps_its_fused_order_within_the_bound(
     slow: str,
 ) -> None:
     from server.knowledge.app import knowledge_search as ks
-    from server.knowledge.app.knowledge_search import _SearchHit
 
     gate = threading.Event()
     # knowledge.search's own rerank timeout bounds it, not memory.search's
@@ -818,18 +910,7 @@ async def test_knowledge_search_keeps_its_fused_order_within_the_bound(
     else:
         await _loaded()
         stub_model.hold = gate
-    hits = [
-        _SearchHit(
-            source_uri=f"d{i}.md",
-            chunk_idx=0,
-            content=f"text {i}",
-            tags=[],
-            distance=0.5,
-            similarity=0.5,
-            namespace="n",
-        )
-        for i in range(3)
-    ]
+    hits = _doc_hits(3)
     try:
         out, reranked = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
     finally:

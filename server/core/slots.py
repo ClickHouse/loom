@@ -3,7 +3,8 @@
 A module-level `asyncio.Semaphore` binds to the first loop that waits on it, and a later
 loop (a test's own loop, a worker started with `asyncio.run`) then fails with "bound to a
 different event loop": each loop gets its own semaphore, or its own value of any kind
-(`loop_value`), dropped with the loop.
+(`loop_value`). A semaphore a task has waited on refers to its loop, so that loop's entry
+stays for the life of the process.
 """
 
 from __future__ import annotations

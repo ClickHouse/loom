@@ -5851,15 +5851,21 @@ def fastembed_installed() -> bool:
 
 
 def local_rerank_unserved(alias: str, served: tuple[str, ...]) -> str:
-    """Why the pinned `alias` is not served here (`local_rerankers`, given as `served`);
-    "" when it is."""
-    if alias in served:
-        return ""
+    """Why the pinned `alias` is not served here: `served` (`local_rerankers`) does not
+    list it, or fastembed (the `local-embedder` extra) is missing. "" when it is."""
     if not served:
         return "builtin:local is off here: LOOM_LOCAL_RERANKERS is empty"
-    return (
-        f"builtin:local:{alias} is not served here: LOOM_LOCAL_RERANKERS lists {', '.join(served)}"
-    )
+    if alias not in served:
+        return (
+            f"builtin:local:{alias} is not served here: "
+            f"LOOM_LOCAL_RERANKERS lists {', '.join(served)}"
+        )
+    if not fastembed_installed():
+        return (
+            "builtin:local needs the fastembed package, which this install lacks: "
+            "install the server with the local-embedder extra"
+        )
+    return ""
 
 
 def local_rerank_refusal(name: str, served: tuple[str, ...]) -> str:
@@ -5875,14 +5881,7 @@ def local_rerank_refusal(name: str, served: tuple[str, ...]) -> str:
             f"unknown local reranker {alias!r}: builtin:local takes "
             f"{', '.join(sorted(LOCAL_RERANK_MODELS))} (default {DEFAULT_LOCAL_RERANK_MODEL})"
         )
-    if unserved := local_rerank_unserved(alias, served):
-        return unserved
-    if not fastembed_installed():
-        return (
-            "builtin:local needs the fastembed package, which this install lacks: "
-            "install the server with the local-embedder extra"
-        )
-    return ""
+    return local_rerank_unserved(alias, served)
 
 
 # A configured rerank endpoint's name: what a request or a namespace sends instead of a URL.
