@@ -117,12 +117,13 @@ _ASSIST_NOTE = (
     "curator_mode assist sends content of this namespace to the deployment's model "
     "provider; `loom curator mode --help` lists what is sent."
 )
-# `auto` only rejects, at `reject_after_fails` failed graded runs (`policy_verdict`): over a
+# `auto` only rejects, at `reject_after_fails` failed graded runs (`policy_verdict`): with a
 # count of 0 the policy changes nothing.
 _AUTO_NOTE = (
     "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
     "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
-    "No mode accepts a proposal: an admin of the namespace does."
+    "No mode accepts a proposal: a person who administers the namespace does, with "
+    "`loom proposals accept`."
 )
 # `{listing}` is the command that lists the caller's namespaces, as a run prints it.
 _TAKEN_UP_NOTE = (
