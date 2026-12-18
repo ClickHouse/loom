@@ -262,6 +262,38 @@ async def test_a_failed_block_still_writes_its_record(monkeypatch, outbox):
     assert len({r["record_id"] for r in outbox.rows()}) == 1
 
 
+async def test_a_write_before_the_head_commit_records_first(monkeypatch, outbox):
+    """Fails when a Postgres-held removal that writes before its head commit, or makes
+    none, writes its record after that write, or writes it again at a later commit or on
+    the way out."""
+    _stores(monkeypatch, objects="clickhouse", authority="postgres")
+    with pytest.raises(KeyError):
+        async with governance_journal.removal(
+            "knowledge.delete", org="acme", namespace="ns", body={"ids": ["d1"]}, in_pg_commit=True
+        ) as ids:
+            await governance_journal.record_pending()
+            outbox.log.append(("write", None))
+            await governance_journal.commit_pending(object())
+            raise KeyError("after the write")
+    assert [kind for kind, _ in outbox.log] == ["pg", "write"]
+    assert ids == [outbox.rows()[0]["record_id"]]
+
+
+async def test_a_refused_first_record_writes_none_on_the_way_out(monkeypatch, outbox):
+    """Fails when a removal whose record, written before its first write, was refused
+    writes it on the way out: nothing was removed."""
+    _stores(monkeypatch, objects="clickhouse", authority="postgres")
+    outbox.fail = OSError("down")
+    with pytest.raises(GovernanceOutboxUnavailable):
+        async with governance_journal.removal(
+            "knowledge.delete", org="acme", namespace="ns", body={"ids": ["d1"]}, in_pg_commit=True
+        ):
+            await governance_journal.record_pending()
+    # No second attempt on the way out, which would count as a record left unwritten.
+    assert outbox.log == []
+    assert governance_journal.FAILED["removal_after_error"] == 0
+
+
 async def test_the_block_error_wins_over_a_failed_record(monkeypatch, outbox, caplog):
     _stores(monkeypatch, objects="clickhouse", authority="postgres")
     outbox.fail = OSError("down")

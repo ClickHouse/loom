@@ -23,33 +23,38 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    `knowledge.delete`, `knowledge.bulk_delete` and the source side of `knowledge.move`)
    writes its record in the head's own transaction (`commit_pending`, called by
    `pg_memory.commit_versions`, `pg_shared.commit` and `pg_documents.commit`), so the
-   removal and its record commit together. When the block ends with no such commit, or
-   raises, the record is written on the way out: a commit may have landed although its
-   caller saw an error, and replaying a restrictive record only restricts. A block that
-   knows it removed nothing drops the record instead (`removed_nothing`): a
-   `knowledge.delete`, a `knowledge.bulk_delete` or the source side of a `knowledge.move`
-   whose tombstone the document store refused before writing anything, because the head
-   moved, an erasure removed the document, a legal hold was placed since the call's check
-   or the holds could not be read. A `knowledge.bulk_delete` that retired chunks of
-   already-deleted or orphaned sources before that refusal keeps its record. A
-   `memory.delete_version` whose tombstone was refused keeps its record too: it then
-   reconciles the key, which can write the tombstone after all. A row per record id is
-   kept, so a record written twice is stored once. A failed write on the way out never
-   hides the block's own error.
+   removal and its record commit together. A block that writes before that commit, or
+   makes none, writes the record on its own first (`record_pending`): a `knowledge.delete`
+   of a source with no live document, and a `knowledge.bulk_delete` that retires chunks
+   of already-deleted or orphaned sources before its tombstones, or names no live
+   document. When the block ends with no such commit, or raises, the record is written on
+   the way out: a commit may have landed although its caller saw an error, and replaying
+   a restrictive record only restricts. A block that knows it removed nothing drops the
+   record instead (`removed_nothing`): a `knowledge.delete`, a `knowledge.bulk_delete`
+   or the source side of a `knowledge.move` whose tombstone the document store refused
+   before writing anything, because the head moved, an erasure removed the document, a
+   legal hold was placed since the call's check or the holds could not be read; a
+   `memory.demote` that found no live head; a `memory.delete_version` whose tombstone was
+   refused and whose reconciliation of the key, inside the same removal, found it moved
+   on or erased. A tombstone that reconciliation writes commits the record. A row per
+   record id is kept, so a record written twice is stored once. A failed write on the way
+   out never hides the block's own error.
 
 A handler that reads before it writes enters its removal once the read found something to
 remove and its preconditions held, so a refused removal writes no record:
 `knowledge.delete` of a missing source, with a conflict on its revision, refused by the
 document rules or under a legal hold; `knowledge.bulk_delete` refused by the rules or a
 hold; `namespace.delete` of a held namespace, whose hold check and record both run under
-the lock a hold's placement takes; a ClickHouse `memory.demote` of a key with no live
-shared row and a ClickHouse blacklist sweep that matched nothing. A connected account's
-stop records once the stop is allowed, before its fence moves and before its row and its
+the lock a hold's placement takes; a branch of `code.repo.remove` or
+`code.repo.remove_all` that cannot be retired, is under a legal hold or is too close to
+the call's write deadline, since each branch records its own removal under the same
+locks once those checks pass; a ClickHouse `memory.demote` of a key with no live shared
+row and a ClickHouse blacklist sweep that matched nothing. A connected account's stop
+records once the stop is allowed, before its fence moves and before its row and its
 sources stop. A removal whose read runs inside its own write records even when it finds
-nothing: a working-memory block delete, a `memory.demote` under the Postgres authority
-(which reads the head in the transaction that writes the record) and a blacklist sweep's
-Postgres pages. An allowed `knowledge.bulk_delete` records every source it names, found or
-not. Replaying such a record removes nothing.
+nothing: a working-memory block delete and a blacklist sweep's Postgres pages. An allowed
+`knowledge.bulk_delete` records every source it names, found or not. Replaying such a
+record removes nothing.
 
 The identity columns of a record name the scope the removal was asked for. A
 `memory.clear` stores `*` on each open axis, in its body and its identity columns alike:

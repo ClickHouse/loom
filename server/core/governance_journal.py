@@ -678,8 +678,9 @@ async def removal(
 
     The records are written before the block runs, unless `in_pg_commit` and the outbox
     is Postgres's: then the head transaction the block commits writes them
-    (`commit_pending`), and when the block ends with no such commit they are written on
-    the way out, unless the block found it removed nothing (`removed_nothing`). A failed
+    (`commit_pending`), a block that writes before that commit, or makes none, writes them
+    first (`record_pending`), and when the block ends with no such commit they are written
+    on the way out, unless the block found it removed nothing (`removed_nothing`). A failed
     write there never hides the block's own error, which is raised as it was."""
     bodies = [body] if isinstance(body, Mapping) else list(body)
     changes = [
@@ -739,10 +740,25 @@ async def commit_pending(conn: Any) -> None:
         pending.written = True
 
 
+async def record_pending() -> None:
+    """Inside a Postgres-held removal, before the block's first write when that write
+    precedes its head commit or has none to follow (chunks of a source with no live head):
+    the records are written now, on their own, so no later commit or exit writes them
+    again. A refused write raises GovernanceOutboxUnavailable and drops them too: nothing
+    was removed. No-op in a removal that recorded before its block."""
+    pending = _pending.get()
+    if pending is not None and pending.changes:
+        try:
+            await record(pending.changes)
+        finally:
+            pending.changes.clear()
+
+
 def removed_nothing() -> None:
     """Inside a Postgres-held removal whose block removed nothing after all (its store
-    refused the commit before writing anything): the records no commit wrote are dropped,
-    so none is written on the way out. No-op in a removal that recorded before its block."""
+    refused the commit before writing anything, or the key had moved on): the records no
+    write carried yet are dropped, so none is written on the way out. No-op in a removal
+    that recorded before its block."""
     pending = _pending.get()
     if pending is not None:
         pending.changes.clear()

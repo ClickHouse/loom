@@ -348,9 +348,8 @@ async def test_a_demote_of_no_live_head_commits_nothing(
     head["row"] = row
     out = await promote.handle_memory_demote(_demote_input())
     assert not out.demoted
-    # The head is read in the transaction that would write the record, so the record is
-    # written once it ends; replayed, it removes nothing.
-    assert world.log == ["BEGIN", "lock", "head", "COMMIT", "record memory.demote"]
+    # No head commit carried the record, and none is written after it: nothing was removed.
+    assert world.log == ["BEGIN", "lock", "head", "COMMIT"]
 
 
 async def test_a_definitions_demote_reads_its_vector_floor_before_the_transaction(

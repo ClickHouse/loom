@@ -1149,8 +1149,10 @@ async def _delete_version_locked(
     }
     owed = check if pg.enabled() else None
     body = {"ids": [existing.memory_id], "version": int(input.version)}
-    try:
-        async with _removal("memory.delete_version", existing, body):
+    # The recovery and the check run inside the removal too: a tombstone the recovery
+    # writes commits the record, and what the check retires goes as quorum writes.
+    async with _removal("memory.delete_version", existing, body):
+        try:
             if owed is None:
                 await memory_repo.record_delete_check(check, done=False)
             await _write_tombstone_row(
@@ -1160,27 +1162,29 @@ async def _delete_version_locked(
                 refuse_value=True,
                 owed=owed,
             )
-    except AdmissionContendedError:
-        # The tombstone was refused before it was sent: reconcile the newer head rather than
-        # treat it as an uncertain insert. Under Postgres the refused commit took the
-        # check's job with it, so a tombstone written now owes one.
-        try:
-            answer = await rerun_delete_check(check, owes_job=owed is not None)
-            return answer or MemoryDeleteVersionOutput(tombstoned=False, found=False)
-        except Exception as e:  # a recorded check must remain owed on an uncertain result
-            raise _check_deferred(e) from e
-    except GovernanceOutboxUnavailable:  # its record was refused: nothing was written
-        raise
-    except Exception as e:  # a retry finishes it, or the worker once the check is recorded
-        raise _check_deferred(e) from e
-    try:
-        try:
-            return await finish_delete_check(existing, check)
         except AdmissionContendedError:
-            # A write since refused the check's copy-back: the check runs once more.
-            return await finish_delete_check(existing, check)
-    except Exception as e:  # a retry or the worker finishes the recorded check
-        raise _check_deferred(e) from e
+            # The tombstone was refused before it was sent: reconcile the newer head rather
+            # than treat it as an uncertain insert. Under Postgres the refused commit took
+            # the check's job with it, so a tombstone written now owes one.
+            try:
+                answer = await rerun_delete_check(check, owes_job=owed is not None)
+            except Exception as e:  # a recorded check must remain owed on an uncertain result
+                raise _check_deferred(e) from e
+            if answer is None or not answer.tombstoned:
+                governance_journal.removed_nothing()  # the key moved on, or was erased
+            return answer or MemoryDeleteVersionOutput(tombstoned=False, found=False)
+        except GovernanceOutboxUnavailable:  # its record was refused: nothing was written
+            raise
+        except Exception as e:  # a retry finishes it, or the worker once the check is recorded
+            raise _check_deferred(e) from e
+        try:
+            try:
+                return await finish_delete_check(existing, check)
+            except AdmissionContendedError:
+                # A write since refused the check's copy-back: the check runs once more.
+                return await finish_delete_check(existing, check)
+        except Exception as e:  # a retry or the worker finishes the recorded check
+            raise _check_deferred(e) from e
 
 
 async def _audit_deferred(input: MemoryDeleteVersionInput) -> None:

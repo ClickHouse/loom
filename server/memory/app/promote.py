@@ -612,8 +612,7 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
     # Read before the claim, whose statement bound would shorten it: the scrubbed runs
     # send outside the claim.
     bound_s = pg.insert_bound_s()
-    # The head's commit writes the record; the head is read in that transaction, so a key
-    # with no live head is recorded too.
+    # The head's commit writes the record.
     async with _demotion(input, in_pg_commit=True):
         async with AsyncExitStack() as stack:
             if definition:
@@ -621,6 +620,8 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
                 await stack.enter_async_context(_definition_claim(input.org, input.namespace))
             retired = await _retire_head(input, definition=definition, bound_s=bound_s)
         if retired is None:
+            # No live head, so no commit: nothing is recorded, as on ClickHouse.
+            governance_journal.removed_nothing()
             return MemoryDemoteOutput(demoted=False, was_reversible=False)
         if retired.wait_s > 0:
             log.info("demote waits %.0f s for the scrubbed publishers to stop", retired.wait_s)

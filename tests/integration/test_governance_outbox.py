@@ -294,7 +294,9 @@ async def test_code_repo_remove_all(api: _Api, ch_client: Any) -> None:
     rows = await _recorded(ch_client, rid)
     if rows:
         assert _kinds(rows)[0] == "code.repo.remove_all"
-        assert sorted(json.loads(rows[0]["body"])["namespaces"]) == branches
+        # One record per branch, each written once that branch's checks passed.
+        mine = [json.loads(r["body"]) for r in rows if r["kind"] == "code.repo.remove_all"]
+        assert sorted(b["namespace"] for b in mine) == branches
 
 
 async def test_tracker_source_remove_is_recorded_by_each_namespace(

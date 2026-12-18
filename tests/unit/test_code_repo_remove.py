@@ -345,6 +345,83 @@ async def test_holds_unread_at_the_namespace_delete_refuse_with_503(plane, monke
     assert plane.sagas == [] and not any(t == "loom.namespaces" for t, _ in plane.inserted)
 
 
+def _journal(monkeypatch, *held: str) -> list[tuple[str, str]]:
+    """A journal store, and holds on the `held` namespaces. Answers the governance records
+    written, as (kind, namespace), and each branch's source retirement, as ("sources",
+    namespace), in the order they ran."""
+    from server.core import governance_journal
+    from server.core.store import governance_outbox
+    from server.knowledge.app import legal_holds, sources
+
+    events: list[tuple[str, str]] = []
+    real = sources.deactivate_namespace_sources
+
+    async def insert_ch(rows: list[dict[str, Any]], **_: Any) -> None:
+        events.extend((r["kind"], r["namespace"]) for r in rows)
+
+    async def retire_sources(org: str, namespace: str, *a: Any, **k: Any) -> Any:
+        events.append(("sources", namespace))
+        return await real(org, namespace, *a, **k)
+
+    async def active(_org: str, namespace: str) -> list[Any]:
+        return [_HOLD] if namespace in held else []
+
+    monkeypatch.setattr(governance_journal, "store", lambda: "bucket")
+    monkeypatch.setattr(governance_outbox, "insert_ch", insert_ch)
+    monkeypatch.setattr(sources, "deactivate_namespace_sources", retire_sources)
+    monkeypatch.setattr(legal_holds, "_active_holds", active)
+    return events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [True, False])
+async def test_remove_records_its_removal_once_no_hold_refuses_it(plane, monkeypatch, held) -> None:
+    """Fails when `code.repo.remove` writes its governance record before the hold check
+    under its locks, or after its first write: replaying a refused removal's record would
+    erase a namespace the hold protects."""
+    from server.core.errors import LegalHoldError
+
+    events = _journal(monkeypatch, *(["code-widgets"] if held else []))
+    remove = admin.handle_code_repo_remove(
+        CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+    )
+    if held:
+        with pytest.raises(LegalHoldError):
+            await remove
+        assert events == [] and plane.registry_active
+    else:
+        await remove
+        assert events == [
+            ("code.repo.remove", "code-widgets"),
+            ("sources", "code-widgets"),
+            ("namespace.delete", "code-widgets"),
+        ]
+
+
+@pytest.mark.asyncio
+async def test_an_erasure_whose_record_is_refused_answers_the_repository_retired(
+    plane, monkeypatch
+) -> None:
+    """Fails when `code.repo.remove` answers the erasure's refused governance record with
+    its "nothing changed": the repository is retired by then and a retry finds none, so
+    the answer names it retired and not erased, for `erasure.request`."""
+    import server.erasure.app.saga as erasure_mod
+    from server.core.errors import BackendUnavailableError, GovernanceOutboxUnavailable
+
+    async def refused(_req: Any) -> str:
+        raise GovernanceOutboxUnavailable()
+
+    monkeypatch.setattr(erasure_mod, "run_erasure_detached", refused)
+    with pytest.raises(BackendUnavailableError) as ei:
+        await admin.handle_code_repo_remove(
+            CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+        )
+    assert not isinstance(ei.value, GovernanceOutboxUnavailable)
+    assert ei.value.to_detail()["message"].startswith("code-widgets was retired, and not erased")
+    assert "erasure.request" in ei.value.to_detail()["message"]
+    assert not plane.registry_active
+
+
 @pytest.mark.asyncio
 async def test_ingest_skips_a_namespace_whose_directory_row_is_inactive(monkeypatch) -> None:
     import server.code.app.index.ingest_pass as ci
@@ -972,6 +1049,27 @@ async def test_remove_all_near_its_write_deadline_retires_no_branch(widgets, mon
     assert {(r.code, r.retired) for r in out.refused} == {("REQUEST_DEADLINE", False)}
     assert sorted(r.namespace for r in out.refused) == sorted(WIDGETS)
     assert sources_off == [] and _links_emptied(widgets) == []
+
+
+@pytest.mark.asyncio
+async def test_remove_all_records_only_the_branches_no_hold_refuses(widgets, monkeypatch) -> None:
+    """Fails when `code.repo.remove_all` records its branches before each one's hold check
+    under its locks: replaying the record would erase the held branch, which stays listed.
+    Each other branch is recorded before its first write."""
+    events = _journal(monkeypatch, "code-widgets-1-2")
+    out = await admin.handle_code_repo_remove_all(_remove_all())
+    assert [(r.namespace, r.code, r.retired) for r in out.refused] == [
+        ("code-widgets-1-2", "LEGAL_HOLD", False)
+    ]
+    assert [r.namespace for r in out.removed] == ["code-widgets-26-1", "code-widgets"]
+    assert events == [
+        ("code.repo.remove_all", "code-widgets-26-1"),
+        ("sources", "code-widgets-26-1"),
+        ("namespace.delete", "code-widgets-26-1"),
+        ("code.repo.remove_all", "code-widgets"),
+        ("sources", "code-widgets"),
+        ("namespace.delete", "code-widgets"),
+    ]
 
 
 def _spy_sources(monkeypatch) -> list[str]:

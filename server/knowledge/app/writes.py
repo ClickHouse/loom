@@ -1773,7 +1773,8 @@ STORE_REFUSALS: Final = (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreada
 def _removal(path: str, org: str, namespace: str, uris: list[str]) -> Any:
     """The governance removal of the sources at `uris`, named by their address hashes (a
     record per page of them); a Postgres-held head writes its records in the tombstone's
-    commit."""
+    commit, and a removal that writes before that commit, or makes none, writes them first
+    (`governance_journal.record_pending`)."""
     return governance_journal.removal(
         path,
         org=org,
@@ -1860,6 +1861,9 @@ async def _delete_found(
     """`_delete` of a source with a document row or `active` chunks, once judged, inside
     its removal."""
     # not served: a write's prior row; the write serves no text
+    if doc is None or doc.superseded_at is not None:
+        # No tombstone to commit, whose transaction would carry the record: it goes first.
+        await governance_journal.record_pending()
     if doc is None:
         # No document, chunks left (a failed write's cleanup that failed too, a crash, a
         # TTL that took the row): those old enough to belong to no write still to commit go.
@@ -3294,12 +3298,16 @@ async def _bulk_delete_judged(
     )
     live_uris = {d.source_uri for d in existing_docs}
     orphans = [u for u in uris if counts.get(u, 0) and u not in retired]
+    # Each deleted source's leftovers, as `knowledge.delete`'s.
+    leftovers = [u for u in uris if u not in live_uris and u in retired and counts.get(u, 0)]
+    if orphans or leftovers or not existing_docs:
+        # Written before the tombstones' commit, or with none to carry the record: it goes
+        # first.
+        await governance_journal.record_pending()
     old = await _retire_orphans(input.org, input.namespace, orphans, now)  # as the delete's
     for u in orphans:  # counted by what went: a first write's young chunks stay
         counts[u] = old.get(u, 0)
-    for u in uris:  # each deleted source's leftovers, as `knowledge.delete`'s
-        if u in live_uris or u not in retired or not counts.get(u, 0):
-            continue
+    for u in leftovers:
         left = await _retire_leftovers(input.org, input.namespace, u)
         if left is None:  # written again meanwhile: nothing of it is deleted
             counts.pop(u)
@@ -3327,10 +3335,9 @@ async def _bulk_delete_judged(
             await datasets_repo.forget_published(input.org, input.namespace, retired)
             raise
         except STORE_REFUSALS:
-            # Refused before they wrote anything: with nothing retired before them (the
-            # counts so far are what went of the sources with no tombstone), no record.
-            if not any(n for u, n in counts.items() if u not in live_uris):
-                governance_journal.removed_nothing()
+            # Refused before they wrote anything: no record, unless one went first for the
+            # retirements above.
+            governance_journal.removed_nothing()
             raise
         actor = writer_actor()
         await document_effects.after_delete_many(

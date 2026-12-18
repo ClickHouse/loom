@@ -315,3 +315,49 @@ async def test_a_refused_governance_record_answers_its_reason_and_defers_nothing
     store.record_delete_check.assert_not_awaited()
     tombstone.assert_not_awaited()
     emitted.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [True, False])
+async def test_the_recovery_after_a_refused_tombstone_runs_inside_its_removal(
+    store, monkeypatch, recovered
+):
+    """Fails when the recovery after a refused tombstone runs outside the removal: under the
+    Postgres authority its record would be written on its own after the recovered tombstone,
+    or lost to a failed write, and its ClickHouse writes would not be quorum writes. A
+    tombstone the recovery writes commits the record; one that finds the key moved on
+    writes none."""
+    from server.core import ch, governance_journal
+    from server.core.store import governance_outbox
+    from server.settings import settings
+
+    written: list[str] = []
+
+    async def insert_pg(rows, *, conn):
+        written.extend(f"{r['kind']}{' in tx' if conn is not None else ''}" for r in rows)
+
+    async def rerun(check, *, owes_job=False):
+        assert owes_job and ch.quorum_writes_var.get() is True
+        assert "loom.memory" in governance_journal.scope_tables()
+        if not recovered:
+            return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
+        await governance_journal.commit_pending(object())  # the recovered tombstone's commit
+        return MemoryDeleteVersionOutput(tombstoned=True, version=21)
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    monkeypatch.setattr(
+        handlers,
+        "_write_tombstone_row",
+        AsyncMock(side_effect=pg_memory.AdmissionContendedError("head changed")),
+    )
+    monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
+    fields = {"checked", "tombstone", "checked_state_sha256"}
+    delete = MemoryDeleteVersionInput(
+        **{k: v for k, v in _check().items() if k not in fields}, version=10
+    )
+    out = await handlers._delete_version_locked(
+        delete, rows.Identity(org="org", namespace="ns", agent="agent")
+    )
+    assert out.tombstoned is recovered
+    assert written == (["memory.delete_version in tx"] if recovered else [])
