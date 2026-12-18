@@ -39,7 +39,7 @@ from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import hold_waits, speaker_entries
-from server.erasure.app.speaker_authz import ACROSS_NAMESPACES, admits_org_wide, org_wide_view
+from server.erasure.app.speaker_authz import across_namespaces, admits_org_wide, org_wide_view
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash, text_names_person
 from server.erasure.domain.scopes import (
@@ -323,7 +323,7 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
     view_needed = False
     if len(named) > 1:
         if not authz.org_wide_admin(auth, org):
-            raise AuthInsufficientError(ACROSS_NAMESPACES)
+            raise AuthInsufficientError(across_namespaces(org))
         view_needed = True
     elif not await authz.row_in_scope(org, named[0], Role.ADMIN):
         if not authz.org_wide_admin(auth, org):
