@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from server import boot
+from server.code.app import repo_admin
 from server.code.app.index import repo_registry
 from server.code.store.index import CodeRepo
 from server.core import mode_steps, pg, pg_code_repos, pg_mirrors
@@ -26,6 +27,8 @@ from server.erasure.store import steps_pg
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "098_code_repos.sql"
+# A later file adds the column ClickHouse took after the head was made, in its order.
+EXCLUDED = MIGRATION.with_name("104_code_repo_excluded_producers.sql")
 ORG = "acme"
 
 
@@ -43,11 +46,17 @@ def _clickhouse_columns() -> list[tuple[str, str]]:
 def _postgres_columns() -> list[str]:
     body = MIGRATION.read_text().split("CREATE TABLE IF NOT EXISTS loom.code_repos (", 1)[1]
     body = body.split("\n)", 1)[0]
-    return [
+    created = [
         m.group(1)
         for line in body.splitlines()
         if (m := re.match(r" {4}(\w+) ", line)) and m.group(1) != "PRIMARY"
     ]
+    added = re.findall(
+        r"^ALTER TABLE loom\.code_repos\s+ADD COLUMN IF NOT EXISTS (\w+) ",
+        EXCLUDED.read_text(),
+        re.M,
+    )
+    return created + added
 
 
 def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
@@ -56,6 +65,8 @@ def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
     assert clickhouse == list(pg_code_repos.COLUMNS)
     assert pg_code_repos.MIRRORED == tuple(c for c, _ in clickhouse if c != "github_token_enc")
     assert "PRIMARY KEY (org, namespace)" in MIGRATION.read_text()
+    # The added column takes ClickHouse's default and is never null.
+    assert "scip_excluded_producers text[] NOT NULL DEFAULT '{}';" in EXCLUDED.read_text()
 
 
 def _looped(tree: ast.AST, module: Any) -> dict[str, list[Any]]:
@@ -262,6 +273,33 @@ async def test_a_standard_add_and_a_retirement_only_owe(head: dict[str, Any]) ->
     assert len(_marked(first)) == len(_marked(second)) == 2
 
 
+async def test_a_branch_add_writes_the_excluded_tiers_into_the_head(
+    head: dict[str, Any],
+) -> None:
+    """`code.repo.add_branch` writes the indexing columns of the entry it adds from, the
+    excluded tiers among them, and the head takes every one."""
+    src = repo_registry.row_to_config(
+        {"org": ORG, "namespace": "code-a", "repo": "o/a", "scip_excluded_producers": ["go"]}
+    )
+    await repo_registry.insert_entry(
+        org=ORG,
+        namespace="code-a-dev",
+        repo="o/a",
+        branch="dev",
+        classification="standard",
+        join_policy="open",
+        github_token="t",
+        path_prefixes=[],
+        exclude=[],
+        created_by="ann",
+        columns=repo_admin.inherited_rules(src)["columns"],
+        ch=_RefusingClickHouse(),
+    )
+    (upsert, args), _ = _marked(head["sent"])
+    columns = upsert.split("(", 1)[1].split(")", 1)[0].split(", ")
+    assert dict(zip(columns[:-2], args, strict=True))["scip_excluded_producers"] == ["go"]
+
+
 async def test_text_postgres_cannot_store_is_refused_before_any_write(
     head: dict[str, Any],
 ) -> None:
@@ -327,6 +365,15 @@ async def test_the_store_reads_the_head_under_postgres(head: dict[str, Any]) -> 
     sql = [s for s, _ in head["reads"]]
     assert "WHERE (active OR row_kind = 'page') ORDER BY org, namespace" in sql[0]
     assert all("FROM loom.code_repos" in s and "FINAL" not in s for s in sql)
+
+
+def test_the_head_read_returns_every_indexing_column() -> None:
+    """The registry read selects each column a row's entry takes its indexing fields from
+    (`repo_registry._indexing`), so a value a write stored reaches the entry."""
+    selected = pg_code_repos._REGISTRY.split("FROM loom.code_repos", 1)[0]
+    cfg = repo_registry.row_to_config({"org": ORG, "namespace": "code-a", "repo": "o/a"})
+    for column in repo_registry.indexing_columns(cfg):
+        assert re.search(rf"(?:AS|,)\s+{column}\b", selected), column
 
 
 def test_a_head_row_reads_as_clickhouse_returns_it() -> None:
@@ -465,6 +512,7 @@ def _source_row(namespace: str, **over: Any) -> dict[str, Any]:
         embed_exclude=[],
         depends_on=[],
         scip_extra_producers=[],
+        scip_excluded_producers=[],
         scip_ts_projects=[],
         include_contrib_paths=[],
         active=True,
@@ -483,7 +531,7 @@ async def test_the_copy_keeps_every_row_and_version_then_rebuilds_without_the_to
     head: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     rows = [
-        _source_row("code-a", github_token_enc="sealed"),
+        _source_row("code-a", github_token_enc="sealed", scip_excluded_producers=["go"]),
         # A removal an older build served copied the token into the retired row.
         _source_row("code-b", active=False, row_kind="page", github_token_enc="sealed:leftover"),
         _source_row("code-c", created_by="a\x00b"),
@@ -497,6 +545,7 @@ async def test_the_copy_keeps_every_row_and_version_then_rebuilds_without_the_to
         assert await page.insert(_Conn(sent, "inserted")) == 3
     assert all("ON CONFLICT (org, namespace) DO NOTHING" in s for s, _ in sent)
     first = dict(zip(pg_code_repos.NAMES, sent[0][1], strict=True))
+    assert first["scip_excluded_producers"] == ["go"]
     assert first["version"] == 1_700_000_000_000_000_123 and first["github_token_enc"] == "sealed"
     assert dict(zip(pg_code_repos.NAMES, sent[1][1], strict=True))["github_token_enc"] == ""
     assert dict(zip(pg_code_repos.NAMES, sent[2][1], strict=True))["created_by"] == "ab"
