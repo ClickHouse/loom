@@ -92,10 +92,13 @@ def test_an_address_that_spells_a_subject_key_is_no_verified_email(address: str,
         (" Lee@Acme.Example ", "Lee@Acme.Example"),  # stripped, its case kept
         ("first/last@corp.example", "first/last@corp.example"),
         ("everyone@corp.example", "everyone@corp.example"),
+        ('"lee smith"@corp.example', '"lee smith"@corp.example'),  # a quoted local part
+        ("lee@localhost", "lee@localhost"),  # a dotless domain
     ],
 )
 def test_an_address_that_only_holds_a_principals_word_is_verified(address: str, want: str) -> None:
-    """A `/` or the word `everyone` in an address refuses nothing."""
+    """A `/` or the word `everyone` in an address refuses nothing, and neither does a
+    quoted local part or a dotless domain, which a provider may verify."""
     assert oidc.verified_email({"email": address, "email_verified": True}) == want
     assert oidc.verified_email({"email": address, "email_verified": False}) == ""
 

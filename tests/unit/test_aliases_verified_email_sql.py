@@ -200,7 +200,7 @@ _USER_KEY = "globex/user:u-1@acme.example"
 
 
 @pytest.mark.asyncio
-async def test_a_stored_address_that_spells_a_subject_key_ties_nothing(
+async def test_a_stored_address_that_spells_a_subject_key_is_no_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An SSO account's stored address that spells an end user's revocation key is left

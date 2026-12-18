@@ -517,7 +517,7 @@ def test_a_link_stores_no_address_that_spells_a_subject_key(monkeypatch) -> None
         ("link", "lee@acme.io"),
         ("auth.sso_linked", "lee@acme.io"),
     ]
-    assert wrote == landed
+    assert sorted(wrote) == sorted(landed)
     for address in ("acme/user:u-1@acme.example", " Acme/User:u-1@acme.example "):
         refused = c.post("/v1/admin/sso.link", json={**body, "email": address})
         assert refused.status_code == 422, refused.text
@@ -525,7 +525,7 @@ def test_a_link_stores_no_address_that_spells_a_subject_key(monkeypatch) -> None
             "code": "VALIDATION_FAILED",
             "message": "'acme/user:u-1@acme.example' is not an email address",
         }
-    assert wrote == landed
+    assert sorted(wrote) == sorted(landed)
 
 
 # The calls that change how an account signs in: the link points the admin

@@ -1463,13 +1463,21 @@ def _link_over(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize(
-    "address", ["lee@acme.example", "first/last@corp.example", "everyone@corp.example"]
+    "address",
+    [
+        "lee@acme.example",
+        "first/last@corp.example",
+        "everyone@corp.example",
+        '"lee smith"@corp.example',  # a quoted local part
+        "lee@localhost",  # a dotless domain
+    ],
 )
 def test_a_link_takes_an_address_that_only_holds_a_principals_word(
     monkeypatch: pytest.MonkeyPatch, address: str
 ) -> None:
     """A `/` or the word `everyone` inside an address refuses nothing: only a whole
-    spelling of a grant principal or of an end user's key is refused."""
+    spelling of a grant principal or of an end user's key is refused. A quoted local
+    part and a dotless domain, which a provider may verify, are taken too."""
     row = {"active": True, "password_hash": "h", "contact_email": "lee@home.io"}
     _link_over(monkeypatch, row | {"owner_email": "lee", "org": "acme", "namespace": "lee"})
     plan = asyncio.run(account_admin.link_plan(address, "acme", "lee"))

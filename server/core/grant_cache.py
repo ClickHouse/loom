@@ -68,7 +68,8 @@ class GrantMap:
     any status, and the highest live grant rank there (0 when none is live);
     the spellings the read covered; and of those, the ones the subject holds:
     itself first, then the handle and email of each active account of it whose
-    email is verified."""
+    email is verified, less an address no token subject may spell
+    (`subject_refusal`), which still sets the rank."""
 
     ranks: dict[str, int]
     spellings: frozenset[str] = frozenset()

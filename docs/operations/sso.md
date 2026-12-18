@@ -170,10 +170,11 @@ link --email <their provider address> --org <org> --namespace <ns>` shows
   naming the address blocks new accounts, since it may be the same person.
 
 An address that spells a grant principal or an end user's subject names
-another principal. Loom ties nothing to an account that stores one: the address
-is no spelling of the account's owner, a revocation of one leaves the other
-alone, and the account does not sign in through the provider. This statement
-against ClickHouse lists such accounts:
+another principal. For an account that stores one, the address is no spelling
+of the account's owner to a revocation or to the acted-for check: a revocation
+of one leaves the other alone. The account does not sign in through the
+provider. Until it is linked or released, a grant written under the address in
+its org still admits it. This statement against ClickHouse lists such accounts:
 
 ```sql
 SELECT org, namespace, owner_email, contact_email

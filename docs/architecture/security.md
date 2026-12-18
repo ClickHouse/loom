@@ -1489,10 +1489,11 @@ linked one (`VERIFIED_EMAIL_SQL` in `server/core/grant_sql.py`, read by
 `server/auth/aliases.py`, the grant map and `grants.list`). A stored address no token
 subject may spell (a grant principal's spelling, an end user's revocation key
 `<org>/user:<id>`, or one with a NUL; `server.core.principals.subject_refusal`) names
-another principal and is no spelling of its owner: the alias reads tie nothing to it or by
-it and the acted-for check does not hold it, so revoking that name leaves the owner in
-standing and revoking the owner writes no such key. `sso.link` refuses such an address and
-a sign-in counts a provider's as not verified
+another principal: the alias reads tie nothing to it or by it and the acted-for check does
+not hold it, so revoking that name leaves the owner in standing and revoking the owner
+writes no such key. The grant map still counts a grant written under it for the account
+until the account is linked or released. `sso.link` refuses such an address and a sign-in
+counts a provider's as not verified
 ([SSO](../operations/sso.md#accounts)). An unverified pair still caps
 the account's claims and is still reached by a subject revocation
 (`/v1/admin/revoke_subject`), where reaching further fails closed. So revoking the subject
