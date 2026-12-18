@@ -1292,9 +1292,9 @@ def test_a_manifest_change_does_not_change_the_shared_winner(tmp_path: Path, com
     _write(tmp_path, "b/package.json", json.dumps({"name": "b", "version": "1.0.1"}))
     head = _commit(tmp_path, "bump")
     _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["b/package.json"])
-    assert selected == ["b"]
+    assert selected == ["a", "b"]
     delta = _merged(tmp_path, selected, members, tree)
-    assert "shared.ts" not in delta["kept"]
+    assert delta["kept"]["shared.ts"] == full["kept"]["shared.ts"] == "a"
     assert head
 
 
@@ -2492,3 +2492,23 @@ def test_a_non_package_scip_typescript_wrapper_falls_through(
     assert payload["fallback"] is None
     assert payload["typescript"] != "9.9.9"
     assert payload["configs"][0]["fileNames"] == ["src/a.ts"]
+
+
+def test_a_covered_umbrella_walks_its_own_references(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "pkg"}]}),
+            "pkg/tsconfig.json": json.dumps(
+                {"include": ["app"], "references": [{"path": "./ref"}]}
+            ),
+            "pkg/app/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "pkg/app/a.ts": "export const a = 1;\n",
+            "pkg/ref/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "pkg/ref/r.ts": "export const r = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["pkg/app", "pkg/ref"]
+    merged = _merged(tmp_path, members)
+    assert set(merged["kept"]) == {"pkg/app/a.ts", "pkg/ref/r.ts"}

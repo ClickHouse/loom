@@ -1325,8 +1325,15 @@ def _expand_references(disc: _Discovery, config: str, seen: set[str]) -> None:
                     disc.add(member_path)
                 owners = ownership_of(disc.tree, disc.checkout, [project, *covered]) or {}
                 project_id = project_identity(project, disc.checkout)
+                parent_added = False
                 if any(owners.get(name) == project_id for name in member["fileNames"]):
+                    before = len(disc.members)
                     disc.add(project)
+                    parent_added = len(disc.members) > before
+                if not parent_added:
+                    # With no residual member of its own, nothing would walk
+                    # this covered umbrella's references in the plan.
+                    _expand_references(disc, member_config, seen)
                 continue
         disc.add(project)
 
@@ -1522,6 +1529,33 @@ def _scope_owners(projects: list[str], path: str) -> list[str]:
     return [project for project in owners if scope_specificity(project) == best]
 
 
+def _competing_member_targets(
+    tree: _Tree,
+    checkout: Path | None,
+    projects: list[str],
+    members: list[str],
+    owners: dict[str, str],
+) -> list[str]:
+    """The member targets that own any document the touched members (or the
+    projects in their reference closure) emit: a manifest change rebuilds its
+    touched member, and a full pass keeps the owner's copy of every shared
+    document."""
+    out: list[str] = []
+    for member in members:
+        for config in _closure_configs(tree, member, checkout):
+            entry = tree.entry(config)
+            if entry is None or not entry["parsed"]:
+                continue
+            for name in entry["fileNames"]:
+                owner = owners.get(name)
+                if owner is None:
+                    continue
+                for project in _select_owner_members(tree, owner, projects, checkout):
+                    if project not in out:
+                        out.append(project)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # the delta filter
 # ---------------------------------------------------------------------------
@@ -1689,7 +1723,12 @@ def select_projects_for_delta(
             continue
         if is_project_config_change(path):
             saw_config = True
-            for project in _scope_owners(projects, path):
+            touched = _scope_owners(projects, path)
+            for project in touched:
+                add(project)
+            for project in _competing_member_targets(
+                tree, checkout, projects, touched, head_owners
+            ):
                 add(project)
     unowned_ts = [
         path
