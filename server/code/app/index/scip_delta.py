@@ -487,9 +487,6 @@ async def _apply_rounds(
                 break
             # a skipped path keeps its rows, deleted or not (the full run's rule), as does
             # another tier's file
-            stats.files_skipped_other_tier += sum(
-                f.deleted and not owns_path(tier, f.path) for f in batch
-            )
             batch = [
                 f
                 for f in batch
