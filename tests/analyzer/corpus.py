@@ -419,31 +419,26 @@ def collect(runs: Sequence[CaseRun]) -> dict[str, Shape]:
 
 async def render_all(cases: Sequence[Case] | None = None) -> tuple[list[CaseRun], dict[str, Shape]]:
     from server.core.vectors import patch_parts
-    from server.core.vectors.quantized_setting import set_quantized_codes_supported
     from server.wiring import wire
 
     # The platform seams hold their domain pieces, as in every server process.
     wire()
     # Render the production form of every vector-ranked read: the codes flag
-    # on and the patch-part probe answered "patch-free".
-    # `check()` strips the flag for a server that does not know the setting,
-    # exactly as `server/core/ch.py` does at run time. The builders AND the
+    # on and the patch-part probe answered "patch-free". The builders AND the
     # server-side answer with the deployment flag
     # (`settings.vector_search_quantized_codes`), so that flag is pinned on
-    # for the render too: a `.env` that turns it off would otherwise move
+    # for the render: a `.env` that turns it off would otherwise move
     # every vector-ranked shape (142 of them) between the CLI and CI. A case
     # that enumerates the flag as an axis still renders both forms.
     # `auth_required` is pinned off, the value of the CI step that checks
     # `shapes.txt`: handlers read it at call time and send other statements
     # with sign-in on, so the file would otherwise depend on the environment.
-    set_quantized_codes_supported(True)
     patch_parts.reset()
     pinned = {"vector_search_quantized_codes": True, "auth_required": False}
     with _flushers_held(), _settings_applied(pinned):
         try:
             runs = [await run_case(c) for c in (cases or all_cases())]
         finally:
-            set_quantized_codes_supported(None)
             patch_parts.reset()
             await _drop_detached_flushers()
     return runs, collect(runs)
@@ -700,13 +695,6 @@ def analyzable(sql: str) -> tuple[str, str | None]:
     return UNCHECKED, None
 
 
-def server_knows_setting(client: Any, name: str) -> bool:
-    rows = client.query(
-        "SELECT count() FROM system.settings WHERE name = {n:String}", parameters={"n": name}
-    ).result_rows
-    return bool(rows and rows[0][0])
-
-
 @dataclasses.dataclass
 class Verdict:
     shape: str
@@ -716,16 +704,10 @@ class Verdict:
     ms: float = 0.0
 
 
-def check(
-    shapes: dict[str, Shape], client: Any, *, quantized_known: bool | None = None
-) -> list[Verdict]:
+def check(shapes: dict[str, Shape], client: Any) -> list[Verdict]:
     """Every shape through the analyzer on `client` (a sync clickhouse_connect
     client against a migrated database). Returns one verdict per shape;
     `unchecked` shapes are listed with ok=True and no round trip."""
-    from server.core.ch_errors import strip_quantized_setting
-
-    if quantized_known is None:
-        quantized_known = server_knows_setting(client, "vector_search_use_quantized_codes")
     out: list[Verdict] = []
     for s in sorted(shapes):
         entry = shapes[s]
@@ -733,8 +715,6 @@ def check(
         if stmt is None:
             out.append(Verdict(s, cls, True))
             continue
-        if not quantized_known:
-            stmt = strip_quantized_setting(stmt)
         params = params_for(stmt, entry.params)
         t0 = time.perf_counter()
         try:

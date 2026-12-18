@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from server.core.ch import CHClient, get_client, set_query_tag
+from server.knowledge.domain.docset import HOLDS_NEEDLE
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store import lexical
 
@@ -145,7 +146,7 @@ def _text_match(params: dict[str, Any]) -> str:
     """The text term of a search ordered by date: a query word in the chunk's text or
     context, or, for a request whose query holds no word, the literal it names
     (`contains`), which its filters bind as `needle`."""
-    return _TOKEN_MATCH if params.get("toks") else lexical.HOLDS_NEEDLE
+    return _TOKEN_MATCH if params.get("toks") else HOLDS_NEEDLE
 
 
 def _named(params: dict[str, Any]) -> dict[str, Any]:

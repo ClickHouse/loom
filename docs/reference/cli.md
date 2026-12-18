@@ -363,7 +363,7 @@ docker exec loom-server loom reembed --delete-old        # re-embed, then delete
 Loom never re-embeds on its own: after changing `LOOM_EMBEDDING_MODEL`, run
 `loom reembed`. It regenerates vectors from stored content and keeps every
 other column. `--in-database <named collection>` embeds inside ClickHouse with
-`aiEmbed` (ClickHouse 26.7 or later) as one `INSERT … SELECT` per table, refused
+`aiEmbed` as one `INSERT … SELECT` per table, refused
 while a customer or identity header is set or the inference gateway is required;
 `--resume` continues after the row a previous run's `resume:` line names. See
 [Maintenance](../operations/maintenance.md).
@@ -931,7 +931,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source live` | Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--resource`, `--json` |
 | `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--source`, `--top-k`, `--json` |
 | `loom knowledge vector-search` | A namespace's document vector search method, over a running server. |  |
-| `loom knowledge vector-search status` | Print the namespace's method, the state of its index and the measured trade between the two methods (knowledge.vector_search_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
+| `loom knowledge vector-search status` | Print the namespace's method, the state of its index, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
 | `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--apply`, `--json` |
 | `loom knowledge schema-checks` | A namespace's schema checks, over a running server. |  |
 | `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--state` |

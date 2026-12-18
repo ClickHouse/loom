@@ -1,5 +1,5 @@
 // What a copy rule selects, in words, what the rule dialog's fields and the schedule form
-// send, and what a preview, a run, a schedule, a rule's last unattended run and a past run
+// send, and what a preview, a run, a schedule, a rule's last run and a past run
 // say. The one place the wording lives: the Copy rules page and its dialogs read it.
 import type { CopyRule, CopyRuleConditions, CopyRuleLastRun, CopyRuleRun } from "../api/copyRules";
 import { ApiError } from "./errors";
@@ -364,7 +364,7 @@ export function runRefusal(e: unknown): keyof typeof RUN_REFUSED | null {
   return e.serverMessage.includes(RUN_BUSY) ? "busy" : null;
 }
 
-// What a rule's schedule and its last unattended run say, and what the schedule form sends.
+// What a rule's schedule and its last run say, and what the schedule form sends.
 
 /** The hours in a day. */
 const DAY_HOURS = 24;

@@ -139,6 +139,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `logging_never_set` | `bool` | True only when the namespace is `own`, its recording is off and nobody ever set the switch: the one case a coding-agent plugin may turn recording on by itself. |
 | `own` | `bool` | True when this namespace is the caller's own: a personal or sign-up namespace this credential's person owns, an agent sign-up's namespace to its agent, or any namespace of a server without sign-in. |
 | `own_with_personal_token` | `bool` | True when `own` is false but the person who made this token (or whom a default `loom mint-token` token names) owns the namespace: a "My coding agent" token would be own here. |
+| `completes_registration` | `bool` | True when the caller may complete the registration as the owner a first write named (`namespace.owner_completes`): it changes the settings without an admin grant, until someone else joins. |
 | `capture_generation_io` | `bool \| None` | Whether prompt/completion text goes to Langfuse; None inherits the server default. |
 | `coverage_sweep` | `bool \| None` | Forces the extraction coverage sweep on or off; None lets the density gates decide. |
 | `user_corrections` | `bool \| None` | False when an administrator turned user-correction counting off here; None when never set (counted while the server setting is on). |
@@ -375,6 +376,7 @@ List namespaces the caller is a member of (own + granted).
 | --- | --- | --- |
 | `rows` | `list[_MineEntry]` | The caller's grant rows (newest first), then namespaces named only by the token (role `jwt`), then those a client token reads through its creator. |
 | `token_roles_read` | `bool` | True when the gate answered `token_role` on each row it is asked on (a `jwt` row, and every row but a pending one of a token scoped per namespace or delegated): a null there is no role. |
+| `completes_registration` | `list[_CompletableEntry]` | The namespaces whose registration the caller may complete as the owner a first write named (`namespace.owner_completes`), whether or not it holds a role there: a first write grants nothing. |
 
 ## `namespace.list_ontology`
 

@@ -3989,6 +3989,11 @@ fn memory_link() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.link:status_deferred"
     );
+    assert_eq!(
+        encoded["other_authors"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.link:other_authors"
+    );
 }
 #[test]
 fn memory_assign_category() {
@@ -9916,6 +9921,11 @@ fn namespace_get() {
         "namespace.get:own_with_personal_token"
     );
     assert_eq!(
+        encoded["completes_registration"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.get:completes_registration"
+    );
+    assert_eq!(
         encoded["capture_generation_io"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:capture_generation_io"
@@ -10199,6 +10209,11 @@ fn namespace_list_mine() {
         encoded["token_roles_read"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "namespace.list_mine:token_roles_read"
+    );
+    assert_eq!(
+        encoded["completes_registration"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.list_mine:completes_registration"
     );
 }
 #[test]
@@ -20146,6 +20161,11 @@ fn knowledge_vector_search_status() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.vector_search_status:refusal"
     );
+    assert_eq!(
+        encoded["class_defaults"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.vector_search_status:class_defaults"
+    );
 }
 #[test]
 fn knowledge_vector_search_set() {
@@ -20217,6 +20237,11 @@ fn knowledge_vector_search_set() {
         encoded["refusal"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.vector_search_set:refusal"
+    );
+    assert_eq!(
+        encoded["class_defaults"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.vector_search_set:class_defaults"
     );
     assert_eq!(
         encoded["changed"],

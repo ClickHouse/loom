@@ -1055,6 +1055,68 @@ def test_an_edge_the_new_key_holds_is_left_and_one_it_removed_is_written_after_t
     assert [c.to_key for c in out.edges_refreshed] == ["assumption/disk"]
 
 
+def test_each_authors_row_of_an_edge_is_copied_and_removed_and_the_edge_listed_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_move import CarriedEdge
+
+    h = _Harness(monkeypatch, source=_source())
+    later = _WRITTEN + timedelta(hours=1)
+    e = _Edges(monkeypatch, h, out=[_edge(), _edge(author="agent:ops", created_at=later)])
+    out = _move(_inp())
+    copies, removals = e.links
+    assert [(r["from_key"], r["author"], r["created_at"]) for r in copies] == [
+        (_TO, "human:eli", _WRITTEN),
+        (_TO, "agent:ops", later),
+    ]
+    assert [(r["from_key"], r["author"]) for r in removals] == [
+        (_FROM, "human:eli"),
+        (_FROM, "agent:ops"),
+    ]
+    assert out.edges_carried == [CarriedEdge(from_key=_TO, to_key=_UP, relation="depends_on")]
+
+
+def test_an_edge_into_the_destination_key_is_not_copied_but_leaves_the_old_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A key never links to itself: the moved row's edge to its new key is not carried.
+    h = _Harness(monkeypatch, source=_source())
+    e = _Edges(monkeypatch, h, out=[_edge(), _edge(to_key=_TO)])
+    out = _move(_inp())
+    copies, removals = e.links
+    assert [(r["from_key"], r["to_key"]) for r in copies] == [(_TO, _UP)]
+    assert [c.to_key for c in out.edges_carried] == [_UP]
+    assert sorted(r["to_key"] for r in removals) == sorted([_UP, _TO])
+
+
+def test_only_the_same_authors_removal_at_the_new_key_moves_the_copy_past_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = _Harness(monkeypatch, source=_source())
+    removed_at = _NOW - timedelta(hours=1)
+    disk = "assumption/disk"
+    e = _Edges(
+        monkeypatch,
+        h,
+        out=[_edge(), _edge(to_key=disk)],
+        at_new=[
+            # another author removed their row of the first edge: no bump
+            _edge(
+                from_key=_TO, author="agent:ops", created_at=removed_at, tombstoned_at=removed_at
+            ),
+            # the same author removed theirs of the second: written after the removal
+            _edge(from_key=_TO, to_key=disk, created_at=removed_at, tombstoned_at=removed_at),
+        ],
+    )
+    out = _move(_inp())
+    assert [(r["to_key"], r["created_at"]) for r in e.links[0]] == [
+        (_UP, _WRITTEN),
+        (disk, removed_at + timedelta(seconds=1)),
+    ]
+    assert [c.to_key for c in out.edges_refreshed] == [disk]
+    assert [c.already_present for c in out.edges_carried] == [False, False]
+
+
 def test_edges_into_the_old_key_mark_the_destination_and_write_no_edge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

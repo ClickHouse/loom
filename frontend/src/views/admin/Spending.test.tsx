@@ -375,6 +375,8 @@ describe("Spending cap editor on a restricted namespace", () => {
       ...nsRow("team-a"),
       classification: "standard",
       tags: ["auto-registered"],
+      // namespace.get's answer for the owner a first write named, until someone else joins.
+      completes_registration: true,
     });
     render(<Spending />);
     await waitFor(() => expect(screen.getByRole("button", { name: /Edit cap/ })).not.toHaveAttribute("aria-disabled"));

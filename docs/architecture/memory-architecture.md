@@ -3423,6 +3423,12 @@ both tables (`server/memory/app/webhook_boot.py`).
   documents nobody asked it to: the copies of a source assigned to a worker subject, once nobody has
   verified its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
+- An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
+  author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
+  `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's
+  author rows as one edge, live while any of them is (`operator_edges.collapse`). A
+  re-point and a changed experiment outcome remove every author's row of the edge they
+  replace, as the writer asked for that edge to go.
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner

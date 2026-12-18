@@ -1,0 +1,4 @@
+{"tool": "tickets_search", "args": {"query": "search API latency"}, "text": "[{\"key\": \"OPS-112\", \"title\": \"Search API p95 latency rise\"}]", "latency_ms": 420}
+{"tool": "wiki_search", "args": {"query": "billing export owner"}, "text": "[{\"page_id\": \"billing-export\", \"title\": \"Billing export\"}]", "latency_ms": 310}
+{"tool": "metrics_query", "args": {"metric": "ingest_queue_depth", "range": "1h"}, "text": "{\"latest\": 120, \"alert_line\": 500}", "latency_ms": 650}
+{"tool": "tickets_find_user", "args": {"email": "owner@example.com"}, "text": "{\"account_id\": \"u-204\"}", "latency_ms": 180}

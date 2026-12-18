@@ -218,9 +218,11 @@ def schedule_live(row: Mapping[str, Any]) -> bool:
     )
 
 
-# What starts an unattended run: the rule's schedule, or a request for one run.
-RUN_TRIGGERS = ("schedule", "request")
-# The outcomes of an unattended run and the reason codes each one takes: the closed set
+# What starts a run nobody is present for: the rule's schedule, or a request for one run.
+UNATTENDED_TRIGGERS = ("schedule", "request")
+# What starts any run: those, or the owner, who runs the rule themselves (`manual`).
+RUN_TRIGGERS = (*UNATTENDED_TRIGGERS, "manual")
+# The outcomes of a run and the reason codes each one takes: the closed set
 # `loom.memory_copy_rule_runs` stores. `ran` evaluated the rule and proposed what its
 # bound allowed; `waiting` proposed nothing, the rule holding its bound of undecided
 # proposals; `refused` is a state the owner or an administrator changes; `failed` is
@@ -251,7 +253,7 @@ RUN_REASONS: dict[str, tuple[str, ...]] = {
         "error",
     ),
 }
-# A rule whose last unattended run failed is due again this long after that run's
+# A rule whose last run failed is due again this long after that run's
 # start, whatever its interval.
 # not a setting: one retry an hour is the pace of the shortest interval a rule takes
 RETRY_AFTER_FAILED = timedelta(hours=1)

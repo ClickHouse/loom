@@ -310,6 +310,12 @@ External harnesses with loom plugged in live in their own folders:
   reads from a query log; and, after a cutover, the fallback rate per integration and
   week. `--selftest` runs it on `fixtures/spans/`.
   [Guide](../docs/guides/measure-agent-read-cost.md).
+- **`read_surface.py`** — Loom's read tools against a cohort's per-system tools:
+  `plan` pins the replay (items and strata, the frozen hold-out, arms, the margin, the
+  judge, the budget, and per cohort the hash of every listing and recording it reads),
+  and `check` refuses a plan the checkout or its inputs no longer match, before any
+  model call. Synthetic inputs in `fixtures/read_surface/`
+  ([method](../docs/benchmarks/methodology.md#read-surface-against-per-system-tools)).
 
 ## Workload
 
