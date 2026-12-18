@@ -379,6 +379,7 @@ async def _would_delete(
         documents_on_hold=len(items) - len(unheld),
         unknown_time=0,
         shortened=0,  # a rule removes an item whole
+        shortened_on_hold=0,
         as_of=as_of,
         expires_at=as_of + PREVIEW_TTL,
         preview_sha256=sha,

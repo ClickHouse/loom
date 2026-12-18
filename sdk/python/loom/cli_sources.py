@@ -306,6 +306,14 @@ def typed_counts(by_type: object) -> str:
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
+def _change_counts(change: Mapping[str, Any], kind: str) -> str:
+    """What a pending change deletes: its documents by type, or, for a chat source's
+    retention change that deletes none, the older messages of the threads it cuts."""
+    if kind == "slack" and change.get("cause") == "retention" and not change.get("documents"):
+        return "older messages of chat threads past retention"
+    return typed_counts(change.get("by_type"))
+
+
 def retention_clause(days: object, scope: object, kind: str) -> str:
     """`30 days after the meeting`, or `none`: counted from the kind's item time, a
     meeting's start on a recording source and a file's or page's last change elsewhere
@@ -424,7 +432,8 @@ def would_delete_lines(would: Mapping[str, Any]) -> list[str]:
                 f"  {_plural(held, 'document')} on legal hold are deleted when the hold is "
                 "released."
             )
-    lines += shortened_lines(_shortened(would), timed=not found)
+    held_threads = int(would.get("shortened_on_hold") or 0)
+    lines += shortened_lines(_shortened(would), timed=not found, held=held_threads)
     if unknown := int(would.get("unknown_time") or 0):
         lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
     return lines
@@ -439,14 +448,26 @@ def _shortened(would: Mapping[str, Any]) -> int:
     return int(would.get("shortened") or 0)
 
 
-def shortened_lines(n: int, *, timed: bool = False) -> list[str]:
-    """The `n` chat threads a change keeps that lose their messages past retention;
-    `timed` says when, where no line of deleted documents says it."""
-    if not n:
-        return []
-    what = "1 thread loses" if n == 1 else f"{n:,} threads lose"
-    when = ", 1 hour after you confirm" if timed else ""
-    return [f"  {what} older messages, from every earlier version too{when}."]
+def _cuts(would: Mapping[str, Any]) -> int:
+    """The threads a preview cuts older messages from, the held ones included."""
+    return _shortened(would) + int(would.get("shortened_on_hold") or 0)
+
+
+def shortened_lines(n: int, *, timed: bool = False, held: int = 0) -> list[str]:
+    """The `n` chat threads a change keeps that lose their messages past retention, then
+    the `held` ones that lose them once the hold is released; `timed` says when, where no
+    line of deleted documents says it."""
+    lines: list[str] = []
+    if n:
+        what = "1 thread loses" if n == 1 else f"{n:,} threads lose"
+        when = ", 1 hour after you confirm" if timed else ""
+        lines.append(f"  {what} older messages, from every earlier version too{when}.")
+    if held:
+        what = (
+            "1 thread on legal hold loses" if held == 1 else f"{held:,} threads on legal hold lose"
+        )
+        lines.append(f"  {what} older messages when the hold is released.")
+    return lines
 
 
 def refusal_lines(e: LoomError, namespace: str, name: str, args: argparse.Namespace) -> list[str]:
@@ -594,7 +615,7 @@ def preview_lines(
     if answer.get("retention_unreadable"):
         lines.append(UNREADABLE)
     flags = _value_flags(args)
-    if _found(would) or _shortened(would):
+    if _found(would) or _cuts(would):
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
         expires = f" This preview expires at {_when(would.get('expires_at'))}."
@@ -639,12 +660,7 @@ def answer_lines(
             else f"Retention change {change_id}"
         )
         when = _when(change.get("deletes_at"))
-        if shortened and not int(change.get("documents") or 0):
-            lines.append(f"{lead} applies at {when}.")
-        else:
-            lines.append(
-                f"{lead}: {typed_counts(change.get('by_type'))} will be deleted at {when}."
-            )
+        lines.append(f"{lead}: {_change_counts(change, kind)} will be deleted at {when}.")
         lines += shortened_lines(shortened)
         lines += _stop_line(namespace, name, args, change)
     elif answer.get("changed"):
@@ -679,7 +695,7 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
                 would = preview.get("would_delete") or {}
                 shortened = _shortened(would)
                 # Cutting older messages from threads takes the confirm, as deleting does.
-                if _found(would) or shortened:
+                if _found(would) or _cuts(would):
                     _say(out, preview_lines(preview, namespace, args, kind)[:-2])
                     with contextlib.redirect_stdout(out):  # input() prompts there
                         prompt = "Type the source's name to confirm: "
@@ -781,7 +797,7 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         cause = str(change.get("cause") or "")
         lines.append(
             f"Pending {_line(change.get('id'))} ({_line(cause)}): "
-            f"{typed_counts(change.get('by_type'))} will be deleted at "
+            f"{_change_counts(change, kind)} will be deleted at "
             f"{_when(change.get('deletes_at'))}."
         )
         if change.get("confirmed_by") is not None:  # an admin's view

@@ -2873,18 +2873,21 @@ Each listed thread parent is admitted in one order before anything is fetched:
    read the thread waits (`participants_unreadable`) rather than pass a rule unchecked.
 
 A thread the gate admits is written without its messages before the cut-off, unless a
-legal hold covers it; a stored copy that loses them queues the purge of its older
-versions as any rewrite that lost content does, and one with no message left is removed
-with cause `retention` (`optout` when its first message carries the reaction). A stored
-thread no read reaches is cut by the governance worker
-([source governance](source-governance.md#retention-and-its-scope)). A channel-day is
-never cut this way: it is checked whole against the cut-off, then message by message
-(`_Drops`): a message with the opt-out reaction is left out at once; one a rule matches
-is left out at once unless the stored day may hold it and the rule is younger than the
-hour in which its writer may cancel it, in which case the day waits for the next turn. A
-day whose every message is left out is removed (cause `optout` or `rule`). The walk lists
-no day before the cut-off's. A reply round reads a stored thread again only when its
-stored listing still passes the gate, and removes it when the re-read shows the reaction.
+legal hold covers it; when the stored copy held such a message, the purge of its older
+versions is owed before the write in the source's governance row (`purge_owed`), where
+the governance worker runs it and keeps it through a hold, rather than queued as other
+rewrites that lost content are; a purge that cannot be owed leaves the thread unwritten
+for a later turn. One with no message left is removed with cause `retention` (`optout`
+when its first message carries the reaction). A stored thread no read reaches is cut by
+the governance worker ([source
+governance](source-governance.md#retention-and-its-scope)). A channel-day is never cut
+this way: it is checked whole against the cut-off, then message by message (`_Drops`): a
+message with the opt-out reaction is left out at once; one a rule matches is left out at
+once unless the stored day may hold it and the rule is younger than the hour in which its
+writer may cancel it, in which case the day waits for the next turn. A day whose every
+message is left out is removed (cause `optout` or `rule`). The walk lists no day before
+the cut-off's. A reply round reads a stored thread again only when its stored listing
+still passes the gate, and removes it when the re-read shows the reaction.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,

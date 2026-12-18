@@ -10139,8 +10139,10 @@ export interface WouldDelete {
   documents_on_hold?: number | null;
   /** Documents in scope with no item time, which retention never deletes. */
   unknown_time: number;
-  /** Chat threads kept with their newer messages that lose those past retention, every earlier version included; held threads are left as they are. */
+  /** Chat threads kept with their newer messages that lose those past retention when the change applies, every earlier version included; held threads are counted in  */
   shortened?: number;
+  /** Chat threads under a legal hold that lose their messages past retention when the hold is released; namespace admins only. */
+  shortened_on_hold?: number | null;
   /** The moment the counts describe, UTC. */
   as_of: string; // date-time
   /** When the preview's hash stops confirming the change, UTC. */

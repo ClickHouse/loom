@@ -23719,6 +23719,7 @@ type WouldDelete struct {
 	DocumentsOnHold  Optional[int64]      `json:"documents_on_hold,omitempty"`
 	UnknownTime      int64                `json:"unknown_time"`
 	Shortened        *int64               `json:"shortened,omitempty"`
+	ShortenedOnHold  Optional[int64]      `json:"shortened_on_hold,omitempty"`
 	AsOf             string               `json:"as_of"`
 	ExpiresAt        string               `json:"expires_at"`
 	PreviewSHA256    *string              `json:"preview_sha256,omitempty"`

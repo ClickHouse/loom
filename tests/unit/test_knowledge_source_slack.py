@@ -78,6 +78,8 @@ class _World(SimpleNamespace):
     suppressor: suppression.Suppressor | None
     # The gate each turn ran under, in order.
     gates: list[source_gate.Gate]
+    # The thread purges each source's governance row owes, by source name.
+    owed: dict[str, dict[str, int]]
 
     def advance(self, seconds: float) -> None:
         self.now[0] += timedelta(seconds=seconds)
@@ -155,6 +157,7 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
         rules=None,
         suppressor=None,
         gates=[],
+        owed={},
     )
     _governance_rows(w, monkeypatch)
     return w
@@ -162,7 +165,8 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
 
 def _governance_rows(w: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The controls rows of `w.controls` and nothing else of governance: no change,
-    governance state or rule rows, no namespace retention, the caller an admin."""
+    governance state or rule rows, no namespace retention, the caller an admin; the
+    purges a governance row is told it owes, in `w.owed`."""
     from server.knowledge.store import source_controls as controls_store
     from server.knowledge.store import source_governance as gov_store
     from server.knowledge.store import source_rules as rules_store
@@ -190,12 +194,19 @@ def _governance_rows(w: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     async def admin(org: str, ns: str) -> bool:
         return True
 
+    async def update_state(org: str, ns: str, name: str, **kw: Any) -> dict[str, Any]:
+        owed = w.owed.setdefault(name, {})
+        for uri, revision in kw["delta"].owed_add.items():
+            owed[uri] = max(revision, owed.get(uri, 0))
+        return {}
+
     for target, name, fn in [
         (controls_store, "read_controls", read_controls),
         (controls_store, "read_changes", nothing),
         (controls_store, "controls_next_version", next_version),
         (controls_store, "insert_controls", insert_controls),
         (gov_store, "read_states", no_states),
+        (gov_store, "update_state", update_state),
         (rules_store, "read_active", nothing),
         (source_controls, "namespace_retention", no_retention),
         (source_controls, "is_admin", admin),

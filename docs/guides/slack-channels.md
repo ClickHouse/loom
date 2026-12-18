@@ -207,7 +207,8 @@ Each is checked on what Slack lists, before a thread is read.
   thread, from every earlier version, its chunks and its vectors too. A thread on legal
   hold keeps them until the hold ends. A retention preview counts these threads apart
   from the documents it deletes (`would_delete.shortened`, "N threads lose older
-  messages"). A change that shortens threads is confirmed with the source's name and
+  messages"), and the held ones apart again (`would_delete.shortened_on_hold`). A change
+  that shortens threads, held ones included, is confirmed with the source's name and
   waits an hour before it applies, as one that deletes documents does, so Cancel on the
   source's row stops it. The daily read of a channel starts no earlier than the retention
   allows. A thread Loom removed for retention that gets a new reply is read again within

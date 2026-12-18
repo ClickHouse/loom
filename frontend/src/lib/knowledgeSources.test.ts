@@ -55,6 +55,7 @@ import {
   effectiveRetentionLine,
   keptWithoutRetention,
   noRetentionLabel,
+  pendingChangeLine,
   previewDeletes,
   previewSentences,
   retentionClause,
@@ -63,6 +64,7 @@ import {
   retentionSentence,
   retentionSummary,
   retireRetentionLines,
+  waitingLine,
 } from "./knowledgeSources";
 
 function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
@@ -1521,10 +1523,30 @@ describe("a source's retention in words", () => {
     expect(previewSentences({ ...none, shortened: 0 }, "slack", "", 30)).toEqual([]);
     expect(previewDeletes({ ...none, shortened: 3 })).toBe(true);
     expect(previewDeletes({ ...none, shortened: 0 })).toBe(false);
+    // A held thread loses them at the release: said, and confirmed like a held document.
+    expect(previewSentences({ ...none, shortened_on_hold: 2 }, "slack", "", 30)).toEqual([
+      "2 threads on legal hold lose their messages older than 30 days when the hold is released.",
+    ]);
+    expect(previewDeletes({ ...none, shortened_on_hold: 1 })).toBe(true);
     const change = { id: "pc_2", cause: "retention", deletes_at: "2999-01-01T00:00:00Z", documents: 0, by_type: {} };
-    expect(retentionSavedToast(30, change, 3)).toMatch(
+    expect(retentionSavedToast(30, change, "slack", 3)).toMatch(
       /^Retention set to 30 days\. Older messages of 3 threads will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
     );
+  });
+
+  // Fails when a pending change that only cuts threads reads as "0 documents will be
+  // deleted", which tells an admin nothing goes while a cut that cannot be undone waits.
+  it("words a pending change that cuts threads as the cut", () => {
+    const cut = { cause: "retention", deletes_at: "2999-01-01T00:00:00Z", documents: 0, by_type: {} };
+    expect(pendingChangeLine(cut, "slack")).toMatch(
+      /^Older messages of chat threads past retention will be deleted on .+\.$/,
+    );
+    expect(waitingLine(cut, "slack")).toMatch(
+      /^A deletion is pending: older messages of chat threads past retention will be deleted on .+\. Stop it/,
+    );
+    const days = { ...cut, documents: 2, by_type: { slack_thread: 2 } };
+    expect(pendingChangeLine(days, "slack")).toMatch(/^2 Slack threads will be deleted on /);
+    expect(pendingChangeLine(cut, "recording")).toMatch(/^0 documents will be deleted on /);
   });
 
   // Fails when a source with no retention says nothing of what keeps its documents, or the

@@ -290,7 +290,9 @@ export function SourcePrivacyDialog({
       if (!mounted.current) return;
       const days = body.retention_days ?? detail?.retention_days ?? 0;
       const shortened = from.kind === "confirming" ? (from.would.shortened ?? 0) : 0;
-      await finish(days === 0 ? retentionOffToast(name) : retentionSavedToast(days, out.pending_change, shortened));
+      await finish(
+        days === 0 ? retentionOffToast(name) : retentionSavedToast(days, out.pending_change, source.kind, shortened),
+      );
     } catch (e) {
       if (!mounted.current) return;
       // The counts moved since the preview, or a quiet change found documents to delete:
@@ -642,7 +644,7 @@ function RetentionStep({
       return (
         <div className="space-y-3">
           <p id={stepId} tabIndex={-1} className="text-sm">
-            {waitingLine(step.change)}
+            {waitingLine(step.change, kind)}
           </p>
           {actions(
             <>

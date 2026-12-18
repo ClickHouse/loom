@@ -28,6 +28,7 @@ answer's `conflicts` count.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import time
 from collections.abc import Collection, Mapping, Sequence
@@ -112,9 +113,10 @@ log = logging.getLogger(__name__)
 WORKER = "knowledge_source_governance"
 REMOVALS_PER_SOURCE = 1000  # not a setting: one source's share of a pass
 REMOVAL_BATCH = 500  # not a setting: knowledge.bulk_delete's own bound
-REWRITE_BATCH = 50  # not a setting: one page of thread rewrites, each a load and a write
+# not a setting: one chunk of a thread page, one load, one owe and a write per thread
+REWRITE_BATCH = 50
 # Owed thread purges past which no thread is rewritten: one visit adds at most
-# REMOVALS_PER_SOURCE, so a governance row owes at most the two together.
+# REMOVALS_PER_SOURCE, and a sync turn at most the threads it cut.
 OWED_MAX = 1000  # not a setting: the governance row's bound, beside REMOVALS_PER_SOURCE
 # not a setting: applied changes older than this are settled, with their row
 # (source_controls.CHANGES_WINDOW is one day longer)
@@ -239,12 +241,13 @@ def _why(
         or row.more
         or row.blocked
         or row.unsettled
-        or row.owed
         or key in due
     ):
         return WORK
     age = now - row.pass_at
-    if key in deleting and age >= RECHECK_AFTER:
+    # An owed thread purge may wait on a hold or a delivery for long: rechecked, as a
+    # source that can delete is, never worked at every pass.
+    if (key in deleting or row.owed) and age >= RECHECK_AFTER:
         return RECHECK
     if age >= COUNTS_FRESH:
         return RECOUNT
@@ -648,10 +651,9 @@ async def _thread_leg(
     result: GovernResult,
 ) -> tuple[datetime, str] | None:
     """Rewrite each chat thread whose first message is past the cut-off and whose last
-    is not without its messages past it, by first message after `after`, a page at a
-    time until a short page, `run.left` 0, the budget out or the controls moved; then
-    purge the earlier versions, chunks and vectors of every rewrite of the visit at once,
-    whatever the retired-version purge says. A thread whose map keeps no message is
+    is not without its messages past it, by first message after `after` (`_thread_sweep`);
+    then purge the earlier versions, chunks and vectors of every rewrite of the visit at
+    once, whatever the retired-version purge says. A thread whose map keeps no message is
     removed (`privacy_remove`, cause `retention`). A held thread is left as it is, with
     no deferral: its release would remove it whole. A thread whose head moved since its
     load, or whose earlier purge is still `owed`, waits for the next sweep. Answers where
@@ -660,39 +662,8 @@ async def _thread_leg(
     every visit."""
     if src.name in held.sources:
         return None  # the whole source is held: every thread stays as it is
-    cutoff = stored.controls.cutoff(utc_now())
-    assert cutoff is not None  # retention_days > 0
-    tag = domain.source_tag(src.name)
     visit = _Rewrites(new_pass_id())
-    stop: tuple[datetime, str] | None = None
-    while True:
-        if run.left <= 0 or run.budget.exhausted():
-            result.more = True
-            stop = after
-            break
-        limit = min(REWRITE_BATCH, run.left)
-        page = await gov_store.thread_page(
-            src.org,
-            src.namespace,
-            tag,
-            cutoff=cutoff,
-            after=after,
-            limit=limit,
-            held=sorted(held.docs),
-            held_tags=held.source_tags(),
-        )
-        run.left -= len(page)
-        if page:
-            after = (page[-1].first_at, page[-1].uri)
-            with sequential_reads():
-                version = await store_controls.controls_version(src.org, src.namespace, src.name)
-            if version != stored.version:
-                result.more = True  # the controls moved: the next pass uses them
-                break
-            uris = [t.uri for t in page if t.uri not in owed]
-            await _rewrite_threads(src, uris, cutoff, held, result, visit)
-        if len(page) < limit:
-            break
+    stop = await _thread_sweep(src, stored, held, run, after, owed, result, visit)
     # Settled: each purge that ran, and each entry whose write did not commit. A failed
     # purge stays owed, and so does a write whose delivery to ClickHouse is.
     failed = await _purge_below(src, visit.due)
@@ -704,6 +675,56 @@ async def _thread_leg(
             kind=src.kind, cause="retention_shortened", removed=visit.written, deferred=0
         )
     return stop
+
+
+async def _thread_sweep(
+    src: KnowledgeSource,
+    stored: StoredControls,
+    held: HeldSet,
+    run: source_sync.Pass,
+    after: tuple[datetime, str],
+    owed: Mapping[str, int],
+    result: GovernResult,
+    visit: _Rewrites,
+) -> tuple[datetime, str] | None:
+    """`_thread_leg`'s pages, REMOVAL_BATCH threads to a statement as the retention leg
+    reads, each rewritten REWRITE_BATCH at a time with the controls version read before
+    each, until a short page, `run.left` 0, the budget out or the controls moved. Answers
+    where the next visit goes on, None once a short page ends the sweep or the controls
+    moved."""
+    cutoff = stored.controls.cutoff(utc_now())
+    assert cutoff is not None  # retention_days > 0
+    tag = domain.source_tag(src.name)
+    while True:
+        limit = min(REMOVAL_BATCH, run.left)
+        if limit <= 0 or run.budget.exhausted():
+            result.more = True
+            return after
+        page = await gov_store.thread_page(
+            src.org,
+            src.namespace,
+            tag,
+            cutoff=cutoff,
+            after=after,
+            limit=limit,
+            held=sorted(held.docs),
+            held_tags=held.source_tags(),
+        )
+        for chunk in itertools.batched(page, REWRITE_BATCH):
+            if run.budget.exhausted():
+                result.more = True
+                return after
+            with sequential_reads():
+                version = await store_controls.controls_version(src.org, src.namespace, src.name)
+            if version != stored.version:
+                result.more = True  # the controls moved: the next pass uses them
+                return None
+            run.left -= len(chunk)
+            after = (chunk[-1].first_at, chunk[-1].uri)
+            uris = [t.uri for t in chunk if t.uri not in owed]
+            await _rewrite_threads(src, uris, cutoff, held, result, visit)
+        if len(page) < limit:
+            return None
 
 
 @dataclass(slots=True)

@@ -392,7 +392,9 @@ KEY = (ORG, NS, "calls", sid(1))
         (_row(more=True), False, False, gov.WORK),
         (_row(blocked=1), False, False, gov.WORK),
         (_row(unsettled=1), False, False, gov.WORK),
-        (_row(owed=1), False, False, gov.WORK),  # a thread purge still owed
+        # A thread purge still owed, which a hold may keep for months: rechecked.
+        (_row(owed=1), False, False, ""),
+        (_row(owed=1, pass_at=NOW - timedelta(minutes=14)), False, False, gov.RECHECK),
         (_row(), False, True, gov.WORK),
         (_row(pass_at=NOW - timedelta(minutes=10)), True, False, ""),
         (_row(pass_at=NOW - timedelta(minutes=14)), True, False, gov.RECHECK),

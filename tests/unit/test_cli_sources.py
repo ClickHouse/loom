@@ -152,7 +152,7 @@ def test_at_a_terminal_a_change_that_only_shortens_threads_shows_them_and_asks(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Cutting older messages takes the confirm and the pending hour, as deleting does: the
-    # terminal shows the threads, asks, and says when the change applies and how to stop it.
+    # terminal shows the threads, asks, and says when they go and how to stop it.
     would = _would(documents=0) | {"shortened": 3}
     server = wired(
         ScriptedServer(
@@ -184,10 +184,57 @@ def test_at_a_terminal_a_change_that_only_shortens_threads_shows_them_and_asks(
         "Retention of board-calls: 30 days after the conversation (now: none).",
         "  3 threads lose older messages, from every earlier version too, 1 hour after you "
         "confirm.",
-        "Retention change pc_32 applies at 2026-12-13 15:05 UTC.",
+        "Retention change pc_32: older messages of chat threads past retention will be "
+        "deleted at 2026-12-13 15:05 UTC.",
     ]
     assert lines[3] == "  3 threads lose older messages, from every earlier version too."
     assert "--cancel-pending pc_32" in lines[4]
+
+
+def _thread_cut(**over: Any) -> dict[str, Any]:
+    """A pending retention change of a chat source that deletes no document: it cuts
+    older messages from threads."""
+    change = {"id": "pc_32", "cause": "retention", "documents": 0, "by_type": {}}
+    return change | {"deletes_at": "2026-12-13T15:05:00Z"} | over
+
+
+def test_the_confirm_by_flags_of_a_change_that_only_shortens_threads_names_the_cut(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The command a dry run prints: an answer of "0 documents will be deleted" would tell
+    # the admin nothing goes while a cut that cannot be undone waits.
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(changed=True, pending_change=_thread_cut())],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    code, out, _ = _run(
+        capsys, "retention", "--retention-days", "30", "--confirm", NAME, "--preview-sha256", HASH
+    )
+    assert code == 0
+    assert out.splitlines()[0] == (
+        "Retention change pc_32: older messages of chat threads past retention will be "
+        "deleted at 2026-12-13 15:05 UTC."
+    )
+    assert "0 documents" not in out
+
+
+def test_a_dry_run_that_only_shortens_held_threads_says_so_and_prints_the_confirm(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    would = _would(documents=0) | {"shortened": 0, "shortened_on_hold": 2}
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(would_delete=would)],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30", "--dry-run")
+    assert code == 0
+    assert "  2 threads on legal hold lose older messages when the hold is released." in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply)["preview_sha256"] == HASH
 
 
 def test_a_dry_run_that_only_shortens_threads_prints_the_confirm_command(
@@ -424,6 +471,19 @@ def test_show_prints_an_admins_view_with_a_cancel_command_that_reads_back(
     assert _retention_body(stop) == {"name": NAME, "cancel_pending": "pc_31"}
     assert lines[5] == "On legal holds: H-3."
     assert lines[6].startswith("Deferred by legal holds: 2 (")
+
+
+def test_show_names_a_pending_change_that_cuts_threads_as_the_cut(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _inspect(kind="slack", retention_days=30, pending_changes=[_thread_cut()])
+    wired(ScriptedServer(knowledge_source_inspect=[view]))
+    code, out, _ = _run(capsys, "show")
+    assert code == 0
+    assert (
+        "Pending pc_32 (retention): older messages of chat threads past retention will be "
+        "deleted at 2026-12-13 15:05 UTC." in out.splitlines()
+    )
 
 
 def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(

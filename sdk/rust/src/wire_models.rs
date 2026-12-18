@@ -49551,6 +49551,8 @@ pub struct WouldDelete {
     pub unknown_time: Integer,
     #[serde(default = "default_would_delete_shortened")]
     pub shortened: Integer,
+    #[serde(default = "default_would_delete_shortened_on_hold")]
+    pub shortened_on_hold: Option<Integer>,
     pub as_of: String,
     pub expires_at: String,
     #[serde(default = "default_would_delete_preview_sha256")]
@@ -110370,6 +110372,9 @@ fn default_would_delete_documents_on_hold() -> Option<Integer> {
 }
 fn default_would_delete_shortened() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_would_delete_shortened_on_hold() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_would_delete_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")

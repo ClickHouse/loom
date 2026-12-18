@@ -390,6 +390,7 @@ def test_a_failed_purge_waits_in_the_row_and_the_next_pass_runs_it_first(
     assert w.detail(src)["purge_owed"] == {uri: 2}
     assert ctx.failures
     chat.purge_fails = None
+    w.now += gov.RECHECK_AFTER
     _pass()
     assert chat.purges[-1] == {"uris": [uri], "below_revision": {uri: 2}, "vectors": "now"}
     assert "purge_owed" not in w.detail(src)
@@ -408,10 +409,12 @@ def test_a_rewrite_not_in_clickhouse_yet_is_purged_once_its_delivery_lands(
     # Committed, so the head answers revision 2, but its delivery is still owed: a purge
     # now would leave ClickHouse no live row of the thread. Nothing is written again.
     chat.pending = False
+    w.now += gov.RECHECK_AFTER
     _pass()
     assert chat.purges == [] and len(chat.writes) == 1
     assert w.detail(src)["purge_owed"] == {uri: 2}
     chat.unpublished.clear()  # the delivery landed
+    w.now += gov.RECHECK_AFTER
     _pass()
     assert chat.purges == [{"uris": [uri], "below_revision": {uri: 2}, "vectors": "now"}]
     assert "purge_owed" not in w.detail(src)
@@ -506,7 +509,13 @@ def test_an_owed_purge_waits_while_a_hold_covers_the_thread(w: GovWorld, chat: C
     _pass()
     assert chat.purges == []
     assert w.detail(src)["purge_owed"] == {uri: 1}  # the unreadable one dropped
+    # A purge a hold keeps makes the source no busier: it is rechecked, not visited at
+    # every pass.
+    heads = w.count("head facts")
+    _pass()
+    assert w.count("head facts") == heads
     w.held[NS] = HeldSet({}, {})
+    w.now += gov.RECHECK_AFTER
     _pass()
     assert chat.purges == [{"uris": [uri], "below_revision": {uri: 1}, "vectors": "now"}]
     assert "purge_owed" not in w.detail(src)
@@ -517,9 +526,12 @@ def test_a_visit_purges_its_rewrites_at_once_whatever_its_pages(
 ) -> None:
     src = _source(w)
     uris = sorted(chat.thread(src, n, [40, 2]) for n in range(5))
+    monkeypatch.setattr(gov, "REMOVAL_BATCH", 4)
     monkeypatch.setattr(gov, "REWRITE_BATCH", 2)
     _pass()
-    assert w.count("thread page") == 3 and len(chat.writes) == 5
+    # Pages of REMOVAL_BATCH threads, each rewritten REWRITE_BATCH at a time.
+    assert w.count("thread page") == 2 and w.count("load current") == 3
+    assert len(chat.writes) == 5
     assert chat.purges == [
         {"uris": uris, "below_revision": dict.fromkeys(uris, 2), "vectors": "now"}
     ]
@@ -541,7 +553,8 @@ def test_owed_purges_past_one_call_drain_a_call_at_a_time_each_settled_alone(
     assert w.detail(src)["purge_owed"] == dict.fromkeys(uris[2:], 1)
     assert len(ctx.failures) == 1
     chat.purge_fails = None
-    _pass()  # owed purges alone make the source due
+    w.now += gov.RECHECK_AFTER
+    _pass()  # owed purges alone make the source due again
     assert [p["uris"] for p in chat.purges[2:]] == [uris[2:4], uris[4:]]
     assert "purge_owed" not in w.detail(src) and chat.writes == []
 
@@ -559,6 +572,7 @@ def test_no_thread_is_rewritten_while_more_purges_are_owed_than_the_bound(
     assert chat.writes == [] and w.count("thread page") == 0
     assert len(w.detail(src)["purge_owed"]) == 3
     chat.purge_fails = None
+    w.now += gov.RECHECK_AFTER
     _pass()  # the owed purges drain first, then the leg runs
     assert [write["body"].source_uri for write in chat.writes] == [cut]
     assert "purge_owed" not in w.detail(src)
@@ -573,6 +587,7 @@ def test_a_thread_whose_earlier_purge_is_still_owed_waits_for_it(w: GovWorld, ch
     assert chat.writes == [] and chat.purges == []
     assert w.detail(src)["purge_owed"] == {uri: 1}
     chat.unpublished.clear()
+    w.now += gov.RECHECK_AFTER
     _pass()
     assert [p["below_revision"] for p in chat.purges] == [{uri: 1}, {uri: 2}]
     assert [write["body"].source_uri for write in chat.writes] == [uri]

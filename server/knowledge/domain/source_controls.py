@@ -35,9 +35,6 @@ FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack"})  # retire on
 RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"})
 # The kinds whose turn applies `optout_reaction`.
 REACTION_KINDS = frozenset({"slack"})
-# The chat kinds whose turn maps carry each message's time: retention rewrites a thread
-# whose last message is within it without its messages past it.
-THREAD_REWRITE_KINDS = frozenset({"slack"})
 # What a change's `next` sets; any other key (a later build's) is not a control.
 APPLIED_FIELDS = ("retention_days", "retention_scope", "follow_store")
 CHANGE_CAUSES = ("retention", "rule", "store_check")
@@ -114,8 +111,9 @@ class Controls:
         return item_type in DISCUSSION_TYPES
 
     def rewrites_threads(self, kind: str) -> bool:
-        """Whether retention removes the messages past it from a thread it keeps."""
-        return kind in THREAD_REWRITE_KINDS and self.retention_days > 0
+        """Whether retention removes the messages past it from a thread it keeps: Slack's
+        alone, whose threads (`slack_thread`) carry each message's time in their maps."""
+        return kind == "slack" and self.retention_days > 0
 
     def retention_values(self) -> dict[str, Any]:
         """A pending change's `previous` and `next`."""

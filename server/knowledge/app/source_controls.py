@@ -323,15 +323,16 @@ class Plan:
         """The threads the change removes older messages from at `as_of`."""
         return shortened(self.threads, self.src.kind, self.before, self.after, as_of)
 
-    def shortened_unheld(self, as_of: datetime, held: HeldSet) -> int:
-        """How many of `shortened(as_of)` no hold keeps, by address or by any source the
-        thread is tagged with, as the governance pass tests them."""
-        return sum(
-            1 for t in self.shortened(as_of) if not held.covers(source_names_of(t.tags), t.uri)
-        )
+    def shortened_held(self, as_of: datetime, held: HeldSet) -> tuple[int, int]:
+        """`shortened(as_of)` counted (no hold keeps, a hold keeps): by address or by any
+        source the thread is tagged with, as the governance pass tests them."""
+        threads = self.shortened(as_of)
+        kept = sum(1 for t in threads if held.covers(source_names_of(t.tags), t.uri))
+        return len(threads) - kept, kept
 
     def preview(self, as_of: datetime) -> str:
-        return digest_sorted(self._hashed(as_of), as_of, self._select(as_of, self._encoded))
+        n = len(self.shortened(as_of))
+        return digest_sorted(self._hashed(n), as_of, self._select(as_of, self._encoded))
 
     async def match(self, sha: str) -> datetime | None:
         """The bucket whose preview `sha` is, or None: newest first, stopping at the first
@@ -344,16 +345,15 @@ class Plan:
         """A bucket whose preview deletes or shortens something, as a confirm needs."""
         for b in live_buckets(self.now):
             chosen = self._select(b, self._encoded)
-            values = self._hashed(b)
-            if (chosen or values is not self.values) and digest_sorted(values, b, chosen) == sha:
+            n = len(self.shortened(b))
+            if (chosen or n) and digest_sorted(self._hashed(n), b, chosen) == sha:
                 return b
         return None
 
-    def _hashed(self, as_of: datetime) -> dict[str, Any]:
-        """The hash's `values` at `as_of`: with the count of shortened threads when there
-        are any, so a preview made before it moved no longer confirms."""
-        n = len(self.shortened(as_of))
-        return {**self.values, "shortened": n} if n else self.values
+    def _hashed(self, shortened: int) -> dict[str, Any]:
+        """The hash's `values` with the count of `shortened` threads, held ones included,
+        when there are any, so a preview made before it moved no longer confirms."""
+        return {**self.values, "shortened": shortened} if shortened else self.values
 
     def _select(self, at: datetime, column: Sequence[T]) -> list[T]:
         """Entries of `column` (parallel to `items`) newly past retention at `at`: the
@@ -429,7 +429,7 @@ async def would_delete_answer(
         )
         for a, b in effects.values():
             unfrozen, frozen = unfrozen + a, frozen + b
-    shortened_n = await asyncio.to_thread(plan.shortened_unheld, as_of, held)
+    shortened_n, shortened_held = await asyncio.to_thread(plan.shortened_held, as_of, held)
     return WouldDelete(
         documents=len(unheld),
         by_type=RetentionByType(**by_type_of(i.item_type for i in unheld)),
@@ -440,6 +440,7 @@ async def would_delete_answer(
         documents_on_hold=len(items) - len(unheld),
         unknown_time=plan.unknown_time,
         shortened=shortened_n,
+        shortened_on_hold=shortened_held,
         as_of=as_of,
         expires_at=as_of + PREVIEW_TTL,
         preview_sha256=await asyncio.to_thread(plan.preview, as_of) if with_hash else "",
@@ -746,7 +747,7 @@ async def handle_knowledge_source_set_retention(
         return await _answer(
             src, before, changed=False, unreadable=state.stored is None, would_delete=would
         )
-    deletes, confirms = await _takes_confirm(plan, as_of, held)
+    deletes, confirms = await _takes_confirm(plan, as_of)
     matched = await _confirmed(src, input, plan, as_of, held, deletes=deletes) if confirms else None
     chosen = await asyncio.to_thread(plan.at, matched) if matched is not None else []
     change: Change | None = None
@@ -785,12 +786,12 @@ async def handle_knowledge_source_set_retention(
     )
 
 
-async def _takes_confirm(plan: Plan, as_of: datetime, held: HeldSet) -> tuple[bool, bool]:
-    """(deletes, confirms): a change that deletes documents, or cuts messages from threads
-    no hold keeps, takes the typed confirm and the pending hour; any other is in force at
-    once."""
+async def _takes_confirm(plan: Plan, as_of: datetime) -> tuple[bool, bool]:
+    """(deletes, confirms): a change that deletes documents or cuts messages from threads,
+    held ones included as they go once the hold ends, takes the typed confirm and the
+    pending hour; any other is in force at once."""
     deletes = bool(await asyncio.to_thread(plan.at, as_of))
-    return deletes, deletes or bool(await asyncio.to_thread(plan.shortened_unheld, as_of, held))
+    return deletes, deletes or bool(await asyncio.to_thread(plan.shortened, as_of))
 
 
 def _request(input: KnowledgeSourceSetRetentionInput) -> RetentionRequest:

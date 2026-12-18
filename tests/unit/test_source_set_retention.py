@@ -480,15 +480,16 @@ def _chat(w: World, *spans: tuple[float, float], tags: tuple[str, ...] = ()) -> 
 def test_a_dry_run_counts_the_chat_threads_that_lose_older_messages(world: World) -> None:
     _chat(world, (40, 2), (45, 1), (20, 1))
     would = call(retention_days=30, dry_run=True).would_delete
-    assert (would.shortened, would.documents) == (2, 0)
-    # A held thread is left as it is, and is not counted as deleted either.
+    assert (would.shortened, would.shortened_on_hold, would.documents) == (2, 0, 0)
+    # A held thread loses them once the hold ends: counted apart, not as deleted.
     world.held = HeldSet({}, {world.threads[0].uri: (7,)})
     would = call(retention_days=30, dry_run=True).would_delete
-    assert (would.shortened, would.documents_on_hold) == (1, 0)
+    assert (would.shortened, would.shortened_on_hold, would.documents_on_hold) == (1, 1, 0)
     # So is one tagged with another source a hold covers, as the governance pass tests it.
     _chat(world, (40, 2), (45, 1), tags=("source:board-chat",))
     world.held = HeldSet({"board-chat": (8,)}, {})
-    assert call(retention_days=30, dry_run=True).would_delete.shortened == 0
+    would = call(retention_days=30, dry_run=True).would_delete
+    assert (would.shortened, would.shortened_on_hold) == (0, 2)
 
 
 def test_a_change_that_only_shortens_threads_takes_the_confirm_and_the_pending_hour(
@@ -511,11 +512,18 @@ def test_a_change_that_only_shortens_threads_takes_the_confirm_and_the_pending_h
     assert call(cancel_pending="pc_1").restored == "Retention goes back to none."
 
 
-def test_a_change_that_shortens_only_held_threads_is_in_force_at_once(world: World) -> None:
+def test_a_change_that_shortens_only_held_threads_takes_the_confirm(world: World) -> None:
+    """Fails when a cut that falls on held threads alone is in force at once, so the
+    threads lose their older messages at the hold's release with nobody having seen or
+    confirmed it."""
     _chat(world, (40, 2), tags=("source:board-chat",))
     world.held = HeldSet({"board-chat": (8,)}, {})
-    out = call(retention_days=30)
-    assert out.changed and out.retention_days == 30 and out.pending_change is None
+    with pytest.raises(ValidationError) as e:
+        call(retention_days=30)
+    assert e.value.extra["code"] == "CONFIRM_REQUIRED"
+    assert e.value.extra["would_delete"]["shortened_on_hold"] == 1
+    out = _confirmed(world)
+    assert out.changed and out.pending_change.documents == 0
 
 
 def test_a_shorter_retention_counts_only_what_it_cuts_and_a_longer_none(world: World) -> None:

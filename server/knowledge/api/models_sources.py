@@ -125,7 +125,13 @@ class WouldDelete(BaseModel):
     shortened: int = Field(
         0,
         description="Chat threads kept with their newer messages that lose those past "
-        "retention, every earlier version included; held threads are left as they are.",
+        "retention when the change applies, every earlier version included; held threads "
+        "are counted in shortened_on_hold instead.",
+    )
+    shortened_on_hold: int | None = Field(
+        None,
+        description="Chat threads under a legal hold that lose their messages past "
+        "retention when the hold is released; namespace admins only.",
     )
     as_of: AwareDatetime = Field(..., description="The moment the counts describe, UTC.")
     expires_at: AwareDatetime = Field(
